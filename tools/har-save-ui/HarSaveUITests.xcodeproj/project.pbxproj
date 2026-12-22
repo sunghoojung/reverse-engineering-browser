@@ -5,8 +5,8 @@
   objectVersion = 56;
   objects = {
     A00000000000000000000001 = {isa = PBXBuildFile; fileRef = A00000000000000000000002; };
-    A00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientProjectUITests.swift; sourceTree = "<group>"; };
-    A00000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ClientProjectUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+    A00000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HarSaveUITests.swift; sourceTree = "<group>"; };
+    A00000000000000000000003 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = HarSaveUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
     A00000000000000000000004 = {isa = PBXGroup; children = (A00000000000000000000002, A00000000000000000000005); sourceTree = "<group>"; };
     A00000000000000000000005 = {isa = PBXGroup; children = (A00000000000000000000003); name = Products; sourceTree = "<group>"; };
     A00000000000000000000006 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
@@ -18,8 +18,8 @@
       buildPhases = (A00000000000000000000006, A00000000000000000000007, A00000000000000000000008);
       buildRules = ();
       dependencies = ();
-      name = ClientProjectUITests;
-      productName = ClientProjectUITests;
+      name = HarSaveUITests;
+      productName = HarSaveUITests;
       productReference = A00000000000000000000003;
       productType = "com.apple.product-type.bundle.ui-testing";
     };
@@ -50,7 +50,7 @@
         CODE_SIGN_IDENTITY = "-";
         GENERATE_INFOPLIST_FILE = YES;
         LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/../Frameworks", "@loader_path/../Frameworks");
-        PRODUCT_BUNDLE_IDENTIFIER = com.reverseengineeringbrowser.clientprojectuitests;
+        PRODUCT_BUNDLE_IDENTIFIER = com.reverseengineeringbrowser.harsaveuitests;
         PRODUCT_NAME = "$(TARGET_NAME)";
         SWIFT_OPTIMIZATION_LEVEL = "-Onone";
       };

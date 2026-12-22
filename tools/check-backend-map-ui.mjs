@@ -67,7 +67,7 @@ const map = (extra = {}) => ({
   ],
   declared_hosts: [{host: 'ws.pusher.test', party: 'third_party', wildcard: false, contacted: false, sources: ['csp:connect-src'],
     count: 1, technologies: ['pusher'], first: place('S1:B1', 'Content-Security-Policy')}],
-  coverage: coverage(),
+  coverage: coverage({entries: 5, entries_with_response_headers: 4}),
   limitations: ['Every finding is a guess.'],
   ...extra
 });
@@ -144,7 +144,10 @@ const selected = () => root.querySelector('.backend-map-stack-list .backend-map-
 assert.equal(selected().dataset.technology, 'vercel');
 assert.match(text('.backend-map-stack-detail'), /Captured edge region iad1 ×3/);
 assert.match(text('.backend-map-stack-detail'), /First row S1:B1 · hop 0 · X-Vercel-Id/);
-assert.match(text('.backend-map-status'), /2 seen · 2 in the site stack · 3 requests/);
+// Headers are counted per hop, so that count stands with the hops: a redirect
+// gives one request two responses, and "3 requests, 4 with headers" is no sense.
+assert.equal(text('.backend-map-status'), '4 technologies, 2 seen directly, 2 in the site stack · 3 requests · ' +
+  '5 hops, 4 with response headers · 1 response body read');
 assert.match(text('.backend-map-rules'), /reviewed 2026-11-25: 2 technologies, 3 signals/);
 // A citation opens its Traffic row.
 root.querySelector('.backend-map-stack-detail .backend-map-evidence').click();
@@ -191,7 +194,11 @@ const route = root.querySelector('.backend-map-routes tbody tr');
 assert.equal(route.dataset.style, 'json');
 assert.match(route.textContent, /\/api\/users\/\{int\}/);
 assert.match(route.textContent, /\/api\/users\/\[id\]/);
-route.querySelector('.backend-map-evidence').click();
+// One session's rows leave its number to the tooltip, so the citation is short.
+const cited = route.querySelector('.backend-map-evidence');
+assert.equal(cited.textContent, 'row B4');
+assert.match(cited.getAttribute('aria-label') ?? cited.title, /^Open S1:B4 in Traffic/);
+cited.click();
 assert.deepEqual(opened, ['S1:B1', 'S1:B4']);
 root.querySelector('.backend-map-item[data-declared="true"]').click();
 assert.match(text('.backend-map-host-detail'), /Named by csp:connect-src/);

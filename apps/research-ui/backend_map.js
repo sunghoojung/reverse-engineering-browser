@@ -35,12 +35,20 @@ function isBackendMap(map) {
     Array.isArray(map.declared_hosts) && map.coverage && typeof map.coverage === 'object' && Array.isArray(map.limitations);
 }
 
-/** One line on what the map covers, and whether it can say much at all. */
+function backendMapCount(value, one, many = `${one}s`) {
+  const count = Number(value || 0);
+  return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
+/** One line on what the map covers, and whether it can say much at all.
+ * Headers are counted per hop: a redirected request has one response per hop,
+ * so that count stands with the hops and never with the requests. */
 function backendMapCoverage(map) {
   const c = map.coverage;
   const n = value => Number(value || 0).toLocaleString();
-  const parts = [`${n(c.rows)} requests`, `${n(c.entries_with_response_headers)} with response headers`,
-    `${n(c.response_bodies_read)} bodies read`];
+  const parts = [backendMapCount(c.rows, 'request'),
+    `${backendMapCount(c.entries, 'hop')}, ${n(c.entries_with_response_headers)} with response headers`,
+    `${backendMapCount(c.response_bodies_read, 'response body', 'response bodies')} read`];
   let kind = 'ready';
   let note = '';
   if (!c.rows) {
@@ -142,12 +150,12 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
 
   // A citation: the row, hop and header it rests on, and the hop's time, or
   // the script artifact it was read from.
-  function evidenceButton(place, label, compact = false) {
+  function evidenceButton(place, label, name = '') {
     if (place.artifact_id !== undefined) {
       return button('backend-map-evidence', `${label ? `${label} ` : ''}script artifact ${place.artifact_id}`,
         () => openArtifact(place.artifact_id), `Open artifact ${place.artifact_id} in Sources (SHA-256 ${place.sha256})`);
     }
-    const where = compact ? `row ${place.row_id}` : `row ${place.row_id} · hop ${place.hop}${place.header ? ` · ${place.header}` : ''}`;
+    const where = name ? `row ${name}` : `row ${place.row_id} · hop ${place.hop}${place.header ? ` · ${place.header}` : ''}`;
     return button('backend-map-evidence', label ? `${label} ${where}` : where, () => openRow(place.row_id),
       `Open ${place.row_id} in Traffic (${place.request_id ? `request ${place.request_id}, ` : ''}hop ${place.hop}${place.header ? `, ${place.header}` : ''}, at ${place.time_ns} ns)`);
   }
@@ -257,7 +265,7 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
     meta.append(element('span', 'backend-map-badge', BACKEND_MAP_ROLE[host.role] ?? host.role));
     for (const id of host.technologies.slice(0, 3)) meta.append(element('span', 'backend-map-token', map.technologies.find(item => item.id === id)?.name ?? id));
     item.append(element('span', 'backend-map-name', host.host), element('span', 'backend-map-confidence', host.entries.toLocaleString()), meta);
-    item.title = `${host.host}: ${host.entries} entries`;
+    item.title = `${host.host}: ${backendMapCount(host.entries, 'hop')}`;
     return item;
   }
 
@@ -267,7 +275,7 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
     const facts = element('dl', 'backend-map-facts');
     const fact = (label, value) => { facts.append(element('dt', null, label), element('dd', null, value)); };
     fact('Role', `${BACKEND_MAP_ROLE[host.role] ?? host.role} · ${host.party === 'first_party' ? 'first party' : 'third party'}${host.site ? ` (${host.site})` : ''}`);
-    fact('Requests', `${host.rows.toLocaleString()} rows · ${host.entries.toLocaleString()} hops · ${host.entries_with_response_headers.toLocaleString()} with response headers`);
+    fact('Traffic', `${backendMapCount(host.rows, 'request')} · ${backendMapCount(host.entries, 'hop')}, ${host.entries_with_response_headers.toLocaleString()} with response headers`);
     fact('Methods', counts(host.methods));
     fact('Statuses', counts(host.statuses));
     fact('Protocols', counts(host.protocols));
@@ -290,11 +298,14 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
       thead.append(head);
       table.append(thead);
       const bodyRows = element('tbody');
+      // Rows of one session leave its long number to the citation's tooltip.
+      const sessions = new Set(host.routes.map(route => route.first?.row_id?.split(':')[0]).filter(Boolean));
+      const rowName = id => (sessions.size === 1 && id.includes(':') ? id.slice(id.indexOf(':') + 1) : id);
       for (const route of host.routes) {
         const tr = element('tr');
         setData(tr, 'style', route.api_style);
         const evidence = element('td');
-        if (route.first) evidence.append(evidenceButton(route.first, null, true));
+        if (route.first) evidence.append(evidenceButton(route.first, null, rowName(route.first.row_id ?? '')));
         tr.append(element('td', 'backend-map-method', route.method), element('td', 'backend-map-template', route.template),
           element('td', 'backend-map-template', route.matched_paths.join(', ')),
           element('td', null, BACKEND_MAP_STYLE[route.api_style] ?? route.api_style), element('td', 'backend-map-number', route.count.toLocaleString()),
@@ -401,7 +412,7 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
     const coverage = backendMapCoverage(map);
     const seen = map.technologies.filter(item => item.basis === 'direct').length;
     const site = map.technologies.filter(item => item.scope === 'site').length;
-    status.textContent = `${seen.toLocaleString()} seen · ${site.toLocaleString()} in the site stack · ${coverage.text}`;
+    status.textContent = `${backendMapCount(map.technologies.length, 'technology', 'technologies')}, ${seen.toLocaleString()} seen directly, ${site.toLocaleString()} in the site stack · ${coverage.text}`;
     setData(status, 'kind', coverage.kind);
     if (failure) say('error', failure);
     else if (!loading) say(coverage.kind === 'ready' ? 'ready' : coverage.kind, coverage.note);

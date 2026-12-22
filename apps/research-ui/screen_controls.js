@@ -554,20 +554,17 @@
         setCollectionNotice(state.apiCollectionNeedsReload ? 'conflict' : 'ready', state.apiCollectionNeedsReload
           ? 'Folder edits discarded. Retry load to inspect the current collection.' : 'Folder edits discarded. Saved variables are unchanged.'); renderApiCollection();
       });
-      for (const response of [false, true]) {
-        const attribute = response ? 'collection-response-tab' : 'collection-tab';
-        const tabs = [...document.querySelectorAll(`[data-${attribute}]`)];
-        tabs.forEach((tab, index) => {
-          tab.addEventListener('click', () => selectCollectionContent(tab.getAttribute(`data-${attribute}`), response));
-          tab.addEventListener('keydown', event => {
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-            event.preventDefault();
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-              : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-            selectCollectionContent(tabs[next].getAttribute(`data-${attribute}`), response, true);
-          });
+      const tabs = [...document.querySelectorAll('[data-collection-tab]')];
+      tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => selectCollectionContent(tab.dataset.collectionTab));
+        tab.addEventListener('keydown', event => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+            : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+          selectCollectionContent(tabs[next].dataset.collectionTab, true);
         });
-      }
+      });
       elements.collectionNewFolder.addEventListener('click', () => {
         if (!collectionMayLeaveDraft()) return;
         elements.collectionNewFolderForm.hidden = false;
@@ -584,10 +581,9 @@
         if (event.key === 'Enter') { event.preventDefault(); createCollectionFolder(); }
         if (event.key === 'Escape') elements.collectionCancelFolder.click();
       });
-      elements.collectionNewRequest.addEventListener('click', () => createCollectionRequest());
-      elements.collectionEditorEmpty.querySelector('#collection-empty-new-request')?.addEventListener('click', () => {
-        elements.collectionNewRequest.click();
-      });
+      for (const button of [elements.collectionNewRequest, elements.collectionEmptyNewRequest]) {
+        button.addEventListener('click', () => createCollectionRequest());
+      }
       elements.collectionFolderForm.addEventListener('submit', event => {
         event.preventDefault(); saveCollectionFolder();
       });
@@ -649,6 +645,7 @@
         event.preventDefault();
         runLocalAnalystScript();
       });
+      analystElements.runForm.addEventListener('input', () => showAnalystRunRefusal(null));
       [analystElements.includeEvents, analystElements.includeArtifacts, analystElements.includeTrace,
         analystElements.includeSignals, analystElements.includeVm, analystElements.includeSelected,
         analystElements.confirm, analystElements.confirmSensitive].forEach(field => field.addEventListener('change', () => {
@@ -672,7 +669,7 @@
         if (decoderInputRenderFrame) return;
         decoderInputRenderFrame = requestAnimationFrame(() => {
           decoderInputRenderFrame = 0;
-          if (state.decoderSteps.length) setToolsNotice('ready', 'Input changed. Reset the chain to use the new bytes.');
+          renewToolsNotice();
           renderTools();
         });
       };
@@ -689,7 +686,14 @@
       toolsElements.jwtCreateCancel.addEventListener('click', () => state.jwtController?.abort());
       toolsElements.input.addEventListener('input', scheduleDecoderInputRender);
       toolsElements.inputEncoding.addEventListener('change', scheduleDecoderInputRender);
-      toolsElements.operation.addEventListener('change', renderTools);
+      const clearToolsError = () => {
+        if (state.decoderStatus !== 'error') return;
+        renewToolsNotice();
+        renderTools();
+      };
+      toolsElements.operation.addEventListener('change', () => { clearToolsError(); renderTools(); });
+      for (const field of [toolsElements.jwtToken, toolsElements.jwtSecret, toolsElements.jwtPayload,
+        toolsElements.jwtExpiry, toolsElements.jwtCreateSecret]) field.addEventListener('input', clearToolsError);
       toolsElements.useField.addEventListener('click', useSelectedFieldInDecoder);
       toolsElements.removeAfter.addEventListener('click', () => {
         const index = state.decoderSteps.findIndex(step => step.id === state.decoderSelectedStepId);

@@ -50,7 +50,7 @@ assert.match(nativeAppSource,/return nativeUIURL\(arguments\[urlFlag \+ 1\]\)/);
 assert.match(nativeAppSource,/return nativeUIURL\(published\.absoluteString\)/);
 // The agent bridge and the live session panel trust the same explicitly
 // loaded document as export.
-assert.match(nativeAppSource,/\n  func load\(_ url: URL\) \{\s+closeGuard\?\.prepareForLoad\(url\)\s+clientProjectExport\?\.prepareForLoad\(url\)\s+agentBridge\?\.prepareForLoad\(url\)\s+sessionPanel\?\.prepareForLoad\(url\)\s+webView\?\.load\(URLRequest\(url: url\)\)/);
+assert.match(nativeAppSource,/\n  func load\(_ url: URL\) \{\s+closeGuard\?\.prepareForLoad\(url\)\s+harSave\?\.prepareForLoad\(url\)\s+agentBridge\?\.prepareForLoad\(url\)\s+sessionPanel\?\.prepareForLoad\(url\)\s+webView\?\.load\(URLRequest\(url: url\)\)/);
 assert.match(nativeAppSource,/guard let self, self\.readyLiveWorkspaceURL == url else \{ return \}\s+self\.liveWorkspaceURL = url\s+self\.load\(url\)/);
 assert.match(nativeAppSource,/load\(requestedUIURL \?\? localApplicationURL\)/);
 assert.match(nativeAppSource,/self\.load\(localApplicationURL\)/);

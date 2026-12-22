@@ -14,8 +14,12 @@ const FLOW_WORKSPACE_LIMITS = Object.freeze({history: 64, sessions: 16});
 const FLOW_SIZE_BOUNDS = Object.freeze({cfg: [280, 1400], lineage: [280, 640], timeline: [120, 720]});
 const FLOW_SIZE_DEFAULTS = Object.freeze({cfg: 460, lineage: 340, timeline: 280});
 const FLOW_GRAPH_MIN = 320;
-/* The selection, pane by pane: the app's request and its lineage step, and
- * the tracked call, function, site, sample and graph card picked under it. */
+/* The height the CFG pane needs for its head, its samples and some blocks. */
+const FLOW_CFG_MIN_HEIGHT = 320;
+/* The selection, pane by pane: the request and its lineage step, and the
+ * tracked call, function, site, sample and graph card picked under it. The
+ * request is the app's, or null while it has no recorded link to the pick;
+ * Lineage shows the app's either way. */
 const FLOW_EMPTY_SELECTION = Object.freeze({request: null, call: null, fn: null, site: null, sample: null, step: null, graphKey: null});
 /** Whether a function crumb or graph card names a Wasm function of a known module, which has a CFG. */
 const isWasmFn = fn => Boolean(fn?.artifact_id) && String(fn.artifact_id) !== '0' && Number.isSafeInteger(fn.function_index);
@@ -96,6 +100,9 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
   // Layout state. `split` is what the split shows; focus mode and the narrow
   // single-pane layout leave it untouched, so returning restores it exactly.
   let session = null, visible = false, layout = 'wide', mode = 'split', focusPane = 'graph', active = 'graph', singlePane = null;
+  // What one pane at a time opens on, set as Flow is entered: a request
+  // chosen while a pane is shown never moves the tabs away from that pane.
+  let entryPane = 'graph';
   let split = {cfg: false, lineage: true, timeline: true}, cfgUserHidden = false, sideTab = 'lineage', lineageTab = 'lineage', timelineOpen = false;
   // The pane that was active when focus mode opened, for Z to return to.
   let returnPane = 'graph';
@@ -123,7 +130,9 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     describeRequest: findRendererRequest,
     onSelect: info => timelinePicked(info),
     onFollow: info => { timelinePicked(info); follow(); },
-    onPartial: () => renderTabs(),
+    // A read can add samples to the picked site, so every pane that counts
+    // them is drawn again.
+    onUpdate: () => { renderTabs(); renderCfgSamples(); renderLineageSelected(); renderRelated(); },
     // An empty timeline is a strip; it opens when it has calls to draw.
     onState: () => applyLayout()
   });
@@ -132,13 +141,25 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
   timelineOpenButton.addEventListener('click', () => { timelineOpen = !timelineOpen; applyLayout(); if (timelineOpen) focusPaneContent('timeline'); });
   // Every pick keeps only the crumbs that are recorded relationships of the
   // new item: a sample keeps its call, function and site; a call or a request
-  // chip keeps the call it names; a card keeps its function and row. The
-  // request stays as the app selected it, and its lineage step with it.
+  // chip keeps the call it names; a card keeps its function and row. The app's
+  // request is one of them only when it was started inside the picked call or
+  // its recorded stack walks the picked card; with nothing picked it is the
+  // whole trail.
   const noCrumbs = {call: null, fn: null, site: null, sample: null, graphKey: null};
+  /** The request part of a pick: the app's request when `linked` says it is
+   * recorded with what was picked, else none. */
+  function requestPart(linked = () => true) {
+    const shown = getRequest();
+    const request = shown && linked(shown.renderer) ? requestCrumb(shown) : null;
+    return request && request.id === selection.request?.id ? {request} : {request, step: null};
+  }
+  const sameRequest = (one, other) => Boolean(one && other) && String(one.process) === String(other.process) && String(one.request) === String(other.request);
+  const startedIn = track => renderer => Boolean(track?.requests.some(item => sameRequest({process: track.process, request: item.request}, renderer)));
+  const walks = info => renderer => sameRequest(info.on_request, renderer);
   function timelinePicked(info) {
     if (!info) {
       // The sample's function and site go with it, unless a graph card holds them.
-      setSelection({call: null, sample: null, ...(selection.graphKey ? {} : {fn: null, site: null})});
+      setSelection({call: null, sample: null, ...(selection.graphKey ? {} : {fn: null, site: null, ...requestPart()})});
       graph.setMark(null); renderCfgSamples(); renderLineageSelected(); return;
     }
     const callCrumb = info.track ? {key: `call:${info.track.key}`, label: `call #${info.track.invocation}`} : null;
@@ -147,17 +168,17 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
       const fn = fnFor(sample.artifact_id, sample.function_index);
       // The selected graph card stays only when it is the sample's function.
       const sameCard = graphInfo?.key && graphInfo.key === selection.graphKey && String(graphInfo.artifact_id) === String(sample.artifact_id) && graphInfo.function_index === sample.function_index;
-      setSelection({...noCrumbs, call: callCrumb, fn, site: {offset: sample.offset, kind: sample.kind, label: `${flowHex(sample.offset)} ${sample.kind}`}, sample: {key: info.key, label: `sample ${sample.ordinal}`},
+      setSelection({...noCrumbs, ...requestPart(startedIn(info.track)), call: callCrumb, fn, site: {offset: sample.offset, kind: sample.kind, label: `${flowHex(sample.offset)} ${sample.kind}`}, sample: {key: info.key, label: `sample ${sample.ordinal}`},
         graphKey: sameCard ? selection.graphKey : null});
       graph.setMark({artifact_id: sample.artifact_id, function_index: sample.function_index, offset: sample.offset});
       showCfg(fn, sample.offset, {open: true});
     } else if (info.type === 'call') {
-      setSelection({...noCrumbs, call: callCrumb});
+      setSelection({...noCrumbs, ...requestPart(startedIn(info.track)), call: callCrumb});
       graph.setMark(null);
     } else {
       // The chip's request is the request crumb now, in the same trail entry.
       const known = findRendererRequest(info.process, info.request.request);
-      change(() => setSelection({...noCrumbs, call: callCrumb, ...(known ? requestPatch(showAppRequest(known.id), known.id) : {})}));
+      change(() => setSelection({...noCrumbs, call: callCrumb, ...(known ? requestPatch(showAppRequest(known.id), known.id) : requestPart(() => false))}));
       graph.setMark(null);
       if (!known) flash('This request is not in the captured request list, so Lineage cannot open it.');
     }
@@ -211,15 +232,20 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     // A card replaces a picked sample, so the timeline lets go of it too.
     if (info && selection.sample) { timeline.clear(); graph.setMark(null); }
     // Clearing the card clears its own crumbs; a sample's stay.
-    if (!info) { setSelection(selection.graphKey ? {graphKey: null, fn: null, site: null} : {graphKey: null}); renderRelated(); return; }
+    if (!info) {
+      const rest = selection.graphKey ? {graphKey: null, fn: null, site: null} : {graphKey: null};
+      setSelection({...rest, ...(selection.call || selection.sample ? {} : requestPart())});
+      renderRelated();
+      return;
+    }
     if (info.kind === 'wasm' && isWasmFn(info)) {
       const fn = fnFor(info.artifact_id, info.function_index), site = rowSite(info.row);
-      setSelection({...noCrumbs, graphKey: info.key ?? null, fn, site});
+      setSelection({...noCrumbs, ...requestPart(walks(info)), graphKey: info.key ?? null, fn, site});
       showCfg(fn, site?.offset ?? null, {open: true, wait: !followed});
       if (followed) reveal('cfg', {focus: true});
     } else {
       const fn = info.key ? {key: info.key, artifact_id: null, function_index: null, name: info.name ?? null, label: info.name || info.kind || 'card'} : null;
-      setSelection({...noCrumbs, graphKey: info.key ?? null, fn});
+      setSelection({...noCrumbs, ...requestPart(walks(info)), graphKey: info.key ?? null, fn});
       if (followed && info.request) reveal('lineage', {focus: true});
     }
     renderRelated();
@@ -230,7 +256,11 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     // The step, the card its request lights and its call are one pick and
     // one trail entry.
     change(() => {
-      setSelection({step: model.key});
+      // The step is the app's request's own, so a trail that had let go of
+      // that request starts at it again.
+      const held = requestPart(), restart = held.request?.id !== selection.request?.id;
+      if (restart) { timeline.clear(); graph.setMark(null); }
+      setSelection({...(restart ? noCrumbs : {}), ...held, step: model.key});
       const step = model.step;
       if (!step) return;
       // A renderer request record names the stack that made it; the
@@ -243,7 +273,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
       if (rendererKey && step.category === 'network') {
         graph.highlightRequest(rendererKey).then(info => {
           if (selection.step !== model.key) return;
-          change(() => graphPicked(graphAnswer(info)), {record: false});
+          change(() => { graphPicked(graphAnswer(info)); setSelection({...held, step: model.key}); }, {record: false});
           amendHistory();
           renderRelated();
         });
@@ -270,7 +300,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     const {sample, site} = chosen;
     const heading = flowElement('h3', '', 'Selected');
     heading.append(flowElement('span', 'flow-lineage-selected-site', ` · func ${sample.function_index} ${flowHex(sample.offset)} ${sample.kind}`));
-    const line = flowElement('p', 'flow-lineage-selected-line', `${chosen.count} · ${flowSampleLine(chosen)}`);
+    const line = flowElement('p', 'flow-lineage-selected-line', [chosen.count, ...flowSampleParts(chosen)].join(' · '));
     const nodes = [heading, line];
     if (sample.kind === 'br_table' && site.histogram.size) nodes.push(selectorHistogram(site, sample.selector));
     lineageSelected.replaceChildren(...nodes);
@@ -309,7 +339,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     try { run(); } finally { changing -= 1; }
     if (record && !changing) pushHistory(active);
   }
-  function snapshot(pane) { return {selection: {...selection}, pane, sample: timeline.selection()?.key ?? null}; }
+  function snapshot(pane) { return {selection: {...selection}, pane, sample: timeline.selection()?.key ?? null, shown: getRequest()?.id ?? null}; }
   /** Folds what a pick learned after it was recorded into its trail entry. */
   function amendHistory() { if (history[cursor]) history[cursor] = snapshot(history[cursor].pane); }
   function pushHistory(pane) {
@@ -330,12 +360,13 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
   function restore(entry) {
     change(() => {
       const target = entry.selection;
-      // The app keeps its own request when the entry had none or its request
-      // is no longer listed. It made no new revision, so its next render is
-      // not a pick and Forward stays.
-      const wanted = target.request?.id ?? null;
+      // The app shows the request it showed then, whether or not the trail
+      // held it. It keeps its own when it showed none or that request is no
+      // longer listed. It made no new revision, so its next render is not a
+      // pick and Forward stays.
+      const wanted = entry.shown;
       const shown = (wanted ? showAppRequest(wanted) : requestCrumb(getRequest()))?.id ?? null;
-      if (shown !== wanted) flash(!wanted ? 'This trail entry had no request; Lineage still shows the selected one.'
+      if (shown !== wanted) flash(!wanted ? 'No request was selected at this trail entry; Lineage still shows the current one.'
         : `This trail entry\u2019s request is no longer in the request list${shown === null ? '' : '; Lineage still shows the selected request'}.`);
       selection = {...target};
       const step = target.step && lineageModels.find(model => model.key === target.step);
@@ -403,13 +434,25 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     return null;
   }
 
+  /** Opens the function a call_indirect sample entered, which is its handler.
+   * The call it ran in stays on the trail, and Back returns to the sample. */
+  function openCallee(sample) {
+    const fn = fnFor(sample.artifact_id, sample.callee);
+    change(() => {
+      timeline.clear(); graph.setMark(null);
+      setSelection({fn, site: null, sample: null, graphKey: null});
+      showCfg(fn);
+      reveal('cfg', {focus: true});
+    });
+    renderLineageSelected();
+  }
+
   // Panes, modes and layout.
   function readLayout() {
     const value = getComputedStyle(body).getPropertyValue('--flow-layout').trim();
     return value === 'laptop' || value === 'compact' || value === 'wide' ? value : 'wide';
   }
-  function defaultSingle() { return getRequest() ? 'lineage' : 'graph'; }
-  function mainPane() { return layout === 'compact' ? (singlePane ?? defaultSingle()) : mode === 'focus' ? focusPane : null; }
+  function mainPane() { return layout === 'compact' ? (singlePane ?? entryPane) : mode === 'focus' ? focusPane : null; }
   /** The panes this layout shows. */
   function shownPanes() {
     const main = mainPane();
@@ -501,12 +544,13 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     body.style.setProperty('--flow-dock-track', `${dock}px`);
   }
   function renderTabs() {
-    const main = mainPane();
+    // Lineage holds the app's request, whether or not the trail does.
+    const main = mainPane(), shown = getRequest();
     const meta = {
       graph: graphInfo?.name || (session ? 'session' : ''),
       cfg: cfg.fn ? (cfg.fn.name || `func ${cfg.fn.function_index}`) : 'none',
-      lineage: selection.request?.renderer ? `#${selection.request.renderer}` : selection.request ? 'request' : 'none',
-      timeline: timeline.summary().split(' · ').slice(0, 2).join(' · ') || ''
+      lineage: shown?.renderer ? `#${shown.renderer.request}` : shown ? 'request' : 'none',
+      timeline: timeline.summary().split(/ · |, /)[0]
     };
     for (const tab of tabs.querySelectorAll('[role="tab"]')) {
       const name = tab.dataset.pane, on = name === main;
@@ -514,7 +558,13 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
       const label = tab.querySelector('.flow-tab-meta'); if (label) label.textContent = meta[name] ?? '';
     }
     graphMeta.textContent = graphInfo ? [graphInfo.name, graphInfo.kind].filter(Boolean).join(' · ') : '';
-    timelineMeta.textContent = timeline.summary();
+    timelineMeta.textContent = timelineMeta.title = timeline.summary();
+  }
+  /** In a short laptop split an open timeline leaves the CFG no height for its
+   * blocks, so opening the CFG folds the timeline back to its strip. */
+  function makeRoomForCfg() {
+    const height = body.clientHeight;
+    if (layout === 'laptop' && split.timeline && height && height - sizes.timeline < FLOW_CFG_MIN_HEIGHT) timelineOpen = false;
   }
   /** Makes a pane visible in the current layout, then optionally focuses it. */
   function reveal(name, {focus = false, record = true} = {}) {
@@ -528,6 +578,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
       if (name === 'cfg') cfgUserHidden = false;
       if (name === 'timeline') timelineOpen = true;
       else if (layout === 'laptop') sideTab = name;
+      if (name === 'cfg') makeRoomForCfg();
     }
     active = name;
     applyLayout();
@@ -631,7 +682,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
   });
   for (const [name, tab] of Object.entries(sideTabs)) {
     tab.addEventListener('click', () => {
-      if (name === 'cfg') { sideTab = 'cfg'; active = 'cfg'; applyLayout(); return; }
+      if (name === 'cfg') { sideTab = 'cfg'; active = 'cfg'; makeRoomForCfg(); applyLayout(); return; }
       sideTab = 'lineage'; setLineageTab(name);
     });
   }
@@ -762,7 +813,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
   }
   function renderRequestCard(request) {
     requestTag.hidden = !request;
-    const parts = !request ? [] : [request.renderer ? `#${request.renderer.request}` : null, request.status ? String(request.status) : null, request.renderer ? `renderer ${request.renderer.process}` : null];
+    const parts = !request ? [] : [request.renderer ? `#${request.renderer.request}` : request.browserRequest ? `browser request ${request.browserRequest}` : null, request.status ? String(request.status) : null, request.renderer ? `renderer ${request.renderer.process}` : null];
     requestMeta.textContent = parts.filter(Boolean).join(' · ');
     requestMeta.hidden = !requestMeta.textContent;
   }
@@ -784,7 +835,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     get graphInfo() { return graphInfo; },
     get lineageModels() { return lineageModels; },
     root, findRendererRequest, selectTraceRow, openSource, doc, graph, body, related, cfgHost, cfgEmpty, cfgSamples, cfgMeta, cfgHead, flash,
-    timeline, showAppRequest, requestPatch, graphPicked, lineagePicked, setSelection, change, back, forward, renderTrail, follow, applyLayout,
+    timeline, showAppRequest, requestPatch, graphPicked, lineagePicked, setSelection, change, back, forward, renderTrail, follow, openCallee, applyLayout,
     renderTabs, reveal, paneVisible, focusOrReturn, togglePane, focusButton, savePrefs
   };
   const cfgPane = createFlowCfgPane(workspace);
@@ -805,6 +856,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     sync({visible: shown, session: nextSession = null, request = null, revision = null, stacks = null}) {
       const wasVisible = visible;
       visible = Boolean(shown);
+      if (visible && !wasVisible) entryPane = request ? 'lineage' : 'graph';
       if (!visible) {
         graph.hide();
         if (wasVisible) releaseCfg();
@@ -813,7 +865,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
       if (String(nextSession ?? '') !== String(session ?? '')) startSession(nextSession);
       syncRequest(request, revision);
       renderRequestCard(request);
-      graph.show({session, request: request?.renderer ?? null, stacks});
+      graph.show({session, request: request?.renderer ?? null, unrecorded: request && !request.renderer ? String(request.id) : '', stacks});
       timeline.sync(session);
       if (!wasVisible) applyLayout();
       else renderTabs();

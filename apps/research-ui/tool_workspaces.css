@@ -1,7 +1,6 @@
-/* The Console panel and the tool workspaces: experiment cards, the repeater
-   editor, Collection, Analyst, Tools (Decoder and JWT) and the VM Findings
-   listing with its deobfuscation report. Follows sources_view.css in the
-   cascade. */
+/* The Console panel and the tool workspaces: experiment cards, Collection,
+   Analyst, Tools (Decoder and JWT) and the VM Findings listing with its
+   deobfuscation report. Follows sources_view.css in the cascade. */
 
       .workspace[data-console-open="true"] { grid-template-rows: minmax(0, 1fr) clamp(240px, 42%, 360px); }
       .native-console-panel { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--line); background: var(--panel); overflow: hidden; }
@@ -117,15 +116,6 @@
       }
       .experiment-form textarea { min-height: 78px; resize: vertical; }
       .experiment-privacy { margin: 0; color: var(--faint); font: 11px/1.5 var(--sans); }
-      .repeater-session-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
-      .repeater-session-bar button { min-height: 28px; padding: 4px 8px; font-size: 10px; }
-      .repeater-editor-tab { min-height: 33px; padding: 0 10px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font: 11px var(--sans); }
-      .repeater-editor-tab:hover, .repeater-editor-tab:focus { color: var(--text); background: var(--panel-3); }
-      .repeater-editor-tab[aria-selected="true"] { color: var(--text); box-shadow: inset 0 -2px var(--accent); }
-      .repeater-editor-panel { min-height: 0; flex: 1; display: flex; flex-direction: column; position: relative; }
-      .repeater-editor-panel[hidden] { display: none; }
-      .repeater-editor-panel > textarea { width: 100%; min-height: 220px; height: 100%; padding: 12px; resize: none; border: 0; border-radius: 0; outline-offset: -2px; background: var(--panel); color: var(--text); font: 11px/1.6 var(--mono); tab-size: 2; }
-      .repeater-request-footer { min-height: 38px; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line); background: var(--panel-2); }
 
       #screen-api-collection:not([hidden]) { display: grid; grid-template-rows: 60px auto minmax(0, 1fr); }
       .collection-notice {
@@ -251,6 +241,7 @@
       .analyst-options { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
       .analyst-check { display: flex !important; grid-template-columns: none !important; align-items: flex-start; gap: 8px !important; color: var(--muted) !important; font: 10px/1.45 var(--mono) !important; text-transform: none !important; }
       .analyst-check input { width: auto; min-height: auto; margin-top: 2px; accent-color: var(--accent); }
+      .analyst-card .analyst-run-status { margin: 0; color: var(--red); }
       .analyst-sensitive { padding: 8px; border: 1px solid color-mix(in srgb, var(--red) 45%, var(--line)); border-radius: 4px; }
       .analyst-sensitive[hidden] { display: none !important; }
       .analyst-history { display: grid; max-height: 220px; overflow: auto; }

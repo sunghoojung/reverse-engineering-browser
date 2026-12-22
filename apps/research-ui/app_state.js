@@ -107,6 +107,8 @@
         trafficWindowAnchor: null,
         // A keyboard target outside the mounted rows, selected once its row renders.
         trafficFocusPosition: null,
+        // A row chosen from outside the list, until the list has scrolled to it.
+        trafficRevealId: null,
         trafficNewIds: new Set(),
         trafficFlags: {invert: false, hideInternal: false, thirdParty: false, failed: false},
         // A selected time range in nanoseconds ({from, to}, BigInt), or null.
@@ -208,13 +210,11 @@
         collectionRequestDraftCreatedAt: null,
         collectionDraftDirty: false,
         collectionRequestTab: 'headers',
-        collectionResponseTab: 'body',
         apiCollectionNeedsReload: false,
         collectionSelectionVersion: 0,
         apiCollectionVersion: 0,
         collectionFolderDraftId: null,
         collectionFolderDirty: false,
-        collectionSelectedHistoryId: null,
         collectionDeleteRequestId: null,
         collectionDeleteFolderId: null,
         localAnalyst: emptyLocalAnalystWorkspace(),
@@ -244,6 +244,11 @@
         analystCancelRunId: null,
         analystNextRunId: 1,
         analystRunStartedAt: null,
+        // A run first reads its evidence: the request Cancel aborts, and how far it is.
+        analystReader: null,
+        analystReading: null,
+        // Why the last click on Run started nothing, with the field to change.
+        analystRunRefusal: null,
         // Rows shown in each folder of the tree, run history rows and log rows of
         // the selected result; each list shows more on request, never less.
         analystFolderRowsShown: new Map(),
@@ -255,6 +260,8 @@
         decoderEngineStatus: 'unknown',
         decoderStatus: 'loading',
         decoderMessage: 'Checking the native decoder engine…',
+        // What the last engine probe said; an operation's notice falls back to it.
+        decoderEngineNotice: ['loading', 'Checking the native decoder engine…'],
         decoderNoticeRevision: 0,
         decoderRefreshing: false,
         toolsTab: 'decoder',
@@ -387,6 +394,7 @@
         collectionDiscardFolder: document.querySelector('#collection-discard-folder'),
         collectionNotice: document.querySelector('#collection-notice'),
         collectionCount: document.querySelector('#collection-count'),
+        collectionEmptyNewRequest: document.querySelector('#collection-empty-new-request'),
         collectionNewFolder: document.querySelector('#collection-new-folder'),
         collectionNewRequest: document.querySelector('#collection-new-request'),
         collectionNewFolderForm: document.querySelector('#collection-new-folder-form'),
@@ -508,6 +516,8 @@
         confirmSensitive: document.querySelector('#analyst-confirm-sensitive'),
         confirm: document.querySelector('#analyst-confirm'),
         run: document.querySelector('#analyst-run'),
+        runStatus: document.querySelector('#analyst-run-status'),
+        snapshot: document.querySelector('#analyst-snapshot'),
         cancel: document.querySelector('#analyst-cancel'),
         clearHistory: document.querySelector('#analyst-clear-history'),
         historyMore: document.querySelector('#analyst-history-more'),

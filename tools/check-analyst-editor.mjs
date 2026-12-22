@@ -138,6 +138,13 @@ export async function checkAnalystController(root) {
   f.context.fetch=async url=>url.endsWith('/runner')?(runnerCalls++,Response.json({protocol_version:1,available:true,active_run_id:null,limits:f.state.localAnalyst.limits})):new Response(null,{status:304});
   assert.equal(await f.ui.refreshLocalAnalyst(),true);assert.equal(runnerCalls,1);assert.equal(f.state.localAnalystRunner.available,true);
 
+  // The re-check after a run keeps the run's outcome. A first load, an asked-for
+  // one and one that recovers from a failed load say what they loaded.
+  f=await controllerFixture(root);f.state.localAnalystEtag='"local-analyst-1"';f.state.localAnalystMessage='Run 1 completed in 4 ms.';f.server.generation=2;
+  assert.equal(await f.ui.refreshLocalAnalyst(),true);assert.equal(f.state.localAnalyst.generation,2);assert.equal(f.state.localAnalystMessage,'Run 1 completed in 4 ms.');
+  f.mode='read-fails';assert.equal(await f.ui.refreshLocalAnalyst(),false);assert.match(f.state.localAnalystMessage,/unavailable/);
+  f.mode='ready';assert.equal(await f.ui.refreshLocalAnalyst(),true);assert.match(f.state.localAnalystMessage,/2 saved files loaded/);
+
   // Keep the disabled editor lock across lost-ack creation recovery, so its
   // continuation cannot replace edits typed into a different selected owner.
   f=await controllerFixture(root);f.mode='commit-drop';let release,entered;const blocked=new Promise(resolve=>{entered=resolve;});
@@ -152,7 +159,9 @@ export async function checkAnalystController(root) {
   assert.equal(await f.ui.saveAnalystFile(),false);assert(f.state.analystDraftDirty);assert(f.state.localAnalystPendingSave);
   f=await controllerFixture(root);f.edit('Invalid metadata');f.elements.name.value='invalid/name';originalFetch=f.context.fetch;
   f.context.fetch=async(url,options={})=>options.method==='POST'?Response.json({error:'Name must not contain /'},{status:400}):originalFetch(url,options);
-  assert.equal(await f.ui.saveAnalystFile(),false);assert.match(f.state.localAnalystMessage,/Name must not contain/);assert(f.state.analystDraftDirty);
+  assert.equal(await f.ui.saveAnalystFile(),false);assert(f.state.analystDraftDirty);
+  assert.equal(f.state.localAnalystMessage,'Not saved: Name must not contain /. The saved files are unchanged and your draft is kept.');
+  assert.equal(f.state.localAnalystPendingSave,null);assert.equal(f.calls.filter(call=>call.url==='/api/local-analyst').length,0,'A refusal needs no readback');
 
   // Exact success receipts and committed-but-lost/malformed acknowledgements use
   // one POST. Recovery never resends a replacement.
@@ -286,30 +295,90 @@ async function checkAnalystScale(root) {
 async function checkAnalystCancel(root) {
   const app=await readResearchUiApp(root);
   const slice=(start,end)=>{const first=app.indexOf(start),last=app.indexOf(end,first);assert(first>=0&&last>first,start);return app.slice(first,last);};
-  const control=()=>({disabled:false,checked:false,hidden:false,textContent:'',style:{}});
+  const focused=[];
+  const control=()=>{const attributes=new Map();const node={disabled:false,checked:false,hidden:false,textContent:'',value:'',style:{},attributes,children:[],
+    setAttribute:(key,value)=>attributes.set(key,value),removeAttribute:key=>attributes.delete(key),closest:()=>null,focus:()=>focused.push(node),
+    append(...nodes){node.children.push(...nodes);},replaceChildren(...nodes){node.children=nodes;}};return node;};
   const analystElements=new Proxy({},{get:(target,key)=>target[key]??=control()});
+  const page=(key,records,next,end,query={})=>({ok:true,status:200,json:async()=>({[key]:records,query:{next_after:String(next),store_end:String(end),limited:next<end,budget_exhausted:false,...query}})});
   const state={analystRunPending:false,analystActiveRunId:null,analystCancelRunId:null,analystNextRunId:1,analystRunStartedAt:null,analystRuns:[],
     analystLogsShown:200,analystSelectedRunId:null,analystDraftDirty:false,localAnalystNeedsReload:false,localAnalystPendingSave:null,
     localAnalyst:{generation:3},localAnalystRunner:{available:true,active_run_id:null},events:[],artifacts:[],originTrace:null,signalProfile:null,
-    vmAnalysisStatus:'ready',vmFindings:[]};
-  const posts=[],notices=[];
+    vmAnalysisStatus:'ready',vmFindings:[],analystReader:null,analystReading:null,analystRunRefusal:null,eventsLimited:false,artifactCatalogLimit:0};
+  const posts=[],notices=[],reads=[];
   const ticks=[];
   const context={state,analystElements,performance,ANALYST_LIST_PAGE:200,
     // The elapsed-seconds notice reschedules itself; the check runs ticks by hand.
     setTimeout:callback=>ticks.push(callback),
-    analystFile:()=>({id:4,kind:'analyst-script',name:'probe.js',content:'return 1;'}),selectedAnalystArtifact:()=>null,
-    analystVariables:()=>[],buildAnalystEvidence:()=>({summary:{events:0}}),isLocalAnalystResult:()=>true,refreshLocalAnalyst:async()=>true,
+    analystFile:()=>({id:4,kind:'analyst-script',name:'probe.js',content:'return 1;'}),selectedSource:()=>null,AbortController,
+    isPlainObject:value=>value!==null&&typeof value==='object'&&!Array.isArray(value),formatByteSize:value=>`${value} B`,
+    document:{createElement:control},textElement:(tag,className,text)=>Object.assign(control(),{textContent:text}),
+    isLocalAnalystResult:()=>true,refreshLocalAnalyst:async()=>true,
     setAnalystNotice:(kind,message)=>notices.push({kind,message}),
-    fetch:(path,options)=>new Promise(resolve=>posts.push({body:JSON.parse(options.body),reply:(status,value)=>resolve({ok:status<400,status,json:async()=>value})}))};
-  const ui=runInNewContext(slice('      function renderAnalystExecution()','      function renderAnalystResult(')+
-    slice('      async function runLocalAnalystScript()','      // Source ownership never comes from a URL.')+';({renderAnalystExecution,runLocalAnalystScript,cancelLocalAnalystScript})',context);
+    fetch:(path,options)=>new Promise((resolve,reject)=>{
+      if(!options.body){reads.push({path,resolve});options.signal.addEventListener('abort',()=>reject(options.signal.reason));return;}
+      posts.push({body:JSON.parse(options.body),reply:(status,value)=>resolve({ok:status<400,status,json:async()=>value})});
+    })};
+  const ui=runInNewContext(slice('      function selectedAnalystArtifact()','      let analystResultView = null;')+slice('      function analystEvidenceText(','      function renderAnalystHistory()')+
+    slice('      async function runLocalAnalystScript()','      // Source ownership never comes from a URL.')+';({renderAnalystExecution,runLocalAnalystScript,cancelLocalAnalystScript,analystEvidenceText,showAnalystRunRefusal})',context);
   context.renderLocalAnalyst=ui.renderAnalystExecution;
   const settle=()=>new Promise(resolve=>globalThis.setTimeout(resolve,0));
   const post=action=>{const index=posts.findIndex(item=>item.body.action===action);assert(index>=0,action);return posts.splice(index,1)[0];};
   const result=run_id=>({protocol_version:1,run_id,ok:true,outcome:'completed',duration_ms:4,result_type:'number',result_text:'1',result_truncated:false,logs:[],logs_truncated:false});
+  // What keeps a run from starting is said beside Run, with focus on the field
+  // that answers it. Nothing ran, so there is no run, no notice and no request.
+  const refusal=async(message,field)=>{
+    assert.equal(await ui.runLocalAnalystScript(),undefined);
+    assert.equal(analystElements.runStatus.hidden,false);assert.match(analystElements.runStatus.textContent,message);
+    assert.equal(focused.at(-1),field);assert.equal(field.attributes.get('aria-invalid'),'true');assert.equal(field.attributes.get('aria-describedby'),'analyst-run-status');
+    assert.equal(state.analystRuns.length+notices.length+posts.length+reads.length,0,'A refused run starts nothing');
+    ui.showAnalystRunRefusal(null);assert.equal(analystElements.runStatus.hidden,true);assert.equal(field.attributes.size,0);
+  };
+  await refusal(/^Not run: tick the confirmation above/,analystElements.confirm);
+  analystElements.confirm.checked=true;analystElements.variables.value='{"seed":1}';
+  await refusal(/needs an identifier name and a text value/,analystElements.variables);
+  assert.equal(analystElements.confirm.checked,true,'A refusal keeps the confirmation');analystElements.variables.value='';
+
+  // A run reads every stored event and artifact, page by page, not the newest
+  // 5,000 events in state.events. A page may stop on its byte budget, and a
+  // live capture that grows meanwhile does not extend the read.
+  state.events=[{sequence_number:'9'}];state.eventsLimited=true;state.artifacts=[];
+  analystElements.includeEvents.checked=true;analystElements.includeArtifacts.checked=true;ui.renderAnalystExecution();
+  assert.equal(analystElements.snapshotBadge.textContent,'1+ records');
+  assert.deepEqual(analystElements.snapshot.children.slice(0,3).map(fact=>fact.children.map(node=>node.textContent)),
+    [['Events','Every stored event'],['Artifact metadata','Every stored artifact'],['Origin Trace edges','Not included']]);
+  const whole=ui.runLocalAnalystScript();
+  assert.match(notices.at(-1).message,/^Run 1 is reading the stored evidence · 0 s\. Cancel stops it\.$/);
+  const answer=async(path,reply)=>{assert.equal(reads[0].path,path);reads.shift().resolve(reply);await settle();};
+  await answer('/api/events?after=0&limit=5000',page('events',[{sequence_number:'1'},{sequence_number:'2'}],40,100));
+  ticks.at(-1)();assert.match(notices.at(-1).message,/events, 40% read/);
+  await answer('/api/events?after=40&limit=5000',page('events',[],70,140,{limited:false,budget_exhausted:true,malformed_lines:2}));
+  await answer('/api/events?after=70&limit=5000',page('events',[{sequence_number:'3'}],110,150));
+  await answer('/api/artifacts?after=0&limit=5000',page('artifacts',[{artifact_id:'7',kind:'wasm',path:'/private'}],50,50));
+  const wholePost=post('run_local_analyst_script');
+  assert.deepEqual(wholePost.body.evidence.events.map(event=>event.sequence_number),['1','2','3']);
+  assert.deepEqual(wholePost.body.evidence.artifacts,[{artifact_id:'7',kind:'wasm'}]);
+  assert.equal(wholePost.body.evidence.summary.included.events,3);assert.equal(wholePost.body.evidence.summary.unreadable_event_lines,2);
+  assert.match(notices.at(-1).message,/^Run 1 is running in a fresh isolated helper process/);
+  wholePost.reply(200,result(1));await whole;
+  assert.equal(ui.analystEvidenceText(state.analystRuns[0].evidence_summary),'read 3 events, 1 artifact, not 2 unreadable event lines');
+  // A page that cannot be read fails the run and says the script never started.
+  for(const [reply,reason] of [[{ok:false,status:500,json:async()=>({error:'Synthetic store failure'})},'Synthetic store failure'],[page('events',[],0,100),'the evidence store repeated a page'],
+    [{ok:true,status:200,json:async()=>({events:[]})},'the evidence store returned a malformed page']]){
+    analystElements.confirm.checked=true;const broken=ui.runLocalAnalystScript();await answer('/api/events?after=0&limit=5000',reply);await broken;
+    assert.equal(notices.at(-1).message,`Analyst run failed: The stored evidence could not be read: ${reason}. The script did not start.`);
+    assert.equal(state.analystRuns[0].outcome,'failed');assert.equal(posts.length,0);
+  }
+  // Cancel while reading stops the read; the runner never hears of the run.
+  analystElements.confirm.checked=true;const unread=ui.runLocalAnalystScript();
+  assert.equal(analystElements.cancel.disabled,false);await ui.cancelLocalAnalystScript();await unread;
+  assert.equal(notices.at(-1).message,'Run 5: Cancelled while its evidence was read. The script did not start.');
+  assert.equal(state.analystRuns[0].outcome,'cancelled');assert.equal(posts.length,0);assert.equal(state.analystReader,null);
+  analystElements.includeEvents.checked=analystElements.includeArtifacts.checked=false;reads.length=ticks.length=notices.length=0;state.analystNextRunId=1;state.analystRuns=[];
+
   // A late cancellation: the run completes before the runner refuses it.
   analystElements.confirm.checked=true;
-  const run=ui.runLocalAnalystScript();
+  const run=ui.runLocalAnalystScript();await settle();
   assert.equal(analystElements.cancel.disabled,false);
   assert.match(notices.at(-1).message,/^Run 1 is running in a fresh isolated helper process · 0 s\. Cancel stops it\.$/);
   state.analystRunStartedAt-=61000;ticks.shift()();
@@ -330,12 +399,13 @@ async function checkAnalystCancel(root) {
   assert.equal(analystElements.cancel.disabled,true,'Nothing remains to cancel');
   // A refusal while the run still executes is reported and Cancel returns.
   analystElements.confirm.checked=true;
-  const second=ui.runLocalAnalystScript();
+  const second=ui.runLocalAnalystScript();await settle();
   const refused=ui.cancelLocalAnalystScript();
   post('cancel_local_analyst_script').reply(409,{error:'The runner is busy.'});await refused;
   assert.match(notices.at(-1).message,/Cancellation failed: The runner is busy/);
   assert.equal(analystElements.cancel.disabled,false);
   post('run_local_analyst_script').reply(200,result(2));await second;await settle();
   assert.equal(state.analystCancelRunId,null);
+  console.log('PASS Analyst runs: refusals beside Run with focus on the field, every stored event and artifact by page, unreadable lines counted, a failed or cancelled read starts nothing (production functions; not rendered QA)');
   console.log('PASS Analyst cancellation: requested state survives renders, one request per run, late refusals keep the completion notice and leave Cancel disabled (production functions; not rendered QA)');
 }

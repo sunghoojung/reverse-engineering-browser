@@ -39,9 +39,9 @@ export async function checkPackageContract() {
   assert.match(build, /codesign --force --sign - --entitlements "\$\{analyst_runner_entitlements\}"/);
   assert.match(await readFile(join(root, 'apps/research-ui/macos/OriginTraceAnalystRunner.entitlements'), 'utf8'),
     /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/);
-  assert(build.includes('ClientProjectExportSmoke.swift'));
-  const clientSmoke=await readFile(join(root,'apps/research-ui/macos/ClientProjectExportSmoke.swift'),'utf8');
-  const clientUI=await readFile(join(root,'tools/client-project-ui/ClientProjectUITests.swift'),'utf8');
+  assert(build.includes('HarSaveSmoke.swift'));
+  const clientSmoke=await readFile(join(root,'apps/research-ui/macos/HarSaveSmoke.swift'),'utf8');
+  const clientUI=await readFile(join(root,'tools/har-save-ui/HarSaveUITests.swift'),'utf8');
   assert(!clientSmoke.includes('panel.ok('),'Modern Save panels cannot be approved in process');
   assert(clientSmoke.includes('actual == expected') && clientSmoke.includes('children.isEmpty'));
   assert(clientSmoke.includes('let actual = canonicalFile(url)') && clientSmoke.includes('realpath(directory.path, nil)'),
@@ -96,7 +96,7 @@ export async function checkPackageContract() {
     'Real Return must cover both initial activation and modal reopen');
   assert(native.includes('resourcesURL.appendingPathComponent("OriginTrace.icns")'));
   const removedBytes = (await Promise.all([...publicAssets, 'analyst_runner_core.js'].map(async asset => (await stat(join(root, 'apps/research-ui', asset))).size))).reduce((a, b) => a + b, 0);
-  await checkClientProjectScreenshotContract();
+  await checkHarSaveScreenshotContract();
   await checkNativeDiagnosticsContract();
   await checkStoredEvidenceContract(native, build);
   console.log(`PASS packaging contract: ${assets.length} canonical assets; ${publicAssets.length + 1} redundant copies removed (${removedBytes} bytes)`);
@@ -140,7 +140,7 @@ export async function runPackagedSmoke(app, directory, name, flags = [], environ
   assert(Object.hasOwn(titles, name), `Unknown packaged smoke scenario: ${name}`);
   assert.equal(result.title, titles[name]);
   assert.equal(result.nativeShell, true);
-  assert.deepEqual(result.nativeClientProject,{available:true,invalidPayloadRefused:true,subframeRefused:true});
+  assert.deepEqual(result.nativeHarSave,{available:true,invalidPayloadRefused:true,subframeRefused:true});
   assert.equal(result.stylesLoaded, true);
   assert.equal(result.smokeExerciseError, null, output);
   assert.equal(result.retiredLiveControlsAbsent, true);
@@ -173,10 +173,10 @@ export function assertFloat32Smoke(name, value) {
 // xcresulttool names exported files by UUID; its manifest associates each
 // file with the explicit XCTAttachment name. Auto screenshots are not evidence
 // for a requested phase. See Apple's xcresulttool export attachments command.
-export async function validateClientProjectScreenshots(manifest, directory) {
+export async function validateHarSaveScreenshots(manifest, directory) {
   assert(Array.isArray(manifest),'XCTest attachment manifest must be an array');
   const attachments=manifest.flatMap(test=>Array.isArray(test.attachments)?test.attachments:[]);
-  const phases=['save','writeFailure','replacementSave','harSave'],used=new Set(),result=[];
+  const phases=['save','writeFailure','replacementSave'],used=new Set(),result=[];
   for(const phase of phases){
     const expected=phase+'-native-save-panel';
     const suffix=new RegExp('^'+expected+'_[0-9]+_[0-9a-fA-F-]{36}\\.png$');
@@ -193,34 +193,34 @@ export async function validateClientProjectScreenshots(manifest, directory) {
   return result;
 }
 
-async function checkClientProjectScreenshotContract(){
+async function checkHarSaveScreenshotContract(){
   const directory=await mkdtemp(join(tmpdir(),'reb-attachment-contract-'));
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64');
-  const phases=['save','writeFailure','replacementSave','harSave'];
+  const phases=['save','writeFailure','replacementSave'];
   const attachments=phases.map((phase,index)=>({suggestedHumanReadableName:phase+'-native-save-panel_0_00000000-0000-0000-0000-00000000000'+index+'.png',exportedFileName:phase+'.png'}));
   try{
     for(const phase of phases)await writeFile(join(directory,phase+'.png'),png);
-    assert.equal((await validateClientProjectScreenshots([{attachments}],directory)).length,4);
+    assert.equal((await validateHarSaveScreenshots([{attachments}],directory)).length,3);
     const automatic=Array.from({length:4},(_,index)=>({suggestedHumanReadableName:'Automatic screenshot '+index,exportedFileName:'save.png'}));
-    await assert.rejects(validateClientProjectScreenshots([{attachments:[...attachments.slice(0,2),...automatic]}],directory),/named XCTest screenshot/);
-    await assert.rejects(validateClientProjectScreenshots([{attachments:[...attachments,attachments[0]]}],directory),/named XCTest screenshot/);
-    await assert.rejects(validateClientProjectScreenshots([{attachments:attachments.map((item,index)=>index?item:{...item,exportedFileName:'../save.png'})}],directory),/Unsafe/);
-    await assert.rejects(validateClientProjectScreenshots([{attachments:attachments.map(item=>({...item,exportedFileName:'save.png'}))}],directory),/reused/);
-    await writeFile(join(directory,'save.png'),'');await assert.rejects(validateClientProjectScreenshots([{attachments}],directory),/invalid PNG/);
-    await writeFile(join(directory,'save.png'),'not a PNG');await assert.rejects(validateClientProjectScreenshots([{attachments}],directory),/invalid PNG/);
+    await assert.rejects(validateHarSaveScreenshots([{attachments:[...attachments.slice(0,2),...automatic]}],directory),/named XCTest screenshot/);
+    await assert.rejects(validateHarSaveScreenshots([{attachments:[...attachments,attachments[0]]}],directory),/named XCTest screenshot/);
+    await assert.rejects(validateHarSaveScreenshots([{attachments:attachments.map((item,index)=>index?item:{...item,exportedFileName:'../save.png'})}],directory),/Unsafe/);
+    await assert.rejects(validateHarSaveScreenshots([{attachments:attachments.map(item=>({...item,exportedFileName:'save.png'}))}],directory),/reused/);
+    await writeFile(join(directory,'save.png'),'');await assert.rejects(validateHarSaveScreenshots([{attachments}],directory),/invalid PNG/);
+    await writeFile(join(directory,'save.png'),'not a PNG');await assert.rejects(validateHarSaveScreenshots([{attachments}],directory),/invalid PNG/);
   }finally{await rm(directory,{recursive:true,force:true});}
 }
 
 // XCUIApplication does not forward the app's streams, so an XCTest failure shows
 // only its symptom. The app retains its stage trace and any SMOKE_ERROR in
 // native-smoke.log; name that native cause beside the XCTest failure.
-function nativeClientProjectDiagnostics(output){
+function nativeHarSaveDiagnostics(output){
   let text;
   try{text=readFileSync(join(output,'native-smoke.log'),'utf8');}
   catch(error){return '\nApp-side native smoke log unavailable: '+(error.code??error.message);}
   // Periodic page resource loads are not stage evidence and can displace it.
   const lines=text.split('\n').filter(line=>line&&!line.startsWith('SMOKE_RESOURCE '));
-  const last=lines.findLast(line=>line.startsWith('NATIVE_CLIENT_PROJECT_TRACE '));
+  const last=lines.findLast(line=>line.startsWith('NATIVE_HAR_SAVE_TRACE '));
   const errors=lines.filter(line=>line.includes('SMOKE_ERROR'));
   return ['','--- App-side native smoke (native-smoke.log) ---','Last stage: '+(last??'none recorded'),
     'App failure: '+(errors.join('\n')||'none recorded'),'Recent app lines:',...lines.slice(-60)].join('\n');
@@ -260,53 +260,53 @@ async function checkStoredEvidenceContract(native, build) {
 async function checkNativeDiagnosticsContract(){
   const directory=await mkdtemp(join(tmpdir(),'reb-native-diagnostics-contract-'));
   try{
-    assert.match(nativeClientProjectDiagnostics(directory),/native smoke log unavailable: ENOENT/);
-    await writeFile(join(directory,'native-smoke.log'),['NATIVE_CLIENT_PROJECT_PHASE cancel',
-      'NATIVE_CLIENT_PROJECT_TRACE save await-xcode-save-click mode=kCFRunLoopDefaultMode sheet=true modal=false',
+    assert.match(nativeHarSaveDiagnostics(directory),/native smoke log unavailable: ENOENT/);
+    await writeFile(join(directory,'native-smoke.log'),['NATIVE_HAR_SAVE_PHASE cancel',
+      'NATIVE_HAR_SAVE_TRACE save await-xcode-save-click mode=kCFRunLoopDefaultMode sheet=true modal=false',
       ...Array.from({length:100},()=>'SMOKE_RESOURCE reb://app/api/events?limit=5000'),
-      'NATIVE_CLIENT_PROJECT_TRACE save atomic-write mode=kCFRunLoopDefaultMode sheet=true modal=false',
-      'SMOKE_ERROR native client-project: unexpected write destination',''].join('\n'));
-    const diagnostics=nativeClientProjectDiagnostics(directory);
-    assert.match(diagnostics,/^Last stage: NATIVE_CLIENT_PROJECT_TRACE save atomic-write /m);
-    assert.match(diagnostics,/^App failure: SMOKE_ERROR native client-project: unexpected write destination$/m);
-    assert.match(diagnostics,/^NATIVE_CLIENT_PROJECT_PHASE cancel$/m);
+      'NATIVE_HAR_SAVE_TRACE save atomic-write mode=kCFRunLoopDefaultMode sheet=true modal=false',
+      'SMOKE_ERROR native HAR save: unexpected write destination',''].join('\n'));
+    const diagnostics=nativeHarSaveDiagnostics(directory);
+    assert.match(diagnostics,/^Last stage: NATIVE_HAR_SAVE_TRACE save atomic-write /m);
+    assert.match(diagnostics,/^App failure: SMOKE_ERROR native HAR save: unexpected write destination$/m);
+    assert.match(diagnostics,/^NATIVE_HAR_SAVE_PHASE cancel$/m);
     assert.doesNotMatch(diagnostics,/SMOKE_RESOURCE/);
   }finally{await rm(directory,{recursive:true,force:true});}
 }
 
-async function runClientProjectSmoke(app, directory) {
-  const stores=join(directory,'client-project'),output=join(directory,'client-project-panels');
+async function runHarSaveSmoke(app, directory) {
+  const stores=join(directory,'har-save'),output=join(directory,'har-save-panels');
   await mkdir(stores);await mkdir(output);
-  // One completed GET for the HAR phase, which saves the bundled backend's archive of this store.
+  // One completed GET: every phase saves the bundled backend's archive of this store.
   const event=(sequence,type,status,payload)=>JSON.stringify({protocol_version:3,session_id:'1',sequence_number:String(sequence),
     monotonic_time_ns:String(sequence*1000),navigation_id:'0',frame_id:'9',artifact_id:'0',parent_event_id:'0',request_id:'1',process_id:7,
     thread_id:1,tab_id:1,category:'network',type,flags:0,status_code:status,error_code:0,encoded_data_length:'0',decoded_body_length:'0',
     resource_type:11,initiator_process_id:0,initiator_request_id:0,payload_encoding:'hex',payload:Buffer.from(payload).toString('hex'),
     payload_size:Buffer.byteLength(payload),payload_truncated:false});
   await writeFile(join(stores,'events.jsonl'),event(1,'request_started',0,'GET fixture.test')+'\n'+event(2,'request_completed',200,'completed')+'\n');
-  const child=spawn('xcodebuild',['test','-project',join(root,'tools/client-project-ui/ClientProjectUITests.xcodeproj'),
+  const child=spawn('xcodebuild',['test','-project',join(root,'tools/har-save-ui/HarSaveUITests.xcodeproj'),
     // One architecture: this Mac's. A Debug build otherwise compiles x86_64 too.
-    '-scheme','ClientProjectUITests','-destination',`platform=macOS,arch=${execFileSync('uname',['-m'],{encoding:'utf8'}).trim()}`,
+    '-scheme','HarSaveUITests','-destination',`platform=macOS,arch=${execFileSync('uname',['-m'],{encoding:'utf8'}).trim()}`,
     'ONLY_ACTIVE_ARCH=YES',
-    '-derivedDataPath',join(directory,'client-project-derived'),
-    '-resultBundlePath',join(directory,'client-project-ui.xcresult'),
+    '-derivedDataPath',join(directory,'har-save-derived'),
+    '-resultBundlePath',join(directory,'har-save-ui.xcresult'),
     '-parallel-testing-enabled','NO'],{cwd:directory,env:{...process.env,
-      TEST_RUNNER_REB_CLIENT_PROJECT_APP:app,TEST_RUNNER_REB_CLIENT_PROJECT_OUTPUT:output,
-      TEST_RUNNER_REB_CLIENT_PROJECT_STORES:stores}});
+      TEST_RUNNER_REB_HAR_SAVE_APP:app,TEST_RUNNER_REB_HAR_SAVE_OUTPUT:output,
+      TEST_RUNNER_REB_HAR_SAVE_STORES:stores}});
   let log='',timer,exportError=null;
   for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{log=(log+chunk).slice(-256*1024);});
   try {
     await new Promise((done,reject)=>{
-      timer=setTimeout(()=>{child.kill('SIGKILL');reject(new Error('Xcode native Save-panel test timed out\n'+log+nativeClientProjectDiagnostics(output)));},240000);
+      timer=setTimeout(()=>{child.kill('SIGKILL');reject(new Error('Xcode native Save-panel test timed out\n'+log+nativeHarSaveDiagnostics(output)));},240000);
       child.once('error',reject);
-      child.once('close',(code,signal)=>code===0?done():reject(new Error(`Xcode native Save-panel test exited ${code}/${signal}\n${log}${nativeClientProjectDiagnostics(output)}`)));
+      child.once('close',(code,signal)=>code===0?done():reject(new Error(`Xcode native Save-panel test exited ${code}/${signal}\n${log}${nativeHarSaveDiagnostics(output)}`)));
     });
   } finally {
-    clearTimeout(timer);await writeFile(join(directory,'client-project.log'),log);
+    clearTimeout(timer);await writeFile(join(directory,'har-save.log'),log);
     // Use Xcode's supported attachment export outside the UI-test sandbox.
     // Preserve the primary test failure if diagnostic export also fails.
     try {
-      execFileSync('xcrun',['xcresulttool','export','attachments','--path',join(directory,'client-project-ui.xcresult'),
+      execFileSync('xcrun',['xcresulttool','export','attachments','--path',join(directory,'har-save-ui.xcresult'),
         '--output-path',join(output,'attachments')],{cwd:directory,timeout:30000,stdio:'pipe'});
     } catch(error) {exportError=error;await writeFile(join(output,'attachment-export-error.log'),String(error));}
   }
@@ -315,15 +315,15 @@ async function runClientProjectSmoke(app, directory) {
   // Save click still passes the UI test and leaves no receipt.
   let receipt;
   try{receipt=JSON.parse(await readFile(join(output,'result.json'),'utf8'));}
-  catch(error){throw new Error('Native Save-panel receipt is missing or malformed'+nativeClientProjectDiagnostics(output),{cause:error});}
+  catch(error){throw new Error('Native Save-panel receipt is missing or malformed'+nativeHarSaveDiagnostics(output),{cause:error});}
   assert.deepEqual(receipt,{savedExactBytes:true,cancelNoWrite:true,busyRefused:true,
-    navigationNoWrite:true,writeFailureRefused:true,replacementSaved:true,harSaved:true,panelCount:6});
+    navigationNoWrite:true,writeFailureRefused:true,replacementSaved:true,panelCount:5});
   const attachmentDirectory=join(output,'attachments');
   const manifest=JSON.parse(await readFile(join(attachmentDirectory,'manifest.json'),'utf8'));
-  const screenshots=await validateClientProjectScreenshots(manifest,attachmentDirectory);
+  const screenshots=await validateHarSaveScreenshots(manifest,attachmentDirectory);
   for(const item of screenshots)await cp(join(attachmentDirectory,item.exported_file),join(output,item.phase+'-panel.png'));
   await writeFile(join(output,'phase-attachments.json'),JSON.stringify(screenshots,null,2)+'\n');
-  console.log('PASS Xcode UI-tested real native Save panels, exact ZIP bytes, Cancel/no-write, pending refusal, navigation cancellation/retry, atomic-write failure and a Traffic HAR streamed from the bundled backend; overwrite not exercised');
+  console.log('PASS Xcode UI-tested real native Save panels for a Traffic HAR streamed from the bundled backend: exact bytes, Cancel/no-write, pending refusal, navigation cancellation/retry and write failure; overwrite not exercised');
 }
 
 async function main() {
@@ -380,7 +380,7 @@ async function main() {
     const offline = await runPackagedSmoke(app, temporary, 'offline');
     assert.equal(new URL(offline.result.location).protocol, 'reb:');
     assert.equal(offline.result.captureMode, 'idle');
-    await runClientProjectSmoke(app,temporary);
+    await runHarSaveSmoke(app,temporary);
     const demo = join(temporary, 'demo');
     await mkdir(demo);
     const events = execFileSync(join(root, 'build/reb-event-producer'));
@@ -404,13 +404,13 @@ async function main() {
     });
     console.log('PASS relocated signed package: native offline/demo/startup-failure fallback, live HTTP WebKit and out-of-repository launcher');
   } finally {
-    for (const name of ['offline', 'demo', 'fallback', 'client-project']) {
+    for (const name of ['offline', 'demo', 'fallback', 'har-save']) {
       const log = join(temporary, `${name}.log`);
       try {await cp(log, join(reports, `${name}.log`));} catch (error) {if (error.code !== 'ENOENT') throw error;}
     }
-    try {await cp(join(temporary,'client-project-ui.xcresult'),join(reports,'client-project-ui.xcresult'),{recursive:true});}
+    try {await cp(join(temporary,'har-save-ui.xcresult'),join(reports,'har-save-ui.xcresult'),{recursive:true});}
     catch (error) {if(error.code!=='ENOENT')throw error;}
-    try {await cp(join(temporary,'client-project-panels'),join(reports,'client-project-panels'),{recursive:true});}
+    try {await cp(join(temporary,'har-save-panels'),join(reports,'har-save-panels'),{recursive:true});}
     catch (error) {if(error.code!=='ENOENT')throw error;}
     await rm(temporary, {recursive: true, force: true});
   }

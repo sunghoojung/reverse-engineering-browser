@@ -83,8 +83,19 @@ try {
     assert(provenance.limitations.some(value=>value.includes('Retained CDP')));assert(provenance.limitations.some(value=>value.includes('truncated request')));assert(provenance.limitations.some(value=>value.includes('sensitive')));
     assert.equal(provenance.client_capabilities.http_client,provider);assert.equal(provenance.client_capabilities.timeout_scope,'per-operation');
     result=await command(python,['-m','py_compile','client.py'],cwd);assert.equal(result.code,0,result.stderr);
-    result=await command(python,['-S','client.py'],cwd);assert.equal(result.code,0,result.stderr);assert.equal(JSON.parse(result.stdout).network_requests,0);
-    result=await command(python,['client.py','--send'],cwd);assert.notEqual(result.code,0);assert.match(result.stderr,/invalid_config/);assert.equal(seen.length,providerStart);
+    // The README starts with a dry run before config.json exists: it is ready and names the missing file.
+    result=await command(python,['-S','client.py'],cwd);assert.equal(result.code,0,result.stderr);
+    const first=JSON.parse(result.stdout);assert.equal(first.network_requests,0);assert.equal(first.ready,true);assert.deepEqual(first.problems,[]);assert.equal(first.policy.timeoutMs,req.timeout_ms);
+    assert.match(first.instruction,/^config\.json is missing\. Copy config\.example\.json to config\.json/);
+    result=await command(python,['client.py','--send'],cwd);assert.notEqual(result.code,0);assert.match(result.stderr,/^missing_config: config\.json is missing\./);assert.equal(seen.length,providerStart);
+    // A file that is there but holds no settings is a wrong file, not a missing one.
+    for(const text of ['{}','null']) {
+      await writeFile(join(cwd,'config.json'),text);result=await command(python,['-S','client.py'],cwd);assert.equal(result.code,0,result.stderr);
+      const wrong=JSON.parse(result.stdout);assert.equal(wrong.ready,false);assert.match(wrong.problems.join(' '),/Set configVersion to reb-python-client-config-v1/);assert(!wrong.instruction.includes('missing'));
+      result=await command(python,['client.py','--send'],cwd);assert.match(result.stderr,/^invalid_config: /);assert.equal(seen.length,providerStart);
+    }
+    const guide=await readFile(join(cwd,'README.md'),'utf8');
+    assert(!guide.includes('omit original browser cookies'));assert(guide.includes('A Cookie header in the reviewed request is sent as written'));
     result=await command(python,['client.py','--unknown'],cwd);assert.notEqual(result.code,0);
     const base=JSON.parse(await readFile(join(cwd,'config.example.json'),'utf8'));base.allowedOrigin=origin;
     assert.equal(base.configVersion,'reb-python-client-config-v1');

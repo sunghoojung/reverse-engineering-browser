@@ -183,10 +183,10 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
   private(set) weak var webView: WKWebView?
   private(set) var contentHandler: LocalContentHandler?
   private(set) var closeGuard: NativeCloseGuard?
-  private(set) var clientProjectExport: NativeClientProjectExport?
+  private(set) var harSave: NativeHarSave?
   private(set) var agentBridge: NativeAgentBridge?
   private(set) var sessionPanel: NativeSessionPanel?
-  var clientProjectSmoke: ClientProjectExportSmoke?
+  var harSaveSmoke: HarSaveSmoke?
   var closeSmoke: NativeCloseGuardSmoke?
   let liveSessionCoordinator = LiveSessionCoordinator()
   let smokeTest = ProcessInfo.processInfo.environment["REB_APP_SMOKE_TEST"] == "1"
@@ -318,17 +318,14 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
       self?.settingsWindow?.window.close()
     }
-    let clientProjectExport = NativeClientProjectExport(webView: webView, window: window)
+    let harSave = NativeHarSave(webView: webView, window: window)
     configuration.userContentController.addScriptMessageHandler(
-      clientProjectExport, contentWorld: .page, name: NativeClientProjectExport.handlerName
-    )
-    configuration.userContentController.addScriptMessageHandler(
-      clientProjectExport, contentWorld: .page, name: NativeClientProjectExport.requestHandlerName
+      harSave, contentWorld: .page, name: NativeHarSave.handlerName
     )
     // The stored-evidence document reads the bundled backend; a live workspace
     // document is served by its own loopback backend, which answers it directly.
     let liveDownloads = StoredEvidenceBackend.loopbackSession()
-    clientProjectExport.download = { document, path, query, destination, done in
+    harSave.download = { document, path, query, destination, done in
       let reply: (StoredEvidenceBackend.Failure?) -> Void = { done($0?.message) }
       guard document.scheme == "http" else {
         storedBackend.download(path: path, query: query, to: destination, done: reply)
@@ -344,7 +341,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
       guard let url = target.url else { done("Invalid application URL"); return }
       StoredEvidenceBackend.download(url, to: destination, session: liveDownloads, done: reply)
     }
-    self.clientProjectExport = clientProjectExport
+    self.harSave = harSave
     let agentBridge = NativeAgentBridge(webView: webView, window: window)
     configuration.userContentController.addScriptMessageHandler(
       agentBridge, contentWorld: .page, name: NativeAgentBridge.handlerName
@@ -435,7 +432,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
   }
 
   func applicationWillTerminate(_ notification: Notification) {
-    clientProjectExport?.navigationWillStart()
+    harSave?.navigationWillStart()
     agentBridge?.navigationWillStart()
     closeSmoke?.willTerminate()
     liveSessionCoordinator.stop()
@@ -465,10 +462,10 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
   }
 
   // The only way the app replaces the window's document. The close guard and
-  // project export trust only the URL loaded here.
+  // HAR save trust only the URL loaded here.
   func load(_ url: URL) {
     closeGuard?.prepareForLoad(url)
-    clientProjectExport?.prepareForLoad(url)
+    harSave?.prepareForLoad(url)
     agentBridge?.prepareForLoad(url)
     sessionPanel?.prepareForLoad(url)
     webView?.load(URLRequest(url: url))

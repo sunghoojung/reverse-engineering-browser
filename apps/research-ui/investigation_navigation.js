@@ -319,6 +319,7 @@ function openInvestigation({kind, identity, relation, inspectorTab, range}) {
     showScreen(destination);
     setConsoleTrafficView(false);
     if (state.selectedRequestId !== result.record.id || kind === 'request') selectRequest(result.record.id, identity);
+    if (kind === 'request') revealTrafficRow(result.record.id);
     if (inspectorTab) {state.inspectorTab = inspectorTab; renderInspector();}
     const ready = kind === 'trace' ? refreshOriginTrace() : null;
     const revision = investigationRevision;

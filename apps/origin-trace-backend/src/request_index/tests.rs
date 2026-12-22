@@ -65,9 +65,7 @@ fn write(path: &Path, store: &Store) {
 /// an answer over the whole store catches up first instead of racing that
 /// slice on a loaded machine.
 fn catch_up(index: &mut RequestIndex) {
-    index
-        .refresh(Instant::now() + Duration::from_secs(120))
-        .unwrap();
+    index.refresh(Duration::from_secs(120)).unwrap();
     assert!(index.is_caught_up());
 }
 fn page(index: &mut RequestIndex, raw: &str) -> Value {
@@ -126,6 +124,21 @@ fn request_index_ui_parity_golden() {
         "request_watch_match",
         &matched,
         json!({"parent_event_id": initiated}),
+    );
+    // A request Shields refused; the fixture's row 910 is one it answered.
+    store.push(
+        41,
+        31,
+        "request_started",
+        b"GET ads.example.test",
+        json!({}),
+    );
+    store.push(
+        41,
+        31,
+        "request_failed",
+        b"blocked_by_shields",
+        json!({"error_code": -20}),
     );
     write(&path, &store);
     let mut index = RequestIndex::new(&path);

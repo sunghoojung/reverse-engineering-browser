@@ -115,7 +115,8 @@ RECORDING_OBJECTS := $(BUILD_DIR)/src/recording/recording_format.o \
 	$(BUILD_DIR)/src/recording/recorder_drain.o \
 	$(BUILD_DIR)/src/recording/recorder_files.o \
 	$(BUILD_DIR)/src/recording/recorder_ipc.o \
-	$(BUILD_DIR)/src/recording/recording_verify.o
+	$(BUILD_DIR)/src/recording/recording_verify.o \
+	$(BUILD_DIR)/src/recording/recording_inputs.o
 $(RECORDING_OBJECTS) $(BUILD_DIR)/services/recorder/main.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(BUILD_DIR)/tests/recording_ring_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(RECORDING_RING_TEST): $(BUILD_DIR)/tests/recording_ring_test.o
@@ -139,6 +140,7 @@ $(RECORDING_THROUGHPUT): $(BUILD_DIR)/tests/recording_throughput.o $(RECORDING_O
 $(RECORDER_BINARY): $(BUILD_DIR)/services/recorder/main.o $(RECORDING_OBJECTS) \
 	$(BUILD_DIR)/src/transport/local_ipc.o
 $(RECORDING_VERIFY_BINARY): $(BUILD_DIR)/apps/reb-recording-verify/main.o $(BUILD_DIR)/src/recording/recording_verify.o \
+	$(BUILD_DIR)/src/recording/recording_inputs.o \
 	$(BUILD_DIR)/src/recording/recording_format.o
 $(HEAP_SNAPSHOT_BINARY): $(BUILD_DIR)/apps/reb-heap-snapshot/main.o \
 	$(BUILD_DIR)/src/analysis/heap_snapshot.o \

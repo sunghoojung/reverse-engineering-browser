@@ -1012,6 +1012,22 @@ Still required before declaring this browser-ready:
    `non_ordinary_page_reuse` exclusion; a page that reuses more than 4,096
    resources reports the rest as `memory_cache_reuse` exclusions.
 
+## What Shields did
+
+Two records name Shields, so their doing is not read as the server's or the
+page's (request index field `shields`):
+
+- A request Shields refused ends in a `request_failed` whose payload is
+  `blocked_by_shields` in place of `failed`, with error code -20
+  (`ERR_BLOCKED_BY_CLIENT`). The browser proxy writes it (patch `0029`) only
+  when its own ad-block check refused the request; -20 from an extension or
+  another check stays `failed`. Older stores say `failed` for both.
+- A stand-in Shields answered with in the server's place has a
+  `response_started` payload `synthetic_shields; mime`.
+
+A redirect or a removed query parameter, a blocked WebSocket and the
+blocked-domain page are not named.
+
 ## Response bodies
 
 Defined by #428. It adds one child record, type 33 `response_body`, and

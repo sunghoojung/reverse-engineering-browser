@@ -212,10 +212,12 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-agent-panel.mjs
 	node tools/check-session-panel.mjs
 	node tools/check-source-search.mjs
+	node tools/check-sources-controls.mjs
 	node tools/check-invocation-sites-ui.mjs
 	node tools/check-wasm-runner-ui.mjs
 	node tools/check-wasm-identification-ui.mjs
 	node tools/check-backend-map-ui.mjs
+	node tools/check-flow-workspace-ui.mjs
 	node tools/check-value-flow-ui.mjs
 	node tools/check-debugger-pause-ui.mjs
 	node tools/check-native-only-startup.cjs
@@ -427,6 +429,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-traffic-selection-work.mjs
 	node tools/check-event-window.mjs
 	node tools/check-completeness-footer.mjs
+	node tools/check-fingerprint-vm-session.mjs
 	node tools/check-event-poll-states.mjs
 	node tools/check-traffic-capture-qa.mjs
 	node tools/check-captured-client-project.mjs
@@ -470,6 +473,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-origin-trace-debugger.mjs --field-provenance-only
 	node tools/check-rendered-ui-probes.mjs
 	node tools/check-evidence-names.mjs
+	node tools/check-app-theme.mjs
 	node tools/check-origin-trace-launcher.mjs --cleanup-only
 	node tools/check-origin-trace-package.mjs --contract-only
 	node tools/check-origin-trace-native-close.mjs --contract-only

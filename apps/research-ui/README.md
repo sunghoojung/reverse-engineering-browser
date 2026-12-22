@@ -66,6 +66,14 @@ The Findings view uses compact CodeBrowser-style docks: Program Trees holds
 captured findings, Symbol Tree lists the selected finding's retained handlers,
 the central Handler listing drives the linked evidence inspector, and analysis
 tools use a bottom tab strip. The layout keeps the Rosé Pine Moon palette.
+A code analysis row names its source, its artifact ID and the runtime samples
+that artifact retained, so instances of one script or module can be told apart;
+its tooltip has the full URL. Entries with guest samples come first, then those
+with any runtime sample, then the rest, each group in score order, and the first
+is the default. An instance without samples names up to three others of the same
+bytes that have them, with a button that opens each.
+While the analysis is still running the screen says so; it reports no findings
+only after the analysis finished.
 Findings list before the opcode workspace and its host links are read. Until
 then Symbol Tree and the Host event positions card say they are loading, and
 the tree and the finding's detail are `aria-busy`, rather than reporting no
@@ -112,15 +120,26 @@ export dialog, and ⌘ / Ctrl with a digit is ignored while it is open.
 
 An empty query lists the nine workspaces and four actions: open or close the
 Console, open the notebook, switch the theme, and collapse or expand the
-sidebar. Typing also searches retained Traffic requests (method, host and path,
-status, type and exact request identity), captured source files (name, URL,
-kind and size) and the VM findings currently listed, and offers one **Search all
-sources** entry that runs the Sources text search for the query. Matching is a
-case-insensitive literal substring of a result's title or detail. A title that
-starts with the query ranks first, then a word inside the title, any title
-match, a detail that starts with it or has it at a word start, and any detail
-match; ties keep their source order. Each group lists at most 50 results and
-says how many more matched; the status line repeats it.
+sidebar. Typing also searches the session's requests, captured source files
+(name, URL, kind and size) and the VM findings currently listed, and offers one
+**Search all sources** entry that runs the Sources text search for the query.
+
+Requests in the newest records match by method, host and path, status, type and
+exact request identity. When the session holds older records, the same text is
+also asked of the request index, which searches the method, full URL and status
+of every stored request and takes the words of the
+[Traffic filter](#traffic-columns-and-filters) (`domain:`, `method:`, `-word`).
+Until it answers, the group says **Searching every stored request…** and the
+status line counts results "so far". If it cannot answer, the group says that
+only the newest requests were searched, and why. A number is matched against request and process IDs in the newest
+records only, which the group says too. An older request opens in Traffic through
+the same store read as its row.
+
+Matching is a case-insensitive literal substring of a result's title or detail.
+A title that starts with the query ranks first, then a word inside the title,
+any title match, a detail that starts with it or has it at a word start, and any
+detail match; ties keep their source order. Each group lists at most 50 results
+and says how many more matched; the status line repeats it.
 
 Arrow Up and Down move through the results and wrap, Home and End jump to the
 first and last, and Enter or a click runs one. Escape, a click outside or ⌘ K
@@ -130,9 +149,10 @@ sidebar entries, requests and files open through the exact-identity link (so
 Back returns and a changed or ambiguous record is refused), rows without an
 exact identity are selected the way a click on the row or Quick Open does, and
 a VM finding is selected through its own list row. Captured titles and details
-are inserted as text. Typing in the palette reads only what the workspaces
-already hold and never fetches, captures or runs anything; only choosing **Search
-all sources** reads retained artifact text, through Sources.
+are inserted as text. Typing in the palette reads what the workspaces already
+hold and the request index, one read at a time: newer text or closing the palette
+stops it. It never captures or runs anything; only choosing **Search all sources**
+reads retained artifact text, through Sources.
 
 Other modules can add result groups through one registry:
 
@@ -140,7 +160,7 @@ Other modules can add result groups through one registry:
 const remove = globalThis.RebCommandPalette?.addProvider({
   id: 'names',        // unique; registering the same id replaces the provider
   group: 'Names',     // group heading, at most 64 characters
-  search(query) {     // synchronous and bounded; never fetches
+  search(query) {     // answers at once and bounded
     return [{title: 'checkoutSignature', detail: 'cart.js:42', run() { /* open it */ }}];
   }
 });
@@ -154,9 +174,19 @@ called for an empty query. Return an array of `{title, detail?, run}` with a
 non-empty string title, an optional string detail and a function; the palette
 keeps only results whose title or detail contains the query, so a superset is
 fine, and ranks and caps them like the built-in groups. It scans at most 10,000
-candidates per provider and says so when a list is longer. Malformed results are
-skipped and counted in the group. A provider that throws or returns anything
-other than an array shows a note in its own group, and the other groups are
+candidates per provider and says so when a list is longer.
+
+A provider that reads an index returns `{items, more?, notes?, searching?}`
+instead: `more` counts matches it did not list, `notes` are lines of text for its
+group, and `searching: true` says that its answer is not complete. It gets
+`search(query, {changed})` and calls `changed()` once its answer is there; the
+palette then asks again for the same text and keeps the result the reader moved
+to. An item with `matched: true` was matched by the provider and is kept even
+when its text does not contain the query. An optional `stop()` runs when the
+palette closes.
+
+Malformed results are skipped and counted in the group. A provider that throws or
+returns anything else shows a note in its own group, and the other groups are
 unaffected. The palette closes and restores focus before `run` is called, and an
 exception from `run` is logged without breaking the page. External groups follow
 the built-in ones in registration order. `addProvider` throws a `TypeError` for
@@ -362,7 +392,11 @@ stays readable.
 
 Arrow keys move through rows, Enter or double-click opens the existing row in
 Traffic, Sources, Fingerprinting or Evidence, `/` focuses the filter, and Escape
-returns focus to where it came from. Drag the gap to the dock's left to widen
+returns focus to where it came from. A record that opens in Evidence can be
+anywhere in the stored session: the dock says that it is looking, the workspace
+changes only once that exact record is found, and the dock keeps the selection
+the reference belongs to. If the record is missing, duplicated or cannot be read,
+the dock says so and nothing opens. Drag the gap to the dock's left to widen
 it (see [Pane sizes](#pane-sizes)). Below 1000 px the dock covers the workspace
 edge instead of squeezing it. The dock queries [`/api/xrefs`](../../protocol/http-api.md#cross-references)
 once per selection, debounces selection changes, and aborts stale requests.
@@ -631,12 +665,17 @@ the last map with a notice.
   `convention`, `implied` or `declared`), party and captured tokens such as an
   edge region or version. The detail lists every signal with its hosts and the
   first and last citation; a citation opens its Traffic row, located through the
-  request index when the loaded page does not hold it.
+  request index when the loaded page does not hold it, scrolls the list to it
+  and puts the keyboard on it.
 - **Hosts & routes** lists contacted hosts with their role, then hosts that a
   policy, Link or CORS header or a body only named. A host's detail gives its
   methods, statuses, protocols, remote addresses with provider ranges, CORS
-  header names and its route table with server-named templates. The party filter
+  header names and its route table with server-named templates. The table keeps
+  its citations in view while its other columns scroll. The party filter
   applies here.
+- The status line counts technologies, then requests, then hops: a redirected
+  request is one request and one hop per response, and response headers are
+  counted per hop.
 - Up and Down move between rows of a list, and Left and Right between the tabs.
   Every captured name is inserted as text. **How this is guessed** gives the
   rule set's review date and the map's limitations.
@@ -668,18 +707,21 @@ them out. A redacted copy is not offered: the backend withholds credentials but
 does not rewrite URLs or bodies. The browser development UI downloads the
 archive; the native app streams it from the backend to the file chosen in a
 macOS Save panel without passing it through the page, and reports how many
-entries it holds and whether `log._reb.complete` is true. One request can also
-be copied to the clipboard.
+entries it holds and how many of them lack something, such as a body the
+capture did not keep. One request can also be copied to the clipboard.
 
 The selection strip's **Copy**, a right-click on a row, or the context-menu key
 or Shift+F10 on a focused row, opens the row menu: **Copy URL**, **Copy as
 cURL**, **Copy as fetch** and **Export HAR…**. cURL and fetch are built from
 the first hop of the row's HAR entry, with the headers and body the capture
 kept, credentials included; pseudo-headers, Host, Content-Length, Connection
-and Transfer-Encoding are left to the client. A binary body is decoded from
-base64 by the shell for cURL and by `atob` for fetch. When the capture did not
-keep the body whole, or the URL is not the whole captured target, the copy says
-so. Copying sends nothing.
+and Transfer-Encoding are left to the client. The body arrives byte for byte:
+for cURL, one that is not text, holds a NUL, CR or other control character, or
+is too long for a shell argument is decoded from base64 by the shell; for fetch,
+bytes that are not text go through `atob`. A body the page sent without a
+content type stays without one. When the entry's `_reb.missing` names the
+request's body, headers or URL, a notice opens and says so. Copying sends
+nothing.
 
 The same dialog converts a local introspection JSON file (`__schema` or
 `data.__schema`, up to 1 MiB) to GraphQL SDL; duplicate keys, invalid UTF-8,
@@ -687,6 +729,7 @@ partial/error schemas and unsafe SDL literals are refused. Export never queries
 an introspection endpoint or sends a request. SDL is a raw schema export:
 descriptions and identifiers can be sensitive.
 
+The dialog offers these two exports only; client projects are not an app export.
 Saved `reb-network-request-v1` documents remain usable through offline
 commands: `tools/export-captured-client.mjs` (client projects, see
 [Client project v1](../../docs/product/client-project-v1.md)),
@@ -694,17 +737,26 @@ commands: `tools/export-captured-client.mjs` (client projects, see
 local files only and never send captured requests.
 `node tools/check-captured-export-ui.mjs` exercises the dialog handlers with an
 in-memory DOM, and `node tools/check-traffic-copy.mjs` runs each generated cURL
-command and fetch call against a loopback server. The packaged native Save-panel
-test saves a Traffic HAR from the bundled backend.
+command and fetch call against a loopback server.
+
+The app build checks the native save requests (`tools/check-har-save.swift`), and
+`tools/check-origin-trace-package.mjs` saves a Traffic HAR from the bundled
+backend through Apple's real Save panel (`tools/har-save-ui`): exact bytes,
+Cancel, a refused second request, a folder that cannot be written, and a reload
+while the panel is open. It opens app windows and needs a Mac that supports Xcode
+UI testing. Overwriting a file is not exercised.
 
 ## Saved investigation notebook
 
 Use **Notebook** in the sidebar to create a named local notebook, then **Pin
-selected evidence** from a captured Source, native Request, or selected Evidence
+selected evidence** from a captured Source, a request selected in Traffic, or any
+record selected in Evidence, such as a native network record or a Wasm
 observation. Add a concise name and note and choose **Save pin**. Exact captured
 source ranges are preserved when they came from verified original-byte navigation.
-Reopening resolves the same retained identity; changed, missing or ambiguous
-records remain explicit. Names can repeat without confusing their scoped IDs.
+Pinning and reopening check the record in the newest window or, when it is older,
+in the stored session, and an older one opens in the range that holds it. A
+changed, missing, ambiguous or unreadable record stays explicit. Names can repeat
+without confusing their scoped IDs.
 
 Notebooks survive application reload as non-executable JSON scratchpads in the
 existing Analyst library. The notebook opens as a side sheet beside the evidence
@@ -727,7 +779,8 @@ empty name clears the name.
 
 A name is your interpretation, not evidence. It appears in italic in the
 researcher-name color beside the raw value, which stays visible: first in the
-Traffic row's name cell and request header, in the Sources tree and file tab, and
+Traffic row's name cell and request header, in the Sources tree and file tab, in
+**Open file** and Compare with (the module's own and in its picker), and
 in the VM handler listing, Symbol Tree and Selected handler. Traffic search and
 the handler filter also match names. Names attach to exact identities only (the
 request's root event and request ID, the artifact's session, ID, SHA-256 and size,
@@ -744,7 +797,7 @@ or F2 with the card selected). F2 on a call row renames its callee, and on an
 instruction or locals row the function containing it; the module file is still
 renamed from its tree row, its tab or the toolbar. The name
 then follows the Inspect listing (on headers and after call rows), the Graph
-title and function list, Flow cards and Details, Initiator frames and
+title and function list, the module comparison's rows, Flow cards and Details, Initiator frames and
 cross-reference rows, beside `func N` and any import, export or name-section
 name. Agents read the same names as `analyst_name` in every Wasm tool result.
 These names have their own store, which several agents can write at once; a
@@ -783,22 +836,44 @@ concurrency.
 ## Settings
 
 **Origin Trace > Settings…** (⌘,) opens a native window
-([`SettingsWindow.swift`](macos/SettingsWindow.swift)) with three sections:
+([`SettingsWindow.swift`](macos/SettingsWindow.swift)) with five toolbar panes,
+chosen by click or ⌘1 to ⌘5. The last pane chosen is remembered, each pane
+sizes the window to its content, and a pane taller than the screen scrolls.
+The data sharing controls in the workspace open the Agents pane.
 
-- **Capture defaults**: the capture mode and every saved session option, the
-  values the start panel starts from and a session started at launch uses.
-  Beside each one Settings names the start-panel option and the environment
-  variable it mirrors.
-- **Agent and data sharing**: **Share captured data with the agent's model
-  provider**, off by default, which governs the in-app agent and future app
-  integrations only; the agent dock's saved destination and permission level,
-  shown read-only because the dock chooses them; and what the agent sends once
-  it is on.
-- **Profile**: the research profile, the mock Keychain and the Brave in use,
+- **Capture**: the capture mode and every saved session option, the values the
+  start panel starts from and a session started at launch uses. Under each one
+  Settings says what it does, in the start panel's words, and names the
+  environment variable that can hold it.
+- **Agents**: **Share captured data with the agent's model provider**, off by
+  default, which governs the in-app agent and future app integrations only; the
+  agent dock's saved destination and permission level, shown read-only because
+  the dock chooses them; what the agent sends once it is on; and **Connect a
+  coding agent**. That gives the command for Claude Code or Codex, or the
+  `mcpServers` configuration for another MCP client, at a chosen
+  [permission level](../../docs/development/local-coding-agents.md#permission-levels),
+  with what the level lets the agent read. It runs the bundled
+  `OriginTraceAPI mcp` on the live session's endpoint file with
+  `--require-live`; below Full access a live session must be running when the
+  client starts it. Origin Trace never edits another app's configuration.
+- **Browser**: the research profile, the mock Keychain and the Brave in use,
   shown read-only. They are launch settings: the start panel and Settings
   offer no Keychain choice, `REB_AUTOMATIC_USE_SYSTEM_KEYCHAIN=1` stays the
   only route to the macOS Keychain, and an explicit `REB_BRAVE_BINARY` is used
-  exactly.
+  exactly. Below them, whether macOS grants **Accessibility** (snapshots,
+  clicks and typing) and **Screen Recording** (screenshots), with a button for
+  each System Settings page. macOS judges a permission on the process it holds
+  responsible: these grants are Origin Trace's, which cover the sessions it
+  starts. A session a coding agent starts itself is judged on that agent's app,
+  which Origin Trace cannot check, and the pane says so. When another program
+  started Origin Trace, the pane names it.
+- **Storage**: the [recorded sessions](#storage) and the disk they take.
+- **Appearance**: **System**, **Light** or **Dark** (the default), the same
+  setting as **Appearance** at the foot of the sidebar. System follows macOS
+  as it changes.
+
+A new pane is a `SettingsPane` subclass in its own file, listed once in
+`SettingsWindow.makePanes`.
 
 Settings keeps two small versioned files under
 `~/Library/Application Support/Origin Trace/`, both user-only (`0600`, written
@@ -807,8 +882,8 @@ atomically) and holding no key, token or captured value
 
 | File | Holds | Other path |
 | --- | --- | --- |
-| `live-session-preferences-v1.json` | The capture mode and session options other than Fresh profile; the start panel saves here too | `REB_LIVE_SESSION_PREFERENCES` |
-| `settings-v1.json` | `data_sharing` only | `REB_SETTINGS_STORE` |
+| `live-session-preferences-v1.json` | The capture mode and session options other than the per-session ones; the start panel saves here too | `REB_LIVE_SESSION_PREFERENCES` |
+| `settings-v1.json` | `data_sharing`, and `appearance` when it is not Dark | `REB_SETTINGS_STORE` |
 
 Provider keys stay in the macOS Keychain, and the dock's provider, payment and
 level stay in `agent-preferences-v1.json`.
@@ -833,8 +908,9 @@ A change saved while a session runs applies when the next session starts, and
 Settings says so while one runs. An open start panel takes a saved capture
 change at once, but only the defaults that changed, and names them. Every
 other choice made in the panel stays, so a Settings change to one option never
-brings Content or another option back, and neither do its per-session choices,
-Fresh profile and the pausing debugger, which Settings does not hold. A
+brings Content or another option back, and neither do its per-session choices
+(Fresh profile, Shields filter lists, the pausing debugger and complete
+recording), which Settings does not hold. A
 dependent option stays off while the panel has its prerequisite off. A Start
 sent before the panel saw the change is refused, so a session never starts
 from values Settings replaced. `REB_NATIVE_WASM_CALL_INDIRECT=0` has no saved setting: it holds
@@ -842,9 +918,11 @@ call_indirect sampling off for the app run, and Settings names it beside
 **Wasm dispatch sampling**. A file that exists but cannot be used (not
 JSON, not version 1, or a value of the wrong type) falls back to the defaults.
 Settings names the file and the reason, and the next change saves a valid
-file. Plain Tab reaches every control, with its focus ring drawn whether or
-not the system's keyboard navigation setting is on. Space changes the focused
-control, and Escape or ⌘W closes the window.
+file. Appearance applies at once. Plain Tab reaches every control of a pane,
+with its focus ring drawn whether or not the system's keyboard navigation
+setting is on; ⌘1 to ⌘5 choose the pane, which the toolbar keeps outside the
+Tab order. Space changes the focused control, and Escape or ⌘W closes the
+window.
 
 **Data sharing** governs the in-app agent and future app integrations: the
 ways Origin Trace itself may send captured evidence to a model provider. Off,
@@ -869,6 +947,42 @@ Data sharing does not gate `reb-api mcp`. Coding agents connected through
 flags, chosen for each connection, and send what those flags allow to their
 own model provider. Settings says so beside the switch, and the dock's notice
 says so while sharing is off.
+
+### Storage
+
+**Storage** ([`SettingsStoragePane.swift`](macos/SettingsStoragePane.swift),
+[`SessionStorage.swift`](macos/SessionStorage.swift)) shows the sessions folder,
+its size on disk, the free disk space and the reserve capture keeps free
+(`REB_ARTIFACT_DISK_RESERVE_MIB`, or 4 GiB). Nothing is deleted automatically
+and there is no retention timer.
+
+A session in the list is a real folder in the sessions folder, named with the
+launcher's session number, that holds `events.jsonl` or its broker lock.
+Anything else, symbolic links included, is counted in the total size and never
+listed or touched. That includes a session that has not started its broker yet.
+Links inside a session are not followed. Rows sort largest or newest first;
+listing and measuring run off the main thread, and the largest-first order
+applies once every size is known. Each row shows:
+
+- when the session started, its size on disk, and the capture mode its
+  configuration recorded;
+- **First page**, the host of the first main-frame request found in the first
+  2 MiB of the event store, when there is one;
+- **Status**: **Just started** for its first minute, when its locks are not
+  probed because its writers are taking them, **In use** while another process
+  holds one of them, **Open here**, **Lock unreadable**, **Events missing**, or
+  else how it ended: the recording verifier's verdict, or whether the broker and receiver
+  recorded a clean stop. A clean stop is not the
+  [completeness verdict](../../protocol/capture-completeness-v1.md), which only
+  the open session computes.
+
+**Reveal in Finder** and **Open for Review** (the same route as Open Session)
+act on the selection. **Move to Trash…** asks first, naming the count and size,
+moves only ended sessions, and checks each again while holding its locks. It
+never unlinks a file: a volume without a Trash refuses, and every session not
+moved is named with the reason. Disk space is freed when the Trash is emptied.
+[`check-session-storage.swift`](../../tools/check-session-storage.swift) runs
+these rules against made-up session folders.
 
 ## In-app agent
 
@@ -922,7 +1036,7 @@ client connected through `scripts/reb-api-mcp.sh` can run at the same level
 | **Read only** (default) | Structural reads | Nothing | Question, pins, structural results |
 | **Ask for actions** | Reads and actions | **Allow once** per action | The same |
 | **Auto-approve actions** | Reads and actions | Nothing; every call and result is in the transcript | The same |
-| **Full access** | Also content reads (`get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `export_requests_har`), offline runs of captured Wasm (`run_wasm_function`, `get_wasm_runs`, `get_wasm_run_memory`), store-path and draft reads, its own live sessions (`start_live_session`, `session_action`), and the browser tools on those sessions (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`; this loop passes text, so a screenshot's image is named, not shown) | Nothing | Also source, Wasm bytes and disassembly, VM bytecode, request and response bodies, cookie values and credential headers, and every content field of results |
+| **Full access** | Also content reads (`get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_recording_function_source`, `export_requests_har`), offline runs of captured Wasm (`run_wasm_function`, `get_wasm_runs`, `get_wasm_run_memory`), store-path and draft reads, its own live sessions (`start_live_session`, `session_action`), and the browser tools on those sessions (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`; this loop passes text, so a screenshot's image is named, not shown) | Nothing | Also source, Wasm bytes and disassembly, VM bytecode, request and response bodies, cookie values and credential headers, and every content field of results |
 
 Below Full access the tool server omits captured content from every result,
 and reads that return local store paths (`get_health`) or the researcher's own
@@ -1503,7 +1617,7 @@ Again** after a session that ran (the ended and failed panels say so), the
 next panel, and any automatic session later in the run start with it off, so
 each session that can pause a page is one the researcher chose in the panel.
 **Complete recording (experiment)** is held the same way, for the same reason.
-Settings lists none of the three: they are per-session choices. While any choice differs
+Settings lists none of these, nor **Shields filter lists**: they are per-session choices. While any choice differs
 from its
 default, **Advanced options** says how many (for example **2 changed**).
 `REB_AUTOMATIC_CAPTURE_MODE=metadata`
@@ -1524,6 +1638,7 @@ either on in the app, only in `make live`.
 | Option | Default | Environment variable |
 | --- | --- | --- |
 | **Fresh profile** | Off | `REB_FRESH_PROFILE` |
+| **Shields filter lists** | Off | None (an inherited `REB_BRAVE_COMPONENTS` never reaches an app session) |
 | **Request stacks** | On | `REB_NATIVE_REQUEST_STACKS` |
 | **Promise stacks** (turns on request stacks) | Off | `REB_NATIVE_PROMISE_STACKS` |
 | **Wasm dispatch sampling** | On | `REB_NATIVE_WASM_DISPATCH` |
@@ -1541,6 +1656,17 @@ A switch whose capture categories the session's mask lacks stays off, as the
 defaults always have, instead of failing the launch. Complete recording is the
 exception: it keeps all of those, so a mask that lacks a category refuses the
 start with a cause instead of recording less.
+
+**Shields filter lists** gives a session the ad and tracker lists prepared in
+`~/.config/origin-trace/shields-lists/default`
+([how to prepare them](../../docs/development/brave-filter-lists.md)). Blocked
+scripts then do not run, so they are not recorded, and Brave runs scripts of its
+own in pages. It holds for the app run, as Fresh profile does, and is never
+saved. A missing or incomplete folder refuses the start with that cause. Every
+live session's title bar says what it had, read from `/api/session/context`
+(`capture_options.shields_lists`): **Filter lists off**, **Filter lists** with
+the version of the default list, or **Filter lists not confirmed** when Brave did
+not report compiling them.
 
 **Complete recording (experiment)** keeps request content, request stacks and
 every step its pages take, Wasm branches included, and lets the page wait for room instead of dropping a
@@ -1882,7 +2008,10 @@ their own line, so they never collide. At the 760 by 560 minimum window this
 keeps four rows in view beside an open request, and five at 1180 by 677 with
 the Agent dock open. The divider between the ledger and the inspector stops
 where the ledger's controls, its column headings, two rows and its footer
-still fit. A narrower list beside the inspector, as DevTools shows, would
+still fit. A list the open Console leaves under 300 px tall takes the same
+compact chrome, with or without an inspector; a taller one keeps the timing
+strip above its column headings.
+A narrower list beside the inspector, as DevTools shows, would
 leave the inspector about 400 px for headers and bodies at those sizes, so the
 split stacks instead. With the split folded, the tab and domain filters sit on
 the first line but follow the type chips, flags and notice in Tab order. Native capture records the
@@ -1911,8 +2040,9 @@ one request of any size and rechecked by SHA-256; while it arrives Response says
 how many bytes have been read and then that the digest is checked, with
 **Cancel**, and a cancelled read offers **Read the body**. There is no deadline.
 Hex shows 256 KiB at a time with **Previous** and **Next**, paged to the end of
-the retained body, and Copy copies the window shown. Find counts every match of
-the whole text, its layout or every hex row in the background, as Sources does
+the retained body, and Copy copies the window shown. Its rows never wrap: a
+narrow pane scrolls them sideways, and **Wrap** is for text only. Find counts
+every match of the whole text, its layout or every hex row in the background, as Sources does
 (`N of M+ · finding X%` until the exact count), marks only the rows on screen,
 and opens the hex window of a match. A body still arriving says how many bytes
 had arrived, when, and, in a session an older browser recorded, whether it was
@@ -1989,7 +2119,9 @@ the fixed-height rows in view plus 8 on each side, with spacers for the rest,
 so every request is reachable. Each row names its place in the whole list
 (`aria-posinset`, `aria-setsize`); Arrow keys, Home and End move the selection
 through rows that are not mounted yet, and a focused row scrolled away leaves
-focus on the list until it returns. Counts, the
+focus on the list until it returns. A request selected on another screen, by a
+citation, a link or Flow, is scrolled to once when Traffic shows, unless the
+filter hides it. Counts, the
 `N / M requests` footer, tab chips, domain options, filters and search cover the
 whole session. Newest requests come first; rows that arrive above a scrolled
 viewport do not move it or the selection. Selecting a row whose records are not
@@ -2088,13 +2220,16 @@ and the row menu's Copy URL, and host-only metadata never implies a captured pat
 
 Collection uses a saved-request library and a template editor; it never sends
 a request. Headers, Body, and Variables are keyboard-accessible request
-sections, and folder settings are expandable. Unsaved edits stay with the
+sections, and folder settings are expandable. There is no limit on the number of
+requests or folders, or on folder depth. Unsaved edits stay with the
 selected item until explicitly saved or discarded, including across refresh
-failures. See [API Collection v1](../../docs/product/api-collection-v1.md) for
+failures. A save the store refused reads **Not saved** with its reason; only an
+answer that never arrived reads as unconfirmed.
+See [API Collection v1](../../docs/product/api-collection-v1.md) for
 the stored template contract.
 
 The dark theme uses [Rosé Pine Moon](https://rosepinetheme.com/palette/), with
-slightly brighter secondary labels for legibility. Appearance switches to Rosé
+slightly brighter secondary labels for legibility. Appearance ([Settings](#settings)) switches to Rosé
 Pine Dawn, the light variant the code views already use.
 
 Fingerprinting starts with an Overview of active surfaces and captured Canvas
@@ -2113,8 +2248,12 @@ not open a source using only a possibly reused script ID or URL, because the
 trace contract lacks the execution-context/source-hash identity needed for that
 link. Analyst prioritizes the editor and evidence permissions; folder settings,
 storage, variables, execution limits, and history can be expanded as needed.
+A script that cannot start says why beside **Run**, with focus on the field that
+answers it. A run reads every stored event and artifact record, not only those
+the page holds, and says how many it got.
 Tools keeps input and output visible with transformation history available on
-demand.
+demand. An operation run after the input changed starts a new chain from it;
+until then the result says it is from the earlier input.
 
 Analyst keeps unsaved file and folder changes with their selected owners. Clicking
 the same file, refreshing, or visiting another workspace preserves the draft.
@@ -2178,7 +2317,11 @@ policy and trace assertions; it is not evidence of native lifecycle behavior.
 ### Traffic columns and filters
 
 The columns are Name, Status, Type, Method, Initiator, Size, Time and Waterfall;
-Protocol is available from the header menu.
+Protocol is available from the header menu. It is empty where the connection
+negotiated none, as over plain HTTP, which Chromium records as `unknown`.
+
+A header sorts its column ascending, then descending, then back to the capture
+order, newest first, which the footer's **Capture order** also restores.
 
 - **Name** is the last path segment and the query, with the host as a muted
   sublabel only when the path was captured. The full URL is the tooltip. A
@@ -2195,8 +2338,10 @@ Protocol is available from the header menu.
   store and each later poll. The rule comes from the backend's decode beside
   the record in a row's store read, and from the index row otherwise: the
   polling window carries no decode.
-- **Status** colors 3xx, 4xx and 5xx apart. Failed names its net error,
-  Pending has no response yet, and No loader means only the renderer recorded
+- **Status** colors 3xx, 4xx and 5xx apart. Failed says why in its tooltip and
+  on General and Headers, in words with the net error's name and code: `Failed:
+  the connection was reset · net::ERR_CONNECTION_RESET (-101)`. Pending has no
+  response yet, and No loader means only the renderer recorded
   the request. End lost means the request's service worker ended it but the
   renderer had reused the slot holding its start, so its outcome is unknown
   (a `service_worker_end_lost` gap). That gap names its row without a request
@@ -2228,6 +2373,8 @@ Protocol is available from the header menu.
   a resource it held, or decoded a `data:` URL or MHTML archive resource, and
   made no request. A served
   row shows its resource size only when the column is wide enough for both.
+  A cancelled request ends with zero lengths whatever had arrived; when its
+  body was retained, the cell shows a dash and the bytes that arrived.
   Units are decimal; the tooltip has exact bytes.
 - **Waterfall** draws each request from its first to its last record, lighter
   until `response_started`, over the matching requests or the selected range.
@@ -2245,7 +2392,8 @@ selects or moves a bucket, Shift+Arrow grows or shrinks the range, and Escape
 or **Clear range** removes it. Beside a short stacked inspector the strip
 waits behind the footer's **Time range** button, which shows it and hides it
 again (Return or Space, or a click) and keeps focus; a set range keeps the strip
-shown. Clearing a range hides a strip the button had not opened and moves
+shown. A list the open Console leaves under 300 px tall does the same.
+Clearing a range hides a strip the button had not opened and moves
 focus to the button; a strip the button opened stays shown with focus on it.
 The footer reads `N / M requests · X transferred
 · Y resources` for the matching requests of the whole session. Each item
@@ -2298,10 +2446,14 @@ counts them and Sources shares the switch,
 **3rd-party** keeps requests whose site differs from their tab's latest
 top-level document, and **Failed** keeps failed requests. Sites are the last two
 host labels, or three after a short second level and a two-letter country code;
-there is no public suffix list. Tab and domain filters scope everything. The
+there is no public suffix list. Tab and domain filters scope everything, and a
+type and a domain narrow the list together. The
 tab strip shows whole chips only: chips that do not fit are listed in the
-**+N tabs** menu after it, and the selected tab always stays in the strip. The
-request index applies the same rules to the whole session, and
+**+N tabs** menu after it, each by its whole page and tab ID, and the selected
+tab always stays in the strip. A list the filters leave empty names each filter
+that is on, with one **Clear filters** for all of them, and the timing strip
+says that no requests match; a session without requests says whether it still
+captures. The request index applies the same rules to the whole session, and
 `make request-index-check` holds the two to one fixture. Filters never enable
 capture, fetch anything or change a row.
 
@@ -2338,7 +2490,7 @@ capture, fetch anything or change a row.
 | `app.js` | Shared helpers (notices, small DOM and text helpers, the request selection reset and count, the shell status and status bar, screen routing and tab keyboard navigation), then all of startup, the one part that runs anything while it loads: the panels the screens share, the sidebar navigation, the sidebar shell, the command palette, researcher names, the notebook and the VM menus, with a call of each startup step where it runs |
 | `screen_controls.js`, `app_start.js` | Startup steps that `app.js` runs once each, in order: each screen's controls, then the Console's Traffic handoff, the theme, renaming by researcher name, the first render, the poll and the VM menus |
 | `evidence_poll.js` | The evidence poll: the session time origin, `refresh()` and the reads after a valid poll, the connection state and the stored window's standalone preview |
-| `fingerprint_canvas.js`, `fingerprint_view.js` | Fingerprinting: the Canvas readback gallery and its bounded reads, then the screen's overview, request profile, detail and activity list |
+| `fingerprint_canvas.js`, `fingerprint_view.js` | Fingerprinting: the Canvas readback gallery and its bounded reads, then the read of the session's signal records and the screen's overview, request profile, detail and activity list |
 | `traffic_list.js`, `traffic_requests.js`, `traffic_selection.js`, `request_inspector.js` | Traffic's application side: rebuilding requests from each poll and the list state around the rows, drawing the rows, selecting a row, and the request inspector with whole-body reads and the Evidence pane |
 | `origin_trace_view.js` | The selected request's origin trace, the lookups the Flow workspace asks for and the Backtrace list |
 | `source_catalog.js`, `source_window.js`, `source_content.js`, `source_deobfuscation.js`, `source_loading.js` | Sources' application side: the catalog and selection, the paged editor window and Find, drawing the code, static cleanup, and loading a source |
@@ -2360,6 +2512,9 @@ capture, fetch anything or change a row.
 | `agent_panel_menus.js`, `agent_panel_surface.js` | The More menu, the Info and Clear sheets and the provider and model picker; the centered states: loading, the messages when the agent cannot turn on, setup, consent and the empty conversation |
 | `request_stack.js` | Initiator tab: the native request or navigation call stack and task chain from `get_request_stack`, opening Sources at a frame, and the initiator chain |
 | `command_palette.js` | The ⌘ / Ctrl + K palette: provider registry, matching, ranking and caps, and its dialog controller; `app.js` supplies the built-in providers |
+| `evidence_package.js` | The Evidence screen: its list, record inspector, ranges, exact opens and the metadata package panel |
+| `evidence_observations.js` | The Evidence observation model, without DOM: request, parent and context groups, the exact parent of a record, artifact references, decoded fields and the filter's words |
+| `evidence_records.js` | Exact reads of stored records for Evidence, the notebook and cross-references: a record by identity, the range around it, the first record that names an artifact, and a request's own records |
 | `evidence_chips.js`, `evidence_chips.css` | The shared [evidence chips](#evidence-chips): count, reason and evidence-class chips with their panels, keyed reconciliation, limits, empty states, notices, count grouping and session-relative evidence time |
 | `pane_layout.js` | Shared pointer and keyboard pane resizing, responsive constraints, and local size preferences |
 | `traffic_view.js` | Native request ledger cells (name, type, size, status, initiator, waterfall), request body record wording and artifact reads, the General coverage view, the stacked split, and the saved-capture export document |
@@ -2371,15 +2526,15 @@ capture, fetch anything or change a row.
 | `traffic_cookies.js` | The Cookies tab: checked cookie list reads, request and response tables, filtered-out cookies, sort, copy and name provenance |
 | `traffic_payload.js` | The Payload tab: query parameters, the parsed and source request body, find and copy, and Capture details |
 | `traffic_payload_model.js` | The Payload tab's toggles and body model: query pairs, multipart parts, binary detection, source rows, the JSON tree and Find counts, without DOM |
-| `traffic_index.js` | The request index client: the read block's rows, totals and facets, and a selected row's records from the event store |
+| `traffic_index.js` | The request index client: the read block's rows, totals and facets, a selected row's records from the event store, and the command palette's search |
 | `traffic_filter.js` | The filter grammar, Invert, Hide internal, 3rd-party, Failed and the time range over the newest window, mirroring the request index |
 | `traffic_columns.js` | Column widths, hidden columns, the header menu, saved layout and fitting columns to the table width |
 | `traffic_overview.js` | The timing strip and its pointer and keyboard time-range selection |
 | `traffic_copy.js` | The row menu (right-click, Shift+F10 and the strip's Copy): Copy URL, Copy as cURL and Copy as fetch from the row's HAR entry, and Export HAR… |
 | `evidence_names.js` | Researcher names: exact identities, the closed names document, its Analyst-library store, the inline rename editor and the command palette provider |
 | `wasm_function_names.js` | Wasm function names in Inspect, the Graph and its function list, Flow cards, Initiator frames and cross-references: inert name spans, the F2 and Rename entry points, and in-place refresh after a rename |
-| `captured_client.js`, `captured_client_templates.js`, `captured_export_formats.js` | Saved-capture identity and the client-project/HAR/SDL generators shared with offline commands; the templates file holds the project's fixed Go sources and README |
-| `captured_export_dialog.js` | The local Export dialog over those generators and the backend's HAR of Traffic rows |
+| `captured_client.js`, `captured_client_templates.js`, `captured_export_formats.js` | Saved-capture identity and the client-project/HAR/SDL generators of the offline commands, of which the app uses the JSON reader and the SDL conversion; the templates file holds the project's fixed Go sources and README |
+| `captured_export_dialog.js` | The local Export dialog: the backend's HAR of Traffic rows, and a local introspection file as SDL |
 | `source_tree.js` | The Sources navigator: frame, group, origin and folder model, hand-parsed non-special URLs, mounted-window rows, keyboard, type-ahead and filter; `app.js` supplies the catalog and the open path |
 | `debugger_sidebar.js`, `debugger_sidebar.css` | The Sources debugger sidebar: its section registry, the controller and its reads of `get_native_debugger`, and the Pausing section; its parts load after it in this order |
 | `debugger_sidebar_records.js` | What a record or answer says, without DOM: counts, sizes and times as text, a record's identity and words, and the checks that keep a malformed record or answer out |
@@ -2669,29 +2824,41 @@ chunk rules](https://www.w3.org/TR/png-3/). The native capture still does not re
 drawing arguments or a canvas object identifier, so local replay remains
 unavailable and the earlier-call relationship stays renderer-scoped.
 
+The event poll holds the newest 5,000 events of every kind, so Fingerprinting
+reads its own records when that window does not reach the start of the store:
+the filtered `get_events` for the eight families' `api_call` and `property_read`
+records, newest page first, then only what each later poll added. The read
+starts when the screen opens. Until it ends, the notice says how much was read
+and an unread count is `…`; "none captured" appears only after a finished read.
+A failed read says that older events are missing and is tried again. Records the
+harness writes about itself or for the Debugger, such as `capture_stream_end`
+and `listener_dispatch`, share a family's category but are no fingerprint
+activity and are left out; Evidence lists them.
+
 The fingerprint workspace scopes Rendering and Activity to a captured browser
-tab, all tabs, or explicitly unattributed events. The selected tab is a stable
-top-level frame-tree identifier; renderer events without a live frame context
-remain unattributed instead of being guessed from process ID. Activity keeps
-native probe operations newest first, calls out newly arrived rows, preserves
-the reading position while older rows are inspected, and renders at most 500
-matching operations. Latest jumps back to the top and marks the scoped new
-rows seen. The Stop probes button disables the native session through the
-local broker without closing the browser. Clear events is available after
-capture stops, requires confirmation, and truncates only this session's event,
-trace, and request-profile stores. One capture action runs at a time: while it
-does, both buttons stay disabled and the notice says so, and an event poll that
-overlapped it is discarded and read again, so it cannot restore pre-stop or
-pre-clear evidence. A refused action, or one with no answer within 15 seconds,
-stays in the notice until the next action. When the backend stops answering,
-both controls are withdrawn until a valid poll reports them again. Canvas artifact files and other saved files
-remain on disk. Detailed identifiers stay behind a disclosure. The
-captured-tab buttons are historical evidence, not an open-tab count. The status
-bar's gap chip separates missing per-process sequence IDs from reported queue
-drops, since a gap report can describe the same missing IDs. It counts named
-sampling budgets, sample-policy exclusions, module backlogs and reported
-capture losses separately, with their categories, and never adds them to queue
-drops.
+tab, all tabs, or explicitly unattributed events. Chips, rows and details name a
+tab by the browser's own ID (`Tab 305`), the value `get_events` filters by. The
+selected tab is a stable top-level frame-tree identifier; renderer events
+without a live frame context remain unattributed instead of being guessed from
+process ID. Activity keeps native probe operations newest first, calls out newly
+arrived rows, preserves the reading position while older rows are inspected, and
+draws 500 matching operations at a time; **Newer** and **Older** reach the rest.
+Latest jumps back to the top and marks the scoped new rows seen. The Stop probes
+button disables the native session through the local broker without closing the
+browser. Clear events is available after capture stops, requires confirmation,
+and truncates only this session's event, trace, and request-profile stores. One
+capture action runs at a time: while it does, both buttons stay disabled and the
+notice says so, and an event poll that overlapped it is discarded and read
+again, so it cannot restore pre-stop or pre-clear evidence. A refused action, or
+one with no answer within 15 seconds, stays in the notice until the next action.
+When the backend stops answering, both controls are withdrawn until a valid poll
+reports them again. Canvas artifact files and other saved files remain on disk.
+Detailed identifiers stay behind a disclosure. The captured-tab buttons are
+historical evidence, not an open-tab count. The status bar's gap chip separates
+missing per-process sequence IDs from reported queue drops, since a gap report
+can describe the same missing IDs. It counts named sampling budgets,
+sample-policy exclusions, module backlogs and reported capture losses
+separately, with their categories, and never adds them to queue drops.
 The custom browser observes generated Web IDL callbacks for a selected native
 allowlist across all eight families, in addition to the lower-level Canvas,
 WebGL, and Web Audio hooks needed by internal Blink paths and selected V8 Math,
@@ -2729,7 +2896,8 @@ artifact ID is in the muted meta column, the tooltip and Details. The name
 takes its width first; an ID that does not fit in what is left loses its leading
 digits, which neighboring IDs share, and a navigator narrower than 200 px hides
 it. Same-named siblings add a muted query, session or frame suffix, or their
-artifact ID when nothing else differs. Extension names are not captured, so
+artifact ID when nothing else differs. The name shortens before that ID does,
+and a frame or session number that does not fit loses its leading digits. Extension names are not captured, so
 extensions show their ID.
 
 Only rows near the viewport are mounted; the focused row stays mounted while
@@ -2751,10 +2919,13 @@ The navigator holds at most 400,000 metadata nodes, counted before one-folder
 chains collapse, which 20,000 sources cannot exceed in any folder layout. It rejects URLs above 4,096
 characters and identities above 8,192 characters, shortens directory structure
 after 16 levels, and discloses each limit rather than implying omitted sources
-are absent. Selection markers are withheld when the catalog is capped, a source
+are absent. A source the list leaves out is named above the rows with its reason
+(the first three artifact IDs of each kind, then a count); choosing one opens it. Selection markers are withheld when the catalog is capped, a source
 identity repeats, or an omitted record shares the selected ID. Empty path
 segments remain distinct, explicitly labeled folders. **Open file** lists the
-first 200 matches. These limits do not evict open source text, change captured
+first 200 matches: Up/Down and Page Up/Page Down choose a row while typing stays
+in the field, Enter opens it, and Escape, Tab, a press outside or leaving Sources
+closes it. These limits do not evict open source text, change captured
 evidence, or relink documents.
 Find searches the selected document's owned retained text, independently of
 which lines are mounted. It uses a case-insensitive single-line literal of at
@@ -2795,7 +2966,8 @@ and Find in their Hex or Inspect view searches every byte or row. A note also
 names every file that could not be read or verified (search again to retry) and
 every file that is not valid UTF-8, where a miss is not proof of absence.
 
-Results are grouped by file with its name, exact match count and URL. Each
+Results are grouped by file with the tree's type icon, its name, its artifact ID
+(never cut, since files at one URL differ only there), exact match count and URL. Each
 match shows `line:column` and up to twelve characters before it on its line,
 with the match marked; captured text is inserted as text nodes. Arrow keys move
 through the matches (Arrow Down from the field enters them, and from the last
@@ -2816,7 +2988,8 @@ line and column. The target line retains at most 16,384 UTF-16 units (one
 additional unit may preserve a surrogate pair); other lines retain at most 512
 each. Omitted-column markers sit outside source text. Find and original-byte
 links reveal an excerpt containing the requested absolute location, rather than
-increasing these limits. Colors resume from lexer checkpoints saved every 4 Ki
+increasing these limits. The code scrolls sideways only when that location is
+out of view, so a match in view keeps its line numbers. Colors resume from lexer checkpoints saved every 4 Ki
 UTF-16 units of the document, so later windows and clipped columns color exactly
 as a pass from the start would. Checkpoints extend in steps of 64 Ki units
 between tasks; a window they have not reached shows **coloring…** in plain text
@@ -2843,12 +3016,17 @@ Inspect move in that order to the top of More and return once there is room. Fin
 sentence is its tooltip. The status bar shows the
 caret line and column, with the original location in a pretty-printed or derived
 view (`Line 1204, Column 5 (original 1:48213)`), the selection length, the
-evidence state (Original or Derived), the language and layout, the **{ }**
-toggle and the size. The position is never cut and its tooltip is the full text.
+evidence state (Original, or **Rewritten** in amber for the static cleanup's text),
+the language and layout, the **{ }** toggle, the size and the SHA-256. Size and
+digest belong to the text on screen: rewritten text shows its own, as `rewritten
+sha256`, with the captured digest in the tooltip, and a row above the code says
+it is not the captured code. The position is never cut and its tooltip is the full text.
 When the bar is too narrow it drops whole items instead of squeezing them: the
 hash, then the toggle's label (leaving **{ }**), the language, the size, a
 selection's raw offsets, the evidence state, the selection length and a
-selection's raw range. Dropped parts of the position stay in its tooltip.
+selection's raw range. **Rewritten** is never dropped. Dropped parts of the position stay in its tooltip.
+`tools/check-sources-controls.mjs` checks what the state, size and digest
+describe, **Show original**, **Open file** and where focus goes, in a DOM model.
 
 The Sources sidebar starts closed. Details opens source metadata, JavaScript
 facts and static cleanup; it remains available at narrow window sizes.
@@ -2897,7 +3075,9 @@ are never persisted or cached as an analysis. Workspace failures retain the last
 valid workspace and never remove detection findings.
 
 Traffic is grouped by browser tab with an All tabs scope and a domain
-selector. Each chip is named by its tab's newest main-frame page. A worker
+selector. Each chip is named by its tab's newest main-frame page (the index's
+`page` for each tab): its host, or, where tabs share a host, the page's last
+path segment, then its whole path, then the tab ID beside it. A worker
 request linked to several tabs (`request_tabs.js`, from `tab_set` and
 `request_tab_link`) appears in each with a marker such as "Service worker · 2
 tabs", or "Service worker · installed from 1 tab" for a version that has had
@@ -2909,8 +3089,9 @@ chips, the tab filter and the footer count cover the whole session. There is no
 Unattributed group: a row without an owner is a capture error, counted in the
 footer, whose button lists those rows.
 See [request owners and tabs](../../protocol/native-network-v3.md#request-owners-and-tabs).
-Evidence retains the original payload and trace actions; General, Initiator and
-Timing display only recorded observations.
+Evidence retains the original payload and trace actions, which sit beside the
+rows in a detail pane at least 760 px wide and below them in a narrower one;
+General, Initiator and Timing display only recorded observations.
 
 ## Deobfuscation engines
 
@@ -2921,12 +3102,14 @@ current sidebar visibility so narrow-screen overlays do not hide the code. It
 uses REB's existing local Rust/Oxc worker;
 it does not call or embed an online deobfuscation service. No input is executed
 or uploaded to a third-party service. **Compare original / cleaned** shows
-both inert texts with independently labeled 8,192-UTF-16-unit prefix limits,
-without splitting a surrogate pair. Full-source SHA-256 values identify the
+both inert texts, at most 8,192 UTF-16 units of each, starting shortly before the
+first change; each says where its preview starts and how much it leaves out, and
+never splits a surrogate pair. Full-source SHA-256 values identify the
 original and cleaned UTF-8 text; the cleaned hash is computed locally after
 source-map admission and is not an equivalence proof. The existing changed-span
 inspector retains exact original/derived ranges beyond those previews.
-**Original** returns the editor to retained evidence. **Discard cleaned result**
+**Original**, and **Show original** on the **{ }** toggle, return the editor to
+the captured text. **Discard cleaned result**
 removes the current option's cached derivation, retires a pending retry and
 returns to original text; late responses cannot restore it. Another analysis
 requires explicit retry. Neither action edits or deletes the original artifact.
@@ -2937,7 +3120,8 @@ separate ephemeral derived view, not a persisted replacement capture.
 The status-bar **{ }** toggle pretty prints JavaScript, JSON, CSS, and HTML using
 the detected source type. JavaScript, CSS and JSON with a line over 16 KiB open
 pretty-printed, shown as **Pretty-printed · Show original**; the choice either
-way is remembered per artifact for the session. The gutter numbers formatted
+way is remembered per artifact for the session. **Show original** always shows
+the captured text: over a cleaned result it ends the cleanup as well as the layout. The gutter numbers formatted
 lines; its tooltip names the original line and column. A complete JavaScript artifact is laid out by the
 backend's Oxc formatter (`get_source_format`, [Source format v2](../../protocol/source-format-v2.md)):
 Prettier's layout at 80 columns, with every token printed as captured. Sources
@@ -3120,7 +3304,9 @@ itself an HTTP server.
 
 **Readable** on a captured WASM artifact shows one function as folded
 expressions above the linear disassembly and hex, in the split Graph uses;
-opening Graph or Map closes it. Each line shows its first byte offset, and its
+opening Graph, Map or Compare closes it. The Inspect notice, the identification
+summary and the Trace value panel step aside while it is open, so the function
+keeps about two thirds of the height; a trace returns with Inspect. Each line shows its first byte offset, and its
 tooltip lists every byte range it covers. Choosing a line, or Enter on the
 selected one, reveals that byte in the linear view. Arrow keys, Page Up and
 Page Down, Home and End move the selection, and moving past either end of the
@@ -3161,8 +3347,9 @@ first. Graph, Map and Inspect close the table, and Escape or **Close** returns
 focus to **More**. Reopening it on either module of the last pair selects the
 other. In the stored window (`reb://`) each page runs the comparison again in
 a new helper process, within the same bound. Captured
-names are inserted as text. `wasm_diff_view.js` and `wasm_diff_view.css` own
-the view.
+names are inserted as text, with the researcher's names for modules and functions
+beside them. The Inspect notice and the identification summary step aside for the
+table. `wasm_diff_view.js` and `wasm_diff_view.css` own the view.
 
 **Carry annotations…** copies names and comments between the two modules over
 the matched functions. It first runs `carry_wasm_annotations` as a dry run and
@@ -3413,10 +3600,11 @@ already handles while it has focus.
   Wasm function opens the CFG at its block; a request opens Lineage.
 - ⌫ and ⇧⌫, or the arrows beside the title: walk the trail back and forward,
   including jumps between panes. On the graph canvas ⌫ keeps the graph's own
-  Back and ⇧⌫ still walks the trail forward. An entry restores its request in
-  the app; when it had none, or its request is no longer listed, the app keeps
-  the request it shows (a notice says so) and that is not a pick, so Forward
-  stays until another request is selected.
+  Back and ⇧⌫ still walks the trail forward. An entry restores the request the
+  app showed then, whether or not it was in the trail; when it had none, or its
+  request is no longer listed, the app keeps the request it shows (a notice
+  says so) and that is not a pick, so Forward stays until another request is
+  selected.
 - J and K: in the CFG, the previous or next sample at the selected site; in the
   timeline, samples in record order. Arrows move along and between tracks.
 
@@ -3425,13 +3613,20 @@ sample, and each crumb jumps to its item in its pane. A pick keeps only the
 crumbs that are recorded relationships of what was picked: a sample keeps its
 call, function and site; a call keeps itself; a request chip makes its request
 the request crumb and keeps the call it was issued in; a card keeps its
-function and row. A lineage step that lights a card or selects a call replaces
-the crumbs under the request with it; any other step leaves the trail alone.
-When the app selects another request the trail restarts at it, and the same
-request renamed is not a pick. In focus mode a tab bar names what each pane
-holds, and the **Related** rail lists what links to the selection: its
-lineage links, its samples, the function's sampled sites and the graph card
-with its row, callers, callees and request where the graph reports them.
+function and row. The app's request stays in front of a pick only when it was
+started inside the picked call or its recorded stack walks the picked card;
+otherwise the trail starts at the pick, and Lineage and the **Request** list
+still show the request. A lineage step starts the trail at that request again;
+one that lights a card or selects a call replaces the crumbs under it, and any
+other step leaves them alone. When the app selects another request the trail
+restarts at it, and the same request renamed is not a pick. A crumb is whole
+while the head has room.
+
+In focus mode a tab bar names what each pane holds, and the **Related** rail
+lists what links to the selection: the lineage links of the trail's request,
+the pick's samples, the function's sampled sites and, when the trail holds it,
+the graph card with its row, callers, callees and request where the graph
+reports them.
 Every entry is listed and jumps; a long section scrolls in place. While it
 relates nothing, the rail folds away and the focused pane takes its width.
 The rail is rebuilt only when what it lists changes, so an evidence poll
@@ -3446,10 +3641,11 @@ width, so a docked Console or agent narrows it as a smaller window would.
   call), the dock is its head row, with **Open**; it opens by itself once it
   has calls.
 - 900 to 1240 px: CFG is a tab beside Lineage and Details, and the timeline is
-  a strip that opens with **Open**, 4, or a jump to a sample.
+  a strip that opens with **Open**, 4, or a jump to a sample. When both do not
+  fit, opening the CFG folds the timeline back to its strip.
 - Narrower, down to the 760 by 560 window minimum: one pane at a time behind
-  the Graph, CFG, Lineage and Timeline switch. A request selected on entry
-  shows Lineage first.
+  the Graph, CFG, Lineage and Timeline switch. Flow opens on Lineage when a
+  request was selected before it, else on the Graph.
 
 Dividers resize CFG, Lineage and the timeline: drag, or the arrow keys (Shift
 for 50 px), and Home or a double-click resets. Sizes and pane toggles are
@@ -3494,7 +3690,9 @@ focus stays on the item it was on.
   started while some call was open; a chip selects that request.
 - Bounds: 64 tracks, 512 samples and 128 requests per renderer, and three rows
   of request chips; the rest are counted where they would be drawn. Several
-  renderers are one at a time, behind a renderer picker. A selection past a
+  renderers are one at a time, behind a renderer picker. The picker, the pane
+  head and the pane's tab count the calls, samples and requests a renderer
+  has, and leave out what it has none of. A selection past a
   bound, such as a sample J or K stepped to, stays selected: the detail line
   ends with why it is not drawn, and the drawn item nearest it in record order
   keeps the timeline's one tab stop.
@@ -3513,16 +3711,20 @@ focus stays on the item it was on.
   other renderers that have gaps, which the renderer picker also marks, and
   the page counters `sequence_gaps` and `queue_drops`, which cover the whole
   scanned store range, every session and type. A Gaps lane marks each record
-  at its sequence, and the pane head ends with `gaps`.
+  at its sequence and says how many it draws of those it counts, and the pane
+  head ends with `gaps`.
 - Sample counts read `sample 3 of 16 read`. When the stream refused or lost
   executions they add `more refused here` (an overflow identity at that
-  function and offset) or `not every execution`.
+  function and offset) or `not every execution`. A read that adds samples
+  redraws the CFG, Lineage and Related too, so every pane counts a site alike.
 - States: loading, empty (with how to track calls), a failed read with Retry, a
   failed refresh that keeps the last records under a banner, partial reads,
   and counts of undecoded, malformed and repeated records.
 
 Picking a sample selects its call, marks its block in the CFG and its card in
-the graph, and shows its selector histogram in Lineage.
+the graph, and shows its selector histogram in Lineage. Under the CFG, the
+function a resolved `call_indirect` sample entered opens from its name; the
+call it ran in stays on the trail, and Back returns to the sample.
 
 ### Graph selection
 
@@ -3669,7 +3871,10 @@ theme, Dawn and the light app palette in the light one.
 - No run crosses a card.
 
 **Key** in the status bar explains the edges, the row colours, the kinds, the
-card marks, the bands and the limits. It scrolls when the window is short.
+card marks, the bands and the limits. It opens inside the pane, over the
+graph, in two columns when the pane is 900 px or wider, and takes the
+keyboard: the arrows, Page Up and Down, Home and End scroll it when the pane
+is short, and Escape closes it and returns to its button.
 
 ### Folding, selection and the request journey
 
@@ -3684,13 +3889,16 @@ took.
 
 **Requests:**
 - The **Request** list opens on a placeholder. Requests to the same target
-  carry their renderer request ID.
+  carry what tells them apart: their renderer request ID, or the browser's
+  request number for one no renderer made.
 - Choosing a request lights only its stack and selects the row that made it.
 - The view fits that stack when it fits legibly, else it shows its top at
   reading size.
 - The status bar names the request, the function that made it, the realm, and
   the counts of distinct stacks and cards.
 - **Request stack** lights the chosen request again after another selection.
+- A request with no recorded stack, or that no renderer made, lights nothing,
+  and the status bar says so.
 
 A card's and a request's stacks are read when they are selected
 (`GET /api/flow-graph/paths`), and the last 256 answers of the graph's
@@ -3735,7 +3943,8 @@ steps with Enter, Shift+Enter or its arrows, and never dims a match.
 - The heading names the distinct stacks; its tooltip and the Key give the
   functions, sinks, realms and folded chains.
 - The status bar names the selection and the evidence: records, the crossings
-  by kind, the layout engine and how far the fold got. The selection's name
+  by kind, the layout engine and how far the fold got. In a narrow pane the
+  record counts and then the engine make room for the selection, whose name
   and location give way before its stack count.
 - Copy feedback is a toast, so a refresh-failure warning stays until Retry.
 - A refresh keeps the selection, the expanded chains, the mark and the view
@@ -3784,7 +3993,8 @@ The canvas announces this list through `aria-describedby`.
   block graph's rule, `graphBoundView` in `block_graph.js`: half the canvas on
   each axis still shows the graph, or all of a graph smaller than that. Fit
   (0) shows all of it at any size. `tools/check-block-graph-ui.mjs` checks the
-  rule in a DOM model.
+  rule in a DOM model. A resized canvas keeps the selected card in view when
+  it was in view before.
 - Rows show from 85% zoom.
 - Below that, cards sketch their rows in their rows' colours and paint their
   names at screen size, and band names sit on plates.
@@ -3851,11 +4061,13 @@ calls with the session, the selected request and the stack count.
 | `function_index` | the Wasm function index, or `null` |
 | `row` | the chosen row as `{index, site, op, target}`, or `null`; `site` is the text the row shows, such as `8:3` or `+0x2f` |
 | `request` | the lit request as `{process, request}` while its stack is the highlight, else `null` |
+| `on_request` | the app's request as `{process, request}` when its recorded stack walks this card, lit or not, else `null` |
 | `callers` | every card on a drawn edge into this one, most stacks first, each `{key, name, kind, note, count}` with `note` the edge kind |
 | `callees` | the same for drawn edges out of this card |
 
-`show({session, request, stacks})` shows the view for a session and the
-renderer request the app has selected; `stacks`, when given, is how many
+`show({session, request, unrecorded, stacks})` shows the view for a session
+and the renderer request the app has selected; `unrecorded` names the selected
+request instead when no renderer made it. `stacks`, when given, is how many
 captured requests a script started, so an empty graph asks again when it
 grows. `hide()` releases the canvas, the minimap and the drawing caches.
 
@@ -4005,7 +4217,8 @@ drag. Traffic saves wide column and narrow row splits separately. Sizes persist 
 proportions in the local `origin-trace.layout.v1` preference, independently of evidence and backend state.
 
 Minimum pane sizes keep controls and empty states usable. The Sources toolbar
-stays one row (a rename field wraps below it); its narrow details overlay starts below those controls. Saved widths are suspended when the
+stays one row (a rename field wraps below it); its narrow details overlay starts
+below those controls and ends above the status bar. Saved widths are suspended when the
 responsive layout stacks panes or lacks enough space. Returning to a wide window restores them. Handles follow scrolling and
 are clipped to the active workspace. A handle reaches `--pane-divider-reach`
 (4 px, set in `console_workbench.css`) from the split, centered in a grid gap where panes
@@ -4027,7 +4240,8 @@ shows elapsed seconds and **Cancel**, which stops the backend decode, and Hex
 stays available. Function indexes include imports. **Find** in Inspect searches
 the text of every row on the backend (`search_wasm_inspection`), says how many
 matches the whole module holds, and moves to each match's page; in Hex it
-searches the Hex text. Inspection headings and omission messages are excluded;
+searches the Hex text, and a query of whole bytes (`0061736d` or
+`00 61 73 6d`) finds them with or without spaces, also across rows. Inspection headings and omission messages are excluded;
 partial coverage stays visible. Failures provide **Retry inspection**.
 The stored-evidence window forwards inspection, graphs, identification,
 pseudocode, value flow, module diff and the artifact map to its bundled backend,
@@ -4057,7 +4271,7 @@ byte its evidence rests on. **Details** lists each conclusion's evidence, the
 functions that name a matched table, and the first 200 function label
 suggestions with their category badges. A constant with no listed reference
 says so without concluding the table is unused. The summary steps aside while
-**Graph** is open; the Graph's **Functions** menu badges labeled functions from
+**Graph**, **Readable**, Compare or **Map** is open; the Graph's **Functions** menu badges labeled functions from
 the report's first page of suggestions (the menu's count says when that page is
 not all of them) and its filter matches their labels. Reports are requested only when Inspect or Graph opens,
 cached for four modules, and shown as inert text; a failed read offers **Retry
@@ -4096,14 +4310,25 @@ session changes. A stale request is cancelled. The page keeps no artifact bytes.
 Open **Evidence → Inspect observations & artifacts** in the Requests inspector,
 or **Evidence** from Flow. The initial view leads with the selected request,
 a bounded recorded-observation list and an independently scrolling record inspector.
-It separates native request records, explicit same-process parent links, matching
-nonzero session/process/navigation/frame context and unlinked retained records.
+It separates the request's own records (its lifecycle, its header, body, cookie
+and target records, and the receiver's outcome of each of their artifacts), other
+records linked by a recorded parent, matching nonzero
+session/process/navigation/frame context, and unlinked records. A parent is a
+record of the same process, except where the browser records the outcome or the
+request of a renderer's record: that parent is in the renderer it names. The
+summary counts linked records and exact artifact references, "in view" when the
+session holds more records than the range. The outcomes of a request older than
+the range are read once by its request ID, and the summary says while that runs
+or why it failed.
 The compact request summary keeps the missing-parent count and unknown coverage
 visible beside the reading panes.
 A context match never establishes causation, value flow or request ownership.
 
-The inspector exposes the operation, original bounded inline payload, recorded
-outcome, monotonic time and exact artifact reference. API/property markers do not
+The inspector exposes the operation, the decoded fields of a fixed-layout payload
+above its raw hex, the recorded outcome, monotonic time and exact artifact
+reference. A list row shows a binary record's URL or first decoded fields.
+Identical bytes are stored once, so a body record can name an artifact whose URL
+is another request's; the inspector says so. API/property markers do not
 supply arguments, return values, exceptions or Promise settlement. Observer,
 placement, producer and historical build remain unknown. IDs and original hashes
 are available in **Provenance & exact identifiers**; they do not crowd every row.
@@ -4114,8 +4339,9 @@ from sorted unique session/process IDs, so a later-arriving record can fill one;
 absent numbers alone do not prove capture loss. Long request headings ellipsize
 with their full displayed text in a tooltip. Coverage opens a bounded, keyboard-
 scrollable disclosure above the workspace and never consumes the pane height;
-Escape closes it and restores the summary focus. Records remain in retained
-order within relationship groups, not a cross-process execution timeline.
+Escape closes it and restores the summary focus. Request and linked records are
+listed by their recorded time, the other groups in retained order; neither is a
+cross-process execution timeline.
 
 The view holds one range of up to 5,000 stored records at a time: the newest,
 which each poll replaces, or an older one. When the store holds more, the range
@@ -4126,10 +4352,13 @@ at a time; a newer move supersedes a read still running, a failed read keeps the
 view and says why, and a read that reaches the end of the store is the live newest
 range again. A clear or another store returns to the newest range, since cursors
 do not survive it. The selected request's own lifecycle records, read by ID from
-the request index, stay in view in every range. Artifact references resolve
-against the whole catalog. The view renders 50 observations per page, bounds each
-parent lookup to 32 links and does not fetch a missing parent; the range that holds
-it shows it. Search filters existing observations only. Arrow keys, Home and
+the request index, stay in view in every range, and **Show the records around
+it** moves to the range that holds one. **Inspect recorded parent** finds a parent
+that is not in view the same way. Artifact references resolve against the whole
+catalog. The view renders 50 observations per page. The filter covers the records
+in view: operation, payload, decoded fields, artifact URL, and `event`, `process`,
+`request` or `artifact` with a number. An artifact ID it does not match can be
+looked up in the stored session from the empty list. Arrow keys, Home and
 End move through the displayed order. At 760 px and below, **Observations / Selected
 record** switches between full-width panes. Unchanged refreshes preserve inspector
 DOM, disclosures, focus and scroll. Eviction explicitly clears the selected record
@@ -4143,7 +4372,10 @@ visible; already retained observations remain inspectable after a refresh failur
 original byte size and the approved shared investigation adapter. The adapter opens
 original Sources passively and preserves shared Back history; URL matches never
 substitute. Builds without that adapter show a visible unavailable explanation.
-This tab adds no backend read, capture, analysis or execution. Final composed
+Reads are `GET /api/events` only; this tab adds no capture, analysis or
+execution. In a window 800 px high or less, the request summary takes two lines,
+the filter shows no labels above it and the count shares the pager's row, so the
+list has room for more records. Final composed
 release acceptance must exercise the working adapter with the Sources ownership
 repairs rather than accepting the unavailable standalone state.
 
@@ -4621,8 +4853,9 @@ handler byte locations, operand notes, source/test citations and unresolved
 questions. **Create empty ledger** binds a new draft to the exact definition
 source SHA-256 without inventing entries. It refuses to replace nonempty work.
 **Validate ledger** uses the same schema and identity checks as the agent's
-`opcode-ledger` command. **Export validated ledger JSON** downloads only the
-validated ledger, with no extra analysis envelope; edits invalidate export.
+`opcode-ledger` command; with a file missing, it names what to load first.
+**Export validated ledger JSON** downloads only the validated ledger, with no
+extra analysis envelope; edits invalidate export.
 In the native shell, **Copy validated ledger JSON** explicitly copies that same
 validated document to the clipboard instead. Clipboard refusal leaves the draft
 intact and displays an error; native Blob downloads are not attempted.
@@ -4641,16 +4874,16 @@ before exporting. See [ledger v1](../../protocol/vm-opcode-ledger-v1.md).
 
 ## VM findings workbench
 
-Effects, Reachability, Host links, session sources, byte attributions and selected
-retained samples page through all retained data in groups of 32. The Bytes view
-offers every retained snapshot; the compact handler listing keeps its four-sample
-preview. A workspace with `sampler-unavailable` says static-only: host links keep
-`dispatch-samples-unavailable` and `guest_position` null, and that is the missing
-sampler rather than an empty workspace. Session sources lists same-session stored
+Effects, Reachability, Host links, session sources, byte attributions and
+selected retained samples page through all retained data in groups of 32. The
+Bytes view offers every retained snapshot; the compact handler listing keeps its
+four-sample preview. A workspace with `sampler-unavailable` says static-only:
+host links keep `dispatch-samples-unavailable` and `guest_position` null, and
+the static handlers stay listed. Session sources lists same-session stored
 artifacts only. `chrome://` rows are browser-UI noise. Shared session is
-correlation, not loader provenance, and never a guest position.
-Operand width zero means unknown, matching the producer contract. Source locations
-show exact retained byte ranges without guessing a source line number.
+correlation, not loader provenance, and never a guest position. Operand width
+zero means unknown, matching the producer contract. Source locations show exact
+retained byte ranges without guessing a source line number.
 
 Findings opens retained evidence for the selected finding. The handler listing
 sits beside explicit Effects, Bytes, Reachability, Coverage, Unknowns, and

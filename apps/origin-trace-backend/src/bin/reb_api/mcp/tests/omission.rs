@@ -225,6 +225,69 @@ fn content_in_any_form_is_withheld_where_the_contract_marks_it() {
     assert_eq!(url("JavaScript:SECRET")["omitted"], "string");
 }
 
+/// What a page says in a dialog, and the answer its prompt proposes, are page
+/// text in every answer that reports the dialog. Its kind and the browser's own
+/// heading are not.
+#[test]
+fn a_dialog_keeps_its_kind_and_heading_and_drops_what_the_page_says() {
+    let spec = specification().unwrap();
+    let dialog = json!({"kind": "prompt", "title": "owned.example says",
+        "message": "SECRET", "message_truncated": true, "default_text": "SECRET"});
+    let gone = json!({"omitted": "content"});
+    let mut reported = Vec::new();
+    for (name, (_, _, definition)) in operations(&spec).unwrap() {
+        let mut reports = false;
+        Field::answer(&spec, &definition, 200)
+            .each_named(&mut |path, _| reports |= path == ".dialog");
+        if reports {
+            assert_eq!(
+                withheld(&name, &json!({"dialog": dialog}))["dialog"],
+                json!({"kind": "prompt", "title": "owned.example says",
+                    "message": gone, "message_truncated": true, "default_text": gone}),
+                "{name}"
+            );
+            reported.push(name);
+        }
+    }
+    assert_eq!(
+        reported,
+        [
+            "browser_action",
+            "get_browser_screenshot",
+            "get_browser_snapshot",
+            "get_browser_tabs",
+            "session_action"
+        ]
+    );
+}
+
+/// What this program says about an answer comes whole, however long it is.
+#[test]
+fn a_sentence_of_this_program_comes_through_whole() {
+    let said = "The index is behind the store. ".repeat(12);
+    let row = json!({"source_unavailable": said, "handler_keys": said});
+    for (tool, answer) in [
+        ("get_requests", json!({"incomplete": said})),
+        (
+            "get_recording_dispatchers",
+            json!({"incomplete": said, "more": said, "artifact_lookup_error": said,
+                "dispatchers": [row]}),
+        ),
+        ("browser_action", json!({"unconfirmed": said})),
+        ("session_action", json!({"unconfirmed": said})),
+        (
+            "get_session_completeness",
+            json!({"recording": {"verdict_rests_on": said}}),
+        ),
+        (
+            "list_recording_streams",
+            json!({"recording": {"verdict_rests_on": said}}),
+        ),
+    ] {
+        assert_eq!(withheld(tool, &answer), answer, "{tool}");
+    }
+}
+
 /// Every answer field whose name reads as content says in the contract
 /// whether it is. The name alone decides only for a field nobody declared,
 /// and no such field may ship.

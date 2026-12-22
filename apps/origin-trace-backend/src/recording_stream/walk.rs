@@ -165,7 +165,7 @@ pub trait Sink {
     }
     /// The decision of the instruction at `frame.pc`: 0 or 1 for a branch,
     /// the clamped index for a `br_table`, the index or `u32::MAX` for a
-    /// switch.
+    /// switch. A return has none: the bit it leaves in the stream says nothing.
     fn outcome(&mut self, w: &Walker, frame: &Frame, outcome: u32) -> Flow {
         Flow::Go
     }

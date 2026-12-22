@@ -6,26 +6,33 @@
 //! retained, joined only by exact lifecycle parents: targets from
 //! `request_target` children, headers from the hop's header blocks
 //! (`request_headers::build`, credential values only when asked), and bodies
-//! from their verified artifacts. Nothing is inferred from a URL or adjacency.
+//! from their verified artifacts (`bodies`). Nothing is inferred from a URL or
+//! adjacency. What an entry does not carry is in its `_reb.missing`, counted in
+//! `log._reb.missing`, and an archive that misses anything is not `complete`.
 //!
 //! Native capture keeps a monotonic clock only. `startedDateTime` is that
 //! clock written as an offset from the Unix epoch, so order and spacing are
 //! exact and the calendar date is not; `log.comment` says so.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use base64::Engine;
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
+use crate::artifact_lookup;
 use crate::error::{Error, Result};
 use crate::event_query::{self, EventFilter, RecordRange};
-use crate::evidence;
 use crate::gap_tally::GapTally;
 use crate::request_headers::{self, Credentials, Drops};
 use crate::request_index::{self, RequestIndex};
+
+mod bodies;
+#[cfg(test)]
+mod tests;
+
+use bodies::Gap;
 
 const FORMAT: &str = "reb-request-har-v1";
 /// Rows read from the index under one lock, so a long export never holds it.
@@ -47,7 +54,7 @@ struct Hop<'a> {
 }
 
 /// The records of `row` that `build` reads: every record of its root
-/// request. `artifacts` are the manifest records those records name.
+/// request. `artifacts` are the manifest records `artifacts_of` found.
 pub fn entries(
     row: &Value,
     records: &[Value],
@@ -55,9 +62,10 @@ pub fn entries(
     artifacts: &[Value],
     root: &Path,
     credentials: Credentials,
+    source_bodies: bool,
 ) -> Vec<Value> {
     let Some((session, process, request)) = root_of(row) else {
-        return vec![unlinked(row)];
+        return vec![unlinked(row, &[], artifacts, root, source_bodies)];
     };
     let ours = |event: &Value| {
         event["session_id"] == session.as_str()
@@ -107,7 +115,8 @@ pub fn entries(
         })
         .collect();
     if hops.is_empty() {
-        return vec![unlinked(row)];
+        let own: Vec<&Value> = records.iter().filter(|event| ours(event)).collect();
+        return vec![unlinked(row, &own, artifacts, root, source_bodies)];
     }
     let headers = request_headers::build(
         records,
@@ -123,7 +132,8 @@ pub fn entries(
             .as_array()
             .and_then(|hops| hops.iter().find(|entry| entry["hop"] == hop))
     };
-    let urls: Vec<(String, bool)> = hops
+    let mut unreadable = malformed_blocks(&headers, records, &hops);
+    let urls: Vec<(String, Option<Gap>)> = hops
         .iter()
         .map(|hop| url_of(hop, artifacts, root))
         .collect();
@@ -151,6 +161,7 @@ pub fn entries(
                             .find(|block| block["headers"].is_array())
                     })
             });
+            // An early_hints block is a 103's, never this response's.
             let received = hop_blocks.and_then(|entry| {
                 let response = entry["response"].as_array()?;
                 response
@@ -161,7 +172,7 @@ pub fn entries(
                         response
                             .iter()
                             .rev()
-                            .find(|block| block["headers"].is_array())
+                            .find(|block| block["source"] == "browser" && block["headers"].is_array())
                     })
             });
             let request_headers = har_headers(sent);
@@ -201,8 +212,32 @@ pub fn entries(
             };
             let wait = milliseconds(response_at.unwrap_or(finish) - start);
             let receive = milliseconds(finish - response_at.unwrap_or(finish));
-            let (url, url_complete) = urls[index].clone();
+            let (url, url_gap) = urls[index].clone();
+            let url_complete = url_gap.is_none();
             let hop_method = hop.method.clone().unwrap_or_else(|| method.clone());
+            let mut gaps: Vec<Gap> = url_gap.into_iter().collect();
+            gaps.append(&mut unreadable[index]);
+            let absent = hop_blocks.and_then(|entry| entry["network_block_missing"].as_str());
+            gaps.extend(bodies::header_gaps(
+                "request_headers",
+                &side(hop_blocks, "request"),
+                absent,
+            ));
+            // The final hop of a request that never got a response has none.
+            if !final_hop || !row["response_body"]["response_started"].is_null() {
+                let blocks = side(hop_blocks, "response");
+                gaps.extend(bodies::header_gaps(
+                    "response_headers",
+                    &blocks,
+                    absent.or(Some("no_raw_response")),
+                ));
+            }
+            for (part, headers) in [
+                ("request_headers", &request_headers),
+                ("response_headers", &response_headers),
+            ] {
+                gaps.extend(withheld(part, headers));
+            }
             let mut har_request = json!({
                 "method": hop_method,
                 "url": url,
@@ -213,28 +248,37 @@ pub fn entries(
                 "headersSize": -1,
                 "bodySize": -1,
             });
-            if index == 0
-                && let Some(body) = request_body(records, &hops[0], artifacts, root)
-            {
-                har_request["bodySize"] = body.0;
-                if let Some(data) = body.1 {
+            // The body is recorded once, at the request's start. A redirect that
+            // keeps the method sends it again (Fetch, "HTTP-redirect fetch"),
+            // and one that changed it to GET dropped it.
+            let resent = index == 0 || !matches!(hop_method.as_str(), "GET" | "HEAD");
+            let body = resent.then(|| {
+                bodies::request_body(
+                    body_record(records, &hops[0]),
+                    &hop_method,
+                    artifacts,
+                    root,
+                )
+            });
+            let body_state = body.as_ref().map_or("no_body", |body| body.state);
+            let body_artifact = body.as_ref().and_then(|body| body.artifact.clone());
+            har_request["bodySize"] = body.as_ref().map_or(json!(0), |body| body.size.clone());
+            if let Some(body) = body {
+                if let Some(data) = body.post_data {
                     har_request["postData"] = data;
                 }
+                gaps.extend(body.gaps);
             }
-            let mut content = json!({
-                "size": if final_hop { row["resource_size"].as_i64().unwrap_or(0) } else { 0 },
-                "mimeType": if final_hop { row["mime_type"].as_str().unwrap_or("") } else { "" },
-            });
-            let mut body_case = Value::Null;
-            if final_hop {
-                body_case = row["response_body"]["case"].clone();
-                if let Some((text, encoding)) = response_body(row, artifacts, root) {
-                    content["text"] = json!(text);
-                    if let Some(encoding) = encoding {
-                        content["encoding"] = json!(encoding);
-                    }
-                }
-            }
+            let (content, body_case, response_artifact) = if final_hop {
+                let body =
+                    bodies::response_body(row, &hop_method, artifacts, root, source_bodies);
+                let content = content(row, &body);
+                gaps.extend(body.gaps);
+                (content, row["response_body"]["case"].clone(), body.artifact)
+            } else {
+                // The network stack discards a redirect's body unread.
+                (json!({"size": 0, "mimeType": ""}), json!("redirected"), None)
+            };
             let redirect_url = next
                 .map(|_| urls[index + 1].0.clone())
                 .unwrap_or_default();
@@ -270,10 +314,19 @@ pub fn entries(
                     "url_complete": url_complete,
                     "request_headers": block_state(sent, hop_blocks, "request"),
                     "response_headers": block_state(received, hop_blocks, "response"),
+                    "request_body": body_state,
+                    "request_body_artifact_id": body_artifact,
                     "response_body": body_case,
+                    "response_body_artifact_id": response_artifact,
+                    "shields": if final_hop { row["shields"].clone() } else { Value::Null },
                     "credential_values": credentials.name(),
+                    "missing": documents(&gaps),
                 },
             });
+            if index > 0 && resent {
+                // Whose record this is: this hop has none of its own.
+                entry["_reb"]["request_body_hop"] = json!(0);
+            }
             if let Some(address) = received.and_then(|block| block["remote_address"].as_str()) {
                 entry["serverIPAddress"] = json!(address);
             }
@@ -292,49 +345,215 @@ fn root_of(row: &Value) -> Option<(String, u64, String)> {
     ))
 }
 
-/// A row with no lifecycle start to join hops to, such as a memory-cache
-/// reuse: one entry from the row alone, labeled as such.
-fn unlinked(row: &Value) -> Value {
-    let start = number(&row["first_time_ns"]);
-    let path = row["path"].as_str().unwrap_or("").to_owned();
-    json!({
-        "startedDateTime": iso_date(start),
-        "time": row["duration_ns"].as_str().and_then(|d| d.parse::<u64>().ok()).map_or(0.0, milliseconds),
-        "request": {"method": row["method"], "url": path, "httpVersion": "", "cookies": [], "headers": [],
-            "queryString": query_string(&path), "headersSize": -1, "bodySize": -1},
-        "response": {"status": row["status"].as_u64().unwrap_or(0), "statusText": "", "httpVersion": "",
-            "cookies": [], "headers": [],
-            "content": {"size": row["resource_size"].as_i64().unwrap_or(0), "mimeType": row["mime_type"].as_str().unwrap_or("")},
-            "redirectURL": "", "headersSize": -1, "bodySize": -1},
-        "cache": {},
-        "timings": {"send": 0, "wait": 0, "receive": 0},
-        "_reb": {"row_id": row["id"], "hop": 0, "hops": 0, "outcome": "unlinked",
-            "monotonic_time_ns": start.to_string(), "url_complete": false,
-            "memory_cache": row["memory_cache"], "target_kind": row["target_kind"]},
+/// The hop index of each malformed header record, as a gap of its side.
+fn malformed_blocks(headers: &Value, records: &[Value], hops: &[Hop]) -> Vec<Vec<Gap>> {
+    let mut gaps = vec![Vec::new(); hops.len()];
+    for sequence in headers["malformed_records"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(record) = records.iter().find(|record| {
+            record["sequence_number"] == *sequence
+                && record["process_id"] == hops[0].record["process_id"]
+        }) else {
+            continue;
+        };
+        // A response block names response_started, which is the final hop's.
+        let hop = hops
+            .iter()
+            .position(|hop| hop.record["sequence_number"] == record["parent_event_id"])
+            .unwrap_or(hops.len() - 1);
+        let part = if record["type"] == "request_headers" {
+            "request_headers"
+        } else {
+            "response_headers"
+        };
+        gaps[hop].push(Gap::new(part, "malformed"));
+    }
+    gaps
+}
+
+/// One side's blocks of a hop, in record order.
+fn side<'a>(hop: Option<&'a Value>, side: &str) -> Vec<&'a Value> {
+    hop.and_then(|hop| hop[side].as_array())
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// A gap for a side whose credential values the caller did not ask for.
+fn withheld(part: &'static str, headers: &Value) -> Option<Gap> {
+    headers
+        .as_array()?
+        .iter()
+        .any(|header| header["_reb_withheld"] == true)
+        .then(|| Gap::new(part, "credential_values_withheld"))
+}
+
+fn documents(gaps: &[Gap]) -> Vec<Value> {
+    gaps.iter().map(Gap::document).collect()
+}
+
+/// HAR `content` of the row's final response. With text its size is the
+/// text's own decoded length: a stopped response has no recorded one.
+fn content(row: &Value, body: &bodies::ResponseBody) -> Value {
+    let mut content = json!({
+        "size": row["resource_size"].as_i64().unwrap_or(0),
+        "mimeType": row["mime_type"].as_str().unwrap_or(""),
+    });
+    if let Some((text, base64)) = &body.text {
+        content["size"] = json!(body.size);
+        content["text"] = json!(text);
+        if *base64 {
+            content["encoding"] = json!("base64");
+        }
+    }
+    if let Some(comment) = &body.comment {
+        content["comment"] = json!(comment);
+    }
+    content
+}
+
+/// The request's `request_body` record, the child of its start.
+fn body_record<'a>(records: &'a [Value], start: &Hop) -> Option<&'a Value> {
+    records.iter().find(|child| {
+        child["type"] == "request_body"
+            && child["session_id"] == start.record["session_id"]
+            && child["process_id"] == start.record["process_id"]
+            && child["parent_event_id"] == start.record["sequence_number"]
     })
 }
 
-/// The hop's URL and whether it is the whole captured target. A target past
-/// 116 bytes is read from its verified artifact; without one the prefix
-/// stands, marked incomplete.
-fn url_of(hop: &Hop, artifacts: &[Value], root: &Path) -> (String, bool) {
+/// A row with no lifecycle start to join hops to, such as a memory-cache
+/// reuse or an answer from a service worker: one entry from the row and the
+/// root request's `own` records, labeled as such.
+fn unlinked(
+    row: &Value,
+    own: &[&Value],
+    artifacts: &[Value],
+    root: &Path,
+    source_bodies: bool,
+) -> Value {
+    let start = number(&row["first_time_ns"]);
+    let method = row["method"].as_str().unwrap_or("GET");
+    let of = |kind: &str| own.iter().find(|event| event["type"] == kind).copied();
+    let (url, url_gap) = row_url(row, of("request_target"), artifacts, root);
+    let request = bodies::request_body(of("request_body"), method, artifacts, root);
+    let response = bodies::response_body(row, method, artifacts, root, source_bodies);
+    let case = &row["response_body"]["case"];
+    let mut gaps: Vec<Gap> = url_gap.clone().into_iter().collect();
+    // Blink made no request for these, so there were no headers.
+    if row["memory_cache"] != true && row["static_data"] != true {
+        let reason = |kind: &str| match of(kind) {
+            Some(_) => "request_start_missing",
+            None => "no_record",
+        };
+        gaps.push(Gap::new("request_headers", reason("request_headers")));
+        if !matches!(
+            case.as_str(),
+            Some("pending" | "failed_before_response" | "cancelled_before_response")
+        ) {
+            gaps.push(Gap::new("response_headers", reason("response_headers")));
+        }
+    }
+    gaps.extend(request.gaps);
+    gaps.extend(response.gaps.iter().cloned());
+    // Only the whole duration is known, not where the response began.
+    let time = row["duration_ns"]
+        .as_str()
+        .and_then(|duration| duration.parse::<u64>().ok())
+        .map_or(0.0, milliseconds);
+    let mut har_request = json!({"method": row["method"], "url": url, "httpVersion": "", "cookies": [], "headers": [],
+        "queryString": query_string(&url), "headersSize": -1, "bodySize": request.size});
+    if let Some(data) = request.post_data {
+        har_request["postData"] = data;
+    }
+    json!({
+        "startedDateTime": iso_date(start),
+        "time": time,
+        "request": har_request,
+        "response": {"status": row["status"].as_u64().unwrap_or(0), "statusText": "", "httpVersion": "",
+            "cookies": [], "headers": [], "content": content(row, &response),
+            "redirectURL": "", "headersSize": -1, "bodySize": -1},
+        "cache": {},
+        "timings": {"send": 0, "wait": time, "receive": 0},
+        "_reb": {"row_id": row["id"], "hop": 0, "hops": 0, "outcome": "unlinked",
+            "monotonic_time_ns": start.to_string(), "url_complete": url_gap.is_none(),
+            "memory_cache": row["memory_cache"], "target_kind": row["target_kind"],
+            "request_body": request.state, "request_body_artifact_id": request.artifact,
+            "response_body": case, "response_body_artifact_id": response.artifact,
+            "missing": documents(&gaps)},
+    })
+}
+
+/// The URL a row shows, with a target past 116 bytes read from the artifact
+/// its `child` record names.
+fn row_url(
+    row: &Value,
+    child: Option<&Value>,
+    artifacts: &[Value],
+    root: &Path,
+) -> (String, Option<Gap>) {
+    let path = row["path"].as_str().unwrap_or("").to_owned();
+    let Some(prefix) = row["target"].as_str() else {
+        let reason = if row["target_malformed"] == true {
+            "malformed"
+        } else {
+            "host_only"
+        };
+        return (path, Some(Gap::new("url", reason)));
+    };
+    if row["url_truncated"] != true {
+        return (path, None);
+    }
+    let whole = child
+        .and_then(|child| Some((child, request_index::decode_target(child)?)))
+        .map(|(child, target)| whole_target(child, &target, artifacts, root));
+    match (whole, path.strip_suffix(prefix)) {
+        (Some(Ok(text)), Some(origin)) => (format!("{origin}{text}"), None),
+        (Some(Err(gap)), _) => (path, Some(gap)),
+        _ => (path, Some(Gap::new("url", "target_cut"))),
+    }
+}
+
+/// A target past 116 bytes, whole from its verified artifact.
+fn whole_target(
+    child: &Value,
+    target: &request_index::Target,
+    artifacts: &[Value],
+    root: &Path,
+) -> std::result::Result<String, Gap> {
+    let artifact = named(artifacts, child, "request_target");
+    if artifact.is_none() && child["artifact_id"] == "0" {
+        return Err(Gap::new("url", "target_cut"));
+    }
+    bodies::retained(root, artifact, Some(u64::from(target.length)), None)
+        .map(|bytes| request_index::payload_text(&bytes))
+        .map_err(|reason| Gap {
+            artifact: child["artifact_id"].as_str().map(str::to_owned),
+            ..Gap::new("url", reason)
+        })
+}
+
+/// The hop's URL, and why it is not the whole captured target. A target past
+/// 116 bytes is read from its verified artifact; without one the prefix stands.
+fn url_of(hop: &Hop, artifacts: &[Value], root: &Path) -> (String, Option<Gap>) {
     let host = hop.host.clone().unwrap_or_default();
     let Some(child) = hop.target else {
         // A metadata-only session names the host alone.
-        return (host, false);
+        return (host, Some(Gap::new("url", "host_only")));
     };
     let Some(target) = request_index::decode_target(child) else {
-        return (host, false);
+        return (host, Some(Gap::new("url", "malformed")));
     };
     let mut text = target.text.clone();
-    let mut complete = target.length as usize <= 116;
-    if !complete
-        && let Some(artifact) = named(artifacts, child, "request_target")
-        && let Ok(bytes) = evidence::content(root, artifact, target.length as usize)
-        && bytes.len() == target.length as usize
-    {
-        text = request_index::payload_text(&bytes);
-        complete = true;
+    let mut gap = None;
+    if target.length > 116 {
+        match whole_target(child, &target, artifacts, root) {
+            Ok(whole) => text = whole,
+            Err(error) => gap = Some(error),
+        }
     }
     let port = if target.port != 0 {
         format!(":{}", target.port)
@@ -346,7 +565,7 @@ fn url_of(hop: &Hop, artifacts: &[Value], root: &Path) -> (String, bool) {
         Some(scheme) => format!("{scheme}://{host}{port}{text}"),
         None => format!("{host}{port}{text}"),
     };
-    (url, complete)
+    (url, gap)
 }
 
 /// The one manifest record of `kind` that `record` names.
@@ -356,105 +575,6 @@ fn named<'a>(artifacts: &'a [Value], record: &Value, kind: &str) -> Option<&'a V
         artifact["artifact_id"] == id
             && artifact["session_id"] == record["session_id"]
             && artifact["kind"] == kind
-    })
-}
-
-/// `bodySize` and `postData` from the request's `request_body` record
-/// (protocol/native-network-v2.md), with the bytes when they were retained
-/// whole. A truncated or refused body keeps its size and says why.
-fn request_body(
-    records: &[Value],
-    start: &Hop,
-    artifacts: &[Value],
-    root: &Path,
-) -> Option<(Value, Option<Value>)> {
-    let record = records.iter().find(|child| {
-        child["type"] == "request_body"
-            && child["session_id"] == start.record["session_id"]
-            && child["process_id"] == start.record["process_id"]
-            && child["parent_event_id"] == start.record["sequence_number"]
-    })?;
-    let bytes = hex::decode(record["payload"].as_str()?).ok()?;
-    if bytes.len() != 128 || u16::from_le_bytes([bytes[0], bytes[1]]) != 1 {
-        return None;
-    }
-    let state = bytes[5];
-    let type_length = (bytes[7] as usize).min(64);
-    let length = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
-    let mime = String::from_utf8_lossy(&bytes[64..64 + type_length]).into_owned();
-    // State 1: no body object at all.
-    if state == 1 {
-        return Some((json!(0), None));
-    }
-    let mut data = json!({"mimeType": mime, "text": ""});
-    let state_name = [
-        "",
-        "no_body",
-        "empty",
-        "metadata_only",
-        "captured",
-        "captured_truncated",
-        "not_captured_body_kind",
-        "not_captured_artifact_unavailable",
-        "not_captured_transfer_refused",
-        "not_captured_url",
-        "not_captured_session_budget",
-        "not_captured_credential_form",
-    ]
-    .get(state as usize)
-    .copied()
-    .unwrap_or("unknown");
-    data["_reb_state"] = json!(state_name);
-    if state == 4
-        && let Some(artifact) = named(artifacts, record, "request_body")
-        && let Ok(body) = evidence::content(
-            root,
-            artifact,
-            artifact["byte_size"].as_u64().unwrap_or(0) as usize,
-        )
-    {
-        match String::from_utf8(body) {
-            Ok(text) => data["text"] = json!(text),
-            Err(error) => {
-                data["comment"] = json!("Binary body: its bytes are in _reb_base64.");
-                data["_reb_base64"] =
-                    json!(base64::engine::general_purpose::STANDARD.encode(error.into_bytes()));
-            }
-        }
-    } else if state != 2 {
-        data["comment"] = json!(format!("Body not retained whole: {state_name}."));
-    }
-    Some((json!(length), Some(data)))
-}
-
-/// The final response's retained body as HAR `content.text`, base64 when it
-/// is not UTF-8. Only a body retained whole is written; a partial body's
-/// case stays in `_reb.response_body`.
-fn response_body(
-    row: &Value,
-    artifacts: &[Value],
-    root: &Path,
-) -> Option<(String, Option<&'static str>)> {
-    let body = &row["response_body"];
-    let id = body["artifact_id"].as_str()?;
-    if body["body_length"] != body["captured_length"] {
-        return None;
-    }
-    let artifact = artifacts
-        .iter()
-        .find(|artifact| artifact["artifact_id"] == id && artifact["kind"] == "response_body")?;
-    let bytes = evidence::content(
-        root,
-        artifact,
-        artifact["byte_size"].as_u64().unwrap_or(0) as usize,
-    )
-    .ok()?;
-    Some(match String::from_utf8(bytes) {
-        Ok(text) => (text, None),
-        Err(error) => (
-            base64::engine::general_purpose::STANDARD.encode(error.into_bytes()),
-            Some("base64"),
-        ),
     })
 }
 
@@ -576,25 +696,38 @@ pub fn iso_date(ns: u64) -> String {
     )
 }
 
-/// The manifest records that `records` and the row's response body name,
-/// each found by its ID in the artifact lookup index rather than by a scan of
-/// the whole manifest.
-pub fn artifacts_of(root: &Path, row: &Value, records: &[Value]) -> Result<Vec<Value>> {
-    let mut ids: Vec<&str> = records
+/// The manifest records that `records` and the row's response body name, and
+/// the script or module its final response created, each found in the artifact
+/// lookup index rather than by a scan of the whole manifest.
+pub fn artifacts_of(
+    root: &Path,
+    row: &Value,
+    records: &[Value],
+    source_bodies: bool,
+) -> Result<Vec<Value>> {
+    let ids: BTreeSet<&str> = records
         .iter()
         .chain([&row["response_body"]])
         .filter_map(|record| record["artifact_id"].as_str())
         .filter(|id| *id != "0")
         .collect();
-    ids.sort_unstable();
-    ids.dedup();
-    let mut found = Vec::with_capacity(ids.len());
-    for id in ids {
-        match evidence::find_artifact(root, id) {
-            Ok(artifact) => found.push(artifact),
-            Err(error) if error.status == 404 => {}
-            Err(error) => return Err(error),
-        }
+    let ids: Vec<&str> = ids.into_iter().collect();
+    let deadline = || std::time::Instant::now() + artifact_lookup::LOOKUP_DEADLINE;
+    let mut found: Vec<Value> = if ids.is_empty() {
+        Vec::new()
+    } else {
+        artifact_lookup::find_many(root, &ids, deadline())?
+            .into_values()
+            .collect()
+    };
+    let response = &row["response_body"]["response_started"];
+    if source_bodies && row["response_body"]["case"] == "source_artifact" && !response.is_null() {
+        found.extend(artifact_lookup::response_sources(
+            root,
+            number(&response["session_id"]),
+            number(&response["sequence_number"]),
+            deadline(),
+        )?);
     }
     Ok(found)
 }
@@ -641,12 +774,17 @@ pub struct Export<'a> {
     pub store: &'a Path,
     pub artifacts: &'a Path,
     pub credentials: Credentials,
+    /// Whether a script or Wasm response is read from its source artifact. The
+    /// backend map reads each distinct script itself, once.
+    pub source_bodies: bool,
 }
 
 /// Writes the whole archive of `rows`, in their order, with one row's records
 /// in memory at a time. The archive is valid JSON however it ends: a failure
 /// after the first byte closes it with `_reb.complete` false and the error,
-/// since the status line has already been sent.
+/// since the status line has already been sent. `_reb.complete` is also false
+/// when an entry misses something, counted by part and reason in
+/// `_reb.missing`, or when the index had not read the whole store.
 pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     let header = json!({"name": "Origin Trace", "version": env!("CARGO_PKG_VERSION")});
     let opening = format!(
@@ -658,6 +796,8 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     }
     let mut written = 0u64;
     let mut outcomes: HashMap<&'static str, u64> = HashMap::new();
+    let mut missing: BTreeMap<(String, String), u64> = BTreeMap::new();
+    let mut incomplete = 0u64;
     let result = (|| -> Result<bool> {
         let mut drops: HashMap<String, Drops> = HashMap::new();
         for batch in rows.chunks(BATCH) {
@@ -673,6 +813,20 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
                         _ => "complete",
                     };
                     *outcomes.entry(outcome).or_default() += 1;
+                    let gaps: BTreeSet<(String, String)> = entry["_reb"]["missing"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|gap| {
+                            ["part", "reason"]
+                                .map(|key| gap[key].as_str().unwrap_or("").to_owned())
+                                .into()
+                        })
+                        .collect();
+                    incomplete += u64::from(!gaps.is_empty());
+                    for gap in gaps {
+                        *missing.entry(gap).or_default() += 1;
+                    }
                     let separator: &[u8] = if written == 0 { b"" } else { b"," };
                     let bytes = serde_json::to_vec(&entry).expect("A HAR entry serializes");
                     written += 1;
@@ -684,14 +838,22 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
         }
         Ok(true)
     })();
-    let (complete, error) = match result {
+    let error = match result {
         Ok(false) => return,
-        Ok(true) => (true, Value::Null),
-        Err(error) => (false, json!(error.message)),
+        Ok(true) => Value::Null,
+        Err(error) => json!(error.message),
     };
+    let complete = error.is_null() && incomplete == 0 && index["complete"] == true;
+    let missing: Vec<Value> = missing
+        .into_iter()
+        .map(
+            |((part, reason), entries)| json!({"part": part, "reason": reason, "entries": entries}),
+        )
+        .collect();
     let closing = json!({
         "format": FORMAT, "complete": complete, "error": error, "rows": rows.len(),
         "entries": written, "outcomes": outcomes, "index": index,
+        "incomplete_entries": incomplete, "missing": missing,
         "credential_values": export.credentials.name(),
     });
     if sink.write(format!("],\"_reb\":{closing}}}}}").as_bytes()) {
@@ -733,9 +895,10 @@ fn row_entries(
             row,
             &[],
             &Drops::default(),
-            &[],
+            &artifacts_of(export.artifacts, row, &[], export.source_bodies)?,
             export.artifacts,
             export.credentials,
+            export.source_bodies,
         ));
     };
     let offset = |key: &str| {
@@ -765,7 +928,7 @@ fn row_entries(
         let tally = export.gaps.drops(export.store, &session)?;
         drops.insert(session.clone(), tally);
     }
-    let artifacts = artifacts_of(export.artifacts, row, &records)?;
+    let artifacts = artifacts_of(export.artifacts, row, &records, export.source_bodies)?;
     Ok(entries(
         row,
         &records,
@@ -773,21 +936,6 @@ fn row_entries(
         &artifacts,
         export.artifacts,
         export.credentials,
+        export.source_bodies,
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn monotonic_time_is_an_epoch_offset() {
-        assert_eq!(iso_date(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(iso_date(1_500_123_456_789), "1970-01-01T00:25:00.123Z");
-        // 2000-03-01, past a century leap rule.
-        assert_eq!(
-            iso_date(951_868_800_000_000_000),
-            "2000-03-01T00:00:00.000Z"
-        );
-    }
 }

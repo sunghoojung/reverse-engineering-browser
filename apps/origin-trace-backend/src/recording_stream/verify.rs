@@ -8,14 +8,12 @@
 //! failed one is not `whole` either.
 use super::{
     build::BuildReport,
+    chunk_check::Digests,
     error::{Reason, StreamError},
-    index::Index,
     inputs::{ByReason, InputSummary},
     source::{CHUNK_HEADER_BYTES, CHUNK_WORDS, ChunkMeta, Manifest, ManifestStream},
 };
 use serde::Serialize;
-use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read};
 
 pub const CONDITION_NAMES: [&str; 5] = [
     "manifest closed and stream ended",
@@ -197,26 +195,45 @@ fn inputs_verdict(
     if marked > 0 {
         let (word, reason) = summary.first_mark.unwrap_or((0, 0));
         reasons.push(format!(
-            "{marked} values are marked as not held ({}); the first, reason {reason}, is at word {word}",
+            "{marked} {} marked as not held ({}); the first, reason {reason}, is at word {word}",
+            if marked == 1 {
+                "value is"
+            } else {
+                "values are"
+            },
             summary.by_reason.describe()
         ));
     }
     if summary.undescribed > 0 {
         reasons.push(format!(
-            "{} entities have content of a kind the contract does not describe (flag bit 6)",
-            summary.undescribed
+            "{} {} content of a kind the contract does not describe (flag bit 6)",
+            summary.undescribed,
+            if summary.undescribed == 1 {
+                "entity has"
+            } else {
+                "entities have"
+            }
         ));
     }
     if summary.shared_buffers > 0 {
         reasons.push(format!(
-            "{} shared buffers became visible to a second agent (host_read kind 7), whose writes the stream cannot place",
-            summary.shared_buffers
+            "{} shared {} became visible to a second agent (host_read kind 7), whose writes the stream cannot place",
+            summary.shared_buffers,
+            if summary.shared_buffers == 1 {
+                "buffer"
+            } else {
+                "buffers"
+            }
         ));
     }
     if summary.dropped > 0 {
         reasons.push(format!(
-            "{} crossings were dropped while the recorder was writing a record (host_read kind 11, the first at word {})",
-            summary.dropped,
+            "{} dropped while the recorder was writing a record (host_read kind 11, the first at word {})",
+            if summary.dropped == 1 {
+                "1 crossing was".to_owned()
+            } else {
+                format!("{} crossings were", summary.dropped)
+            },
             summary.first_dropped.unwrap_or(0)
         ));
     }
@@ -265,12 +282,14 @@ pub struct RecordingFacts<'a> {
     pub unlisted: &'a [u64],
 }
 
-/// Conditions 1 and 2 from the manifest and the chunk files.
+/// Conditions 1 and 2 from the manifest, the chunk files and what is known of
+/// their digests. This reads no file: a chunk whose digest was not taken is
+/// `pending`, never passed.
 pub fn check_container(
     recording: &RecordingFacts,
     entry: Option<&ManifestStream>,
     chunks: &[ChunkMeta],
-    index: Option<&Index>,
+    digests: &Digests,
 ) -> (Condition, Condition) {
     let Some(manifest) = recording.manifest else {
         if let Some(error) = recording.manifest_error {
@@ -341,13 +360,13 @@ pub fn check_container(
     if entry.state == "writing" {
         return (one, Condition::pending(2, "the stream is still written"));
     }
-    (one, check_chunks(entry, chunks, index, manifest.closed))
+    (one, check_chunks(entry, chunks, digests, manifest.closed))
 }
 
 fn check_chunks(
     entry: &ManifestStream,
     chunks: &[ChunkMeta],
-    index: Option<&Index>,
+    digests: &Digests,
     closed: bool,
 ) -> Condition {
     let fail = |message: String, word: u64| Condition::fail(2, message, Some((word, 0)));
@@ -367,63 +386,40 @@ fn check_chunks(
             listed_words.min(entry.words),
         );
     }
+    check_files(entry, chunks, digests, closed)
+}
+
+/// The part of condition 2 the chunk files answer: each one the manifest lists
+/// is on disk, whole, in its place and hashes to its digest, and no other is
+/// there.
+pub fn check_files(
+    entry: &ManifestStream,
+    chunks: &[ChunkMeta],
+    digests: &Digests,
+    closed: bool,
+) -> Condition {
+    let fail = |message: String, word: u64| Condition::fail(2, message, Some((word, 0)));
     let mut at = 0u64;
     let mut open_chunk = None;
+    let mut unchecked = 0u64;
     for (n, listed) in entry.chunks.iter().enumerate() {
-        let Some(chunk) = chunks.iter().find(|c| c.number == n as u64) else {
+        let Ok(found) = chunks.binary_search_by_key(&(n as u64), |c| c.number) else {
             return fail(format!("chunk {n} is not on disk"), at);
         };
-        if let Some(damage) = &chunk.damage {
-            return fail(format!("chunk {n}: {damage}"), at);
-        }
-        if chunk.stream != entry.stream {
-            return fail(
-                format!("chunk {n} says it belongs to stream {}", chunk.stream),
-                at,
-            );
-        }
-        if chunk.first != at {
-            return fail(
-                format!(
-                    "chunk {n} starts at word {} and the words before it end at {at}",
-                    chunk.first
-                ),
-                at,
-            );
-        }
-        if chunk.words != listed.words {
-            return fail(
-                format!(
-                    "chunk {n} holds {} words and the manifest says {}",
-                    chunk.words, listed.words
-                ),
-                at,
-            );
-        }
-        let size = CHUNK_HEADER_BYTES + listed.words * 8;
-        if chunk.file_bytes != size {
-            return fail(
-                format!(
-                    "chunk {n} is {} bytes and {} words take {size}",
-                    chunk.file_bytes, listed.words
-                ),
-                at,
-            );
-        }
-        let last = n + 1 == entry.chunks.len();
-        if !last && listed.words != CHUNK_WORDS {
-            return fail(
-                format!("chunk {n} is short and chunk {} follows it", n + 1),
-                at,
-            );
+        let chunk = &chunks[found];
+        if let Some(fault) = chunk_fault(entry, n, chunk, at) {
+            return fail(format!("chunk {n} {fault}"), at);
         }
         match &listed.sha256 {
             // A chunk the recorder has not closed has no digest yet.
             None if !closed => open_chunk = open_chunk.or(Some(n)),
             None => return fail(format!("chunk {n} has no digest in the manifest"), at),
-            Some(expected) => match digest_matches(chunk, expected, index) {
-                Ok(true) => {}
-                Ok(false) => return fail(format!("chunk {n} does not hash to its digest"), at),
+            Some(expected) => match digests.matches(chunk, expected) {
+                Ok(Some(true)) => {}
+                Ok(Some(false)) => {
+                    return fail(format!("chunk {n} does not hash to its digest"), at);
+                }
+                Ok(None) => unchecked += 1,
                 Err(error) => return fail(format!("chunk {n} cannot be read: {error}"), at),
             },
         }
@@ -447,45 +443,52 @@ fn check_chunks(
             format!("chunk {n} has no digest yet: the recorder has not closed it"),
         );
     }
+    if unchecked > 0 {
+        return Condition::pending(
+            2,
+            format!(
+                "{unchecked} of {} chunks are not checked against their digests yet; ask again",
+                entry.chunks.len()
+            ),
+        );
+    }
     Condition::pass(2)
 }
 
-/// Whether a chunk's words hash to the digest the manifest holds. A match is
-/// remembered in the index, keyed by what was hashed, so a stream of many
-/// gigabytes is hashed once.
-fn digest_matches(
+/// What is wrong with the file of chunk `n` before its words are looked at, as
+/// the end of a sentence about it. `first` is the word it has to start at.
+pub fn chunk_fault(
+    entry: &ManifestStream,
+    n: usize,
     chunk: &ChunkMeta,
-    expected: &str,
-    index: Option<&Index>,
-) -> std::io::Result<bool> {
-    let key = format!("digest:{}", chunk.number);
-    let remembered = format!("{expected}:{}:{}", chunk.words, chunk.file_bytes);
-    if let Some(index) = index
-        && index.meta_text(&key).ok().flatten().as_deref() == Some(remembered.as_str())
-    {
-        return Ok(true);
+    first: u64,
+) -> Option<String> {
+    let listed = entry.chunks[n].words;
+    let size = CHUNK_HEADER_BYTES + listed.saturating_mul(8);
+    if let Some(damage) = &chunk.damage {
+        Some(format!("is damaged: {damage}"))
+    } else if chunk.stream != entry.stream {
+        Some(format!("says it belongs to stream {}", chunk.stream))
+    } else if chunk.first != first {
+        Some(format!(
+            "starts at word {} and the words before it end at {first}",
+            chunk.first
+        ))
+    } else if chunk.words != listed {
+        Some(format!(
+            "holds {} words and the manifest says {listed}",
+            chunk.words
+        ))
+    } else if chunk.file_bytes != size {
+        Some(format!(
+            "is {} bytes and {listed} words take {size}",
+            chunk.file_bytes
+        ))
+    } else if n + 1 != entry.chunks.len() && listed != CHUNK_WORDS {
+        Some(format!("is short and chunk {} follows it", n + 1))
+    } else {
+        None
     }
-    let mut file = File::open(&chunk.path)?;
-    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(CHUNK_HEADER_BYTES))?;
-    let mut hasher = Sha256::new();
-    let mut remaining = chunk.words * 8;
-    let mut buffer = vec![0u8; 1 << 20];
-    while remaining > 0 {
-        let n = (remaining as usize).min(buffer.len());
-        file.read_exact(&mut buffer[..n])?;
-        hasher.update(&buffer[..n]);
-        remaining -= n as u64;
-    }
-    let digest: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let ok = digest.eq_ignore_ascii_case(expected);
-    if ok && let Some(index) = index {
-        let _ = index.set_meta_text(&key, &remembered);
-    }
-    Ok(ok)
 }
 
 /// The coverage a light stream has: bit 2 alone.
@@ -643,6 +646,28 @@ pub fn check_walk(
         three.name = LIGHT_CONDITION_THREE;
     }
     [three, four.unwrap(), five.unwrap()]
+}
+
+/// Conditions 3 to 5 of a stream whose files hold `words` of the `listed` words
+/// it had. The walk came to where the files stop and not to the end of the
+/// stream, so only a failure on the way there stands: a record cut at that place
+/// is the missing file's doing, which condition 2 names.
+pub fn stopped_short(
+    walk: [Condition; 3],
+    cut: Option<u64>,
+    words: u64,
+    listed: u64,
+) -> [Condition; 3] {
+    walk.map(|condition| {
+        let cut_there = condition.number == 4 && cut.is_some() && condition.word == cut;
+        if condition.state == "fail" && !cut_there {
+            return condition;
+        }
+        let message = format!(
+            "the files hold {words} of the {listed} words of the stream, so its end was not read"
+        );
+        Condition::pending(condition.number, message)
+    })
 }
 
 /// What the stream says of itself in its first record.

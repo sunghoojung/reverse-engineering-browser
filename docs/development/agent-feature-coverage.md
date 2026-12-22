@@ -94,13 +94,13 @@ Every option is off unless the start names it, and none is inherited.
 | Backend (Stack, Hosts & routes) | `get_backend_map` with the Traffic filters or `rows` | R | Added; derived names, counts, templates and short tokens only, so it is listed at every level |
 | Export… → HAR (selected request or filtered list), Copy as cURL and Copy as fetch | `export_requests_har` (`rows`, or the list's filters and `through`) | F | Added; Full access only, because the archive holds headers, credential values and bodies. A large archive returns a structural summary, so narrow it with `rows` |
 | Recording streams (complete recording): verdicts, per-function counts, executed steps, every run of a site, which place dispatches an interpreter and the order of its handlers, where an event stands | `list_recording_streams`, `get_recording_functions`, `get_recording_steps`, `get_recording_site_executions`, `get_recording_dispatchers`, `locate_recording_event` | R | Added; names functions by module hash and offsets or by source range and never returns source, bytecode or values, so it is listed at every level |
+| Recording streams: the source text of one recorded JavaScript function, or of every handler of a dispatcher | `get_recording_function_source` | F | Added; Full access only, because it returns captured source |
 | Evidence tab and Inspect observations & artifacts | `get_events`, `get_artifacts` with filters | R | Covered |
 | Trace origin | `get_origin_trace` | R | Covered |
 | Decode value | `decoder_action` `transform` with the value | A, or F to read the value | Partial: below Full access captured values are omitted, so the agent can decode only values it can see or the researcher pinned |
 | Related VM candidates | `get_vm_analysis` | A | Covered |
 | Save to Collection | `get_api_collection`, `replace_api_collection` | F to read, A to write | Covered; the dock reads the Collection only at Full access, because it holds the researcher's drafts |
 | Rename request (evidence names) | `get_analyst_workspace`, `analyst_action` `replace_local_analyst_workspace` | F to read, A to write | Covered; names live in one Analyst file |
-| Export… (Go, JavaScript or Python client project) | none | none | Not exposed: the generator runs in the page and writes a ZIP through the macOS Save dialog the researcher controls. An agent reads the same inputs (`get_requests`, `get_request_headers`, `get_request_cookies`, `get_artifact_text`) and writes a client itself |
 | Copy URL | none | none | Not exposed: clipboard only; the URL is in `get_requests` |
 | Column choice, widths, pane layout | none | none | Not exposed: per-viewer layout stored in the page |
 

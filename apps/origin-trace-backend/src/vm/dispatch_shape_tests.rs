@@ -194,7 +194,8 @@ fn javascript_sites_record_the_native_probe_anchor() {
 }
 
 /// Every embedded copy of the classification contract matches the
-/// standalone versioned schema after reference rewriting.
+/// standalone versioned schema after reference rewriting. The OpenAPI copies
+/// may add content marks, which the standalone schemas never carry.
 #[test]
 fn dispatch_classification_contract_copies_match_the_standalone_schema() {
     let standalone: Value = serde_json::from_str(include_str!(
@@ -226,15 +227,16 @@ fn dispatch_classification_contract_copies_match_the_standalone_schema() {
     .unwrap();
     let openapi: Value =
         serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
+    let openapi = crate::validation::without_content_marks(&openapi["components"]["schemas"]);
     for (defs, prefix) in [
         (&analysis["$defs"], "#/$defs".to_owned()),
         (&workspace["$defs"], "#/$defs".to_owned()),
         (
-            &openapi["components"]["schemas"]["VmAnalysis"]["$defs"],
+            &openapi["VmAnalysis"]["$defs"],
             "#/components/schemas/VmAnalysis/$defs".to_owned(),
         ),
         (
-            &openapi["components"]["schemas"]["VmOpcodeWorkspace"]["$defs"],
+            &openapi["VmOpcodeWorkspace"]["$defs"],
             "#/components/schemas/VmOpcodeWorkspace/$defs".to_owned(),
         ),
     ] {

@@ -167,7 +167,8 @@ sending a request. `start_live_session` takes named capture options (`url`,
 `js_invocation_saved_sites`, `js_invocation_digests` and others; an option left
 unset takes the Origin Trace app's default, request content and Canvas images
 included, `false` turns one off, and none is inherited from the environment; no
-option turns on [Shields' filter lists](brave-filter-lists.md), so a session has none),
+setting of the environment turns on [Shields' filter lists](brave-filter-lists.md):
+only `shields_lists`, the name of a folder the researcher prepared),
 starts the same launcher as `make live`
 with an Origin Trace window, and moves this connection to that exact session.
 `get_session_context` then reports the session's `capture_options`, and
@@ -234,7 +235,10 @@ The loop the tools are built for:
    shows the same refs drawn on the page.
 3. `browser_action` `click` or `type` with a `ref` (`clear` and `submit` for
    forms), `navigate`, `new_tab`, `back`, `forward`, `reload`, `switch_tab`,
-   `close_tab` or `scroll`, then `wait` for `network_idle` or `load`.
+   `close_tab` or `scroll`, then `wait` for `network_idle` or `load`. An input
+   answers `confirmed` when its effect was seen, and `dialog` names an open
+   alert, confirm, prompt or beforeunload dialog, which `answer_dialog`
+   accepts or dismisses.
 4. `get_events` with `after` set to the action's `events_after` reads the
    records stored since that action started, which can include other tabs,
    timers and late records of earlier steps; `get_requests` and the other
@@ -274,7 +278,7 @@ scripts/reb-api-mcp.sh --print-config claude --permission auto
 | `read-only` | Structural reads; every result has captured content withheld | Any |
 | `ask` | Also every effectful operation except running captured Wasm, content still withheld | Keep the client asking before each `origin-trace` tool call, as Claude Code does by default for MCP tools |
 | `auto` | The same tools as `ask` | Let the client run `origin-trace` tools without asking: in Claude Code an allow rule for `mcp__origin-trace`; in other clients their own approval setting for this server |
-| `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
+| `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_recording_function_source`, `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
 
 The server cannot see whether the client asks, so `ask` and `auto` list the
 same tools; `get_session_context` reports the level in `mcp_admission` so the

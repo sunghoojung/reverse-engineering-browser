@@ -593,7 +593,7 @@ process.stdout.write(JSON.stringify({accepted, javascriptRejected, zeroContextRe
         self.assertFalse(result["javascriptRejected"])
         self.assertFalse(result["zeroContextRejected"])
 
-    def test_static_host_links_name_the_missing_sampler_and_null_position(self) -> None:
+    def test_static_host_links_name_the_missing_samples_and_null_position(self) -> None:
         result = self.run_evidence_model(
             """
 const event = {session_id:'15158926864691407161', process_id:7, sequence_number:'40'};
@@ -631,7 +631,7 @@ process.stdout.write(JSON.stringify({
         self.assertIn("guest_position null", result["absentLine"])
         self.assertNotIn("guest_position PC", result["absentLine"])
         self.assertEqual(result["absentOmission"]["reason"], "dispatch-samples-unavailable")
-        self.assertIn("missing sampler", result["absentOmission"]["detail"])
+        self.assertIn("No runtime samples were retained for this artifact", result["absentOmission"]["detail"])
         self.assertEqual(
             result["absentCount"],
             "4 host events share this frame and 1 names this interpreter. "
@@ -645,7 +645,9 @@ process.stdout.write(JSON.stringify({
         self.assertIn("guest_position null", result["correlatedLine"])
         self.assertIn("guest_position PC 2 (instruction-index)", result["observedLine"])
         self.assertIn("sampler-unavailable", result["notice"])
-        self.assertIn("--emit-dispatch-events-v1", result["notice"])
+        self.assertIn("No runtime samples were retained for this artifact", result["notice"])
+        # The notice names what the session lacks, never an internal fixture tool.
+        self.assertNotIn("reb-native-vm-fixture", result["notice"])
         self.assertIsNone(result["quiet"])
 
     def test_session_source_join_keeps_page_javascript_separate_from_guest_position(self) -> None:

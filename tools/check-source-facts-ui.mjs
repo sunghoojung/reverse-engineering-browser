@@ -212,9 +212,12 @@ async function checkPanel(root, reference) {
     await loading;
     assert.equal(articles(), 100);
     assert.match(pageStatus(), /^Showing 1–100 of 113\.$/);
+    const ends = () => [action('previous').disabled, action('next').disabled];
+    panel.sync(selected); assert.deepEqual(ends(), [true, false], 'Previous stays disabled on the first page');
     action('next').focus(); action('next').click(); await settled();
     assert.equal(articles(), 13); assert.match(pageStatus(), /^Showing 101–113 of 113\.$/);
     assert.equal(document.activeElement, action('previous'), 'Paging past the end keeps keyboard focus inside the pager');
+    panel.sync(selected); assert.deepEqual(ends(), [false, true], 'Next stays disabled on the last page');
     action('previous').click(); await settled(); assert.equal(articles(), 100);
 
     category('bindings'); await settled();

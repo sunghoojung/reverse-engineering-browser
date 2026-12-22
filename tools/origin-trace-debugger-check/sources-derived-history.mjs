@@ -104,7 +104,8 @@ function ownedDerivedPayload(source, original, replacements) {
   sourceOwnershipReceipt.push({test:'static_cleanup_preserves_sidebar_visibility_and_original_toggle',status:'passed'});
 }
 {
-  const original='/*'+'x'.repeat(8189)+'😀'+'y'.repeat(200)+'*/ const result=1+2;';
+  // The change is past the first 8,192 units, and an emoji lies across each end of the previews that start 512 units before it.
+  const original='/*'+'x'.repeat(8189)+'😀'+'y'.repeat(495)+'*/ const result=1+2;/*'+'z'.repeat(7672)+'😀 end*/';
   const artifact=await ownedArtifact('cleanup-compare',original);artifact.content=original;
   const payload=ownedDerivedPayload(artifact,original,[['1+2','(3)']]);
   const dom=sourceReviewDOM();let api,gate=null,calls=0;
@@ -118,8 +119,11 @@ function ownedDerivedPayload(source, original, replacements) {
   const previews=dom.elements.deobfuscationReport.querySelectorAll('pre').filter(n=>n.dataset.deobControl.startsWith('comparison-'));
   assert.equal(previews.length,2);
   for(const pre of previews){assert(pre.textContent.length<=8192);assert(!/[\uD800-\uDBFF]$/.test(pre.textContent));}
-  assert.match(dom.elements.deobfuscationReport.textContent,/prefix preview/);
-  assert.match(dom.elements.deobfuscationReport.textContent,/8191 of/);
+  // Both previews hold the change itself, not the text ahead of it that is the same on each side.
+  assert(previews.every(pre=>pre.textContent.startsWith('😀y')));
+  assert(previews[0].textContent.includes('const result=1+2;'));assert(previews[1].textContent.includes('const result=(3);'));
+  assert.match(dom.elements.deobfuscationReport.textContent,/Original · preview at the first change/);assert.match(dom.elements.deobfuscationReport.textContent,/Cleaned · preview at the first change/);
+  assert.match(dom.elements.deobfuscationReport.textContent,/Preview shows 8191 of 16390 UTF-16 units, from unit 8191\./);
   api.toggleStaticCleanupComparison(source,view);assert.equal(view.compare,false);
   gate=ownedDeferred();const pending=api.loadDeobfuscation(api.selectedSource(),{retry:true});
   const request=ctx.state.deobfuscationRequests.get(key),signal=request.controller.signal;

@@ -88,20 +88,26 @@
   const eventFields = new Set(['protocol_version', 'session_id', 'sequence_number', 'monotonic_time_ns', 'navigation_id', 'frame_id',
     'artifact_id', 'parent_event_id', 'request_id', 'browser_context_id_high', 'browser_context_id_low', 'encoded_data_length',
     'decoded_body_length', 'process_id', 'thread_id', 'initiator_request_id', 'initiator_process_id', 'resource_type', 'flags',
-    'tab_id', 'status_code', 'error_code', 'category', 'type', 'payload_size', 'payload_encoding', 'payload', 'payload_truncated']);
+    'tab_id', 'status_code', 'error_code', 'category', 'type', 'payload_size', 'payload_encoding', 'payload', 'payload_truncated',
+    'scheme_class', 'loader_kind']);
+  // The backend decodes these from a record's own payload and sends them beside
+  // it (protocol/http-api.md). They are not in the stored record, so they are
+  // left out of its fingerprint.
+  const derivedFields = new Set(['wasm_observation', 'wasm_overflow', 'js_invocation', 'compiled_script', 'broker_refusal', 'debugger_observation']);
   function eventCanonical(event) {
+    const fields = Object.keys(event ?? {}).filter(key => !derivedFields.has(key));
     // Unknown extensions are not silently dropped from a saved fingerprint.
     if (!event || ![2, 3].includes(event.protocol_version) || event.type === 'gap' || !isBrokerEvent(event) ||
         !decimal(event.session_id) || !decimal(event.sequence_number) || !integer(event.process_id, 1) ||
-        Object.keys(event).some(key => !eventFields.has(key))) throw new Error('This observation has no supported complete notebook identity.');
-    const entries = Object.keys(event).sort().map(key => [key, event[key]]);
+        fields.some(key => !eventFields.has(key))) throw new Error('This observation has no supported complete notebook identity.');
+    const entries = fields.sort().map(key => [key, event[key]]);
     if (entries.some(([, v]) => !['string', 'number', 'boolean'].includes(typeof v))) throw new Error('Observation metadata is unsupported.');
     const canonical = JSON.stringify(Object.fromEntries(entries));
     if (encoder.encode(canonical).length > 4096) throw new Error('Observation metadata exceeds its fingerprint bound.');
     return canonical;
   }
   function eventMatches(ref, context) {
-    return (context.events ?? []).slice(-5000).filter(event => String(event.session_id) === ref.session &&
+    return (context.events ?? []).filter(event => event.type !== 'gap' && String(event.session_id) === ref.session &&
       String(event.process_id) === ref.process && String(event.sequence_number) === ref.sequence);
   }
   async function digest(canonical) {
@@ -109,14 +115,20 @@
     const value = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(`REB\0notebook-event\0v1\0${canonical}`));
     return [...new Uint8Array(value)].map(byte => byte.toString(16).padStart(2, '0')).join('');
   }
+  // The newest window holds 5,000 records. A record it does not hold is read
+  // from the store by its identity when the context can (`readRecord`).
+  const windowHolds = (matches, canonical, context) => matches.length === 1 ? eventCanonical(matches[0]) === canonical
+    : matches.length === 0 && typeof context.readRecord === 'function';
+  // Fingerprints the selected record. A record outside the window is compared
+  // with the stored one when the reference is resolved, before it can be saved.
   async function eventReference(event, getContext) {
     const canonical = eventCanonical(event);
     const ref = {type: 'captured-event', session: event.session_id, process: String(event.process_id), sequence: event.sequence_number, fingerprint: ''};
-    const matches = eventMatches(ref, getContext());
-    if (matches.length !== 1 || eventCanonical(matches[0]) !== canonical) throw new Error('The selected observation is missing, changed or ambiguous.');
+    const context = getContext();
+    if (!windowHolds(eventMatches(ref, context), canonical, context)) throw new Error('The selected observation is missing, changed or ambiguous.');
     ref.fingerprint = await digest(canonical);
-    const current = eventMatches(ref, getContext());
-    if (current.length !== 1 || eventCanonical(current[0]) !== canonical) throw new Error('The observation changed while its fingerprint was being checked.');
+    const current = getContext();
+    if (!windowHolds(eventMatches(ref, current), canonical, current)) throw new Error('The observation changed while its fingerprint was being checked.');
     return ref;
   }
   function artifactReference(artifact, range = null) {
@@ -125,10 +137,10 @@
     if (!validReference(ref)) throw new Error('A complete captured artifact identity is required.');
     return ref;
   }
-  async function resolve(ref, getContext) {
+  async function resolve(ref, getContext, signal) {
     if (!validReference(ref)) return {status: 'invalid', message: 'The saved reference is malformed.'};
     if (ref.type === 'captured-artifact') {
-      const artifacts = (getContext().artifacts ?? []).slice(0, 5000);
+      const artifacts = getContext().artifacts ?? [];
       const scoped = artifacts.filter(value => String(value.session_id) === ref.session && String(value.artifact_id) === ref.artifact);
       if (!scoped.length) return {status: 'missing', message: 'This exact source is outside the retained window. Nothing was refetched.'};
       if (scoped.length !== 1 || artifacts.filter(value => String(value.artifact_id) === ref.artifact).length !== 1)
@@ -139,15 +151,20 @@
         return {status: 'unavailable', message: 'This captured source has no supported original view.'};
       return {status: 'ready', message: 'Exact retained descriptor. Original bytes are verified by Sources when required.'};
     }
-    const matches = eventMatches(ref, getContext());
-    if (!matches.length) return {status: 'missing', message: 'This observation is outside the retained window. Nothing was recaptured.'};
+    const context = getContext(), readable = typeof context.readRecord === 'function';
+    let matches = eventMatches(ref, context), stored = false;
+    if (!matches.length && readable) {
+      try {matches = await context.readRecord(ref, signal); stored = true;}
+      catch (error) {return {status: 'unavailable', message: `The stored session could not be read: ${error?.message ?? error}.`};}
+    }
+    if (!matches.length) return {status: 'missing', message: `This observation is ${readable ? 'not in the stored session' : 'outside the retained window'}. Nothing was recaptured.`};
     if (matches.length !== 1) return {status: 'ambiguous', message: 'More than one observation has this exact scoped identity.'};
     try {
       const canonical = eventCanonical(matches[0]), actual = await digest(canonical);
       const current = eventMatches(ref, getContext());
-      if (current.length !== 1) return {status: current.length ? 'ambiguous' : 'missing', message: 'The retained observation changed during verification.'};
-      if (eventCanonical(current[0]) !== canonical || actual !== ref.fingerprint) return {status: 'changed', message: 'The retained observation differs from the saved fingerprint.'};
-      return {status: 'ready', token: canonical, message: 'Exact retained record and fingerprint. This does not authenticate its producer or establish causality.'};
+      if (current.length !== 1 && !(stored && !current.length)) return {status: current.length ? 'ambiguous' : 'missing', message: 'The retained observation changed during verification.'};
+      if (current.length && eventCanonical(current[0]) !== canonical || actual !== ref.fingerprint) return {status: 'changed', message: 'The retained observation differs from the saved fingerprint.'};
+      return {status: 'ready', token: canonical, stored, message: 'Exact retained record and fingerprint. This does not authenticate its producer or establish causality.'};
     } catch {return {status: 'unavailable', message: 'The observation cannot be safely fingerprinted in this workspace.'};}
   }
   function stillMatches(ref, result, getContext) {
@@ -155,9 +172,9 @@
     try {
       if (ref.type === 'captured-event') {
         const matches = eventMatches(ref, getContext());
-        return matches.length === 1 && eventCanonical(matches[0]) === result.token;
+        return matches.length ? matches.length === 1 && eventCanonical(matches[0]) === result.token : result.stored === true;
       }
-      const artifacts = (getContext().artifacts ?? []).slice(0, 5000);
+      const artifacts = getContext().artifacts ?? [];
       const matches = artifacts.filter(value => String(value.artifact_id) === ref.artifact);
       return matches.length === 1 && String(matches[0].session_id) === ref.session && matches[0].sha256 === ref.sha256 && matches[0].byte_size === ref.bytes;
     } catch {return false;}
@@ -275,13 +292,15 @@
     split.append(left, editor); dialog.append(header, scope, controls, createForm, notice, split); document.body.append(dialog);
     let fileId = null, doc = null, selectedId = null, draft = null, baseContent = null, baseCreated = null;
     let dirty = false, stale = false, revision = 0, verifying = false, deleteKind = null, localNotice = '', opener = button;
-    let previousBusy = false, busyTrigger = null, interactionRevision = 0;
+    let previousBusy = false, busyTrigger = null, interactionRevision = 0, reading = null;
     const supported = ['http:', 'https:', 'reb:'].includes(protocol);
     const store = createStore({fetcher, validateLibrary, changed: render});
     const currentFile = () => store.model.library?.files.find(file => file.id === fileId) ?? null;
     const currentPin = () => doc?.pins.find(pin => pin.id === selectedId) ?? null;
     function say(message) {localNotice = message; render();}
-    function change() {revision++; verifying = false; deleteKind = null;}
+    // A newer action also stops a stored record that is still being read.
+    function change() {revision++; verifying = false; deleteKind = null; reading?.abort(); reading = null;}
+    const verify = ref => {reading = new AbortController(); return resolve(ref, getContext, reading.signal);};
     function choosePin(id) {
       if (dirty) {say('Save or cancel the current pin edits before selecting another pin.'); return false;}
       change(); selectedId = id; const pin = currentPin(); draft = pin ? structuredClone(pin) : null;
@@ -400,7 +419,7 @@
         const selection = getSelection();
         if (!selection) throw new Error('Select a captured source or a native observation first. Only retained evidence can be pinned.');
         const ref = selection.kind === 'artifact' ? artifactReference(selection.artifact, selection.range) : await eventReference(selection.event, getContext);
-        const status = await resolve(ref, getContext);
+        const status = await verify(ref);
         if (revision !== owner) return;
         if (!stillMatches(ref, status, getContext)) throw new Error(status.status === 'ready' ? 'The selected evidence changed before it could be pinned.' : status.message);
         selectedId = null; draft = {id: doc.next_pin_id, name: ref.type === 'captured-artifact' ? `Artifact ${ref.artifact}` : `Event ${ref.sequence}`, note: '', reference: ref};
@@ -420,7 +439,7 @@
       if (existing < 0) {
         verifying = true; localNotice = 'Rechecking the new pin before saving…'; render();
         try {
-          const status = await resolve(pin.reference, getContext);
+          const status = await verify(pin.reference);
           if (revision !== owner) return;
           if (!stillMatches(pin.reference, status, getContext)) {say(status.status === 'ready' ? 'The new pin’s evidence changed before saving.' : status.message); return;}
         } catch {
@@ -434,7 +453,7 @@
     open.addEventListener('click', async () => {
       if (open.disabled) return; change(); const owner = revision, ref = structuredClone(draft.reference); verifying = true; assurance.textContent = 'Checking exact retained evidence…'; render();
       let result;
-      try {result = await resolve(ref, getContext);}
+      try {result = await verify(ref);}
       catch {result = {status: 'unavailable', message: 'This saved reference could not be checked. Nothing was opened; retry after reviewing retained evidence.'};}
       finally {if (revision === owner) {verifying = false; render();}}
       if (revision !== owner || !dialog.open) return;
@@ -442,8 +461,14 @@
       if (result.status !== 'ready') return;
       // Recheck synchronously after the async digest result reaches this owner.
       if (!stillMatches(ref, result, getContext)) {assurance.textContent = 'The exact observation changed before opening. Nothing was substituted.'; assurance.dataset.status = 'changed'; return;}
-      // The receiving adapter rechecks the same identity before changing a view.
-      if (openReference(ref, result.token)) hide(); else {assurance.textContent = 'The evidence changed or its exact receiving view is unavailable. Nothing was substituted.'; assurance.dataset.status = 'unavailable';}
+      // The receiving adapter rechecks the same identity before changing a view,
+      // and reads the part of the session that holds an older record.
+      verifying = true; render();
+      let opened = false;
+      try {opened = await openReference(ref, result.token, () => revision === owner && dialog.open);}
+      finally {if (revision === owner) {verifying = false; render();}}
+      if (revision !== owner || !dialog.open) return;
+      if (opened) hide(); else {assurance.textContent = 'The evidence changed or its exact receiving view is unavailable. Nothing was substituted.'; assurance.dataset.status = 'unavailable'; render();}
     });
     remove.addEventListener('click', async () => {
       if (remove.disabled) return;

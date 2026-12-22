@@ -801,7 +801,8 @@ function createBlockGraphView(root, options = {}) {
     else handled = false;
     if (handled) event.preventDefault();
   });
-  canvas.addEventListener('focus', () => { if (layout && selectedBlock < 0 && canvas.matches?.(':focus-visible')) select(Math.max(0, graph.roots?.[0] ?? 0)); });
+  // The arrow keys start at the entry block; focus alone is no pick.
+  canvas.addEventListener('focus', () => { if (layout && selectedBlock < 0 && canvas.matches?.(':focus-visible')) select(Math.max(0, graph.roots?.[0] ?? 0), -1, {silent: true}); });
   minimap.addEventListener('pointerdown', event => {
     if (!layout) return;
     const rect = minimap.getBoundingClientRect(), scale = Math.min(minimap.width / layout.width, minimap.height / layout.height);

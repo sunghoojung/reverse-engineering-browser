@@ -36,7 +36,7 @@ const MAX_NAME: usize = 64;
 
 /// Identity fields an event filter can match exactly. Values are compared as
 /// unsigned integers, whether the record stores a decimal string or a number.
-pub const EVENT_ID_FIELDS: [&str; 8] = [
+pub const EVENT_ID_FIELDS: [&str; 9] = [
     "session_id",
     "navigation_id",
     "frame_id",
@@ -45,6 +45,7 @@ pub const EVENT_ID_FIELDS: [&str; 8] = [
     "artifact_id",
     "request_id",
     "parent_event_id",
+    "sequence_number",
 ];
 
 /// Where a page starts. Offsets are record boundaries in the store this
@@ -325,7 +326,7 @@ impl EventFilter {
 }
 
 /// Filter and cursor keys accepted by the filtered event routes.
-pub const EVENT_QUERY_KEYS: [&str; 14] = [
+pub const EVENT_QUERY_KEYS: [&str; 15] = [
     "type",
     "category",
     "session_id",
@@ -336,6 +337,7 @@ pub const EVENT_QUERY_KEYS: [&str; 14] = [
     "artifact_id",
     "request_id",
     "parent_event_id",
+    "sequence_number",
     "since_ns",
     "until_ns",
     "after",
@@ -508,7 +510,7 @@ pub fn wait_timeout(q: &Query) -> Result<u64> {
 }
 
 pub fn waiters_full() -> Error {
-    Error::new(503, "Too many waiting event reads; retry explicitly").with_code(Code::ResourceLimit)
+    Error::new(503, "Too many waiting reads; retry explicitly").with_code(Code::ResourceLimit)
 }
 
 /// Where a wait without `after` begins: the end of the complete records now,

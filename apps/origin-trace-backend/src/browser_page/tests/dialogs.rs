@@ -1,0 +1,172 @@
+//! Which open windows are dialogs of the page, read from the trees Chromium
+//! 157 and macOS show for them.
+use super::*;
+
+const AREA: (f64, f64, f64, f64) = (0.0, 0.0, 100.0, 40.0);
+
+fn button(name: &'static str) -> Fake {
+    node("AXButton", name, AREA)
+}
+fn with(role: &'static str, subrole: Option<&'static str>, children: Vec<Fake>) -> Fake {
+    Fake {
+        subrole,
+        children,
+        ..node(role, "", AREA)
+    }
+}
+/// A script dialog of the page, in a window beside the page's own.
+fn script_dialog(title: &'static str, body: Vec<Fake>, buttons: Vec<Fake>) -> Fake {
+    let heading = node("AXHeading", title, AREA);
+    let mut children = vec![heading, with("AXScrollArea", None, body)];
+    children.extend(buttons);
+    let mut root = with("AXGroup", Some("AXApplicationDialog"), children);
+    root.name = title;
+    let mut window = with("AXWindow", Some("AXUnknown"), vec![root]);
+    window.name = title;
+    window
+}
+fn hosts() -> Vec<String> {
+    vec!["127.0.0.1:8471".into(), "widget.example".into()]
+}
+fn read(window: &Fake) -> Option<Dialog<Fake>> {
+    read_dialog(window, &hosts())
+}
+fn name(button: &Option<Fake>) -> Option<&'static str> {
+    button.as_ref().map(|button| button.name)
+}
+
+#[test]
+fn script_dialogs_name_their_kind_and_their_own_buttons() {
+    let title = "127.0.0.1:8471 says";
+    let alert = read(&script_dialog(
+        title,
+        vec![text("Saved.", AREA)],
+        vec![button("OK")],
+    ))
+    .unwrap();
+    assert_eq!(alert.kind, DialogKind::Alert);
+    assert_eq!(
+        (name(&alert.accept), name(&alert.dismiss)),
+        (Some("OK"), None)
+    );
+
+    // Buttons are told apart by their order, so another language reads alike.
+    let confirm = read(&script_dialog(
+        title,
+        vec![text("Supprimer ?", AREA)],
+        vec![button("Annuler"), button("D\u{2019}accord")],
+    ))
+    .unwrap();
+    assert_eq!(confirm.kind, DialogKind::Confirm);
+    assert_eq!(name(&confirm.accept), Some("D\u{2019}accord"));
+    assert_eq!(name(&confirm.dismiss), Some("Annuler"));
+
+    let mut field = node("AXTextField", "Your name?", AREA);
+    field.value = Some("Ada");
+    let prompt = read(&script_dialog(
+        "An embedded page at widget.example says",
+        vec![field],
+        vec![button("Cancel"), button("OK")],
+    ))
+    .unwrap();
+    assert_eq!(prompt.kind, DialogKind::Prompt);
+    assert!(prompt.field.is_some());
+    // The message and the proposed answer are page text.
+    assert_eq!(
+        prompt.document(false),
+        json!({"kind": "prompt", "title": "An embedded page at widget.example says"})
+    );
+    let full = prompt.document(true);
+    assert_eq!(full["message"], "Your name?");
+    assert_eq!(full["default_text"], "Ada");
+}
+
+#[test]
+fn the_question_before_leaving_uses_the_buttons_macos_names() {
+    let mut alert = with(
+        "AXWindow",
+        Some("AXDialog"),
+        vec![
+            node("AXImage", "", AREA),
+            text("Reload site?", AREA),
+            text("Changes you made may not be saved.", AREA),
+            button("Cancel"),
+            button("Reload"),
+        ],
+    );
+    alert.modal = true;
+    alert.named = vec![button("Reload"), button("Cancel")];
+    let dialog = read(&alert).unwrap();
+    assert_eq!(dialog.kind, DialogKind::BeforeUnload);
+    assert_eq!(name(&dialog.accept), Some("Reload"));
+    assert_eq!(name(&dialog.dismiss), Some("Cancel"));
+    assert_eq!(
+        dialog.document(true),
+        json!({"kind": "beforeunload",
+            "message": "Reload site? Changes you made may not be saved."})
+    );
+    // While it is open the browser's own window reports the same subrole.
+    alert.modal = false;
+    assert!(read(&alert).is_none());
+    // An alert macOS names no buttons for is not one to answer.
+    alert.modal = true;
+    alert.named.clear();
+    assert_eq!(read(&alert).unwrap().kind, DialogKind::Browser);
+}
+
+#[test]
+fn dialogs_of_the_browser_itself_are_named_and_never_taken_for_the_pages() {
+    let browser = |window: &Fake| {
+        let dialog = read(window).unwrap();
+        assert_eq!(dialog.kind, DialogKind::Browser);
+        assert!(!dialog.kind.is_from_page());
+        assert!(dialog.accept.is_none() && dialog.dismiss.is_none());
+        dialog.title
+    };
+    // A permission request names the page, but is an alert with links.
+    let title = "127.0.0.1:8471 wants to";
+    let mut permission = script_dialog(
+        title,
+        vec![text("Know your location", AREA)],
+        vec![button("Allow"), button("Block")],
+    );
+    permission.children[0].subrole = Some("AXApplicationAlertDialog");
+    assert_eq!(browser(&permission), title);
+    // A sign-in has a password field.
+    let mut secret = node("AXTextField", "Password", AREA);
+    secret.subrole = Some("AXSecureTextField");
+    browser(&script_dialog(
+        "127.0.0.1:8471 says",
+        vec![node("AXTextField", "Username", AREA), secret],
+        vec![button("Cancel"), button("Sign in")],
+    ));
+    // A request to open another app offers a menu, or names no host.
+    browser(&script_dialog(
+        "127.0.0.1:8471 says",
+        vec![node("AXPopUpButton", "App", AREA)],
+        vec![button("Cancel"), button("Open")],
+    ));
+    browser(&script_dialog(
+        "Open Calculator?",
+        vec![text("A site wants to open this.", AREA)],
+        vec![button("Cancel"), button("Open Calculator")],
+    ));
+    // A file picker is a sheet on the browser's window.
+    let mut standard = with(
+        "AXWindow",
+        Some("AXStandardWindow"),
+        vec![with("AXSheet", None, vec![button("Open")])],
+    );
+    standard.name = "Demo";
+    browser(&standard);
+    // The browser's own window is no dialog.
+    standard.children.clear();
+    assert!(read(&standard).is_none());
+}
+
+#[test]
+fn a_page_and_its_frames_give_the_hosts_a_dialog_can_name() {
+    let mut page = page();
+    page.url = Some("http://127.0.0.1:8471/login");
+    assert_eq!(page_hosts(page, None), hosts());
+}

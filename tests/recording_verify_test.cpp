@@ -358,6 +358,101 @@ std::vector<std::uint64_t> LightBegin(const std::uint64_t coverage = 4) {
 
 std::string RunVerifier(const std::string& arguments, int& status);
 
+// What a light stream says it did not keep, and the place of it.
+void TestLightInputs() {
+  const auto judge = [](const std::vector<std::uint64_t>& words) {
+    const TempDirectory directory("verify-inputs");
+    WriteRecording(directory.path(), true, {}, {{1, StreamState::kEnded, WithEnd(words)}});
+    return VerifyRecording(directory.path());
+  };
+  const auto marks = [&](const std::vector<std::uint64_t>& records) {
+    std::vector<std::uint64_t> words = LightBegin();
+    Append(words, records);
+    const VerifyReport report = judge(words);
+    Check(report.streams.size() == 1 && report.streams[0].sound(), "the marked stream is sound");
+    return report.streams[0].not_held;
+  };
+  const auto not_kept = [](const std::uint64_t reason) {
+    return std::uint64_t{0x0d} << 56 | reason << 48 | 1;
+  };
+  constexpr std::uint64_t kDouble = std::uint64_t{0x05} << 56;
+  // Raw words that only look like marks: a descriptor, a function's position,
+  // an argument count, a double's bits and a clock reading.
+  const std::uint64_t looks = not_kept(4);
+  NotHeldMarks held =
+      marks({Header(0x30, 1, 3), std::uint64_t{2} << 56, 0, looks, Header(0x32, 1, 5), kDouble,
+             looks, 0, looks, 0, Header(0x39, 1, 1), looks});
+  Check(held.empty(), "a raw word is not a mark");
+  // The result of the call that starts at word 5.
+  held = marks({Header(0x33, 1, 1), not_kept(4)});
+  Check(held.size() == 1 &&
+            held.begin()->first == std::pair{NotHeld::kAccessor, std::uint8_t{0x33}} &&
+            held.begin()->second.count == 1 && held.begin()->second.first_word == 6,
+        "a not kept cell is named with its reason, record and word");
+  Check(marks({Header(0x30, 1, 2), std::uint64_t{10} << 56 | std::uint64_t{0x40} << 48, 0})
+            .contains({NotHeld::kContentNotDescribed, 0x30}),
+        "content the contract does not describe");
+  Check(marks({Header(0x36, std::uint64_t{2} << 42 | 1, 3), 0, 8, 10})
+            .contains({NotHeld::kNotWatched, 0x36}),
+        "a range of a buffer that is not watched");
+  Check(marks({Header(0x39, 7, 2), std::uint64_t{0x0c} << 56 | 1, 0})
+            .contains({NotHeld::kSharedMemory, 0x39}),
+        "memory shared with a second agent");
+  held = marks({Header(0x39, 11, 1), 3});
+  Check(held.size() == 1 && held.begin()->second.count == 3, "dropped crossings are counted");
+  // A record of 255 words goes on in a host_more, past a time record.
+  std::vector<std::uint64_t> items = {Header(0x31, 1, 255), 0};
+  items.resize(1 + 254, 0);
+  items.push_back(kDouble);
+  Append(items, {Header(0x02, 0, 1), 7, Header(0x3d, 0x31, 2), looks, not_kept(5)});
+  held = marks(items);
+  Check(held.size() == 1 && held.contains({NotHeld::kProxy, 0x31}),
+        "a continued record is read on, and a double's bits across the pieces are not a cell");
+
+  // Which records can stand between the two in a stream of steps: a function, a
+  // realm, an instance and a grown memory, and none that decides control.
+  for (const int kind : {0x10, 0x11, 0x14, 0x15, 0x21, 0x22, 0x28, 0x29, 0x2a, 0x2b}) {
+    const bool ends = kind != 0x10 && kind != 0x15 && kind != 0x21 && kind != 0x29;
+    std::vector<std::uint64_t> steps = Begin(7);
+    Append(steps, {Header(0x31, 1, 255)});
+    steps.resize(steps.size() + 255, 0);
+    Append(steps, {Header(static_cast<std::uint8_t>(kind), 0, 0), Header(0x3d, 0x31, 1), 0});
+    const std::string name = "kind " + std::to_string(kind) + " before a host_more";
+    if (ends) {
+      ExpectFails(name, StreamState::kEnded, WithEnd(steps), 4);
+    } else {
+      ExpectWhole(name, StreamState::kEnded, WithEnd(steps));
+    }
+  }
+
+  std::vector<std::uint64_t> words = LightBegin();
+  Append(words, {Header(0x33, 1, 1), not_kept(4)});
+  const VerifyReport report = judge(words);
+  Check(!report.inputs_only() && !report.complete(), "a light recording that lost an input");
+  Check(ReportToJson(report).find("\"not_held\":[{\"what\":\"accessor\",\"record\":\"host_return\","
+                                  "\"count\":1,\"first_word\":6}]") != std::string::npos,
+        "the JSON report names what was not kept and where");
+  const std::string text = FormatReport(report);
+  Check(text.find("not held: 1 accessor in host_return, first at word 6") != std::string::npos &&
+            text.find("result: NOT COMPLETE") != std::string::npos,
+        "the text report names it and is not complete");
+  // The same mark in a stream of steps decides nothing.
+  std::vector<std::uint64_t> full = Begin(7);
+  Append(full, {Header(0x33, 1, 1), not_kept(4)});
+  Check(judge(full).complete(), "a full stream is judged by its steps");
+
+  for (const auto& [name, records] :
+       std::initializer_list<std::pair<const char*, std::vector<std::uint64_t>>>{
+           {"a host_more with no record before it", {Header(0x3d, 0x31, 1), 0}},
+           {"a host_more after a record of one word",
+            {Header(0x33, 1, 1), 0, Header(0x3d, 0x33, 1), 0}},
+           {"a reason no cell has", {Header(0x33, 1, 1), not_kept(10)}}}) {
+    std::vector<std::uint64_t> cut = LightBegin();
+    Append(cut, records);
+    ExpectFails(std::string("a light stream with ") + name, StreamState::kEnded, WithEnd(cut), 4);
+  }
+}
+
 void TestLightRecordings() {
   const auto judge = [](const std::vector<Spec>& specs) {
     const TempDirectory directory("verify-light");
@@ -412,6 +507,8 @@ void TestLightRecordings() {
     Append(full, step);
     ExpectWhole(std::string("a full stream with ") + name, StreamState::kEnded, WithEnd(full));
   }
+
+  TestLightInputs();
 
   const TempDirectory directory("verify-light-exit");
   WriteRecording(directory.path(), true, {}, {{1, StreamState::kEnded, ended}});

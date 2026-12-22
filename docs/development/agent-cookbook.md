@@ -23,7 +23,7 @@ call the level does not list is refused with the level that does.
 | Read only | 1 to 12, 23, 28 to 31, 36, and reading names in 26 |
 | Ask for actions, or Auto-approve (the same tools) | 13, 18 to 20, 25, saving names in 26 |
 | Full access, or `--allow-effects --allow-session-start` | 14 to 17 and 32 to 35, which act on a session the agent started |
-| Full access, or `--allow-content` | 21 and 22, and the screenshot and page text in 33; 27 needs `--allow-effects` too |
+| Full access, or `--allow-content` | 21 and 22, the screenshot and page text in 33, and the handler source in 36; 27 needs `--allow-effects` too |
 
 24 is about Full access itself, and 37 gives each agent its own level.
 
@@ -83,6 +83,15 @@ checks:
 - `js_dispatch_workers_unsupported`: the running Brave arms JavaScript dispatch
   sites in documents only, so workers that run them record nothing. With
   `js_dispatch_workers_unknown` the launcher could not tell.
+- `js_dispatch_sites_quiet`: `count` documents or workers compiled a script
+  that holds an armed site and have no record and no gap for it;
+  `js_dispatch_sites.contexts` names each with its `site_slots`, the places in
+  your site file. The site may simply not have run: make the page do the work
+  that needs it, then read the summary again.
+- `js_dispatch_sites_compile_not_recorded`: the session stores the script of
+  `count` armed sites and recorded no compile of it. Nothing compiled it, or a
+  worker compiled it before capture reached its process, and then its silence
+  says nothing. Load the page again to tell.
 - `browser_internal_excluded`: `chrome:`, `devtools:` and WebUI pages were
   counted, not recorded. Not a loss; see `exclusions`.
 - `final_headers_missing`: requests that ended with provisional headers only.
@@ -251,6 +260,21 @@ wait_for_events {"type": "artifact_captured", "after": "260479", "timeout_ms": 3
 Waits are capped at 60 seconds and eight concurrent calls. Waiting changes
 nothing.
 
+`get_requests` reads an index that follows the store in the background. Right
+after a page or action finishes, ask it to wait:
+
+```text
+get_requests {"wait_ms": 10000, "limit": 50}
+```
+
+Good: `index.wait.timed_out` is false and there is no `incomplete` text, so
+everything stored when you asked is in the rows and counts. Without `wait_ms`,
+an answer with `index.complete` false and an `incomplete` sentence misses
+requests: do not count from it or report a request as absent. Use the wait
+after `wait_for_events` or a `browser_action`, and before any total or "no
+request did X"; skip it when paging with `through`. It does not wait for the
+page to finish: recipe 15 or `browser_action` `wait` does that.
+
 ## 8. Read a long capture in order
 
 ```text
@@ -385,8 +409,9 @@ wait_for_events {"type": "artifact_captured", "after": "<query.next_after from t
 
 `open_url` opens a new tab in this session's capture browser, refuses when
 the session's capture broker is not running, and reports `capture_observed`.
-It works only on a session this connection started. To interact with the
-page, see recipe 17.
+It works only on a session this connection started. At Full access
+`browser_action` `new_tab` is the same step, and `navigate` also closes the
+tab it replaces (recipe 33). To interact with the page, see recipe 17.
 
 ## 16. End a session
 
@@ -410,7 +435,9 @@ wait_for_events {"category": "network", "after": "<cursor taken before the click
 ```
 
 Good: `list_inputs` returns `elements` with `role`, `name`, viewport `x`, `y`,
-`width`, `height`, `visible`, `frame_depth` (1 inside one frame) and `checked`.
+`width`, `height`, `visible`, `frame_depth` (1 inside one frame) and the state
+that applies: `checked` (`mixed` when partly checked, `null` when unknown),
+`selected`, `expanded` and `disabled`.
 A click by `role` and `name` hits the center of exactly one visible match;
 pass `nth` when several match, or `x` and `y` in viewport points. Type into a
 field after clicking it, and press named keys:
@@ -422,15 +449,25 @@ session_action {"body": {"action": "press", "key": "Enter"}}
 session_action {"body": {"action": "scroll", "dy": 600}}
 ```
 
+Read two fields of every answer. `confirmed` true means the effect was seen:
+the checkbox changed, the field took the focus or holds the text, the page
+moved, a dialog opened. When it is false, `unconfirmed` says in words what is
+known. `ok` false means it was sent and did not work, such as text a length
+limit cut; `field_characters` is what the field holds now. `ok` true with
+`confirmed` false is normal for a plain button: look at the page or at the
+events for what it did, and do not click again just because of it.
+
 These are real macOS input events: the capture browser comes to the front and
-the real pointer moves. `type` takes up to 200 characters without line breaks
-and needs the focus in a page field; keys never go to the address bar. A refusal with `dependency_unavailable` means macOS has
-not granted Accessibility to the app that started the session (Origin Trace,
-or the terminal or T3 Code app for sessions started from reb-api); ask the
-researcher to grant it in System Settings > Privacy & Security >
-Accessibility. `target_unavailable` means no window, page or matching control.
-A 503 means another session is sending input; retry. Input only lands inside
-the page, never on browser controls.
+the real pointer moves. No modifier key is ever pressed. `type` takes up to
+200 characters without line breaks and needs the focus in a page field; keys
+never go to the address bar. `dialog_open` means the page shows an alert or
+another dialog that has to be answered first (recipe 33). A refusal with
+`dependency_unavailable` means macOS has not granted Accessibility to the app
+that started the session (Origin Trace, or the terminal or T3 Code app for
+sessions started from reb-api); ask the researcher to grant it in System
+Settings > Privacy & Security > Accessibility. `target_unavailable` means no
+window, page or matching control. A 503 means another session is sending
+input; retry. Input only lands inside the page, never on browser controls.
 
 ## 18. Run JavaScript in one frame, including a cross-site iframe
 
@@ -458,12 +495,26 @@ native_console_action {"body": {"action": "evaluate", "session_id": "<session_id
 
 Good: `status: ok` with `type` and `text` (at most 8 KiB, `truncated`
 marked), which is what the page returned and so needs Full access; the ancestor
-origins confirm which page holds the frame. Console messages come from
-`runtime` with `{"operation": "poll"}`. `status: stale_target` means either
-another `target_id` than the one you connected to, or a document that
-navigated. `get_native_console` then shows `selection: {"status": "stale",
-...}` with a `message` that says what to send next, at every level. To switch
-frames, `stop` with the `session_id`, then `connect_live` again. A 409
+origins confirm which page holds the frame. For code that needs `await`, or to
+read the message of what it threw, evaluate through `runtime` instead:
+
+```text
+native_console_action {"body": {"action": "runtime", "session_id": "<session_id>",
+  "target_id": "<id>", "command": {"operation": "evaluate",
+  "source": "(await fetch('/api/me')).status"}}}
+native_console_action {"body": {"action": "runtime", "session_id": "<session_id>",
+  "target_id": "<id>", "command": {"operation": "await", "handle": "<runtime.value.handle>"}}}
+```
+
+The first answers at once, with a promise under `runtime.value` while the code
+still waits. Send the second until `runtime.status` is no longer `pending`.
+
+Console messages come from `runtime` with `{"operation": "poll"}`. `status:
+stale_target` means either another `target_id` than the one you connected to,
+or a document that navigated. `get_native_console` then shows `selection:
+{"status": "stale", ...}` with a `message` that says what to send next, at
+every level. To switch frames, `stop` with the `session_id`, then
+`connect_live` again. A 409
 "already open" names the open `session_id` to stop.
 
 ## 19. Run a snippet before a child frame's own scripts
@@ -619,7 +670,8 @@ wait_for_events {"timeout_ms": 1}
 ```
 
 Then act (a click with recipe 17, or an `evaluate`), and wait with the
-cursor from the second call:
+cursor from the second call. A click that answers `confirmed` false still ran
+the page's handlers, so let the wait decide:
 
 ```text
 wait_for_events {"type": "request_watch_match", "after": "<query.next_after>", "timeout_ms": 30000}
@@ -976,15 +1028,48 @@ get_events {"category": "network", "after": "<events_after from the click>", "li
 ```
 
 Good: the snapshot's `nodes` name every link (`url`), control (`role`, `name`,
-`checked`, `disabled`, `focused`) and frame (`frame_depth`) with a `ref` and a
-viewport rectangle; at Full access they also carry headings (`level`), text
-and field `value`s, and a password field is only `masked`. `visible` false
-means outside the viewport or a frame: `scroll` with that `ref` first. A ref
+`focused`, and where they apply `checked`, `mixed`, `selected`, `expanded` and
+`disabled`) and frame (`frame_depth`) with a `ref` and a viewport rectangle; at
+Full access they also carry headings (`level`), text and field `value`s, and a
+password field is only `masked`. `visible` false means outside the viewport or
+a frame: `click`, `type` and `scroll` with that `ref` bring it into view. A ref
 stays with its element across snapshots, so take a new snapshot after the page
 changes and keep the refs that still apply. `truncated` with `truncation`
 says a page was too large for one snapshot; `next_offset` with the same
 `snapshot_id` reads more. The screenshot comes back as an image with the
-clickable refs drawn on it.
+clickable refs drawn on it, each number beside its box.
+
+Read `ok`, `confirmed` and `unconfirmed` of every action as in recipe 17. `type`
+with `clear` empties the field and then types; `submit` presses Enter only
+when the field holds the text, and `submitted` says whether it did.
+
+To choose from a select, click it, take a new snapshot and click the option:
+
+```text
+browser_action {"body": {"action": "click", "ref": "e21"}}
+get_browser_snapshot {"limit": 100}
+browser_action {"body": {"action": "click", "ref": "e37"}}
+```
+
+The options are `menuitem` nodes with a `name`, and `selected` or `disabled`.
+Those of a list box are `option` nodes that are always there.
+
+When the page opens an alert, a confirm, a prompt or the question before
+leaving, the result that saw it has `dialog` with its `kind` and `title`, and
+everything that needs the page answers `dialog_open` until you answer it. The
+snapshot has its `message` too:
+
+```text
+get_browser_snapshot {"limit": 1}
+browser_action {"body": {"action": "answer_dialog", "accept": false}}
+browser_action {"body": {"action": "answer_dialog", "accept": true, "text": "Ada"}}
+```
+
+`accept` true presses OK (or Leave, or Reload) and `text` answers a prompt.
+Read the message before you accept: a confirm may delete something. After a
+`close_tab` or `reload` that left the page where it was, look for `dialog` with
+kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
+permission request or a sign-in; ask the researcher to answer that one.
 
 Every `browser_action` result has `events_after`, the store position before
 it. Pass it as `after` to `get_events` or `wait_for_events` to see the
@@ -1106,23 +1191,37 @@ like: a `switch`, a table of functions, handlers that return the next one, or a
 ladder of `if`s.
 
 ```text
-list_recording_streams {}
-get_recording_dispatchers {"stream": "1"}
-get_recording_dispatchers {"stream": "1", "kind": "js", "id": "<function.id>", "offset": "<offset>", "limit": "1000"}
+list_recording_streams {"wait_ms": 60000}
+get_recording_dispatchers {"stream": "1", "wait_ms": 60000}
+get_recording_dispatchers {"stream": "1", "kind": "js", "id": "<function.id>", "offset": "<offset>", "format": "compact", "limit": "5000"}
+get_recording_function_source {"stream": "1", "kind": "js", "id": "<function.id>", "offset": "<offset>"}
 ```
+
+`wait_ms` waits for the index; without it a large recording answers from
+part of itself and the answer says so in `incomplete`. Ask again while
+`index.wait.timed_out` is true. Each ranked row has `sequence_call` and, for
+JavaScript, `source_call`: pass their `arguments` as they stand.
 
 The first `get_recording_dispatchers` ranks the places that chose between many
 handlers. Read the first few, not only the first: a parser or a tokenizer ranks
 too, and so does the switch V8 puts at the start of a generator or async
 function to resume it. Trust the counts as the whole program's only when
 `complete` is true; `index.error` names the place where a damaged recording
-stops. The second gives what one place chose, in order; pass `next_cursor`
-back as `cursor` until `exhausted`. A 409 means more of the recording is
+stops. The next gives what one place chose, in order, and `total_choices`; pass
+`next_cursor` back as `cursor` until `exhausted`. The last (Full access) is the
+text of every function it chose. Below that level each handler still has its
+`source_range` (artifact, bytes, name). A 409 means more of the recording is
 indexed and the place now chooses between other handlers: read it again from
 the start. Each `handler` is an identifier from the
 ranking: a function (join by module hash or source range) or `at:<offset>`, a
 place in the dispatcher's own function. A step joins with
-`get_recording_steps`.
+`get_recording_steps`, whose `branch` pages show the calls, returns and
+decisions around it in order.
+
+`handler_keys` says what is known of the key that selected a handler. Only a
+`br_table` or `switch` records it (`selected_by`). For a table of functions it
+does not: `written_at` says the array index or property the source writes the
+function at, which is a lead to check, not proof that this key chose it.
 
 A handler is code, not a number of the bytecode: two numbers that share a
 function are one handler, several steps glued into one are one handler, and
@@ -1143,8 +1242,9 @@ for one page as a few commands.
 | --- | --- |
 | `get_session_summary` | `checks`, `events.by_type`, `events.frames`, `artifacts.items` |
 | `get_events` | `events`, `named_gaps`, `query` |
-| `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`), `next_offset`, `truncated`, `text_nodes_withheld` |
-| `browser_action` | `ok`, the action's own fields, `events_after` |
+| `get_requests` | `incomplete`, `index.complete`, `index.wait`, `matching`, `requests` |
+| `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`, `checked`), `dialog`, `next_offset`, `truncated`, `text_nodes_withheld` |
+| `browser_action` | `ok`, `confirmed`, `unconfirmed`, `dialog`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |
 | `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 |
 | `inspect_wasm` | `coverage`, then the requested section rows; `analyst_names` for researcher names |

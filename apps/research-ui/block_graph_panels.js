@@ -4,7 +4,7 @@
  * runner (block_graph.js). */
 
 /* Sources view mode for one captured WASM artifact. */
-function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, findQuery = null, onFind = null}) {
+function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, findQuery = null, onFind = null, onClosed = null}) {
   const runner = createBlockGraphRunner();
   const view = createBlockGraphView(host, {
     runner, onFind,
@@ -100,7 +100,9 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     notes.scrollTop = top;
     if (focused) [...notes.querySelectorAll('button')].find(node => node.dataset.at === focused)?.focus({preventScroll: true});
   }
-  let toolsBuilt = false, linearChoice = false;
+  let toolsBuilt = false, linearChoice = false, linear = null;
+  // The button says whether the linear pane is on screen, also when a short window left it out.
+  const showLinear = shown => { editor.toggleAttribute('data-graph-linear-hidden', !shown); linear?.setAttribute('aria-pressed', String(shown)); };
   function renderTools() {
     if (toolsBuilt) return;
     toolsBuilt = true;
@@ -113,10 +115,10 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     wrap.prepend(previous); wrap.append(next);
     view.tools.prepend(wrap);
     opener.addEventListener('click', () => toggleMenu(opener, wrap));
-    const linear = document.createElement('button'); linear.type = 'button'; linear.className = 'source-tool block-graph-tool'; linear.textContent = 'Linear';
+    linear = document.createElement('button'); linear.type = 'button'; linear.className = 'source-tool block-graph-tool'; linear.textContent = 'Linear';
     linear.setAttribute('aria-pressed', String(!editor.hasAttribute('data-graph-linear-hidden')));
     linear.title = 'Show or hide the linear disassembly and hex';
-    linear.addEventListener('click', () => { linearChoice = true; const hidden = !editor.hasAttribute('data-graph-linear-hidden'); editor.toggleAttribute('data-graph-linear-hidden', hidden); linear.setAttribute('aria-pressed', String(!hidden)); dispatchEvent(new Event('resize')); });
+    linear.addEventListener('click', () => { linearChoice = true; showLinear(editor.hasAttribute('data-graph-linear-hidden')); dispatchEvent(new Event('resize')); });
     view.tools.append(linear);
     if (researcher()) {
       renameButton = document.createElement('button'); renameButton.type = 'button'; renameButton.className = 'source-tool block-graph-tool block-graph-rename';
@@ -271,16 +273,19 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     view.setResult(result); renderTools(); showAnalystName();
   }
   function open() {
-    isOpen = true; host.hidden = false; editor.setAttribute('data-graph', 'true'); button.setAttribute('aria-pressed', 'true'); if (!linearChoice && innerHeight < 600) { editor.setAttribute('data-graph-linear-hidden', ''); }
+    isOpen = true; host.hidden = false; editor.setAttribute('data-graph', 'true'); button.setAttribute('aria-pressed', 'true');
+    if (!linearChoice) showLinear(innerHeight >= 600);
     view.activate();
     const query = findQuery?.();
     if (query) view.search(query);
     if (functions) { if (functionIndex !== null) loadFunction(functionIndex); else view.setState('empty', 'Select a function.'); } else loadIndex();
   }
   function close() { isOpen = false; showAnalystName(); host.hidden = true; editor.removeAttribute('data-graph'); button.setAttribute('aria-pressed', 'false'); closeMenu(); view.release(); release(); }
-  const toggle = () => { if (isOpen) close(); else if (isWasmSource(source)) open(); };
+  // Find answered for the drawing; the view that returns answers for itself.
+  const leave = () => { close(); onClosed?.(); };
+  const toggle = () => { if (isOpen) leave(); else if (isWasmSource(source)) open(); };
   button.addEventListener('click', toggle);
-  for (const other of [closeOn].flat()) other?.addEventListener('click', () => { if (isOpen) close(); });
+  for (const other of [closeOn].flat()) other?.addEventListener('click', () => { if (isOpen) leave(); });
   return {
     /** Called when the selected source may have changed. */
     sync(next) {
@@ -300,6 +305,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
       return true;
     },
     isOpen: () => isOpen,
+    focus: () => view.focus(),
     /** Find in the drawn function's rows (see the view's search); its status line. */
     find: (query, direction = 0) => (isOpen ? view.search(query, direction) : ''),
     /** The function the graph last showed, for a view that follows it. */

@@ -32,6 +32,9 @@ enum class NativeCompiledScriptKind : std::uint8_t {
 // world and request, and the facts that make a stored text what V8 saw
 // (protocol/native-compiled-scripts-v3.md).
 inline constexpr std::uint16_t kNativeCompiledScriptPayloadVersion = 3;
+// Version 4 is version 3 plus flag bit 8. A record is written in version 4
+// only when it says Shields injected the script.
+inline constexpr std::uint16_t kNativeCompiledScriptShieldsPayloadVersion = 4;
 
 // What happened to the source. Every compiled script gets exactly one.
 enum class NativeCompiledScriptRetention : std::uint8_t {
@@ -95,6 +98,8 @@ inline constexpr std::uint32_t kNativeCompiledScriptFlagHandlerNameTruncated = 1
 inline constexpr std::uint32_t kNativeCompiledScriptFlagErrorText = 1U << 6;
 // The text was not read: see kCompiledScriptFlagTextNotRead.
 inline constexpr std::uint32_t kNativeCompiledScriptFlagTextNotRead = 1U << 7;
+// Brave's Shields injected the script: it is not the page's own code.
+inline constexpr std::uint32_t kNativeCompiledScriptFlagShieldsInjected = 1U << 8;
 inline constexpr std::uint32_t kNativeCompiledScriptHandlerFlags =
     kNativeCompiledScriptFlagHandlerElementScope | kNativeCompiledScriptFlagHandlerFormOwnerScope |
     kNativeCompiledScriptFlagHandlerSvgAlias | kNativeCompiledScriptFlagHandlerOnerrorSignature |
@@ -402,7 +407,11 @@ struct NativeCompiledScriptPayload final {
     for (std::size_t i = 0; i < width; ++i)
       out[offset + i] = static_cast<std::byte>((v >> (8U * i)) & 255U);
   };
-  put(0, kNativeCompiledScriptPayloadVersion, 2);
+  put(0,
+      (value.flags & kNativeCompiledScriptFlagShieldsInjected) != 0
+          ? kNativeCompiledScriptShieldsPayloadVersion
+          : kNativeCompiledScriptPayloadVersion,
+      2);
   put(2, 128, 2);
   put(4, static_cast<std::uint8_t>(value.kind), 1);
   put(5, static_cast<std::uint8_t>(value.retention), 1);

@@ -77,9 +77,8 @@ impl Planted {
             "compare_artifact_id" => vec![json!(MODULE), json!(REBUILT_MODULE), json!("22")],
             "request_id" => vec![json!(REQUEST)],
             "process_id" | "root_process_id" => vec![json!(7)],
-            "stream" | "session_id" | "sequence_number" | "root_sequence_number" => {
-                vec![json!(1)]
-            }
+            "session_id" | "sequence_number" | "root_sequence_number" => vec![json!(1)],
+            "stream" => vec![json!(1), json!(2)],
             "function" => vec![json!(0), json!(1), json!(2), json!(3)],
             "name" => vec![json!(COOKIE), json!("window.greet")],
             "byte_offset" => vec![json!(0), json!(greet)],
@@ -171,6 +170,17 @@ impl Planted {
                 .map(|(function, offset)| {
                     json!({"stream": "1", "kind": "wasm", "id": "1",
                         "function": function.to_string(), "offset": offset.to_string()})
+                })
+                .collect(),
+            "get_recording_dispatchers" => self
+                .instructions
+                .iter()
+                .flat_map(|(function, offset)| {
+                    ["full", "compact"].map(|format| {
+                        json!({"stream": "1", "kind": "wasm", "id": "1",
+                            "function": function.to_string(), "offset": offset.to_string(),
+                            "format": format, "limit": "2"})
+                    })
                 })
                 .collect(),
             "locate_recording_event" => {

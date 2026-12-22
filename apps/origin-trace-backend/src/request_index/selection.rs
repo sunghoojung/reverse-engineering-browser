@@ -1,7 +1,7 @@
 //! One query's ordered selection over the index, the row documents and
 //! facets a page reads from it, and the whole selection an export reads.
 use super::{
-    Member, RequestIndex, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
+    Member, NO_ALPN, RequestIndex, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
     query::RequestQuery,
     root,
     sql::{Condition, collect, load, load_id, matching, order, row_tabs},
@@ -13,6 +13,7 @@ use crate::{
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 impl RequestIndex {
     pub(super) fn select(&mut self, query: &RequestQuery, through: usize) -> Result<Summary> {
@@ -156,7 +157,8 @@ impl RequestIndex {
             "records": row.records,
             "transfer_size": row.transfer, "resource_size": row.decoded,
             "from_cache": row.cache, "from_service_worker": row.worker_served,
-            "mime_type": row.mime, "protocol": row.protocol,
+            "shields": row.shields,
+            "mime_type": row.mime, "protocol": row.protocol.as_deref().filter(|name| *name != NO_ALPN),
             "response_time_ns": row.response_ns.map(|time| time.to_string()),
             "error_code": outcome(&row).3, "loader_observed": row.loader, "initiator": initiator(&row),
             "main_frame": row.main_frame, "browser_internal": view.internal,
@@ -289,6 +291,25 @@ impl RequestIndex {
                 tab.clone(),
             )
         });
+        // Each tab's newest document names the page it shows, so tabs of one
+        // host can be told apart.
+        let mut statement = db
+            .prepare_cached(
+                "SELECT owner, ordinal FROM (
+                    SELECT CAST(tab AS TEXT) AS owner, ordinal,
+                        ROW_NUMBER() OVER (PARTITION BY tab ORDER BY first_ns DESC, ordinal DESC) AS place
+                    FROM rows WHERE main_frame = 1 AND tab != 0 AND ordinal < ?1)
+                 WHERE place = 1",
+            )
+            .sql()?;
+        let documents = collect(statement.query_map([limit], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        }))?;
+        drop(statement);
+        let mut pages = HashMap::with_capacity(documents.len());
+        for (owner, ordinal) in documents {
+            pages.insert(owner, view(&load(db, ordinal)?).path);
+        }
         let mut scope = Condition {
             sql: "r.ordinal < ?".into(),
             values: vec![SqlValue::Integer(limit)],
@@ -315,7 +336,7 @@ impl RequestIndex {
             json!({
                 "tabs": tabs.iter().map(|(tab, count, first, domains, more)| json!({"tab_id": tab,
                     "count": count, "first_time_ns": first.to_string(), "domains": domains,
-                    "domains_truncated": more}))
+                    "domains_truncated": more, "page": pages.get(tab)}))
                     .collect::<Vec<_>>(),
                 "domains": domains,
             }),

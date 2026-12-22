@@ -1603,6 +1603,36 @@ NativeCompiledScriptOriginInfo NativeCompiledScriptScope::Current() noexcept {
   return g_compiled_script_origin;
 }
 
+namespace {
+// Set while a Shields scope is held; constant-initialized like the above.
+constinit thread_local NativeShieldsScope::RunningMicrotasks g_shields_scope = nullptr;
+}  // namespace
+
+NativeShieldsScope::NativeShieldsScope(const RunningMicrotasks running_microtasks) noexcept
+    : active_(running_microtasks != nullptr && NativeProbeSink::Get().IsArtifactCaptureEnabled()) {
+  if (active_) {
+    previous_ = g_shields_scope;
+    g_shields_scope = running_microtasks;
+  }
+}
+
+NativeShieldsScope::~NativeShieldsScope() {
+  if (active_) {
+    g_shields_scope = previous_;
+  }
+}
+
+bool NativeShieldsScope::Injected(const NativeCompiledScript& script) noexcept {
+  const RunningMicrotasks running_microtasks = g_shields_scope;
+  if (running_microtasks == nullptr || script.kind == NativeCompiledScriptKind::kWasmModule ||
+      script.world_id == kNativeCompiledScriptUnknownWorld) {
+    return false;
+  }
+  // World 0 is the page's own.
+  return (script.world_id != 0 || script.origin == NativeCompiledScriptOrigin::kInline) &&
+         !running_microtasks();
+}
+
 // Constant-initialized, so no constructor runs before a hook can reach it,
 // and trivially destructible, so hooks still running during process exit
 // find it intact.
@@ -2331,6 +2361,14 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
   payload.source_length = source_length;
   payload.source_sha256 = digest;
   payload.world_id = script.world_id;
+  const bool shields = NativeShieldsScope::Injected(script);
+  // A text Shields injected and the same text from the page are kept apart, so
+  // neither artifact carries the other's origin.
+  std::array<std::uint8_t, 32> stored_key = digest;
+  if (shields) {
+    payload.flags |= kNativeCompiledScriptFlagShieldsInjected;
+    stored_key[0] ^= 0xA5U;
+  }
   if (wasm) {
     // A module's origin is how V8 came by its bytes, which the caller always
     // names; the catch-all is the one a caller without a name would be.
@@ -2384,7 +2422,7 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
     payload.retention = Retention::kNetworkFetched;
   } else if (!wasm && !capture_request_content_.load(std::memory_order_relaxed)) {
     payload.retention = Retention::kNotPermitted;
-  } else if (stored_sources_.IsStored(generation, digest)) {
+  } else if (stored_sources_.IsStored(generation, stored_key)) {
     // The browser said it stored these bytes, in this session. A text sent and
     // not yet answered is sent again: it may yet be refused, and `duplicate`
     // must never name bytes the store does not hold.
@@ -2480,10 +2518,11 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
     return;
   }
   // Named before the text leaves: the browser's answer can arrive first.
-  stored_sources_.Sent(generation, event.header.sequence_number, digest);
+  stored_sources_.Sent(generation, event.header.sequence_number, stored_key);
   const bool delivered =
       artifact_emitter(wasm ? NativeArtifactKind::kWasm : NativeArtifactKind::kJavaScript,
                        wasm        ? wasm_origin
+                       : shields   ? NativeArtifactCaptureOrigin::kShieldsInjected
                        : generated ? NativeArtifactCaptureOrigin::kDynamicJavaScript
                                    : NativeArtifactCaptureOrigin::kCompiledScript,
                        event.header.sequence_number, script.execution_context_id, script.frame_id,

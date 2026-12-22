@@ -3,13 +3,13 @@
 //! content of a stored session, and every listed tool is called over it.
 mod calls;
 mod detector;
+mod recording;
 mod store;
 use crate::support::{Mcp, Server, tool_text};
 use calls::{Planted, analyst_draft, collection_draft, float32};
 use detector::{Detector, SECRET};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
 use store::{BYTECODE, DATA_SCRIPT, MODULE, REQUEST, SCRIPT};
 
 /// Every way to connect without `--allow-content`.
@@ -24,13 +24,14 @@ const BELOW_FULL: [&[&str]; 6] = [
 
 /// Tools that return the secret when content is allowed, so their silence
 /// below that means it was withheld and not that it was never there.
-const HOLD_CONTENT: [&str; 16] = [
+const HOLD_CONTENT: [&str; 17] = [
     "compare_float32",
     "get_analyst_workspace",
     "get_api_collection",
     "get_artifacts",
     "get_cookie_provenance",
     "get_events",
+    "get_recording_function_source",
     "get_request_cookies",
     "get_request_headers",
     "get_source_format",
@@ -119,33 +120,10 @@ fn plant(server: &Server) -> Planted {
         assert!(answered(&saved), "{tool}: {saved}");
     }
     // Background readers index the requests and the recording.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    for (tool, arguments, ready) in [
-        (
-            "get_requests",
-            json!({}),
-            format!("\"request_id\":\"{REQUEST}\""),
-        ),
-        (
-            "list_recording_streams",
-            json!({}),
-            "\"complete\":true".to_owned(),
-        ),
-    ] {
-        loop {
-            let answer = call(&mut full, tool, &arguments);
-            if answer["result"]["structuredContent"]
-                .to_string()
-                .contains(&ready)
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{tool} never had {ready}: {answer}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+    for tool in ["get_requests", "list_recording_streams"] {
+        let answer = call(&mut full, tool, &json!({"wait_ms": 60_000}));
+        let index = &answer["result"]["structuredContent"]["index"];
+        assert_eq!(index["complete"], true, "{tool}: {answer}");
     }
     planted
 }
@@ -344,6 +322,25 @@ fn labels_codes_and_messages_come_through_at_every_level() {
                 "/hops/0/request/0/source",
                 "/hops/0/request/0/headers/0/name",
                 "/hops/0/response/0/source",
+            ],
+        ),
+        (
+            "list_recording_streams",
+            json!({}),
+            vec!["/recording/verdict_rests_on"],
+        ),
+        (
+            "get_recording_functions",
+            json!({"stream": "2"}),
+            vec!["/functions/0/source_range"],
+        ),
+        (
+            "get_recording_dispatchers",
+            json!({"stream": "1"}),
+            vec![
+                "/dispatchers/0/handler_keys",
+                "/dispatchers/0/handlers/0/selected_by",
+                "/dispatchers/0/sequence_call",
             ],
         ),
     ];

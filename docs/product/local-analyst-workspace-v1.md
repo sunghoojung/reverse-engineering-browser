@@ -34,15 +34,28 @@ written into the library.
 
 ## Explicit evidence snapshot
 
-Each run requires confirmation and constructs one immutable snapshot from the
-already local investigation state. The researcher chooses whether to include:
+Each run requires confirmation and constructs one immutable snapshot. The
+researcher chooses whether to include:
 
-- every loaded normalized event;
-- every loaded artifact metadata record;
-- every Origin Trace edge;
-- every request signal profile;
-- the offline VM analysis document; and
+- every stored normalized event;
+- every stored artifact's metadata record;
+- the Origin Trace edges loaded in the page;
+- the request signal profile loaded in the page;
+- the VM findings loaded in the page; and
 - the whole of one explicitly selected source artifact.
+
+The page itself holds only the newest events, so a run reads the events and
+artifact records from the evidence store, page by page (`GET /api/events` and
+`GET /api/artifacts` with `after`), up to where the store ended when the read
+began. The evidence list says which kinds are read whole and which are only what
+is loaded, and its count ends in `+` while the store can hold more. The notice
+shows how far the read is, and **Cancel** stops it. A read that fails starts no
+script. Stored lines that are not readable events are left out, and the run
+says how many (`summary().unreadable_event_lines`).
+
+A run that cannot start says why beside the **Run** button and moves focus to
+the field that answers it: a missing confirmation, private variables that are
+not a JSON object of text, no selected artifact, or an unsaved draft.
 
 A run names its selected artifact by `artifact_id` and `sha256` (analyst run
 protocol 2), never by its bytes. The host finds it in the manifest, refuses a
@@ -53,8 +66,8 @@ header line. Sensitivity comes from the manifest: selected sensitive artifact
 bytes require a second visible confirmation. Through `reb-api mcp`, a run that
 names a selected artifact also needs `--allow-content`.
 
-Included record counts and the selected artifact's byte count remain visible
-on every run. The snapshot is copied into the runner and deeply frozen, so
+The counts of each kind a run read and the selected artifact's byte count remain
+visible on every run. The snapshot is copied into the runner and deeply frozen, so
 script mutation cannot alter stored evidence or UI state.
 
 ## Script API
@@ -130,8 +143,8 @@ all included evidence counts are visible.
 ## Performance boundary
 
 Local Analyst Workspace is offline cold-path analysis. Library access uses one
-atomic JSON document. A run copies only explicitly selected evidence, starts
-one disposable helper process, and retains its normalized result and logs.
+atomic JSON document. A run reads and copies only explicitly selected evidence,
+starts one disposable helper process, and retains its normalized result and logs.
 Measured on an M-series Mac: the Node runner reads a 57 MB binary artifact in
 0.85 s and decodes a 30 MB text artifact in 0.17 s; a loop over every byte of
 a 57 MB artifact takes 88 ms in the packaged JavaScriptCore helper (4.4 s

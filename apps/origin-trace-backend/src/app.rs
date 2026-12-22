@@ -66,7 +66,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 178] = [
+const UI_ASSETS: [&str; 180] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -150,6 +150,8 @@ const UI_ASSETS: [&str; 178] = [
     "evidence_models_vm_opcodes.js",
     "evidence_models_vm_dispatch.js",
     "evidence_models_vm_workspace.js",
+    "evidence_records.js",
+    "evidence_observations.js",
     "evidence_package.js",
     "float32_inspector.js",
     "evidence_comparison.js",
@@ -344,8 +346,9 @@ pub struct App {
     artifact_lookup: Arc<Mutex<()>>,
     /// Identity indexes of the event and edge stores, which Origin Trace walks.
     indexes: Arc<std::sync::Mutex<crate::event_index::Indexes>>,
-    /// Bounds concurrent `/api/events/wait` callers; a full pool refuses.
-    event_waiters: Arc<Semaphore>,
+    /// Bounds concurrent reads that wait on the server, `/api/events/wait`
+    /// and `/api/requests` with `wait_ms`; a full pool refuses.
+    waiters: Arc<Semaphore>,
     live_browser: LiveBrowser,
     invocation_sites: Arc<js_invocation_sites::Store>,
     invocation_session: Arc<js_invocation_sites::Session>,
@@ -450,7 +453,7 @@ impl App {
             analyst_etag: Arc::default(),
             events: Arc::new(Mutex::new(event_window::EventWindowCache::default())),
             artifact_lookup: Arc::default(),
-            event_waiters: Arc::new(Semaphore::new(event_query::MAX_WAITERS)),
+            waiters: Arc::new(Semaphore::new(event_query::MAX_WAITERS)),
         });
         app.native_console.arm_live_bridge().await;
         // Keeps the disk indexes up with their stores, so a lookup in a long
@@ -493,8 +496,7 @@ impl App {
                 drop(app);
                 let mut index = index.lock_owned().await;
                 let behind = tokio::task::spawn_blocking(move || {
-                    let folded =
-                        index.refresh(std::time::Instant::now() + request_index::FOLD_SLICE);
+                    let folded = index.refresh(request_index::FOLD_SLICE);
                     folded.is_ok() && !index.is_caught_up()
                 })
                 .await
@@ -606,6 +608,7 @@ impl App {
             "/api/recording/steps" => self.recording_steps_route(q).await?,
             "/api/recording/site" => self.recording_site_route(q).await?,
             "/api/recording/dispatchers" => self.recording_dispatchers_route(q).await?,
+            "/api/recording/source" => self.recording_source_route(q).await?,
             "/api/recording/locate" => self.recording_locate_route(q).await?,
             "/api/requests/har" => {
                 let credentials = q.credentials()?;

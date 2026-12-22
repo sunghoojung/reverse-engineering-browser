@@ -220,67 +220,6 @@ impl Capture {
     }
 }
 
-/// A complete recording of one thread, protocol/native-recording-stream-v1.md:
-/// a script's text and name, a value the page read, a module and a copy of an
-/// event.
-fn recording(folder: &std::path::Path, module: &[u8]) {
-    let header =
-        |kind: u64, count: u64, payload: u64| 1u64 << 63 | kind << 56 | count << 48 | payload;
-    let packed = |bytes: &[u8]| {
-        let mut bytes = bytes.to_vec();
-        bytes.resize(bytes.len().next_multiple_of(8), 0);
-        bytes
-            .chunks(8)
-            .map(|word| u64::from_le_bytes(word.try_into().unwrap()))
-            .collect::<Vec<_>>()
-    };
-    let secret = SECRET.as_bytes();
-    let mut words = vec![header(0x01, 4, 1), 1_000, 0x000f_0007_0001_0002, 0xabcd, 3];
-    // Source, name, input value and module.
-    for (number, kind, bytes) in [
-        (1, 4, secret),
-        (2, 4, secret),
-        (3, 5, secret),
-        (4, 3, module),
-    ] {
-        let length = bytes.len() as u64;
-        words.extend([header(0x04, 2, kind), number, length]);
-        words.push(header(0x05, length.div_ceil(8), length));
-        words.extend(packed(bytes));
-        words.push(header(0x06, 0, 0));
-    }
-    words.extend([header(0x17, 5, 1), 1, secret.len() as u64, 2, 0, 0]);
-    words.push(header(0x20, 6, 1));
-    words.extend(packed(&Sha256::digest(module)));
-    words.extend([module.len() as u64, 4]);
-    // Process 7, thread 1, sequence 12, and the secret as its payload.
-    let mut event = [0u64; 40];
-    (event[2], event[3], event[5]) = (12, 1_000, 1 << 32 | 7);
-    event[20..23].copy_from_slice(&packed(secret));
-    words.push(header(0x03, 40, 0));
-    words.extend(event);
-    words.extend([header(0x08, 1, 2), words.len() as u64]);
-    let body = words
-        .iter()
-        .flat_map(|word| word.to_le_bytes())
-        .collect::<Vec<_>>();
-    let mut chunk = b"REBCHNK1".to_vec();
-    chunk.extend_from_slice(&1u32.to_le_bytes());
-    chunk.extend_from_slice(&0u32.to_le_bytes());
-    for field in [1, 0, 0, words.len() as u64] {
-        chunk.extend_from_slice(&u64::to_le_bytes(field));
-    }
-    chunk.resize(64, 0);
-    chunk.extend_from_slice(&body);
-    std::fs::create_dir_all(folder.join("streams/1")).unwrap();
-    std::fs::write(folder.join("streams/1/0.rebr"), &chunk).unwrap();
-    let manifest = json!({"schema": "reb-recording-manifest-v1", "session_id": "1", "closed": true,
-        "incomplete": [], "streams": [{"stream": 1, "process_id": 7, "thread_id": 1,
-            "thread_kind": 1, "state": "ended", "words": words.len(), "discarded_words": 0,
-            "chunks": [{"words": words.len(), "sha256": hex::encode(Sha256::digest(&body))}]}]});
-    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
-}
-
 /// What the evidence export and the signal profile read need beside the stores.
 fn sidecars(root: &std::path::Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -445,7 +384,7 @@ pub(super) fn plant(server: &Server) {
         .as_bytes(),
     );
 
-    recording(&root.join("recording"), &module(1));
+    super::recording::write(&root.join("recording"), &module(1));
     sidecars(root);
     let lines = |records: &[Value]| {
         records

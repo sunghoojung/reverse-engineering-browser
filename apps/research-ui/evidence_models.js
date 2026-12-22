@@ -12,6 +12,11 @@
         'canvas', 'webgl', 'web_audio', 'navigator', 'permissions', 'storage', 'webrtc',
         'runtime'
       ]);
+      // What the page did to a surface: a call or a property read. The same
+      // categories also carry the browser's own records (capture_stream_end,
+      // gaps, broker refusals) and debugger watches, whose payloads are not an
+      // operation name.
+      const fingerprintSignalTypes = new Set(['api_call', 'property_read']);
       // A named gap limits only the surface that shows its own category.
       const networkGapCategories = new Set(['network']);
       const vmGapCategories = new Set(['vm', 'wasm']);
@@ -22,10 +27,8 @@
       // integer; include/reb/wasm_guest.hpp kWasmGuestSampleIndexLimit.
       const WASM_GUEST_SAMPLE_INDEX_LIMIT = 2 ** 31 - 1;
 
-      // A broker_refusal stands in for a record the broker never accepted, so
-      // it is no signal of its category.
       function fingerprintEventsFromEvents(events) {
-        return events.filter(event => fingerprintSignalCategories.has(event.category) && event.type !== 'broker_refusal');
+        return events.filter(event => fingerprintSignalCategories.has(event.category) && fingerprintSignalTypes.has(event.type));
       }
       const eventTypes = {
         1: new Set([
@@ -116,7 +119,8 @@
         'runtime_typed_array',
         'runtime_allocating_script', 'native_wasm_guest', 'network_request', 'request_stack', 'stack_script',
         'compiled_script', 'webassembly_streaming', 'webassembly_embedder_compile',
-        'webassembly_imported', 'webassembly_deserialized', 'webassembly_validate'
+        'webassembly_imported', 'webassembly_deserialized', 'webassembly_validate',
+        'shields_injected'
       ]);
       const canvasReplayProperties = new Set([
         'fillStyle', 'strokeStyle', 'font', 'textBaseline', 'textAlign',
@@ -167,6 +171,13 @@
 
       function integerText(event, field) {
         return String(event[field]);
+      }
+
+      // Orders two canonical unsigned decimals exactly, and without the two
+      // BigInts per comparison that a sort of a whole session cannot afford.
+      function compareDecimalFields(left, right, field) {
+        const a = String(left[field]), b = String(right[field]);
+        return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
       }
 
       function browserContextToken(event) {
@@ -519,11 +530,9 @@
       }
 
       // namedGaps must already be limited to fingerprint categories.
-      function fingerprintCoverageNotice(eventsLimited, displayLimited, displayLimit, gapCount, reportedDrops, scope = 'the stored capture', namedGaps = []) {
+      function fingerprintCoverageNotice(gapCount, reportedDrops, scope = 'the stored capture', namedGaps = []) {
         const limits = [];
-        if (eventsLimited) limits.push('the event window is capped');
-        if (displayLimited) limits.push(`only the newest ${RebEvidenceChips.formatCount(displayLimit)} matching events are rendered`);
-        if (scope === 'the scanned tail') limits.push('only the newest 64 MiB is scanned');
+        if (scope === 'the scanned tail') limits.push('gap counts cover only the newest 64 MiB');
         if (gapCount > 0n) limits.push(`${state.sequenceGapsSaturated ? 'at least ' : ''}${RebEvidenceChips.formatCount(gapCount)} sequence-gap IDs were observed in ${scope}`);
         if (reportedDrops > 0n) limits.push(`${state.queueDropsSaturated ? 'at least ' : ''}${RebEvidenceChips.formatCount(reportedDrops)} queue drops were reported in ${scope} (may overlap sequence gaps)`);
         const filters = namedGaps.filter(gap => samplePolicyFilterGapLabels.has(gap.reason));

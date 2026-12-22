@@ -20,13 +20,16 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// How long the worker spends on one stream before it turns to the next.
 const SLICE: Duration = Duration::from_millis(200);
 /// How long it waits when every stream is as indexed as it can be.
 const IDLE: Duration = Duration::from_millis(400);
+/// How long one listing takes digests, for all its streams together. The chunks
+/// it did not reach are `pending`, and the worker goes on with them.
+const LISTING_HASHING: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StreamSummary {
@@ -44,6 +47,8 @@ pub struct StreamSummary {
     pub error: Option<String>,
 }
 
+const VERDICT_RESTS_ON: &str = "conditions 1 to 5 of each stream; get_session_completeness checks 1 to 4 only (not the decoder, condition 5)";
+
 /// What the recording as a whole is, as `reb-recording-verify` of the recorder
 /// says it and one more thing: its streams are whole in the decoder's sense
 /// too, which is condition 5 of "Complete". A recording is complete when its
@@ -57,6 +62,9 @@ pub struct RecordingSummary {
     /// recording that holds every outside input; its steps are not recorded.
     pub verdict: &'static str,
     pub complete: bool,
+    /// Which checks this verdict is made of, so that it is not read against
+    /// the one of the session's completeness.
+    pub verdict_rests_on: &'static str,
     pub manifest_readable: bool,
     pub manifest_error: Option<String>,
     pub closed: bool,
@@ -193,7 +201,13 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
             }
             _ => {
                 undecided = true;
-                reasons.push(format!("stream {} is not decided yet", stream.stream));
+                reasons.push(match &stream.progress {
+                    Some(p) if !p.complete => format!(
+                        "stream {} is not decided yet: the decoder (condition 5) has read {} of {} words",
+                        stream.stream, p.indexed_words, p.words
+                    ),
+                    _ => format!("stream {} is not decided yet", stream.stream),
+                });
             }
         }
     }
@@ -238,6 +252,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
             "pending"
         },
         complete,
+        verdict_rests_on: VERDICT_RESTS_ON,
         manifest_readable: manifest.is_some(),
         manifest_error: recording.manifest_error.clone(),
         closed,
@@ -328,6 +343,7 @@ impl Service {
             return Ok(None);
         };
         let mut out = Vec::new();
+        let hashing = Instant::now() + LISTING_HASHING;
         for stream in recording.stream_numbers() {
             let listed = recording.manifest.as_ref().and_then(|m| m.stream(stream));
             let mut summary = StreamSummary {
@@ -342,7 +358,7 @@ impl Service {
                 error: None,
             };
             match self.reader(session, stream).and_then(|reader| {
-                let verdict = reader.verdict(Some(Duration::ZERO))?;
+                let verdict = reader.verdict_by(Some(Duration::ZERO), Some(hashing))?;
                 Ok((verdict, reader.progress()?))
             }) {
                 Ok((verdict, progress)) => {
@@ -433,6 +449,7 @@ fn work(inner: Weak<Inner>) {
                 && progress.complete
                 && reader.is_final()
             {
+                worked |= reader.take_digests(SLICE).unwrap_or(false);
                 continue;
             }
             if let Ok(report) = reader.build(Some(SLICE)) {

@@ -1,6 +1,7 @@
 //! Tests of the reader against independent writers and executors.
 mod asm;
 mod cases;
+mod changed;
 mod damage;
 mod decode;
 mod definitions;
@@ -13,6 +14,7 @@ mod fuzz;
 mod golden;
 mod growing;
 mod handler_order;
+mod held;
 mod inputs;
 mod inputs_more;
 mod inputs_rules;

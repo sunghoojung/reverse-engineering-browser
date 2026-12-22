@@ -1,0 +1,92 @@
+diff --git a/browser/net/brave_proxying_url_loader_factory.cc b/browser/net/brave_proxying_url_loader_factory.cc
+index 9c61850..6943898 100644
+--- a/browser/net/brave_proxying_url_loader_factory.cc
++++ b/browser/net/brave_proxying_url_loader_factory.cc
+@@ -1016,7 +1016,14 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::OnRequestError(
+   // Make a non-const copy of status so that |should_collapse_initiator| can be
+   // modified.
+   network::URLLoaderCompletionStatus collapse_status(status);
+-  FinishNativeCapture(status);
++  // Say so when it was Shields that refused the request; to the page and the
++  // network records it is only ERR_BLOCKED_BY_CLIENT, as an extension's is.
++  const bool refused_by_shields =
++      status.error_code == net::ERR_BLOCKED_BY_CLIENT && ctx_ &&
++      ctx_->blocked_by() == brave::kAdBlocked;
++  FinishNativeCapture(status, refused_by_shields
++                                  ? std::string_view("blocked_by_shields")
++                                  : std::string_view());
+ 
+   if (base::FeatureList::IsEnabled(
+           ::brave_shields::features::kBraveAdblockCollapseBlockedElements) &&
+diff --git a/components/cosmetic_filters/renderer/BUILD.gn b/components/cosmetic_filters/renderer/BUILD.gn
+index 93260ff..b2eadc6 100644
+--- a/components/cosmetic_filters/renderer/BUILD.gn
++++ b/components/cosmetic_filters/renderer/BUILD.gn
+@@ -28,6 +28,7 @@ source_set("renderer") {
+     "//brave/components/cosmetic_filters/common:mojom",
+     "//brave/components/cosmetic_filters/resources/data:generated_resources",
+     "//brave/components/de_amp/common",
++    "//brave/components/reverse_engineering_browser:renderer_sink",
+     "//components/content_settings/renderer",
+     "//content/public/renderer",
+     "//gin",
+diff --git a/components/cosmetic_filters/renderer/DEPS b/components/cosmetic_filters/renderer/DEPS
+index af4ab54..de27e7a 100644
+--- a/components/cosmetic_filters/renderer/DEPS
++++ b/components/cosmetic_filters/renderer/DEPS
+@@ -1,4 +1,5 @@
+ include_rules = [
++  "+brave/components/reverse_engineering_browser/renderer",
+   "+content/public/renderer",
+   "+gin",
+   "+third_party/blink/public",
+diff --git a/components/cosmetic_filters/renderer/cosmetic_filters_js_handler.cc b/components/cosmetic_filters/renderer/cosmetic_filters_js_handler.cc
+index 25e7f3f..d81b320 100644
+--- a/components/cosmetic_filters/renderer/cosmetic_filters_js_handler.cc
++++ b/components/cosmetic_filters/renderer/cosmetic_filters_js_handler.cc
+@@ -21,6 +21,7 @@
+ #include "brave/components/content_settings/renderer/brave_content_settings_agent_impl.h"
+ #include "brave/components/cosmetic_filters/common/scriptlet_constants.h"
+ #include "brave/components/cosmetic_filters/resources/grit/cosmetic_filters_generated.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_compiled_script_scope.h"
+ #include "content/public/renderer/render_frame.h"
+ #include "gin/converter.h"
+ #include "gin/function_template.h"
+@@ -174,6 +175,12 @@ int MakeUniquePerfId() {
+ 
+ constexpr const char TRACE_CATEGORY[] = "brave.adblock";
+ 
++// For reb::NativeShieldsScope: a compile made while V8 drains microtasks is
++// the page's own, not this handler's.
++bool RunningMicrotasks() {
++  return v8::MicrotasksScope::IsRunningMicrotasks(v8::Isolate::GetCurrent());
++}
++
+ // Gets content settings for a given frame's security origin, accounting for
+ // intermediaries like `about:blank`.
+ blink::WebContentSettingsClient* GetWebContentSettingsClient(
+@@ -602,6 +609,7 @@ void CosmeticFiltersJSHandler::LaunchContentPicker() {
+   if (web_frame->IsProvisional()) {
+     return;
+   }
++  const reb::NativeShieldsScope shields(&RunningMicrotasks);
+   web_frame->ExecuteScriptInIsolatedWorld(
+       isolated_world_id_,
+       blink::WebScriptSource(blink::WebString::FromUtf8(
+@@ -685,6 +693,8 @@ void CosmeticFiltersJSHandler::ApplyRules(bool de_amp_enabled) {
+   if (!resources_dict_ || web_frame->IsProvisional())
+     return;
+ 
++  // What this compiles in the page is named as Shields' in the evidence.
++  const reb::NativeShieldsScope shields(&RunningMicrotasks);
+   SCOPED_UMA_HISTOGRAM_TIMER_MICROS("Brave.CosmeticFilters.ApplyRules");
+   TRACE_EVENT1("brave.adblock", "ApplyRules", "url", url_.spec());
+ 
+@@ -828,6 +838,7 @@ void CosmeticFiltersJSHandler::OnHiddenClassIdSelectors(
+   if (generichide_) {
+     return;
+   }
++  const reb::NativeShieldsScope shields(&RunningMicrotasks);
+ 
+   SCOPED_UMA_HISTOGRAM_TIMER_MICROS(
+       "Brave.CosmeticFilters.OnHiddenClassIdSelectors");

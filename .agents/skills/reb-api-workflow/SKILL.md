@@ -29,7 +29,7 @@ Tool names are OpenAPI operation IDs. The same names work with
 | Which backend and session am I connected to? | `get_session_context` |
 | Did the capture work? What was recorded, what went wrong? | `get_session_summary` |
 | Which events match a type, frame, request or time range? | `get_events` with filters and a small `limit` |
-| Which requests did the session make? | `get_requests` with `q` (Traffic tokens such as `domain:`, `status-code:`, `larger-than:`), `type`, `tab_id`, `domain`, `failed`, `third_party` or `from_ns`/`to_ns`; rows carry sizes, MIME type and initiator class; a row's `members` and `first_offset` read its records with `get_events` |
+| Which requests did the session make? | `get_requests` with `q` (Traffic tokens such as `domain:`, `status-code:`, `larger-than:`), `type`, `tab_id`, `domain`, `failed`, `third_party` or `from_ns`/`to_ns`; rows carry sizes, MIME type and initiator class; a row's `members` and `first_offset` read its records with `get_events`; right after activity pass `wait_ms` 10000, since an answer marked `incomplete` misses requests |
 | Which scripts and Wasm modules were stored, with digests? | `get_artifacts` with `kind`, `frame_id`, `host`, `sha256` |
 | What does a stored Wasm module contain? | `inspect_wasm` with `artifact_id` and `sections`; page every row with `row_offset` (or `byte_offset`) and `row_limit`. `sections` `element` lists each table's functions with their slots |
 | Where does a Wasm module mention some text? | `search_wasm_inspection` with `q`; each match's `row` is an `inspect_wasm` `row_offset` (needs `--permission full` or `--allow-content`) |
@@ -39,8 +39,8 @@ Tool names are OpenAPI operation IDs. The same names work with
 | Find a literal in every retained file | `search_artifact_text` with `q` (needs `--permission full` or `--allow-content`) |
 | Wait until the browser produces something | `wait_for_events` |
 | What is behind the site: hosting, CDN, framework, backend services, API routes? | `get_backend_map` (optionally with Traffic filters such as `domain` or `q`); each technology cites rows to read with `get_request_headers` |
-| A complete recording (`complete_recording`): is it whole, what ran, where did this event happen? | `list_recording_streams` (verdict per stream, first failing place), `get_recording_functions` (counts, branch outcomes, loops, callers), `get_recording_steps` (call, branch or instruction detail from any step, both directions), `get_recording_site_executions`, `get_recording_dispatchers` (which place dispatches an interpreter, and the order of its handlers), `locate_recording_event`; Wasm functions join to `get_artifacts` by `module_sha256`, JavaScript by source range |
-| A light recording (`light_recording`): did it keep every input? | `list_recording_streams` (`inputs_complete`, or the first value not kept). It holds no steps: the step reads answer 409, which means not recorded, never that nothing ran |
+| A complete recording (`complete_recording`): is it whole, what ran, where did this event happen? | `list_recording_streams` (verdict per stream, first failing place), `get_recording_functions` (counts, branch outcomes, loops, callers), `get_recording_steps` (call, branch or instruction detail from any step, both directions), `get_recording_site_executions`, `get_recording_dispatchers` (which place dispatches an interpreter, the order of its handlers, and where each handler's source stands; pass `wait_ms` to wait for the index), `get_recording_function_source` (the text of those functions; Full access), `locate_recording_event`; Wasm functions join to `get_artifacts` by `module_sha256`, JavaScript by source range |
+| A light recording (`light_recording`): did it keep every input? | `get_session_completeness` (names what was not kept and where) or `list_recording_streams` (`inputs_complete`, decoded). It holds no steps: the step reads answer 409, which means not recorded, never that nothing ran |
 | How did a native request come about? | `get_origin_trace`, `get_request_signal_profile`, `get_request_stack` (the JavaScript and Wasm stack and async tasks that started it; `navigation_sequence` for a script navigation) |
 | VM analysis of retained samples | `get_vm_analysis`, `get_vm_opcode_workspace`, `get_vm_host_links` (need `--allow-effects`: they write a derived cache) |
 | Start a session with named capture options | `start_live_session` (needs `--permission full`, or `--allow-effects --allow-session-start`) or `reb-api session start`; with `js_dispatch_sites`, check `js_dispatch_sites_left_out` in the answer: left out sites record nothing, and null means unknown |
@@ -228,7 +228,12 @@ pages uses the narrower setup below.
    with `ref`, `text`, `clear` and `submit`, `scroll` with `ref` for an
    element that is not `visible`, `navigate` or `new_tab` with a URL inside
    the authorization, `back`, `forward`, `reload`, `switch_tab` or
-   `close_tab` with an index from `get_browser_tabs`.
+   `close_tab` with an index from `get_browser_tabs`. `confirmed` true means
+   the effect was seen, `unconfirmed` says why it was not, and `ok` false
+   means it did not work. `dialog` names an alert, confirm, prompt or
+   beforeunload dialog the page opened; read its message in the snapshot and
+   answer it with `answer_dialog` (`accept`, `text` for a prompt), since
+   everything else is refused with `dialog_open` until then.
 4. `browser_action {"body": {"action": "wait", "until": "load"}}` (or the
    default `network_idle`); `settled` false means the timeout came first.
 5. `get_events {"after": "<events_after of step 3>", "category": "network"}`

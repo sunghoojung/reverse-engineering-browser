@@ -202,7 +202,10 @@ fn identities<'a>(
                     || (value["execution_context_id"].is_null() && origin != "unknown")
                     || (matches!(
                         origin,
-                        "dynamic_javascript" | "stack_script" | "compiled_script"
+                        "dynamic_javascript"
+                            | "stack_script"
+                            | "compiled_script"
+                            | "shields_injected"
                     ) && (kind != "javascript" || context.is_none_or(|id| id == 0)))
                     || ((kind == "stack") != (origin == "request_stack"))
                     || (origin == "request_stack" && context.is_none_or(|id| id == 0))

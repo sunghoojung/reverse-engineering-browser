@@ -26,7 +26,7 @@ function createFlowRelatedRail(workspace) {
   function renderRelated() {
     if (related.hidden) { relatedKey = null; return; }
     const key = JSON.stringify([workspace.lineageModels.map(model => model.key), flowSelectionKey(workspace.selection), workspace.selection.request?.label ?? null, workspace.graphInfo,
-      timeline.selection()?.key ?? null, timeline.summary(), cfg.fn?.key ?? null, cfg.fn?.label ?? null]);
+      timeline.selection()?.key ?? null, timeline.selection()?.count ?? null, timeline.summary(), cfg.fn?.key ?? null, cfg.fn?.label ?? null]);
     if (key === relatedKey) return;
     relatedKey = key;
     const title = workspace.selection.sample?.label ? `${workspace.selection.site?.label ?? ''} ${workspace.selection.sample.label}`.trim() : workspace.selection.site?.label ?? workspace.selection.fn?.label ?? workspace.selection.request?.label ?? 'nothing yet';
@@ -65,9 +65,10 @@ function createFlowRelatedRail(workspace) {
     item.addEventListener('click', run);
     return item;
   }
-  /** The selected request's lineage links; each is picked as its row is. */
+  /** The trail's request's lineage links; each is picked as its row is. A
+   * trail that let go of the app's request has none. */
   function relatedLineage() {
-    if (!workspace.lineageModels.length) return null;
+    if (!workspace.selection.request || !workspace.lineageModels.length) return null;
     const links = workspace.lineageModels.filter(model => model.step);
     const entries = links.map(model => {
       const item = relatedEntry(model.title, model.confidence, () => {
@@ -114,17 +115,20 @@ function createFlowRelatedRail(workspace) {
     return relatedSection(`CFG · ${cfg.fn.label}`, 'cfg', entries, {key: '2', aria: 'Open CFG'});
   }
   /** The graph's card: its row, its callers and callees when the graph
-   * says, and the request it made. */
+   * says, and the request it made. The graph can still show a card the trail
+   * let go of, so it is listed only when it is the trail's own: the picked
+   * card, or one the trail's request's stack walks. */
   function relatedCard() {
-    if (!workspace.graphInfo) return null;
-    const entries = [relatedEntry(workspace.graphInfo.name || workspace.graphInfo.kind || 'card', [workspace.graphInfo.kind, workspace.graphInfo.location].filter(Boolean).join(' · '), () => pickCard(workspace.graphInfo.key))];
-    if (workspace.graphInfo.row) entries.push(relatedEntry(`${workspace.graphInfo.row.op ?? 'call'} ${workspace.graphInfo.row.target ?? ''}`.trim(), workspace.graphInfo.row.site ?? '', () => reveal('graph', {focus: true})));
-    for (const [label, list] of [['called by', workspace.graphInfo.callers], ['calls', workspace.graphInfo.callees]]) {
+    const {graphInfo, selection} = workspace;
+    if (!graphInfo || !(graphInfo.key === selection.graphKey || (selection.request && graphInfo.on_request))) return null;
+    const entries = [relatedEntry(graphInfo.name || graphInfo.kind || 'card', [graphInfo.kind, graphInfo.location].filter(Boolean).join(' · '), () => pickCard(graphInfo.key))];
+    if (graphInfo.row) entries.push(relatedEntry(`${graphInfo.row.op ?? 'call'} ${graphInfo.row.target ?? ''}`.trim(), graphInfo.row.site ?? '', () => reveal('graph', {focus: true})));
+    for (const [label, list] of [['called by', graphInfo.callers], ['calls', graphInfo.callees]]) {
       for (const item of list ?? []) entries.push(relatedEntry(`${label} ${item.name ?? item.key ?? ''}`.trim(), item.note ?? '', () => pickCard(item.key)));
     }
-    if (workspace.graphInfo.request) {
-      const known = findRendererRequest(workspace.graphInfo.request.process, workspace.graphInfo.request.request);
-      entries.push(relatedEntry(known?.label ?? `request #${workspace.graphInfo.request.request}`, known ? 'trace its lineage' : 'not in the request list', () => {
+    if (graphInfo.request) {
+      const known = findRendererRequest(graphInfo.request.process, graphInfo.request.request);
+      entries.push(relatedEntry(known?.label ?? `request #${graphInfo.request.request}`, known ? 'trace its lineage' : 'not in the request list', () => {
         if (!known) { flash('This request is not in the captured request list.'); return; }
         // The card made this request, so its crumbs stay beside it.
         change(() => {

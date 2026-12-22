@@ -2,26 +2,26 @@ import XCTest
 
 // A real Xcode UI-test process operates Apple's out-of-process Save panel.
 // The app's existing smoke owns every fixture/destination and verifies bytes.
-final class ClientProjectUITests: XCTestCase {
+final class HarSaveUITests: XCTestCase {
   @MainActor
   func testNativeSavePanels() throws {
     continueAfterFailure = false
     let environment = ProcessInfo.processInfo.environment
-    let appPath = try XCTUnwrap(environment["REB_CLIENT_PROJECT_APP"])
-    let output = try XCTUnwrap(environment["REB_CLIENT_PROJECT_OUTPUT"])
-    let stores = try XCTUnwrap(environment["REB_CLIENT_PROJECT_STORES"])
+    let appPath = try XCTUnwrap(environment["REB_HAR_SAVE_APP"])
+    let output = try XCTUnwrap(environment["REB_HAR_SAVE_OUTPUT"])
+    let stores = try XCTUnwrap(environment["REB_HAR_SAVE_STORES"])
     let app = XCUIApplication(url: URL(fileURLWithPath: appPath))
     app.launchArguments = ["--store", stores + "/events.jsonl",
       "--trace-store", stores + "/traces.jsonl", "--signal-store", stores + "/signals.jsonl",
       "--artifacts", stores + "/artifacts", "--api-collection", stores + "/collection.json",
       "--local-analyst", stores + "/analyst.json"]
-    app.launchEnvironment = ["REB_APP_SMOKE_TEST": "1", "REB_APP_SMOKE_CLIENT_PROJECT": "1",
-      "REB_APP_SMOKE_CLIENT_PROJECT_OUTPUT": output, "REB_DISABLE_AUTOMATIC_LIVE_SESSION": "1",
+    app.launchEnvironment = ["REB_APP_SMOKE_TEST": "1", "REB_APP_SMOKE_HAR_SAVE": "1",
+      "REB_APP_SMOKE_HAR_SAVE_OUTPUT": output, "REB_DISABLE_AUTOMATIC_LIVE_SESSION": "1",
       "REB_APP_SMOKE_NATIVE_CLOSE": "", "REB_APP_SMOKE_LIVE_FAILURE": "0"]
     app.launch()
     defer { if app.state != .notRunning { app.terminate() } }
-    for phase in ["save", "writeFailure", "replacementSave", "harSave"] {
-      let window = app.windows["Client project smoke: " + phase]
+    for phase in ["save", "writeFailure", "replacementSave"] {
+      let window = app.windows["HAR save smoke: " + phase]
       XCTAssertTrue(window.waitForExistence(timeout: 30), "Missing native phase " + phase)
       let save = window.sheets.buttons["Save"].firstMatch
       XCTAssertTrue(save.waitForExistence(timeout: 15), "Missing real Save button: " + app.debugDescription)
@@ -44,7 +44,7 @@ final class ClientProjectUITests: XCTestCase {
       let folder = app.textFields.matching(NSPredicate(format: "value == %@", destination)).firstMatch
       XCTAssertTrue(folder.exists && folder.isHittable, "Go to Folder did not receive the exact owned path")
       let filename = window.sheets.textFields.matching(
-        NSPredicate(format: "value == %@", phase == "harSave" ? "requests.raw.har" : "reb-client-project.raw.zip")).firstMatch
+        NSPredicate(format: "value == %@", "requests.raw.har")).firstMatch
       XCTAssertTrue(filename.exists, "Go to Folder unexpectedly changed the Save As filename")
       folder.click()
       XCTAssertTrue(folder.value as? String == destination, "Go to Folder path changed before Return")

@@ -3,9 +3,10 @@
 //! blocks" and `read_coverage` in protocol/native-network-v3.md). The first
 //! call reads the whole store, so a drop early in a long session still counts;
 //! later calls read only the bytes appended since, and none while the store's
-//! length is unchanged. A store that shrank, was replaced (another file) or
-//! was cleared and written again (the bytes before the last boundary changed)
-//! is read again, as the request index checks it.
+//! length is unchanged. A store that shrank, was replaced (another file), was
+//! cleared and written again (the bytes before the last boundary changed) or
+//! was changed in place (as long as it was, and written since) is read again,
+//! as the request index checks it.
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Mutex;
@@ -14,6 +15,7 @@ use crate::app::Query;
 use crate::error::Result;
 use crate::event_query::{self, RecordRange};
 use crate::event_window;
+use crate::file_stamp::Stamp;
 use crate::request_headers::Drops;
 
 /// Bytes before the last boundary that must be unchanged for it to stand.
@@ -22,6 +24,7 @@ const ANCHOR: u64 = 64;
 /// What the last scan saw of the store.
 struct Seen {
     length: u64,
+    stamp: Stamp,
     /// The record boundary it read to, where the next scan resumes.
     boundary: u64,
     identity: String,
@@ -51,17 +54,21 @@ impl GapTally {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let (length, identity) = match &file {
+        let (length, identity, stamp) = match &file {
             Some(file) => {
                 let metadata = file.metadata()?;
-                (metadata.len(), crate::index_db::identity_of(&metadata))
+                (
+                    metadata.len(),
+                    crate::index_db::identity_of(&metadata),
+                    Stamp::of(&metadata),
+                )
             }
-            None => (0, String::new()),
+            None => (0, String::new(), Stamp::default()),
         };
         let still = match (&state.seen, file.as_mut()) {
             (Some(seen), Some(file)) => {
                 seen.identity == identity
-                    && length >= seen.length
+                    && (length > seen.length || stamp == seen.stamp)
                     && anchor(file, seen.boundary)? == seen.anchor
             }
             (Some(seen), None) => seen.length == 0,
@@ -102,6 +109,7 @@ impl GapTally {
         };
         state.seen = Some(Seen {
             length,
+            stamp,
             boundary,
             identity,
             anchor,
@@ -232,6 +240,12 @@ mod tests {
         std::fs::write(&store, &cleared).unwrap();
         assert_eq!(tally.drops(&store, "7").unwrap().between(0, None), 1);
         assert_eq!(tally.drops(&store, "8").unwrap().between(0, None), 18);
+        // Changed in place: as long as it was, with another count in it.
+        let changed = cleared.replacen(&hex::encode("1"), &hex::encode("4"), 1);
+        assert_eq!(changed.len(), cleared.len());
+        std::fs::write(&store, &changed).unwrap();
+        assert_eq!(tally.drops(&store, "7").unwrap().between(0, None), 4);
+        std::fs::write(&store, &cleared).unwrap();
         // The capture clear forgets it too.
         tally.reset();
         let scans = tally.scans();

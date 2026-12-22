@@ -154,7 +154,9 @@ def valid_js_invocation(event: dict, payload: bytes) -> bool:
 
 # Version 3 payload offsets: outcome 6, origin 7, world 76, fetch request 80,
 # flags 88, lone surrogates 92 and 96, handler attribute 100 to 128.
-_SCRIPT_UNKNOWN_FLAGS = ~((1 << 8) - 1) & 0xFFFFFFFF
+_SCRIPT_UNKNOWN_FLAGS = ~((1 << 9) - 1) & 0xFFFFFFFF
+# Brave's Shields injected the script; a version 4 record, and only that one.
+_SCRIPT_SHIELDS_INJECTED = 1 << 8
 _SCRIPT_HANDLER_FLAGS = ((1 << 6) - 1) & ~1
 _SCRIPT_ERROR_TEXT = 1 << 6
 _SCRIPT_TEXT_NOT_READ = 1 << 7
@@ -185,7 +187,7 @@ def valid_script_compiled(event: dict, payload: bytes) -> bool:
         or not 1 <= event["process_id"] <= 0xFFFFFFFF
         or not 1 <= event["thread_id"] <= 0xFFFFFFFF
         or len(payload) != 128
-        or int.from_bytes(payload[0:2], "little") not in (1, 2, 3)
+        or int.from_bytes(payload[0:2], "little") not in (1, 2, 3, 4)
         or int.from_bytes(payload[2:4], "little") != 128
     ):
         return False
@@ -240,6 +242,8 @@ def valid_script_compiled(event: dict, payload: bytes) -> bool:
         and origin <= 14
         and kind in _SCRIPT_ORIGIN_KINDS[origin]
         and (kind not in (4, 5) or origin == 0)
+        and bool(flags & _SCRIPT_SHIELDS_INJECTED) == (version == 4)
+        and (not flags & _SCRIPT_SHIELDS_INJECTED or not wasm)
         # A world is a small non-negative number, or unknown.
         and (world == _SCRIPT_UNKNOWN_WORLD or world <= _SCRIPT_MAX_WORLD)
         # The surrogates are three bytes each and they, and the units before

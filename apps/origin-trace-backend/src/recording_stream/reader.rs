@@ -6,11 +6,12 @@
 //! does not depend on how long the stream is.
 use super::{
     build::{self, BuildReport},
+    chunk_check::{self, Digests, Known, Words},
     code_cache::CodeCache,
     error::{Reason, Result, StreamError},
     index::{Checkpoint, Index},
     registry::Registry,
-    source::{Manifest, ManifestStream, Recording, StreamFiles, WordSource},
+    source::{ChunkMeta, Manifest, ManifestStream, Recording, StreamFiles, Table, WordSource},
     verify::{self, CoverageBits, RecordingFacts, Verdict},
     walk::{Snapshot, Walker},
     words::{VERSION_INPUTS, Word, classify, kind},
@@ -18,9 +19,10 @@ use super::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Where the index of a stream lives: beside the recording, never inside it,
@@ -42,11 +44,13 @@ pub struct Progress {
     /// The index covers every word the stream holds now, or every one before
     /// `error`: it will not grow.
     pub complete: bool,
-    /// Why the decoder stopped, when the stream cannot be read further.
+    /// Why the decoder stopped, when the stream cannot be read further, or what
+    /// is wrong with its files, when that comes first.
     pub error: Option<Damage>,
 }
 
-/// The first place a stream cannot be read, and the reason.
+/// The first place a stream cannot be read or is not what was recorded, and
+/// the reason: `container` for a file that is missing, cut or changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Damage {
     pub reason: &'static str,
@@ -124,6 +128,22 @@ impl Facts {
 const HEAD_WORDS: u64 = 4096;
 const TAIL_WORDS: u64 = 64;
 
+/// How long one request about steps hashes files that changed since the index
+/// was built from them. What is left is hashed when the request comes again.
+const REQUEST_HASHING: Duration = Duration::from_secs(1);
+
+/// The files and the manifest entry an index was compared with.
+type Compared = (Arc<Table>, Option<ManifestStream>);
+
+/// What comparing the files with what is remembered of them left.
+#[derive(Default)]
+struct Look {
+    /// Chunks whose digest is still to be taken.
+    left: u64,
+    /// The index described other words, so it was emptied.
+    wiped: bool,
+}
+
 pub struct StreamReader {
     pub number: u64,
     pub files: StreamFiles,
@@ -133,6 +153,14 @@ pub struct StreamReader {
     session: PathBuf,
     facts: Mutex<Facts>,
     registry: Mutex<Option<(State, Arc<Registry>)>>,
+    /// What the index was last found to describe, and the files whose digests
+    /// were all taken. A request that finds the same files compares nothing.
+    compared: Mutex<Option<Compared>>,
+    hashed: Mutex<Option<Arc<Table>>>,
+    /// Chunk files that could not be read when they were last looked at.
+    unread: Mutex<HashMap<u64, String>>,
+    /// The texts of the scripts last asked about (`script_text`).
+    pub(super) scripts: Mutex<Vec<(u64, Arc<super::script_text::ScriptText>)>>,
     /// Words between checkpoints; tests make it small.
     interval: std::sync::atomic::AtomicU64,
 }
@@ -166,9 +194,13 @@ impl StreamReader {
                 .map_or_else(PathBuf::new, Path::to_path_buf),
             facts: Mutex::new(Facts::of(recording)),
             registry: Mutex::new(None),
+            compared: Mutex::new(None),
+            hashed: Mutex::new(None),
+            unread: Mutex::new(HashMap::new()),
+            scripts: Mutex::new(Vec::new()),
             interval: std::sync::atomic::AtomicU64::new(super::index::CHECKPOINT_WORDS),
         };
-        reader.check_identity()?;
+        reader.compare_files(Some(Instant::now() + REQUEST_HASHING), false)?;
         Ok(reader)
     }
 
@@ -253,9 +285,10 @@ impl StreamReader {
     }
 
     /// Whether the index was built from this stream: the manifest's name for
-    /// it, the words at its start, the words before its last checkpoint, and
-    /// that the stream has not got shorter. An index that fails any of them
-    /// is thrown away and built again, never trusted.
+    /// it, the words at its start, the words before its last checkpoint, that
+    /// the stream has not got shorter, and that one read to its end is as long
+    /// as it was. An index that fails any of them is thrown away and built
+    /// again, never trusted.
     fn check_identity(&self) -> Result<()> {
         let mut index = self.index.lock().unwrap();
         let held = index.last_checkpoint()?.is_some();
@@ -315,9 +348,19 @@ impl StreamReader {
         {
             stale = true;
         }
+        // A stream that can grow no more was read to its end or to where its
+        // files ended. Files that came back since are read again whole.
+        if !stale
+            && index
+                .meta_int("final_len")?
+                .is_some_and(|l| l as u64 != len)
+        {
+            stale = true;
+        }
         if stale {
             index.wipe()?;
             *self.registry.lock().unwrap() = None;
+            self.scripts.lock().unwrap().clear();
         }
         Ok(())
     }
@@ -337,7 +380,175 @@ impl StreamReader {
         }
         let (n, hash) = self.chunk_identity(indexed, None).unwrap_or_default();
         index.set_meta_text("ident_chunks", &format!("{n}:{hash}"))?;
+        if !self.files.growing() {
+            index.set_meta_int("final_len", len as i64)?;
+        }
         index.set_meta_text("ident_who", &self.who())
+    }
+
+    /// Compares the index and the remembered digests with the files as they
+    /// are now. A chunk whose file changed since the index was read from it is
+    /// hashed again: when it holds the recorded words, and held them before, the
+    /// index stays; in every other case the index is thrown away, because it
+    /// describes words that are not there. With `every`, chunks whose digest
+    /// was never taken are hashed too. It hashes until `until`, and one chunk
+    /// (16 MiB at most) in any case, so asking again always gets further.
+    fn compare_files(&self, until: Option<Instant>, every: bool) -> Result<Look> {
+        let now: Compared = (self.files.table(), self.entry());
+        let mut look = Look::default();
+        let same = self
+            .compared
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(table, entry)| Arc::ptr_eq(table, &now.0) && *entry == now.1);
+        if same && !every {
+            return Ok(look);
+        }
+        self.check_identity()?;
+        let known = self.with_index(|index| chunk_check::known(index))?;
+        let mut unread = HashMap::new();
+        let mut hashed = false;
+        for chunk in now.0.chunks.iter().filter(|chunk| chunk.header_words != 0) {
+            let held = known.get(&chunk.number);
+            let expected = now.1.as_ref().and_then(|entry| {
+                let listed = entry.chunks.get(chunk.number as usize)?;
+                let digest = listed.sha256.as_deref()?;
+                (chunk.damage.is_none() && listed.words == chunk.words).then_some(digest)
+            });
+            if !digest_is_open(held, chunk, expected, every) {
+                continue;
+            }
+            let (words, stamp) = match expected {
+                None => (Words::Read, chunk.stamp),
+                Some(_) if hashed && until.is_some_and(|until| Instant::now() >= until) => {
+                    look.left += 1;
+                    continue;
+                }
+                Some(expected) => {
+                    hashed = true;
+                    match chunk_check::hash(&chunk.path, chunk.words) {
+                        Err(error) => {
+                            unread.insert(chunk.number, error.to_string());
+                            continue;
+                        }
+                        Ok((_, stamp)) if stamp != chunk.stamp => {
+                            // It changed since the folder was looked at.
+                            self.files.refresh()?;
+                            look.left += 1;
+                            continue;
+                        }
+                        Ok((digest, stamp)) if digest.eq_ignore_ascii_case(expected) => {
+                            (Words::Match, stamp)
+                        }
+                        Ok((_, stamp)) => (Words::Differ, stamp),
+                    }
+                }
+            };
+            let digest = expected.unwrap_or_default().to_ascii_lowercase();
+            let describes = match held {
+                None => words == Words::Match,
+                Some(held) => {
+                    held.is_of(chunk)
+                        || held.is_copied_to(chunk)
+                        || (words == Words::Match
+                            && held.words == Words::Match
+                            && held.digest == digest)
+                }
+            };
+            self.with_index(|index| {
+                if !describes && !look.wiped {
+                    index.wipe()?;
+                    *self.registry.lock().unwrap() = None;
+                    self.scripts.lock().unwrap().clear();
+                    look.wiped = true;
+                }
+                let count = chunk.words;
+                let stamp = Some(stamp);
+                chunk_check::remember(
+                    index,
+                    chunk.number,
+                    &Known {
+                        words,
+                        stamp,
+                        digest,
+                        count,
+                    },
+                )
+            })?;
+        }
+        if look.left == 0 {
+            if every {
+                *self.hashed.lock().unwrap() = Some(now.0.clone());
+            }
+            *self.compared.lock().unwrap() = Some(now);
+        }
+        *self.unread.lock().unwrap() = unread;
+        Ok(look)
+    }
+
+    /// Looks at the recording again before a request about steps is answered,
+    /// so an answer never comes from an index of files that changed or are
+    /// gone. A stream still written is looked at by its builder at every slice.
+    pub fn recheck(&self, recording: &Recording) -> Result<()> {
+        self.take_facts(recording);
+        self.files.refresh()?;
+        if self.files.growing() {
+            return Ok(());
+        }
+        let look = self.compare_files(Some(Instant::now() + REQUEST_HASHING), false)?;
+        if look.left > 0 {
+            return Err(StreamError::new(
+                Reason::Changed,
+                format!(
+                    "{} of the chunk files of stream {} changed since the index was built and are being compared with their digests; ask again",
+                    look.left, self.number
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Takes the digests that were never taken, for at most `budget`, and says
+    /// whether some are left.
+    pub fn take_digests(&self, budget: Duration) -> Result<bool> {
+        let table = self.files.table();
+        let hashed = self.hashed.lock().unwrap().clone();
+        if hashed.is_some_and(|hashed| Arc::ptr_eq(&hashed, &table)) {
+            return Ok(false);
+        }
+        Ok(self
+            .compare_files(Some(Instant::now() + budget), true)?
+            .left
+            > 0)
+    }
+
+    /// Remembers which files an index was read from, up to word `indexed`.
+    fn remember_read(&self, index: &Index, table: &Table, indexed: u64) -> Result<()> {
+        let known = chunk_check::known(index)?;
+        for chunk in &table.chunks {
+            if chunk.header_words != 0
+                && chunk.first < indexed
+                && !known.contains_key(&chunk.number)
+            {
+                let read = Known {
+                    words: Words::Read,
+                    stamp: Some(chunk.stamp),
+                    digest: String::new(),
+                    count: chunk.words,
+                };
+                chunk_check::remember(index, chunk.number, &read)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What is known of the digests of the chunk files.
+    fn digests(&self, index: &Index) -> Result<Digests> {
+        Ok(Digests {
+            known: chunk_check::known(index)?,
+            unread: self.unread.lock().unwrap().clone(),
+        })
     }
 
     /// Sets the words between checkpoints for later builds.
@@ -352,10 +563,14 @@ impl StreamReader {
         let recording = Recording::open(&self.session)?.ok_or_else(|| {
             StreamError::new(Reason::Container, "the session has no recording folder now")
         })?;
-        let facts = Facts::of(&recording);
-        self.files.set_state(facts.manifest.as_ref(), self.number);
-        *self.facts.lock().unwrap() = facts;
+        self.take_facts(&recording);
         Ok(())
+    }
+
+    fn take_facts(&self, recording: &Recording) {
+        self.files
+            .set_state(recording.manifest.as_ref(), self.number);
+        *self.facts.lock().unwrap() = Facts::of(recording);
     }
 
     pub fn entry(&self) -> Option<ManifestStream> {
@@ -391,11 +606,17 @@ impl StreamReader {
     pub fn build(&self, budget: Option<Duration>) -> Result<BuildReport> {
         self.refresh_manifest()?;
         self.files.refresh()?;
-        self.check_identity()?;
+        let look = self.compare_files(budget.map(|budget| Instant::now() + budget), false)?;
+        let table = self.files.table();
         let mut index = self.index.lock().unwrap();
+        if look.left > 0 {
+            // Whether the index can be built on is not known yet.
+            return build::report(&index);
+        }
         let interval = self.interval.load(std::sync::atomic::Ordering::Relaxed);
         let report = build::build_every(&self.files, &self.codes, &mut index, budget, interval)?;
         self.store_identity(&index, report.indexed.word)?;
+        self.remember_read(&index, &table, report.indexed.word)?;
         *self.registry.lock().unwrap() = None;
         Ok(report)
     }
@@ -447,12 +668,43 @@ impl StreamReader {
             indexed_steps: last.as_ref().map_or(0, |c| c.snapshot.step),
             checkpoints: index.checkpoint_count()?,
             complete: report.error.is_some() || (report.reached_end && report.words_read >= words),
-            error: report.error.map(|e| Damage {
-                reason: e.reason.name(),
-                word: e.pos.map(|p| p.word),
-                bits: e.pos.map(|p| p.bits),
-                message: e.message,
-            }),
+            error: self.first_damage(index, report.error)?,
+        })
+    }
+
+    /// The first place the stream cannot be read or is not what was recorded:
+    /// where the decoder stopped, or the first file that is missing, cut or
+    /// known to hold other words, whichever comes first. A stream still
+    /// written has no files to judge yet.
+    fn first_damage(&self, index: &Index, decoder: Option<StreamError>) -> Result<Option<Damage>> {
+        let decoder = decoder.map(|e| Damage {
+            reason: e.reason.name(),
+            word: e.pos.map(|p| p.word),
+            bits: e.pos.map(|p| p.bits),
+            message: e.message,
+        });
+        let facts = self.facts.lock().unwrap().clone();
+        let stored = |word, message| Damage {
+            reason: Reason::Container.name(),
+            word: Some(word),
+            bits: Some(0),
+            message,
+        };
+        let files = if let Some(error) = facts.manifest_error {
+            Some(stored(0, format!("the manifest cannot be read: {error}")))
+        } else if let Some(manifest) = facts.manifest.filter(|_| !self.files.growing())
+            && let Some(entry) = manifest.stream(self.number)
+        {
+            let chunks = &self.files.table().chunks;
+            let two = verify::check_files(entry, chunks, &self.digests(index)?, manifest.closed);
+            (two.state == "fail")
+                .then(|| stored(two.word.unwrap_or(0), two.message.unwrap_or_default()))
+        } else {
+            None
+        };
+        Ok(match (files, decoder) {
+            (Some(files), Some(decoder)) if decoder.word < files.word => Some(decoder),
+            (files, decoder) => files.or(decoder),
         })
     }
 
@@ -479,13 +731,32 @@ impl StreamReader {
 
     /// The verdict, built after indexing for up to `budget`.
     pub fn verdict(&self, budget: Option<Duration>) -> Result<Verdict> {
-        let report = if budget == Some(Duration::ZERO) {
+        self.verdict_by(budget, None)
+    }
+
+    /// The same, with the digests of the chunk files taken until `hashing`: a
+    /// chunk that was not reached by then leaves condition 2 pending.
+    pub fn verdict_by(
+        &self,
+        budget: Option<Duration>,
+        hashing: Option<Instant>,
+    ) -> Result<Verdict> {
+        let building = budget != Some(Duration::ZERO);
+        let mut report = None;
+        if building {
+            report = Some(self.build(budget)?);
+        } else {
             self.refresh_manifest()?;
             self.files.refresh()?;
-            let index = self.index.lock().unwrap();
-            build::report(&index)?
-        } else {
-            self.build(budget)?
+        }
+        // A digest that fails can take the index with it, and what was read
+        // from it.
+        if self.compare_files(hashing, true)?.wiped && building {
+            report = Some(self.build(budget)?);
+        }
+        let report = match report {
+            Some(report) => report,
+            None => build::report(&self.index.lock().unwrap())?,
         };
         let chunks = self.files.chunks();
         let words = self.files.contiguous_words();
@@ -504,7 +775,8 @@ impl StreamReader {
             manifest_error: facts.manifest_error.as_deref(),
             unlisted: &facts.unlisted,
         };
-        let (one, two) = verify::check_container(&recording, entry.as_ref(), &chunks, Some(&index));
+        let digests = self.digests(&index)?;
+        let (one, two) = verify::check_container(&recording, entry.as_ref(), &chunks, &digests);
         let begin = index.begin()?;
         let light = begin.is_some_and(|b| b.light);
         let mut coverage = begin.map(|b| CoverageBits::new(b.coverage));
@@ -521,9 +793,17 @@ impl StreamReader {
         }
         // An index that has not seen every word the stream holds now says
         // nothing about the words after it.
-        let fresh = report.len_at_end >= words;
-        let [three, four, five] =
-            verify::check_walk(&report, coverage, light, &state, words, fresh);
+        let listed = entry
+            .iter()
+            .flat_map(|entry| &entry.chunks)
+            .fold(0, |sum: u64, chunk| sum.saturating_add(chunk.words));
+        let short = listed > words;
+        let fresh = report.len_at_end >= words && !short;
+        let mut walk = verify::check_walk(&report, coverage, light, &state, words, fresh);
+        if short {
+            walk = verify::stopped_short(walk, report.cut, words, listed);
+        }
+        let [three, four, five] = walk;
         Ok(verify::assemble(
             self.number,
             state,
@@ -564,6 +844,25 @@ impl StreamReader {
     pub fn words(&self) -> u64 {
         self.files.len()
     }
+}
+
+/// Whether a chunk's digest is to be taken now. One that the index was read
+/// from and whose file has another stamp is, whatever else: what is held of it
+/// is about other bytes. A copy of a session has new inodes and nothing else,
+/// so its requests do not wait for every file to be hashed again; its verdict
+/// does.
+fn digest_is_open(
+    held: Option<&Known>,
+    chunk: &ChunkMeta,
+    expected: Option<&str>,
+    every: bool,
+) -> bool {
+    let untaken = every
+        && expected.is_some_and(|expected| {
+            held.is_none_or(|held| held.matches(chunk, expected).is_none())
+        });
+    let changed = held.is_some_and(|held| !held.is_of(chunk) && !held.is_copied_to(chunk));
+    untaken || changed
 }
 
 /// A place in a stream, by word or by step number.

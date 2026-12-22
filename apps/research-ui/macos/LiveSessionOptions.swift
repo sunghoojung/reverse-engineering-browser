@@ -10,6 +10,10 @@ struct LiveSessionOptions: Equatable {
   // A new, empty browser profile for one session instead of the persistent
   // research profile.
   var freshProfile = false
+  // Shields' filter lists, from the prepared folder named default
+  // (docs/development/brave-filter-lists.md). Off unless chosen, and like Fresh
+  // profile a choice for this app run: they change what the pages load.
+  var shieldsLists = false
   var requestStacks = true
   // Promise registration stacks, off by default for their cost; they need
   // request stacks (protocol/native-network-v3.md, Promise registrations).
@@ -58,6 +62,7 @@ struct LiveSessionOptions: Equatable {
   // recording is held the same way for the same reason (REB_COMPLETE_RECORDING).
   private static let fields: [(key: String, path: WritableKeyPath<LiveSessionOptions, Bool>, seed: String?, title: String)] = [
     ("fresh_profile", \.freshProfile, "REB_FRESH_PROFILE", "Fresh profile"),
+    ("shields_lists", \.shieldsLists, nil, "Shields filter lists"),
     ("request_stacks", \.requestStacks, "REB_NATIVE_REQUEST_STACKS", "Request stacks"),
     ("promise_stacks", \.promiseStacks, "REB_NATIVE_PROMISE_STACKS", "Promise stacks"),
     ("wasm_dispatch", \.wasmDispatch, "REB_NATIVE_WASM_DISPATCH", "Wasm dispatch sampling"),
@@ -76,6 +81,25 @@ struct LiveSessionOptions: Equatable {
   // An option that needs another one on: turning it on turns that one on, and
   // turning that one off turns it off, in the start panel and in Settings.
   static let needs = ["promise_stacks": "request_stacks", "wasm_every_record": "wasm_dispatch"]
+
+  // What each saved option does, in the start panel's own words
+  // (session_panel.js), which tools/check-session-panel.mjs compares.
+  static let details: [String: String] = [
+    "request_stacks": "Record the JavaScript stack that started each request.",
+    "promise_stacks": "Also record where each promise a request awaited was created. Slower; turns on request stacks.",
+    "wasm_dispatch": "Sample br_table and call_indirect targets. Wasm then compiles with Liftoff only, so Wasm-heavy "
+      + "pages run slower.",
+    "wasm_every_record": "Keep every br_table, call_indirect and execution record instead of up to 1024 a second. A hot loop "
+      + "can write millions; turns on Wasm dispatch sampling.",
+    "ignore_debugger_statements": "Pages cannot pause the browser with a debugger statement.",
+    "canvas_images": "Keep the pixels a page reads back from a canvas.",
+    "invocation_digests": "SHA-256 digests of the string and byte results of tracked calls. They can confirm a known value, so "
+      + "they are sensitive capture.",
+    "document_start": "A live Console may arm a script that runs before page scripts, after you confirm it there.",
+    "browser_internal": "Record requests of browser pages such as brave://settings and DevTools. Otherwise they are counted, "
+      + "not recorded.",
+    "extension_traffic": "Record requests of extension workers. Otherwise they are counted, not recorded.",
+  ]
 
   // What Settings lists for each saved option: its name and its switch.
   static var savedDescriptors: [(key: String, title: String, variable: String)] {
@@ -168,8 +192,9 @@ struct LiveSessionOptions: Equatable {
   // environment holds it, which the panel shows without naming the switch.
   var panelState: [String: Any] { panelState(held: []) }
 
-  // `saved` false marks a per-session choice (Fresh profile, the pausing
-  // debugger), which an open panel keeps when Settings sends new defaults.
+  // `saved` false marks a choice that is not saved (Fresh profile, the filter
+  // lists, the experiments), which an open panel keeps when Settings sends new
+  // defaults.
   func panelState(held: Set<String>) -> [String: Any] {
     let saved = Set(Self.savedFields.map(\.key))
     return Dictionary(uniqueKeysWithValues: Self.fields.map {
@@ -216,12 +241,13 @@ struct LiveSessionOptions: Equatable {
     return options
   }
 
-  // Fresh profile is a choice for this app run and the two experiments for one
-  // session, so none is saved. Saved, the first would start every later run's
-  // automatic session signed out, and the others would turn an experiment on
-  // with no panel on screen to show it was chosen (SAFETY.md).
+  // Fresh profile and the filter lists are choices for this app run and the two
+  // experiments for one session, so none is saved. Saved, the first would start
+  // every later run's automatic session signed out, and the others would block
+  // scripts or turn an experiment on with no panel on screen to show it was
+  // chosen (SAFETY.md).
   private static let savedFields = fields.filter {
-    !["fresh_profile", "native_debugger", "complete_recording"].contains($0.key)
+    !["fresh_profile", "shields_lists", "native_debugger", "complete_recording"].contains($0.key)
   }
 
   var stored: [String: Bool] {

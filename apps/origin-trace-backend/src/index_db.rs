@@ -7,8 +7,9 @@
 //! data, never an authority: each use checks the file's device and inode and
 //! the digests of its first and last indexed bytes, and a file that was
 //! rewritten, truncated or replaced is indexed again from byte 0 under a new
-//! epoch. The anchors a fold commits are those of the bytes it read, and only
-//! while the file still holds them, so a store rewritten in place during a
+//! epoch. So is one changed in place between those bytes, which its times tell
+//! (`still.rs`). The anchors a fold commits are those of the bytes it read, and
+//! only while the file still holds them, so a store rewritten in place during a
 //! fold is never described by the rows of the file it replaced. Rows and the
 //! indexed position commit in one transaction, so a crash leaves the position
 //! the rows describe. A directory that cannot hold the database, such as a
@@ -23,6 +24,8 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
+
+mod still;
 
 /// Bytes hashed at each end of the indexed prefix to recognize the same file.
 const ANCHOR_BYTES: u64 = 4096;
@@ -211,7 +214,12 @@ const META: &str = "CREATE TABLE IF NOT EXISTS meta(
     identity TEXT NOT NULL,
     indexed_to INTEGER NOT NULL,
     head TEXT NOT NULL,
-    tail TEXT NOT NULL)";
+    tail TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS still(
+    id INTEGER PRIMARY KEY CHECK (id = 0),
+    bytes INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    changed INTEGER NOT NULL)";
 
 fn new_epoch(seed: &str) -> String {
     let seed = format!(
@@ -415,16 +423,19 @@ impl Sidecar {
     /// Checks the index against `file`, rebuilding it when the file is not
     /// the one it describes, and returns where it stands.
     pub fn check(&mut self, file: &mut File) -> Result<Position> {
-        let metadata = file.metadata()?;
+        let mut metadata = file.metadata()?;
+        let changed = self.changed_in_place(file, &mut metadata)?;
         let identity = identity_of(&metadata);
         let end = metadata.len();
         let (_, stored, indexed_to, head, tail) = self.meta()?;
-        let same = stored == identity
+        let same = !changed
+            && stored == identity
             && indexed_to <= end
             && ends(file, indexed_to)?.as_ref().map(anchors) == Some((head, tail));
         if !same {
             self.reset(&identity)?;
         }
+        self.keep_times(&metadata)?;
         let (epoch, _, indexed_to, _, _) = self.meta()?;
         Ok(Position {
             epoch,
@@ -614,6 +625,20 @@ impl Indexed {
         }
     }
 
+    /// The file this indexes.
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
+    /// Its name in the session folder.
+    pub fn source_name(&self) -> String {
+        self.source
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+
     pub fn with_setup(mut self, setup: Setup) -> Self {
         self.setup = Some(setup);
         self
@@ -682,7 +707,10 @@ pub fn key(value: u64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::{
+        io::Write,
+        time::{Duration, SystemTime},
+    };
 
     const SCHEMA: &str =
         "CREATE TABLE IF NOT EXISTS lines(start INTEGER PRIMARY KEY, end INTEGER NOT NULL)";
@@ -754,6 +782,60 @@ mod tests {
         let partial = fold_all(&mut sidecar, &path);
         assert_eq!((partial.indexed_to, partial.scanned_to), (5, 12));
         assert!(partial.caught_up(64) && !partial.caught_up(0));
+    }
+
+    /// A change between the bytes the anchors cover leaves the length as it
+    /// was, and an append never does.
+    #[test]
+    fn a_file_changed_in_place_is_indexed_again() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("store.jsonl");
+        std::fs::write(&path, "a line of text\n".repeat(4096)).unwrap();
+        let still = |seconds| {
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(seconds))
+                .unwrap();
+        };
+        still(60);
+        let mut sidecar = Sidecar::open(&path, ".test-v1", "test-v1", SCHEMA).unwrap();
+        let read = fold_all(&mut sidecar, &path);
+        assert_eq!(count(&sidecar), 4096);
+        assert_eq!(fold_all(&mut sidecar, &path).epoch, read.epoch);
+        // An append, by a writer that goes on, is no change of what was read.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"one more\n").unwrap();
+        assert_eq!(fold_all(&mut sidecar, &path).epoch, read.epoch);
+        assert_eq!(count(&sidecar), 4097);
+        still(50);
+        assert_eq!(fold_all(&mut sidecar, &path).epoch, read.epoch);
+        // Two lines become one in the middle, and the program that did it puts
+        // the time back.
+        let edit = |byte: &[u8]| {
+            use std::os::unix::fs::FileExt;
+            let times = std::fs::metadata(&path).unwrap().modified().unwrap();
+            let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            file.write_all_at(byte, 15 * 2048 - 1).unwrap();
+            file.set_modified(times).unwrap();
+        };
+        edit(b" ");
+        drop(sidecar);
+        let mut sidecar = Sidecar::open(&path, ".test-v1", "test-v1", SCHEMA).unwrap();
+        let changed = fold_all(&mut sidecar, &path);
+        assert_ne!(changed.epoch, read.epoch);
+        assert_eq!(
+            (changed.indexed_to, count(&sidecar)),
+            (read.indexed_to + 9, 4096)
+        );
+        // The same while the index is open.
+        edit(b"\n");
+        assert_eq!(
+            fold_all(&mut sidecar, &path).indexed_to,
+            read.indexed_to + 9
+        );
+        assert_eq!(count(&sidecar), 4097);
     }
 
     #[test]

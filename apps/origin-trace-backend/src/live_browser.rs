@@ -144,6 +144,9 @@ impl LiveBrowser {
     async fn open_url(&self, request: &Value) -> Result<Value> {
         validation::fields(request, &["action", "url"], "Open URL")?;
         let url = browser_page::web_url(&request["url"])?;
+        if let Ok(pid) = self.browser_pid("") {
+            Self::blocking(move || native_input::refuse_under_dialog(pid)).await?;
+        }
         let observed = self.relay(&url).await?;
         Ok(
             json!({"ok": true, "action": "open_url", "opened": "new_tab",
@@ -261,7 +264,14 @@ impl LiveBrowser {
     /// The tab strip of this session's capture browser.
     pub async fn tabs(&self) -> Result<Value> {
         let pid = self.browser_pid("Nothing was read.")?;
-        Self::blocking(move || native_input::tabs(pid)).await
+        Self::blocking(move || {
+            let mut tabs = native_input::tabs(pid)?;
+            if let Some(dialog) = native_input::dialog(pid)? {
+                tabs["dialog"] = dialog;
+            }
+            Ok(tabs)
+        })
+        .await
     }
 
     /// A page snapshot of the active tab, or another page of the latest one.
@@ -276,12 +286,12 @@ impl LiveBrowser {
         let (layout, shot) = Self::blocking(move || {
             native_screen::granted()?;
             let layout = native_input::screen_layout(pid, request.refs)?;
-            let shot = native_screen::capture(pid, layout.viewport, &request, &layout.refs)?;
+            let shot = native_screen::capture(pid, &layout, &request)?;
             Ok((layout, shot))
         })
         .await?;
         let round = |value: f64| value.round();
-        Ok(json!({
+        let mut result = json!({
             "ok": true,
             "action": "screenshot",
             "url": layout.url,
@@ -296,7 +306,11 @@ impl LiveBrowser {
                 "bytes": shot.bytes.len(),
                 "base64": base64::engine::general_purpose::STANDARD.encode(&shot.bytes),
             },
-        }))
+        });
+        if let Some(dialog) = layout.dialog {
+            result["dialog"] = dialog;
+        }
+        Ok(result)
     }
 
     /// One `browser_action`. Every result carries `events_after`, the store
@@ -317,6 +331,15 @@ impl LiveBrowser {
         let before = event_query::current_boundary(&self.store).unwrap_or(0);
         let budget = std::time::Instant::now() + browser_page::ACTION_BUDGET;
         let deadline = tokio::time::Instant::from_std(budget);
+        // An input refuses under a dialog itself.
+        if !matches!(
+            action,
+            Action::Input(_) | Action::AnswerDialog { .. } | Action::Wait { .. }
+        ) {
+            Self::blocking(move || native_input::refuse_under_dialog(pid)).await?;
+        }
+        // And names the one it opened.
+        let names_dialog = matches!(action, Action::Input(_));
         let mut result = match action {
             Action::Input(_) => {
                 let request = request.clone();
@@ -366,12 +389,26 @@ impl LiveBrowser {
             Action::CloseTab(index) => {
                 Self::blocking(move || native_input::close_tab(pid, index, budget)).await?
             }
+            Action::AnswerDialog { accept, text } => {
+                Self::blocking(move || {
+                    native_input::answer_dialog(pid, accept, text.as_deref(), budget)
+                })
+                .await?
+            }
             Action::Wait {
                 until,
                 quiet_ms,
                 timeout_ms,
             } => self.wait(pid, until, quiet_ms, timeout_ms, before).await?,
         };
+        // What the action opened, or left open. Not worth failing a finished
+        // action for.
+        if !names_dialog
+            && std::time::Instant::now() < budget
+            && let Ok(Some(dialog)) = Self::blocking(move || native_input::dialog(pid)).await
+        {
+            result["dialog"] = dialog;
+        }
         result["events_after"] = json!(before.to_string());
         Ok(result)
     }

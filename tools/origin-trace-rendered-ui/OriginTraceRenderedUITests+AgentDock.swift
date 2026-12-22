@@ -52,7 +52,7 @@ extension OriginTraceRenderedUITests {
   // inert model text, collapsed tool results and the model picker by keyboard,
   // a verified citation that opens Sources, and a full stop.
   // It runs first: later tests load pages the app did not load itself, and the
-  // agent bridge, like client-project export, answers only the app's document.
+  // agent bridge, like the HAR save, answers only the app's document.
   @MainActor
   func test0AgentPanel() async throws {
     let ui = try Harness()

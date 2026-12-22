@@ -2,14 +2,14 @@ import Cocoa
 import WebKit
 
 // The window's navigation delegate. Each navigation tells the close guard,
-// client project export, agent bridge and session panel; a stopped web content
+// HAR save, agent bridge and session panel; a stopped web content
 // process reloads once; and a finished load opens a waiting live workspace or
 // runs the packaged app smoke checks (REB_APP_SMOKE_TEST).
 
 extension OriginTraceApp {
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     closeGuard?.navigationWillStart()
-    clientProjectExport?.navigationWillStart()
+    harSave?.navigationWillStart()
     agentBridge?.navigationWillStart()
     sessionPanel?.navigationWillStart()
   }
@@ -20,7 +20,7 @@ extension OriginTraceApp {
   ) {
     if navigationAction.targetFrame?.isMainFrame == true {
       closeGuard?.navigationWillStart()
-      clientProjectExport?.navigationWillStart()
+      harSave?.navigationWillStart()
       agentBridge?.navigationWillStart()
       sessionPanel?.navigationWillStart()
     }
@@ -32,7 +32,7 @@ extension OriginTraceApp {
   // document that cannot stay up never reloads in a loop.
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     closeGuard?.navigationWillStart()
-    clientProjectExport?.navigationWillStart()
+    harSave?.navigationWillStart()
     agentBridge?.navigationWillStart()
     sessionPanel?.navigationWillStart()
     // WebKit can forget the page's URL once this callback returns.
@@ -86,7 +86,7 @@ extension OriginTraceApp {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    clientProjectExport?.navigationDidFinish(webView)
+    harSave?.navigationDidFinish(webView)
     agentBridge?.navigationDidFinish(webView)
     sessionPanel?.navigationDidFinish(webView)
     if openLiveWorkspaceWhenLoaded {
@@ -94,14 +94,14 @@ extension OriginTraceApp {
       openLiveWorkspace(nil)
     }
     guard smokeTest else { return }
-    if ProcessInfo.processInfo.environment["REB_APP_SMOKE_CLIENT_PROJECT"] == "1",
-      let window, let clientProjectExport
+    if ProcessInfo.processInfo.environment["REB_APP_SMOKE_HAR_SAVE"] == "1",
+      let window, let harSave
     {
-      if let clientProjectSmoke {
-        clientProjectSmoke.didFinishNavigation()
+      if let harSaveSmoke {
+        harSaveSmoke.didFinishNavigation()
       } else {
-        let smoke = ClientProjectExportSmoke(webView: webView, window: window, exporter: clientProjectExport)
-        clientProjectSmoke = smoke
+        let smoke = HarSaveSmoke(webView: webView, window: window, exporter: harSave)
+        harSaveSmoke = smoke
         smoke.start()
       }
       return
@@ -135,21 +135,23 @@ extension OriginTraceApp {
             if (!response.ok || !(await response.text()).length) throw new Error(`Packaged asset failed: ${asset}`);
           }
           window.__rebSmokeAssets = assets.length;
-          const projectBridge = window.webkit?.messageHandlers?.rebClientProjectExport;
-          if (typeof projectBridge?.postMessage !== 'function') throw new Error('Native client-project save bridge missing');
-          let refusedProject = false;
-          try { await projectBridge.postMessage({format:'reb-client-project-save-v1',mode:'raw',base64:'AA=='}); }
-          catch (error) { refusedProject = String(error).includes('fixed-format validation'); }
-          if (!refusedProject) throw new Error('Native client-project save bridge accepted malformed ZIP');
-          const projectFrame = document.createElement('iframe');
-          projectFrame.src = 'about:blank';
-          await new Promise(resolve => {projectFrame.addEventListener('load',resolve,{once:true});document.body.append(projectFrame);});
+          const harBridge = window.webkit?.messageHandlers?.rebRequestExport;
+          if (typeof harBridge?.postMessage !== 'function') throw new Error('Native HAR save bridge missing');
+          // A destination is no export_requests_har parameter, so this is never a save.
+          const badSave = {format:'reb-request-har-save-v1',query:'path=/tmp/unapproved.har',filename:'requests.har'};
+          let refusedSave = false;
+          try { await harBridge.postMessage(badSave); }
+          catch (error) { refusedSave = String(error).includes('Invalid HAR save request'); }
+          if (!refusedSave) throw new Error('Native HAR save bridge accepted an invalid request');
+          const harFrame = document.createElement('iframe');
+          harFrame.src = 'about:blank';
+          await new Promise(resolve => {harFrame.addEventListener('load',resolve,{once:true});document.body.append(harFrame);});
           let refusedFrame = false;
-          try { await projectFrame.contentWindow.webkit.messageHandlers.rebClientProjectExport.postMessage({format:'reb-client-project-save-v1',mode:'raw',base64:'AA=='}); }
+          try { await harFrame.contentWindow.webkit.messageHandlers.rebRequestExport.postMessage(badSave); }
           catch (error) { refusedFrame = String(error).includes('owned application document'); }
-          projectFrame.remove();
-          if (!refusedFrame) throw new Error('Native client-project save bridge did not enforce main-frame ownership');
-          window.__rebSmokeClientProject = {available:true,invalidPayloadRefused:true,subframeRefused:true};
+          harFrame.remove();
+          if (!refusedFrame) throw new Error('Native HAR save bridge did not enforce main-frame ownership');
+          window.__rebSmokeHarSave = {available:true,invalidPayloadRefused:true,subframeRefused:true};
           for (const privatePath of ['analyst_runner_core.js', 'analyst_runner_node.js',
             'run-live-session.sh', 'OriginTrace.icns', 'research-ui/app.js']) {
             if ((await fetch('/' + privatePath)).status !== 404) throw new Error(`Private asset exposed: ${privatePath}`);
@@ -330,7 +332,7 @@ extension OriginTraceApp {
               captureMode: state.sessionMode,
               packageAssetCount: window.__rebSmokeAssets,
               packagePrivateAssetsBlocked: window.__rebSmokePrivateAssetsBlocked === true,
-              nativeClientProject: window.__rebSmokeClientProject,
+              nativeHarSave: window.__rebSmokeHarSave,
               float32: window.__rebSmokeFloat32,
               stylesLoaded: [...document.styleSheets].some(sheet => sheet.href?.endsWith('/app.css')),
               nativeShell: document.documentElement.classList.contains('native-shell'),

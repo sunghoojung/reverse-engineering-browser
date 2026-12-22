@@ -1,0 +1,112 @@
+//! A complete recording of two threads, protocol/native-recording-stream-v1.md.
+use super::detector::SECRET;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+/// A stream V8 wrote for a program of its own tests: eight functions of one
+/// script, whose text the stream holds, and the Wasm they call.
+const V8_STREAM: &[u8] =
+    include_bytes!("../../../src/recording_stream/tests/vectors/v8-version1-stream.words");
+
+/// The br_table indexes one run of the module's interpreter took: every
+/// handler, then the default that leaves the loop.
+const TAKEN: [u64; 7] = [0, 1, 2, 1, 0, 2, 3];
+
+fn header(kind: u64, count: u64, payload: u64) -> u64 {
+    1 << 63 | kind << 56 | count << 48 | payload
+}
+
+fn packed(bytes: &[u8]) -> Vec<u64> {
+    let mut bytes = bytes.to_vec();
+    bytes.resize(bytes.len().next_multiple_of(8), 0);
+    bytes
+        .chunks(8)
+        .map(|word| u64::from_le_bytes(word.try_into().unwrap()))
+        .collect()
+}
+
+/// A script's text and name, a value the page read, a module with one run of
+/// its interpreter, and a copy of an event.
+fn written(module: &[u8]) -> Vec<u64> {
+    let secret = SECRET.as_bytes();
+    let mut words = vec![header(0x01, 4, 1), 1_000, 0x000f_0007_0001_0002, 0xabcd, 3];
+    // Source, name, input value and module.
+    for (number, kind, bytes) in [
+        (1, 4, secret),
+        (2, 4, secret),
+        (3, 5, secret),
+        (4, 3, module),
+    ] {
+        let length = bytes.len() as u64;
+        words.extend([header(0x04, 2, kind), number, length]);
+        words.push(header(0x05, length.div_ceil(8), length));
+        words.extend(packed(bytes));
+        words.push(header(0x06, 0, 0));
+    }
+    words.extend([header(0x17, 5, 1), 1, secret.len() as u64, 2, 0, 0]);
+    words.push(header(0x20, 6, 1));
+    words.extend(packed(&Sha256::digest(module)));
+    words.extend([module.len() as u64, 4]);
+    // Instance 1, whose import is a host function, and an entry of function 3.
+    words.extend([header(0x21, 2, 1), 1, 0]);
+    words.extend([header(0x22, 1, 1 << 20 | 3), u64::from(u32::MAX)]);
+    // Its prologue, then each index in two bits and the jump back to the loop.
+    words.push(TAKEN.iter().fold(0b11, |bits, index| match index {
+        3 => bits << 2 | index,
+        _ => bits << 3 | index << 1 | 1,
+    }));
+    // Process 7, thread 1, sequence 12, and the secret as its payload.
+    let mut event = [0u64; 40];
+    (event[2], event[3], event[5]) = (12, 1_000, 1 << 32 | 7);
+    event[20..23].copy_from_slice(&packed(secret));
+    words.push(header(0x03, 40, 0));
+    words.extend(event);
+    words.extend([header(0x08, 1, 2), words.len() as u64]);
+    words
+}
+
+/// V8's stream with the secret in its script, in place of as many bytes of an
+/// array, so every position still holds.
+fn from_v8() -> Vec<u64> {
+    let mut bytes = V8_STREAM.to_vec();
+    let array = b"0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00,";
+    let at = bytes
+        .windows(array.len())
+        .position(|bytes| bytes == array)
+        .unwrap();
+    let item = format!("{:<1$},", format!("\"{SECRET}\""), array.len() - 1);
+    assert_eq!(item.len(), array.len());
+    bytes[at..at + item.len()].copy_from_slice(item.as_bytes());
+    packed(&bytes)
+}
+
+/// Writes both streams, each in one chunk, and their manifest.
+pub(super) fn write(folder: &std::path::Path, module: &[u8]) {
+    let streams = [written(module), from_v8()]
+        .iter()
+        .zip(1u64..)
+        .map(|(words, stream)| {
+            let body = words
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect::<Vec<_>>();
+            let mut chunk = b"REBCHNK1".to_vec();
+            chunk.extend_from_slice(&1u32.to_le_bytes());
+            chunk.extend_from_slice(&0u32.to_le_bytes());
+            for field in [stream, 0, 0, words.len() as u64] {
+                chunk.extend_from_slice(&field.to_le_bytes());
+            }
+            chunk.resize(64, 0);
+            chunk.extend_from_slice(&body);
+            let place = folder.join(format!("streams/{stream}"));
+            std::fs::create_dir_all(&place).unwrap();
+            std::fs::write(place.join("0.rebr"), &chunk).unwrap();
+            json!({"stream": stream, "process_id": 7, "thread_id": stream, "thread_kind": 1,
+                "state": "ended", "words": words.len(), "discarded_words": 0,
+                "chunks": [{"words": words.len(), "sha256": hex::encode(Sha256::digest(&body))}]})
+        })
+        .collect::<Vec<Value>>();
+    let manifest = json!({"schema": "reb-recording-manifest-v1", "session_id": "1",
+        "closed": true, "incomplete": [], "streams": streams});
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+}

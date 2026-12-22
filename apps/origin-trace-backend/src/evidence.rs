@@ -204,6 +204,7 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
                 "webassembly_imported",
                 "webassembly_deserialized",
                 "webassembly_validate",
+                "shields_injected",
             ]
             .contains(&origin)
             || (artifact["kind"] == "wasm_guest_adapter" && origin != "native_wasm_guest")
@@ -225,6 +226,7 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
                     | "runtime_allocating_script"
                     | "stack_script"
                     | "compiled_script"
+                    | "shields_injected"
             ) && (artifact["kind"] != "javascript" || artifact["execution_context_id"] == "0"))
             // Request stack frames and the sources a stack named, native-network-v3.md.
             || ((artifact["kind"] == "stack") != (origin == "request_stack"))

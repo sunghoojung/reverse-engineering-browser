@@ -121,10 +121,11 @@ Canvas output only when sensitive image capture was enabled; otherwise the UI
 explicitly reports that pixels were not retained. Native live events do not
 retain drawing arguments, so they never claim a faithful replay.
 
-Activity presents up to 500 matching native operations newest first with
-per-family filters and detailed identifiers behind a disclosure. Request link
-shows exact selected-request profile context, including zero-count families and
-the distinction between observed parent chains and same-context correlation.
+Activity presents every matching native operation of the session, newest first
+and 500 to a page, with per-family filters and detailed identifiers behind a
+disclosure. Request link shows exact selected-request profile context, including
+zero-count families and the distinction between observed parent chains and
+same-context correlation.
 Loading, empty, disconnected, malformed-event, and sequence-gap states remain
 visible. The timeline shows each Web Audio event's fixed operation name, while
 request profiles keep only bounded category counts, relationships, confidence,
@@ -443,9 +444,10 @@ shows every inferred, observed, correlated, or unknown handler, bounded
 runtime-typed-array bytecode hex, digest and truncation facts, characterized
 opcode coverage against snapshot bytes, named omissions such as
 `sampler-unavailable`, and residual unknowns. It does not infer handler meaning
-from an opcode number or from a missing sample. A missing sampler leaves host
-links at `dispatch-samples-unavailable` with a null guest position; VM Lab
-states that limitation instead of presenting an empty workspace.
+from an opcode number or from a missing sample. An artifact without retained
+runtime samples leaves host links at `dispatch-samples-unavailable` with a null
+guest position; VM Lab states that limitation, and names other artifacts of the
+same bytes that have samples, instead of presenting an empty workspace.
 
 The VM Lab header reports `Native stealth` when a live native capture is active
 without an attached debugger, or when the launcher provides an explicit stealth

@@ -475,5 +475,5 @@ fn a_located_event_shows_no_frame_for_the_stand_in_of_a_host_function() {
     reader.build(None).unwrap();
     let located = reader.locate(501, 100).unwrap().unwrap();
     assert_eq!(located.stack.len(), 1, "{:#?}", located.stack);
-    assert_eq!(located.stack[0].function.function, 2);
+    assert_eq!(located.stack[0].function.function, Some(2));
 }

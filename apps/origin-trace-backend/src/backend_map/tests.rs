@@ -606,3 +606,52 @@ fn a_long_capture_is_refused_not_returned() {
     assert!(!out.to_string().contains(&long));
     assert_eq!(out["coverage"]["captures_refused"], 1);
 }
+
+#[test]
+fn what_shields_added_is_left_out_of_the_map() {
+    let mut map = Map::default();
+    let blocked = json!({"id": "1", "type": "js", "shields": "blocked"});
+    let mut refused = entry(
+        "https://ads.example.net/a.js",
+        json!([]),
+        json!([]),
+        None,
+        None,
+    );
+    refused["response"]["status"] = json!(0);
+    map.add_row(&blocked, &[refused]);
+    // A stand-in that looks like a product's answer names no technology.
+    let replaced =
+        json!({"id": "2", "type": "js", "mime_type": "text/javascript", "shields": "replaced"});
+    map.add_row(
+        &replaced,
+        &[entry(
+            "https://app.example.com/analytics.js",
+            json!([]),
+            json!([{"name": "Server", "value": "Vercel"}]),
+            Some("76.76.21.21"),
+            Some("self.__next_f.push([1])"),
+        )],
+    );
+    let out = map.document(json!({"complete": true}));
+    assert_eq!(out["technologies"], json!([]), "{out:#}");
+    assert_eq!(out["coverage"]["entries"], 2);
+    assert_eq!(out["coverage"]["shields_blocked_entries"], 1);
+    assert_eq!(out["coverage"]["shields_replaced_entries"], 1);
+    assert_eq!(out["coverage"]["entries_with_response_headers"], 0);
+    assert_eq!(out["coverage"]["response_bodies_read"], 0);
+
+    let artifact = |origin: &str, sha256: &str| json!({"kind": "javascript", "capture_origin": origin, "sha256": sha256});
+    let texts = shields_texts(&[
+        artifact("shields_injected", "aa"),
+        artifact("compiled_script", "bb"),
+    ]);
+    let left_out = |origin, sha256| from_shields(&artifact(origin, sha256), &texts);
+    assert!(left_out("shields_injected", "aa"));
+    assert!(left_out("stack_script", "aa"));
+    assert!(left_out("runtime_allocating_script", "aa"));
+    // The page's own compile or response of the same text stays.
+    assert!(!left_out("compiled_script", "aa"));
+    assert!(!left_out("network_response", "aa"));
+    assert!(!left_out("stack_script", "bb"));
+}

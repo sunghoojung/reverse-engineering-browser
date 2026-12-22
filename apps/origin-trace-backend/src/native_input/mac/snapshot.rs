@@ -1,5 +1,6 @@
 //! The latest page snapshot and its refs, held per capture browser, and
 //! the page layout a screenshot crops and labels.
+use super::dialog::{name_dialog, open_dialog};
 use super::*;
 
 /// The latest page snapshot of this backend's capture browser: its nodes,
@@ -88,6 +89,17 @@ pub(super) fn element(pid: i32, number: u64) -> Result<Ax> {
 
 pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<Value> {
     ready()?;
+    let (app, window) = browser(pid)?;
+    let mut document =
+        read(pid, &window, request).map_err(|error| name_dialog(error, &app, &window))?;
+    // Looked for on every page of a snapshot: one can open in between.
+    if let Some((dialog, _)) = open_dialog(&app, &window) {
+        document["dialog"] = dialog.document(request.page_text);
+    }
+    Ok(document)
+}
+
+fn read(pid: i32, window: &Ax, request: &crate::browser_page::PageRequest) -> Result<Value> {
     if let Some(id) = request.snapshot_id {
         let refs = refs();
         let stored = refs
@@ -107,9 +119,9 @@ pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<
             request,
         ));
     }
-    let (_, window) = browser(pid)?;
-    let page = page(&window, None)?;
-    let read = page.retain();
+    let page = page(window, None)?;
+    await_state(pid, &page, None);
+    let shown = page.retain();
     let (snapshot, handles) =
         crate::browser_page::snapshot(page, Some(Instant::now() + Duration::from_secs(6)))
             .ok_or_else(|| lost("The page has no position on screen."))?;
@@ -136,7 +148,7 @@ pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<
     refs.stored = Some(Stored {
         pid,
         id,
-        page: read,
+        page: shown,
         snapshot,
         handles,
         refs: numbers,
@@ -146,8 +158,8 @@ pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<
 
 pub fn screen_layout(pid: i32, with_refs: bool) -> Result<ScreenLayout> {
     ready()?;
-    let (_, window) = browser(pid)?;
-    let page = page(&window, None)?;
+    let (app, window) = browser(pid)?;
+    let page = page(&window, None).map_err(|error| name_dialog(error, &app, &window))?;
     let viewport = page
         .frame()
         .ok_or_else(|| lost("The page has no position on screen."))?;
@@ -155,13 +167,15 @@ pub fn screen_layout(pid: i32, with_refs: bool) -> Result<ScreenLayout> {
         viewport,
         url: page.url().map(|url| crate::browser_page::bounded_url(&url)),
         refs: Vec::new(),
+        texts: Vec::new(),
         snapshot_id: None,
+        dialog: open_dialog(&app, &window).map(|(dialog, _)| dialog.document(false)),
     };
     if with_refs {
         // The handles are copied out so the frames below, one accessibility
         // call each, are read without holding the refs every other browser
         // tool waits on.
-        let (id, candidates) = {
+        let (id, candidates, texts) = {
             let refs = refs();
             let stored = refs
                 .stored
@@ -173,40 +187,48 @@ pub fn screen_layout(pid: i32, with_refs: bool) -> Result<ScreenLayout> {
                     )
                     .with_code(Code::StateConflict)
                 })?;
-            let candidates: Vec<(u64, Ax)> = stored
-                .snapshot
-                .nodes
-                .iter()
-                .zip(&stored.handles)
+            let handles = || stored.snapshot.nodes.iter().zip(&stored.handles);
+            let candidates: Vec<(u64, Ax, crate::browser_page::PageNode)> = handles()
                 .zip(&stored.refs)
-                .filter(|((node, _), _)| node.kind.actionable())
-                .map(|((_, handle), number)| (*number, handle.retain()))
+                .filter(|((node, _), _)| node.drawn())
+                .map(|((node, handle), number)| (*number, handle.retain(), node.clone()))
                 .collect();
-            (stored.id, candidates)
+            let texts: Vec<Ax> = handles()
+                .filter(|(node, _)| node.kind.is_text())
+                .map(|(_, handle)| handle.retain())
+                .collect();
+            (stored.id, candidates, texts)
         };
         layout.snapshot_id = Some(id);
         // Current frames, so a page scrolled since the snapshot is still
         // labeled where its elements are now.
-        for (number, handle) in &candidates {
+        let shown = |handle: &Ax| {
+            let frame = handle.frame()?;
+            viewport.shows(&frame).then_some(Rect {
+                x: frame.x - viewport.x,
+                y: frame.y - viewport.y,
+                width: frame.width,
+                height: frame.height,
+            })
+        };
+        for (number, handle, node) in &candidates {
             if layout.refs.len() == crate::browser_page::DRAWN_REFS {
                 break;
             }
-            let Some(frame) = handle.frame() else {
-                continue;
-            };
-            let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
-            if frame.width > 0.0 && frame.height > 0.0 && viewport.contains(x, y) {
-                layout.refs.push((
-                    *number,
-                    Rect {
-                        x: frame.x - viewport.x,
-                        y: frame.y - viewport.y,
-                        width: frame.width,
-                        height: frame.height,
-                    },
-                ));
+            if let Some(frame) = shown(handle) {
+                layout.refs.push((*number, frame));
+                layout.texts.extend(node.words(&frame));
             }
         }
+        // Only for where the labels go, so a long page's text is not waited
+        // for.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        layout.texts.extend(
+            texts
+                .iter()
+                .take_while(|_| Instant::now() < deadline)
+                .filter_map(shown),
+        );
     }
     Ok(layout)
 }

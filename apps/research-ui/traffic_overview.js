@@ -8,7 +8,7 @@ function mountTrafficOverview(root, {onRange}) {
   const selection = document.createElement('span');
   selection.className = 'overview-selection';
   selection.hidden = true;
-  let model = null, drag = null;
+  let model = null, drag = null, blank = '';
   root.dataset.renderKey = '';
 
   const fraction = event => {
@@ -104,7 +104,7 @@ function mountTrafficOverview(root, {onRange}) {
     // Read before Clear range hides: Chrome reports BODY once a focused button is hidden.
     const held = root.contains(document.activeElement);
     const total = model ? ms(model.last - model.first) : '';
-    label.textContent = !model ? 'No request timeline yet'
+    label.textContent = !model ? blank
       : range ? `${ms(range.from - model.first)} – ${ms(range.to - model.first)} of ${total}` : `${total} · drag to filter by time`;
     clear.hidden = !range;
     root.dataset.range = String(Boolean(range));
@@ -130,10 +130,12 @@ function mountTrafficOverview(root, {onRange}) {
   }
 
   return {
-    // `timeline` is {first, last, buckets} with BigInt bounds; `range` is {from, to} or null.
-    render(timeline, range) {
+    // `timeline` is {first, last, buckets} with BigInt bounds; `range` is {from, to} or null;
+    // `reason` is why the timeline is empty, when it is.
+    render(timeline, range, reason) {
       const empty = !timeline || timeline.first === null;
-      const key = empty ? 'empty' : `${timeline.first}:${timeline.last}:${timeline.buckets.join(',')}:${range ? `${range.from}:${range.to}` : ''}`;
+      if (empty) blank = reason;
+      const key = empty ? blank : `${timeline.first}:${timeline.last}:${timeline.buckets.join(',')}:${range ? `${range.from}:${range.to}` : ''}`;
       if (root.dataset.renderKey === key) return;
       root.dataset.renderKey = key;
       root.dataset.empty = String(empty);

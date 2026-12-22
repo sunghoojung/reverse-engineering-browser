@@ -5,7 +5,7 @@
 // sinks grouped by kind and exact counts, a path read on demand with its
 // connectors named, a virtual window over a group of thousands with pages
 // read as they scroll into view, callers read from the call sites route,
-// omissions in full, Graph hiding and restoring the panel, the header tied to
+// omissions in full, Graph and Readable hiding and restoring the panel, the header tied to
 // the trace shown after a reveal, and captured text inserted as text. Not
 // rendered QA; rendered acceptance is test41TraceValueInInspect.
 // Requires: npm ci --prefix tools/ui-startup-deps --ignore-scripts --no-audit --no-fund
@@ -174,7 +174,7 @@ assert.match(shown[8], /Goes to · 2 sinks/);
 assert.ok(shown.some(text => /load · 1/.test(text)) && shown.some(text => /0x7e sink/.test(text)), 'the load is also a sink');
 assert.match(shown.at(-1), /Callers · 2 direct call sites of function 2 · also reachable indirectly/);
 assert.equal($('value-flow-list').querySelectorAll('img').length, 0, 'captured text is text');
-assert.match($('value-flow-status').textContent, /1 nodes · 3 sources · 2 sinks · 0 joins · 1 function · partial/);
+assert.match($('value-flow-status').textContent, /1 node · 3 sources · 2 sinks · 0 joins · 1 function · partial/);
 assert.equal($('value-flow-omissions').hidden, false);
 assert.match($('value-flow-omissions').querySelector('summary').textContent, /1 omission/);
 assert.match($('value-flow-omissions').querySelector('li').textContent, /at byte 0x1f;/, 'offsets read as hex, like the listing');
@@ -316,16 +316,19 @@ await settle();
 assert.deepEqual(texts().slice(1), ['▾ Comes from · 5000 sources', '▸ load · 5000'], 'Left folds the group');
 console.log('PASS Trace value keyboard: End moves through undrawn rows, Left folds a group');
 
-// Graph hides the panel and its marks; closing Graph restores both.
-document.querySelector('.sources-editor').setAttribute('data-graph', 'true');
-await settle();
-assert.equal(panel.hidden, true, 'Graph hides the panel');
-assert.equal(code.querySelector('[data-value-flow]'), null, 'and its marks');
-document.querySelector('.sources-editor').removeAttribute('data-graph');
-await settle();
-assert.equal(panel.hidden, false);
-assert.equal(listRows().length, 3, 'the same trace returns');
-assert.notEqual(code.querySelector('[data-value-flow]'), null);
+// Graph and Readable each take the pane: the panel and its marks hide, and
+// closing the view restores both.
+for (const view of ['data-graph', 'data-readable']) {
+  document.querySelector('.sources-editor').setAttribute(view, 'true');
+  await settle();
+  assert.equal(panel.hidden, true, `${view} hides the panel`);
+  assert.equal(code.querySelector('[data-value-flow]'), null, 'and its marks');
+  document.querySelector('.sources-editor').removeAttribute(view);
+  await settle();
+  assert.equal(panel.hidden, false);
+  assert.equal(listRows().length, 3, 'the same trace returns');
+  assert.notEqual(code.querySelector('[data-value-flow]'), null);
+}
 // Hex hides the panel and drops the trace: Inspect again starts empty, with
 // no rows, marks or chosen seed left from it.
 state.sourceWasm = false;
@@ -343,4 +346,4 @@ assert.equal(code.querySelector('[data-value-flow]'), null, 'no marks remain');
 assert.equal($('value-flow-run').disabled, true, 'no seed is carried over');
 assert.equal($('value-flow-target').textContent, 'Select an instruction row');
 assert.equal(panel.dataset.empty, '');
-console.log('PASS Trace value Graph and Hex: Graph hides and restores the trace, Hex drops it');
+console.log('PASS Trace value Graph, Readable and Hex: Graph and Readable hide and restore the trace, Hex drops it');

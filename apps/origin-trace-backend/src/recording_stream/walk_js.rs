@@ -224,14 +224,15 @@ impl<'a> Walker<'a> {
                 f.pc = to;
             }
             JClass::Return => {
-                // The one bit a return appends, always 0.
+                // The one bit a return appends, always 0: it marks the place
+                // in the stream and is no decision of the program.
                 match self.bit()? {
                     Bit::Got(false) => {}
                     Bit::Got(true) => return Err(desync(self, "a return's decision is 1")),
                     Bit::End => return Ok(Micro::End),
                     Bit::Other => return Err(desync(self, "a return finds no decision")),
                 }
-                emit!(0);
+                emit!();
                 self.step += 1;
                 return Ok(match self.pop(s, Leave::Return)? {
                     Prog::Halt => Micro::Halt,

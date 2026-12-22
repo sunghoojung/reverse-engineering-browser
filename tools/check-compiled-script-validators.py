@@ -93,6 +93,8 @@ SEEDS = [
     payload(kind=6, origin=7, fetch=0),
     payload(kind=6, origin=10, outcome=1, script_id=0, fetch=0, flags=1 << 6),
     payload(kind=6, origin=14, outcome=4, script_id=0, fetch=0),
+    payload(version=4, origin=2, world=1002, fetch=0, flags=1 << 8),
+    payload(version=4, origin=2, fetch=0, flags=(1 << 8) | 1, surrogates=2, first=9),
     payload(version=1, origin=0, fetch=0),
     payload(version=2, origin=0, fetch=0),
 ]
@@ -114,7 +116,8 @@ def mutate(rng: random.Random, seed: bytes) -> bytes:
         elif choice == 4:
             out[4] = rng.randrange(8)
         elif choice == 5:
-            out[88:92] = le(rng.randrange(1 << 9), 4)
+            out[88:92] = le(rng.randrange(1 << 10), 4)
+            out[0] = rng.choice((3, 4))
         elif choice == 6:
             out[32:40] = le(rng.choice((0, 1, 40, 1 << 24, (1 << 24) + 1, 1 << 40)), 8)
         else:

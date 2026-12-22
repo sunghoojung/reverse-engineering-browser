@@ -212,6 +212,7 @@ def check_transport(receiver: str) -> None:
             "lost-broker",
             "lost-broker-bounded",
             "lost-broker-spill-taken",
+            "lost-broker-after-gap",
             "quit-flush",
             "quit-bounded",
             "quit-stalled",

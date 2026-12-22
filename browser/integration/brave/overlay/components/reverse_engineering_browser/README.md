@@ -197,6 +197,12 @@ Every network body streams to the receiver through
 `browser/native_artifact_stream.cc` in data frames of at most 64 KiB, so the
 in-flight pool bounds bytes in flight rather than bodies
 ([artifact channel v2](../../../../../../docs/architecture/artifact-transfer-channel.md#streamed-artifacts-version-2)).
+An artifact a renderer hands over waits for room in that pool the same way,
+whatever its size: a large one is streamed from the renderer's buffer, and one of
+at most 64 KiB is sent whole once there is room. The renderer's 256 MiB artifact
+credit stays charged while it waits, so it bounds what can wait. Only content
+that nothing else bounds, such as a header block, is refused by a full pool, with
+`active_memory_limit`.
 
 `--reb-complete-recording` is the opt-in mode for a recording that must not
 lose a record. It takes effect only beside `--reb-capture-request-content`,
@@ -387,8 +393,9 @@ See the [capability boundary and acceptance gates](../../../../../../protocol/vm
 The VM category also permits snapshots, from 32 bytes and with no maximum, of
 runtime-created `ArrayBuffer`, `Uint8Array`, `Uint16Array`, and `Uint32Array`
 data. The V8 hook uses an embedder callback and never wraps JavaScript
-constructors. At most 64 snapshots are submitted per renderer and 1024 per
-browser session, one for each content of a script; all bytes use the existing
+constructors. Snapshots have no count limit, one for each content of a script;
+the buffers waiting for one task checkpoint are bounded by 256 MiB of what they
+keep alive (`common/native_runtime_snapshot_queue.h`), and all bytes use the existing
 bounded artifact transfer queue.
 
 Native JavaScript dispatch observations (`js_dispatch_observation`, event 21)

@@ -90,8 +90,53 @@
       isCurrent: () => node.isConnected && marked(node)?.sha256 === target.sha256 && marked(node)?.function === target.function});
   }
 
+  // What `;` comments inside a marked element: a view with its own selection
+  // answers for itself, a listing row for its instruction or its function, and
+  // anything else for the function it stands for.
+  const commentSources = new WeakMap();
+  function setCommentSource(node, source) {if (source) commentSources.set(node, source); else commentSources.delete(node);}
+  function commentTargetOf(node) {
+    const target = marked(node);
+    if (!target) return null;
+    const own = commentSources.get(node)?.();
+    if (own) return own;
+    const owner = Number(node.dataset.wasmOwner), offset = Number(node.dataset.wasmOffset);
+    return {sha256: target.sha256, function: index(owner) ? owner : target.function,
+      offset: Number.isSafeInteger(offset) && offset >= 0 ? offset : null};
+  }
+  const comments = () => globalThis.RebWasmComments;
+
+  // A listing row's comment: the text after `;`, or an empty control that
+  // shows on the row under the pointer. It edits the same comment as `;`.
+  function setRowComment(node, control) {
+    const {wasmSha: sha, wasmOwner: owner, wasmOffset: at} = node.dataset;
+    const offset = at === undefined ? null : Number(at);
+    const value = comments()?.commentsFor(sha, Number(owner), control.wasmComments);
+    const text = (offset === null ? value?.comment : value?.instructions.get(offset)) ?? '';
+    control.textContent = text ? `; ${text.replace(/\s+/g, ' ')}` : '';
+    control.title = text || 'Comment (;)';
+    control.setAttribute('aria-label', `${text ? 'Edit' : 'Add'} the comment on ${offset === null ? `func ${owner}` : `the instruction at 0x${offset.toString(16)}`}`);
+  }
+  function decorateComment(node, row, sha256, line) {
+    const instruction = row.kind === 'instruction';
+    if (!comments() || !instruction && !HEADER_KINDS.has(row.kind) || !index(row.function_index) ||
+        instruction && !Number.isSafeInteger(row.byte_offset) || !node.dataset) return;
+    comments().watch(sha256);
+    node.dataset.wasmOwner = String(row.function_index);
+    if (instruction) node.dataset.wasmOffset = String(row.byte_offset);
+    const control = document.createElement('button');
+    control.type = 'button'; control.className = 'wasm-row-comment';
+    // A tab stop per function, not one per instruction: `;` covers those.
+    if (instruction) control.tabIndex = -1;
+    control.wasmComments = typeof row.analyst_comment !== 'string' ? null : instruction
+      ? {instructions: [{offset: row.byte_offset, analyst_comment: row.analyst_comment}]} : {analyst_comment: row.analyst_comment};
+    control.addEventListener('click', event => {event.stopPropagation(); const target = commentTargetOf(node); if (target) comments().open(target);});
+    setRowComment(node, control);
+    line.append(control);
+  }
+
   // Sources Inspect. The listing text is captured-derived and stays exactly
-  // as decoded; a name slot and a rename button follow it.
+  // as decoded; a name slot, a rename button and the comment follow it.
   function decorateInspectRow(node, row, sha256) {
     if (!node?.append || !row || !hash(sha256)) return;
     // The line is a gutter and an excerpt; the name joins the excerpt, after
@@ -102,6 +147,7 @@
       if (BODY_KINDS.has(row.kind) && index(row.function_index)) {
         mark(node, sha256, row.function_index, `func ${row.function_index}`);
         if (node.dataset) node.dataset.wasmBody = 'true';
+        decorateComment(node, row, sha256, line);
       }
       return;
     }
@@ -119,11 +165,14 @@
       if (node.dataset) node.dataset.wasmTarget = 'true';
       line.append(nameNode(nameOf(sha256, row.target_function_index), 'wasm-function-name wasm-function-target'));
     }
+    decorateComment(node, row, sha256, line);
   }
   function refreshMarked(root = document) {
     for (const node of root.querySelectorAll?.('.source-line[data-wasm-function]') ?? []) {
       const target = marked(node), slot = node.querySelector('.wasm-function-name');
       if (target && slot) setName(slot, nameOf(target.sha256, target.function));
+      const control = node.querySelector('.wasm-row-comment');
+      if (control) setRowComment(node, control);
     }
   }
   function changed() {
@@ -216,7 +265,11 @@
     });
   }
 
+  const commentTarget = target => {const node = f2Target(target); return node ? commentTargetOf(node) : null;};
+  globalThis.RebWasmComments?.subscribe?.(() => refreshMarked());
+
   globalThis.RebWasmFunctionNames = Object.freeze({HEADER_KINDS, nameOf, nameNode, setName, subscribe, changed, mark, unmark,
+    setCommentSource, commentTarget,
     begin, beginFrom, decorateInspectRow, refreshMarked,
     key: (sha256, functionIndex) => names()?.wasmFunctionKey?.(sha256, functionIndex) ?? null});
 }());

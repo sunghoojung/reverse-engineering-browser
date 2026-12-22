@@ -62,7 +62,8 @@ checks:
   each request body they read, and nothing is lost there.
 - `js_dispatch_sites_left_out`: the running Brave is older than some of the
   armed JavaScript dispatch shapes, so `count` sites record nothing. That is
-  not evidence that the code did not run.
+  not evidence that the code did not run. The `start_live_session` answer says
+  the same number at once, as `js_dispatch_sites_left_out`.
 - `js_dispatch_workers_unsupported`: the running Brave arms JavaScript dispatch
   sites in documents only, so workers that run them record nothing. With
   `js_dispatch_workers_unknown` the launcher could not tell.
@@ -1127,7 +1128,7 @@ for one page as a few commands.
 | `wasm_annotation_action` | `saved`, `conflicts`, `refused`, `not_saved`; for a carry, `copied`, `skipped`, `skipped_functions` |
 | `get_wasm_identification` | `summary`, `toolchain.conclusions`, `functions.suggestions`, `constants.matches`, `omissions` |
 | `get_wasm_module_diff` | `status`, `summary.statuses`, `rows` (`status`, `method`, `score`, `a.function`, `b.function`), `row_window` |
-| `start_live_session` | `session_id`, `url_opened`, `capture_observed`, `options` |
+| `start_live_session` | `session_id`, `url_opened`, `capture_observed`, `options`, `js_dispatch_sites_left_out` |
 | `session_action` `list_inputs` | `elements` with `role`, `name`, `visible`, `x`, `y` |
 | `get_native_console` | `binding_id`, `targets` (`frame`, `origin`, `top_relation`, `out_of_process`), `selection` |
 | `native_console_action` `evaluate` | `status`, `type`, `text`, `truncated` |

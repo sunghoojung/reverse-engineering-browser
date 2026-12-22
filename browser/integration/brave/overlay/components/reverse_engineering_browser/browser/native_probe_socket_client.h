@@ -126,9 +126,14 @@ class NativeProbeSocketClient final {
     // Artifact transfers still queued or being sent when the quit gave up on
     // them. Not part of total(): a transfer is not an event record.
     std::uint64_t artifacts = 0;
-    // Records the writer's socket took whole, so sent + total() accounts for
-    // every record offered. Unknown while the writer may still be running.
+    // Records the writer's socket took whole, its gap records among them.
+    // Unknown while the writer may still be running.
     std::optional<std::uint64_t> sent;
+    // Refused by the spill and already told to the broker, and the gap records
+    // that told it. Not part of total(). Every record offered is accounted as
+    // sent - gap_records + reported_drops + total().
+    std::uint64_t reported_drops = 0;
+    std::uint64_t gap_records = 0;
     [[nodiscard]] std::uint64_t total() const noexcept {
       return ring + spill + in_flight + after_close + unreported_drops;
     }
@@ -208,6 +213,8 @@ class NativeProbeSocketClient final {
   std::atomic<WriterHoldPoint> hold_point_for_testing_{WriterHoldPoint::kNone};
   std::atomic<WriterHoldPoint> waiting_point_for_testing_{WriterHoldPoint::kNone};
   std::atomic<std::uint64_t> reported_spill_dropped_{0};
+  // The gap records that carried those drops. Guarded by spill_lock_.
+  std::uint64_t gap_records_ = 0;
   // Records the writer wrote to the broker, the browser stream's own count.
   std::uint64_t sent_records_ = 0;
   std::atomic<bool> flush_requested_{false};

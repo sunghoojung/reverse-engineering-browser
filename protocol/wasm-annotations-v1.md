@@ -254,6 +254,11 @@ The open UI asks for the module list on its 2 s tick with the last ETag and
 reads only the modules whose `tag` changed, so a name an agent saves appears in
 an open window within one tick.
 
+The UI also reads the comments (`filter=commented`) of the modules it has on
+screen, again when their `tag` changes. It writes one comment at a time with
+`expected_comment`, and runs `carry_wasm_annotations` as a dry run before a
+person may confirm it.
+
 A module that becomes `malformed` keeps the names the UI last read, and the
 notice bar says that its file cannot be read and that new names are refused.
 Once the module is `ready` its names are read again, and the notice says so.

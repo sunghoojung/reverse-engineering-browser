@@ -69,6 +69,9 @@ class NativeArtifactStream final {
   // `reason` says why nothing is lost, when nothing is.
   void Abort(NativeArtifactStreamAbortReason reason = NativeArtifactStreamAbortReason::kUnstated);
 
+  // The same for content that is no stream yet: runs `resume` on the calling
+  // sequence once `pool` has room a stream may use.
+  static void WaitForPoolSpace(NativeArtifactMemoryPool& pool, base::OnceClosure resume);
   // The pool's space hook: posts every waiting stream's resume.
   static void OnPoolSpace() noexcept;
 

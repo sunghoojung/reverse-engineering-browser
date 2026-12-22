@@ -9,6 +9,7 @@ mod live_endpoint;
 mod native_debugger;
 mod openapi_projection;
 mod permissions;
+mod real_launcher;
 mod session_options;
 mod startup;
 mod support;

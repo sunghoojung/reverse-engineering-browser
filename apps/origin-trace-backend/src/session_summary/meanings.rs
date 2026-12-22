@@ -24,10 +24,10 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so a typed array was not copied"
         }
         "runtime_buffer_checkpoint_limit" => {
-            "one task made more than 64 buffers, or 16 in builds through v0.6.0, so these were not read when it ended. Builds through v0.6.0 also keep a place for each view a growing Wasm memory has already emptied, so views of the final memory can be among them"
+            "one task kept more waiting than its page thread holds until it ends, 256 MiB of buffers and their scripts, so these were not read. Older builds counted instead: more than 64 buffers in v0.6.1, or 16 through v0.6.0. Builds through v0.6.0 also keep a place for each view a growing Wasm memory has already emptied, so views of the final memory can be among them"
         }
         "runtime_typed_array_session_limit" => {
-            "a page process had sent its 64 buffer snapshots, or the session had its 1024, so later buffers were not copied. Builds through v0.6.0 stop at 16 and count every repeat of the same content"
+            "only builds through v0.6.1 report this: a page process had sent its 64 buffer snapshots, or the session had its 1024, so later buffers were not copied. Builds through v0.6.0 stop at 16 and count every repeat of the same content"
         }
         "runtime_buffer_checkpoint_invalid" => {
             "each buffer was detached, resized or shared before its task ended. Builds through v0.6.0 also report every view a growing Wasm memory replaced here"

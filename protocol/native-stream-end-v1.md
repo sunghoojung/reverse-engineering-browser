@@ -287,6 +287,13 @@ has exited) and is otherwise one pass over each queue. If the deadline passes
 the part gives up and the loss is written to stderr
 (`REB_TRANSPORT_LOSS`), and no end record is claimed that was not sent.
 
+A lost broker connection writes the same line. `lost` is the sum of `ring`,
+`spill`, `in_flight`, `after_close` and `unreported_drops`. `reported_drops` is
+what the spill refused and the broker was already told of, and `gap_records`
+the gap records, counted in `sent`, that told it. So
+`sent - gap_records + reported_drops + lost` is every record offered. After a
+quit that gave up, `sent` is `unknown`.
+
 ## What is still short
 
 - A page process that makes a record after the browser closed its queue takes 0

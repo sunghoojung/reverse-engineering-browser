@@ -90,8 +90,9 @@ class NativeRecordingRelay final {
   // `owner` ended: the recorder removes the rings no thread claimed. Rings a
   // thread claimed are sealed by the recorder from the ring itself. Sent without
   // waiting for anything, and a connection that cannot take it now is left as it
-  // is: other renderers' requests go over it too.
-  void ReleaseRings(std::uint64_t owner);
+  // is: other renderers' requests go over it too. `unused` says that the browser
+  // put no page in the process, so rings nobody claimed are no loss.
+  void ReleaseRings(std::uint64_t owner, bool unused);
 
   [[nodiscard]] Counters counters() const;
 

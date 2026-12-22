@@ -288,7 +288,9 @@
 @media (max-width: 900px), (max-height: 650px) {
   /* A short workbench shows either the analysis or the dock. The complete
      disclosure header stays outside both scrollers, never a sliver of text. */
-  #vm-findings-workspace:not([hidden]) { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+  /* Beside the open Console the rows around it leave this scroller a few
+     pixels, so it keeps a floor too and the workspace scrolls to it. */
+  #vm-findings-workspace:not([hidden]) { --vm-detail-floor: 220px; grid-template-rows: minmax(min-content, auto) minmax(min-content, auto) auto minmax(var(--vm-detail-floor), 1fr) minmax(min-content, auto); }
   #vm-findings-workspace > #vm-analysis-toggle { grid-row: 3; }
   #vm-findings-workspace > .vm-grid { grid-row: 4; }
   #vm-findings-workspace > .vm-program-example { grid-row: 5; }

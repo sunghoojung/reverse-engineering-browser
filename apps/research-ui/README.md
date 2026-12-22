@@ -748,10 +748,28 @@ title and function list, Flow cards and Details, Initiator frames and
 cross-reference rows, beside `func N` and any import, export or name-section
 name. Agents read the same names as `analyst_name` in every Wasm tool result.
 These names have their own store, which several agents can write at once; a
-name one saves appears here within the 2 s poll. **Readable** also shows an
-agent's comment on the function and on its instructions, as text. See
+name one saves appears here within the 2 s poll. See
 [Wasm function names v1](../../protocol/wasm-function-names-v1.md) and
 [Wasm annotations v1](../../protocol/wasm-annotations-v1.md).
+
+### Comments
+
+A function and each instruction can carry a researcher comment, the same ones
+agents write. **Inspect** shows them after the row's text, the **Graph** lists
+the drawn function's under its heading and marks commented rows, and
+**Readable** shows the function's above the listing and an instruction's after
+its line. An open view follows a comment an agent saves within the 2 s poll,
+without reading the module again. Comments are inserted as text.
+
+To edit one, press `;` on the row, line or selected block, use **Comment** (Graph
+and Readable) or **Edit** (Graph list), or click a comment or the `;+` that
+shows on an Inspect row under the pointer. The editor switches between the
+function and the instruction, counts the 4,096-byte bound and saves with Ctrl or
+⌘ Enter. Each save names the text it was read with: a comment changed meanwhile
+is shown beside yours and replaced only when you save again, and a refused or
+unconfirmed save keeps your text. Closing the editor keeps unsaved text for the
+next time it opens on the same place, until the window closes.
+`wasm_comments.js` and `wasm_comments.css` own this.
 
 The other names survive relaunch in one non-executable `Evidence names.reb-names.json`
 scratchpad in the Analyst library, written through the existing local Analyst
@@ -2371,6 +2389,8 @@ capture, fetch anything or change a row.
 | `debugger_sidebar_mount.js` | Registers the built-in sections and mounts the sidebar with the Sources workspace's hooks; it loads last of the sidebar's files |
 | `debugger_pause.js`, `debugger_pause.css` | The pausing debugger experiment: its five sidebar sections (Pause, Breakpoints, Call stack, Scope, Watch), their `native_debugger_action` commands and the title bar's **Pausing debugger on** label |
 | `wasm_diff_view.js`, `wasm_diff_view.css` | Compare with: the module picker, status filters and paged function match table read from `/api/wasm/diff`, with jumps to Graph on either module |
+| `wasm_comments.js`, `wasm_comments.css` | Wasm function and instruction comments: reading them for the modules on screen, following the annotation store, the editor and the `;` key, and the styles of the comment and carry dialogs |
+| `wasm_carry.js` | Carry annotations between two compared modules: the dry run, its report and the confirmed copy |
 | `value_flow_view.js`, `value_flow_view.css` | Trace value: the Inspect row it follows, cancellable paged value-flow reads, the seed-rooted tree of sources, sinks, paths and callers with offset links, a virtual row window and the role marks on Inspect rows; the analysis is `../origin-trace-backend/src/wasm_value_flow.rs` and `wasm_value_slice.rs` over `wasm_def_use.rs` |
 | `xrefs_view.js`, `xrefs_view.css` | The cross-references dock: selection following, the paged and virtualized list, and links to existing rows; the projection is [`/api/xrefs`](../../protocol/http-api.md#cross-references) in `../origin-trace-backend/src/xrefs.rs` |
 | `source_search.js` | Search all files: the paged, cancellable client of the backend's artifact search, coverage notes and the results panel; `screen_controls.js` supplies the catalog's text kinds, names and the open path |
@@ -3142,6 +3162,15 @@ other. In the stored window (`reb://`) each page runs the comparison again in
 a new helper process, within the same bound. Captured
 names are inserted as text. `wasm_diff_view.js` and `wasm_diff_view.css` own
 the view.
+
+**Carry annotations…** copies names and comments between the two modules over
+the matched functions. It first runs `carry_wasm_annotations` as a dry run and
+shows what would be copied, what is left behind and why, with the functions
+listed; **Swap direction** previews the other way. Nothing is written until
+**Copy** is pressed, and an entry the receiving module already has is never
+replaced. A lost answer says so and offers **Preview again**. It trusts the
+default match methods only: call-graph and structure matches are reported as
+left behind. `wasm_carry.js` owns it.
 
 ## Basic-block graphs
 

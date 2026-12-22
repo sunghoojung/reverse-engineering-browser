@@ -69,7 +69,13 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
   // controls; comments on instructions follow the line that folds them.
   const comment = document.createElement('p'); comment.className = 'wasm-readable-note'; comment.hidden = true;
   comment.tabIndex = 0; comment.setAttribute('role', 'note'); comment.setAttribute('aria-label', 'Researcher comment');
-  header.append(previous, label, next, title, analyst, stats, comment);
+  // Comments are written through wasm_comments.js, loaded after this panel
+  // is built, and shown from the annotation store once it has been read.
+  const remarkStore = () => globalThis.RebWasmComments;
+  const write = document.createElement('button'); write.type = 'button'; write.className = 'source-tool wasm-readable-write'; write.textContent = 'Comment'; write.disabled = true;
+  write.title = 'Comment on this function or the selected line (;)';
+  let watchingComments = false;
+  header.append(previous, label, next, title, analyst, stats, write, comment);
   const status = document.createElement('p'); status.className = 'wasm-readable-status'; status.setAttribute('role', 'status');
   const list = document.createElement('div'); list.className = 'wasm-readable-lines'; list.tabIndex = 0;
   list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Readable lines');
@@ -91,14 +97,12 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
 
   function renderLines() {
     list.replaceChildren();
-    comment.hidden = true;
+    comment.hidden = true; write.disabled = true;
+    researcher()?.unmark?.(list);
     if (!current) return;
     const {doc, lines} = current;
     title.textContent = `${doc.name} (func ${doc.function_index})`;
     paintAnalyst();
-    comment.textContent = doc.analyst_comments?.analyst_comment ?? '';
-    comment.hidden = !comment.textContent;
-    const remarks = doc.analyst_comments?.instructions ?? [];
     stats.textContent = wasmReadableSummary(doc);
     for (const line of lines) {
       const row = document.createElement('div');
@@ -115,13 +119,6 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
         chip.title = 'The lift did not fold this instruction; it is the disassembly text.';
         row.append(chip);
       }
-      const said = remarks.filter(entry => line.ranges.some(([start, end]) => entry.offset >= start && entry.offset < end));
-      if (said.length) {
-        const remark = document.createElement('span'); remark.className = 'wasm-readable-comment';
-        remark.title = said.map(entry => entry.analyst_comment).join('\n');
-        remark.textContent = `; ${said.map(entry => entry.analyst_comment.replace(/\s+/g, ' ')).join(' ; ')}`;
-        row.append(remark);
-      }
       row.title = line.ranges.map(range => `${range[0].toString(16)}-${range[1].toString(16)}`).join(', ');
       row.addEventListener('click', () => { select(line.number - doc.window.line_offset); reveal(); });
       list.append(row);
@@ -131,6 +128,50 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
     pager.hidden = earlier.disabled && later.disabled;
     const omissions = (doc.omissions ?? []).filter(text => !text.includes('raw fallback'));
     setStatus(omissions[0] ?? '', omissions.length ? 'warning' : 'info');
+    write.disabled = !remarkStore();
+    remarkStore()?.watch(source.sha256);
+    researcher()?.mark?.(list, source.sha256, doc.function_index, `func ${doc.function_index}`);
+    researcher()?.setCommentSource?.(list, () => commentTarget());
+    paintComments();
+  }
+  function commentsNow() {
+    const value = current.doc.analyst_comments;
+    return remarkStore()?.commentsFor(source.sha256, current.doc.function_index, value) ??
+      {comment: value?.analyst_comment ?? '', instructions: new Map((value?.instructions ?? []).map(entry => [entry.offset, entry.analyst_comment]))};
+  }
+  const onLine = (line, offset) => line.ranges.some(([start, end]) => offset >= start && offset < end);
+  /** The selected line's comment target: the instruction it already comments,
+   * else its first; the function on a line with no bytes. */
+  function commentTarget(position = selected) {
+    if (!current || !source) return null;
+    const line = current.lines[position];
+    const offset = line?.ranges.length ? [...commentsNow().instructions.keys()].sort((a, b) => a - b).find(at => onLine(line, at)) ?? line.ranges[0][0] : null;
+    return {sha256: source.sha256, function: current.doc.function_index, offset};
+  }
+  /** Puts comments beside the drawn lines, leaving the lines, the selection and focus. */
+  function paintComments() {
+    if (!watchingComments && remarkStore()) { watchingComments = true; remarkStore().subscribe(() => { if (isOpen && current) paintComments(); }); }
+    if (!current) return;
+    const value = commentsNow();
+    comment.textContent = value.comment;
+    comment.hidden = !value.comment;
+    const entries = [...value.instructions].sort((a, b) => a[0] - b[0]);
+    const rows = [...list.children];
+    current.lines.forEach((line, index) => {
+      const row = rows[index];
+      row?.querySelector('.wasm-readable-comment')?.remove();
+      const said = entries.filter(([offset]) => onLine(line, offset));
+      if (!row || !said.length) return;
+      const remark = document.createElement('span'); remark.className = 'wasm-readable-comment';
+      for (const [offset, text] of said) {
+        if (remark.children.length) remark.append(' ');
+        const one = document.createElement('span'); one.title = text; one.textContent = `; ${text.replace(/\s+/g, ' ')}`;
+        // Choosing a comment edits it; the keyboard uses `;` on its line.
+        one.addEventListener('click', event => { if (!remarkStore()) return; event.stopPropagation(); select(index); remarkStore().open({sha256: source.sha256, function: current.doc.function_index, offset, restore: () => list}); });
+        remark.append(one);
+      }
+      row.append(remark);
+    });
   }
   function paintAnalyst() {
     if (!watchingNames && researcher()?.subscribe) { watchingNames = true; researcher().subscribe(() => { if (isOpen) paintAnalyst(); }); }
@@ -189,7 +230,7 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
       if (result.lines.length) select(wanted === null ? 0 : Math.min(result.lines.length - 1, Math.max(0, wanted - start)));
     } catch (error) {
       if (!owned() || error.name === 'AbortError') return;
-      current = null; list.replaceChildren(); title.textContent = `func ${index}`; stats.textContent = ''; comment.hidden = true; paintAnalyst();
+      current = null; list.replaceChildren(); write.disabled = true; researcher()?.unmark?.(list); title.textContent = `func ${index}`; stats.textContent = ''; comment.hidden = true; paintAnalyst();
       pager.hidden = true;
       setStatus(error instanceof TypeError ? 'The evidence service is unreachable. Check that the session is still running.' : error.message, 'error');
     }
@@ -215,6 +256,7 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
     if (target !== undefined && target !== functionIndex) load(target);
   }
 
+  write.addEventListener('click', () => { const target = commentTarget(); if (target) remarkStore()?.open({...target, scope: 'function'}); });
   previous.addEventListener('click', () => step(-1));
   next.addEventListener('click', () => step(1));
   input.addEventListener('change', () => { const value = Number(input.value); if (Number.isSafeInteger(value)) load(value); });

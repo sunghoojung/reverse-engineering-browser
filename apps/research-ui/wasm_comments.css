@@ -1,0 +1,69 @@
+/* Researcher comments on Wasm functions and instructions: in Inspect rows, under
+ * the Graph heading, in Readable, and the comment and carry dialogs. */
+.source-excerpt > .wasm-row-comment {
+  display: inline-block; max-width: 72ch; margin-left: 2ch; padding: 0 3px; overflow: hidden; vertical-align: bottom;
+  border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--muted);
+  font: italic 11.5px/16px var(--sans); text-align: left; text-overflow: ellipsis; white-space: pre; cursor: pointer; unicode-bidi: isolate; user-select: none;
+}
+/* Without a comment the control is only a mark on the row under the pointer. */
+.source-excerpt > .wasm-row-comment:empty { min-width: 2.5ch; opacity: 0; }
+.source-excerpt > .wasm-row-comment:empty::before { content: ";+"; font-style: normal; }
+.source-line:hover .wasm-row-comment:empty, .source-excerpt > .wasm-row-comment:empty:focus-visible { opacity: 1; }
+.source-line:hover .wasm-row-comment, .source-excerpt > .wasm-row-comment:hover { border-color: var(--line); color: var(--text); }
+.wasm-row-comment:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* One line an entry, so the list ends between entries; the whole text is the
+ * entry's tooltip and its editor. */
+.wasm-graph-comments { flex: 1 0 100%; min-width: 0; max-height: 60px; overflow: auto; }
+.wasm-graph-comments[hidden] { display: none; }
+/* A short window keeps the drawing: one entry, the rest scrolls. */
+@media (max-height: 640px) { .wasm-graph-comments { max-height: 20px; } }
+.wasm-graph-comment { display: flex; align-items: center; gap: 8px; min-width: 0; height: 20px; }
+.wasm-graph-comment button { flex: 0 0 auto; height: 18px; padding: 0 5px; border: 1px solid transparent; border-radius: 3px; background: transparent; cursor: pointer; }
+.wasm-graph-comment button:hover { border-color: var(--line); background: var(--panel-3); }
+.wasm-graph-comment button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wasm-graph-comment-at { min-width: 8ch; color: var(--accent); font: 11px var(--mono); text-align: left; }
+.wasm-graph-comment-text { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text); font: 12px/18px var(--sans); text-overflow: ellipsis; white-space: nowrap; unicode-bidi: plaintext; }
+.wasm-graph-comment-edit { color: var(--muted); font: 11px var(--sans); }
+.wasm-readable-comment > span { cursor: pointer; }
+.wasm-readable-comment > span:hover { color: var(--text); text-decoration: underline; }
+.wasm-readable-write:disabled { opacity: .5; }
+
+.wasm-comment-dialog, .wasm-carry-dialog {
+  width: min(560px, calc(100vw - 32px)); max-height: calc(100dvh - 48px); padding: 0; overflow: auto;
+  border: 1px solid var(--line); border-radius: var(--panel-radius); background: var(--panel); color: var(--text); box-shadow: var(--overlay-shadow);
+}
+.wasm-comment-dialog::backdrop, .wasm-carry-dialog::backdrop { background: color-mix(in srgb, var(--bg) 55%, transparent); }
+.wasm-comment-dialog > form, .wasm-carry-dialog { box-sizing: border-box; }
+.wasm-comment-dialog > form, .wasm-carry-dialog[open] { display: flex; flex-direction: column; gap: 10px; }
+.wasm-comment-dialog > form, .wasm-carry-dialog { padding: 14px 16px; }
+.wasm-dialog-title { margin: 0; font: 600 13px var(--sans); overflow-wrap: anywhere; }
+.wasm-dialog-hint { margin: 0; color: var(--faint); font: 11px/1.45 var(--sans); }
+.wasm-dialog-status { margin: 0; color: var(--red); font: 12px/1.45 var(--sans); overflow-wrap: anywhere; }
+.wasm-dialog-status[hidden] { display: none; }
+.wasm-dialog-status[data-kind="pending"] { color: var(--muted); }
+.wasm-dialog-status[data-kind="ok"] { color: var(--green); }
+.wasm-dialog-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.wasm-dialog-actions [hidden] { display: none; }
+.wasm-comment-scopes { display: flex; flex-wrap: wrap; gap: 4px; }
+.wasm-comment-scopes[hidden] { display: none; }
+.wasm-comment-scope { height: 24px; padding: 0 10px; border: 1px solid var(--line-soft); border-radius: 12px; background: transparent; color: var(--muted); font: 11px var(--sans); cursor: pointer; }
+.wasm-comment-scope[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.wasm-comment-input { box-sizing: border-box; flex: 0 0 auto; width: 100%; min-height: 96px; max-height: 40dvh; padding: 8px 10px; resize: vertical; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--bg); color: var(--text); font: 12px/1.45 var(--sans); }
+.wasm-comment-input:focus-visible, .wasm-comment-scope:focus-visible, .wasm-comment-saved:focus-visible, .wasm-carry-report:focus-visible,
+.wasm-dialog-actions button:focus-visible, .wasm-carry-swap:focus-visible, .wasm-carry-skipped > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wasm-comment-saved { flex: 0 0 auto; max-height: 120px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--line); border-left: 3px solid var(--amber); border-radius: var(--control-radius); background: var(--panel-2); color: var(--text); font: 12px/1.45 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
+.wasm-comment-saved[hidden] { display: none; }
+.wasm-comment-size { margin-right: auto; color: var(--faint); font: 11px var(--mono); }
+.wasm-comment-size[data-over="true"] { color: var(--red); }
+
+.wasm-carry-direction { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.wasm-carry-sides { flex: 1 1 240px; min-width: 0; margin: 0; font: 12px var(--mono); overflow-wrap: anywhere; }
+.wasm-carry-report { min-height: 0; max-height: 40dvh; overflow: auto; font: 12px/1.5 var(--sans); }
+.wasm-carry-report p, .wasm-carry-report ul { margin: 0 0 4px; }
+.wasm-carry-report ul { padding-left: 18px; }
+.wasm-carry-report:empty { display: none; }
+.wasm-carry-lead { font-weight: 600; }
+.wasm-carry-warning { color: var(--amber); }
+.wasm-carry-skipped { margin-top: 4px; color: var(--muted); }
+.wasm-carry-skipped summary { cursor: pointer; }

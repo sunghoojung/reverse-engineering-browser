@@ -134,10 +134,47 @@
         renderVmWasmSampling();
       }
 
-      // A finding row's provenance line: its evidence time, source process and
-      // thread, or the analyzed artifact.
-      function vmRowMeta(finding) {
-        if (finding.analysis) return textElement('span', 'vm-row-meta', `Code analysis · artifact ${finding.sourceArtifactId}`);
+      // The first read of the session's analysis is still running, so an empty
+      // list says nothing about the session yet.
+      function vmAnalysisPending() {
+        return state.vmAnalysisStatus === 'loading' && !state.vmAnalysisDocument && state.connection !== 'preview' &&
+          (state.vmAnalysisGeneration > 0 || !state.eventFailureKind);
+      }
+
+      // The detail pane without a finding. Only a finished analysis says none exist.
+      function vmNoFindingText() {
+        if (vmAnalysisPending()) return 'Looking for VM findings in the stored session.';
+        if (state.vmAnalysisStatus === 'unavailable' || state.vmAnalysisStatus === 'malformed') {
+          return 'The analysis could not be read, so this session may hold VM findings that are not listed.';
+        }
+        return 'No valid VM findings have been captured. Capture stays separate from interpretation, so the lab does not synthesize sample conclusions.';
+      }
+
+      // What tells one analyzed entry from another: its artifact ID, the runtime
+      // samples it retained and the name of its source. The same script loaded
+      // twice is two entries with the same name.
+      function vmAnalysisRowText(finding, artifact) {
+        const samples = vmRuntimeSamples(vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, finding)).text;
+        const id = `artifact ${finding.sourceArtifactId}`;
+        return {kind: artifact ? `Code analysis · ${sourceDisplayName(artifact)}` : 'Code analysis',
+          meta: samples ? `${id} · ${samples}` : id,
+          title: [id, samples || 'no runtime samples', artifact?.url].filter(Boolean).join(' · ')};
+      }
+
+      // Row texts by finding ID. An artifact ID the catalog holds twice names no source.
+      function vmAnalysisRowTexts(findings) {
+        const analyzed = findings.filter(finding => finding.analysis);
+        const artifacts = new Map(analyzed.map(finding => [finding.sourceArtifactId, undefined]));
+        for (const artifact of analyzed.length ? state.artifacts ?? [] : []) {
+          if (artifacts.has(artifact.artifact_id)) artifacts.set(artifact.artifact_id, artifacts.get(artifact.artifact_id) === undefined ? artifact : null);
+        }
+        return new Map(analyzed.map(finding => [finding.findingId, vmAnalysisRowText(finding, artifacts.get(finding.sourceArtifactId))]));
+      }
+
+      // A finding row's provenance line: the analyzed artifact, or its evidence
+      // time, source process and thread.
+      function vmRowMeta(finding, text) {
+        if (text) return textElement('span', 'vm-row-meta', text.meta);
         const time = RebEvidenceChips.formatEvidenceTime(finding.monotonicTimeNs);
         const meta = textElement('span', 'vm-row-meta', `${time.text} · source p${finding.processId}:t${finding.threadId} · category vm`);
         meta.title = time.title;
@@ -154,9 +191,19 @@
         const focusedHandlerKey = document.activeElement?.classList.contains('vm-handler-row')
           ? document.activeElement.dataset.handlerKey
           : null;
-        elements.vmCount.textContent = String(state.vmFindings.length);
+        const pending = vmAnalysisPending();
+        state.vmFindings = vmFindingsBySamples(state.vmFindings, state.vmOpcodeWorkspace);
+        elements.vmCount.textContent = pending && state.vmFindings.length === 0 ? '…' : String(state.vmFindings.length);
+        const firstFindingId = state.vmFindings[0]?.findingId ?? null;
+        // Findings list before the workspace that holds their samples. A default
+        // picked in between moves to the first entry once, when it arrives.
+        const samplesKnown = state.vmOpcodeWorkspaceStatus !== 'loading' || Boolean(state.vmOpcodeWorkspace);
         if (!state.vmFindings.some(finding => finding.findingId === state.selectedVmFindingId)) {
-          state.selectedVmFindingId = state.vmFindings[0]?.findingId ?? null;
+          state.selectedVmFindingId = firstFindingId;
+          state.vmDefaultFindingId = samplesKnown ? null : firstFindingId;
+        } else if (samplesKnown && state.vmDefaultFindingId) {
+          if (state.selectedVmFindingId === state.vmDefaultFindingId) state.selectedVmFindingId = firstFindingId;
+          state.vmDefaultFindingId = null;
         }
         renderVmSessionStatus();
         renderVmWasmSampling();
@@ -175,6 +222,9 @@
           setVmNotice('malformed', `Malformed or mismatched VM analysis was rejected. ${state.vmAnalysisSelection ? 'Only the last valid evidence for this exact request may remain visible.' : 'Valid timeline summaries remain visible.'}`);
         } else if (state.vmAnalysisStatus === 'unavailable') {
           setVmNotice('disconnected', `The cold analyzer is unavailable. ${state.vmAnalysisError ? `${state.vmAnalysisError} ` : ''}${state.vmFindings.length ? 'Last valid VM evidence remains visible.' : 'No VM evidence is available.'}`);
+        } else if (pending) {
+          setVmNotice('loading', state.vmFindings.length ? 'Analyzing the stored session. More findings may appear.'
+            : 'Analyzing the stored session for VM patterns. A long session can take a minute.');
         } else if (state.broker === 'unavailable') {
           setVmNotice('disconnected', withFailures(state.vmFindings.length ? 'Broker disconnected. Last valid VM findings remain visible.' : 'Broker disconnected. No VM findings are available.'));
         } else if (state.malformedVmFindings > 0) {
@@ -200,8 +250,9 @@
         // finding DOM. Keep focus and scroll even when a poll settles in another
         // VM mode. Source availability is part of the selected detail's input.
         const selectedFinding = state.vmFindings.find(finding => finding.findingId === state.selectedVmFindingId);
-        const renderKey = JSON.stringify([state.vmFindings, state.selectedVmFindingId,
-          Boolean(vmSourceArtifactForFinding(state.artifacts, selectedFinding, state.vmAnalysisSelection))]);
+        const rowTexts = vmAnalysisRowTexts(state.vmFindings);
+        const renderKey = JSON.stringify([state.vmFindings, state.selectedVmFindingId, [...rowTexts.values()],
+          state.vmFindings.length ? null : vmNoFindingText(), Boolean(vmSourceArtifactForFinding(state.artifacts, selectedFinding, state.vmAnalysisSelection))]);
         const workspaceKey = JSON.stringify([
           state.vmOpcodeWorkspaceStatus, state.vmOpcodeWorkspace?.document_digest ?? null,
           state.vmHostLinksStatus, state.vmHostLinks?.document_digest ?? null,
@@ -209,7 +260,8 @@
         ]);
         // Findings list before the workspace and its host links arrive; until
         // both settle the detail is busy, and arriving rebuilds it.
-        elements.vmDetail.setAttribute('aria-busy', String(state.vmOpcodeWorkspaceStatus === 'loading' && !state.vmOpcodeWorkspace ||
+        elements.vmList.setAttribute('aria-busy', String(pending));
+        elements.vmDetail.setAttribute('aria-busy', String(pending || state.vmOpcodeWorkspaceStatus === 'loading' && !state.vmOpcodeWorkspace ||
           vmHostLinksPending()));
         if (renderKey === renderedVmFindings && workspaceKey === renderedVmWorkspace) return;
         if (renderKey !== renderedVmFindings) {
@@ -220,14 +272,17 @@
           row.setAttribute('role', 'option');
           row.setAttribute('aria-selected', String(finding.findingId === state.selectedVmFindingId));
           row.tabIndex = finding.findingId === state.selectedVmFindingId || !selectedExists && index === 0 ? 0 : -1;
+          const text = rowTexts.get(finding.findingId);
+          if (text) row.title = text.title;
           row.append(
             textElement('span', 'vm-row-title', finding.analysis ? 'VM patterns in source' : finding.label),
-            textElement('span', 'vm-kind', finding.analysis ? 'Code analysis' : finding.kind),
-            vmRowMeta(finding),
+            textElement('span', 'vm-kind', text ? text.kind : finding.kind),
+            vmRowMeta(finding, text),
             textElement('span', 'vm-row-correlation', `operation ${finding.kind} · finding ${finding.findingId} · investigation ${finding.investigationId} · ${finding.hostRuntime} · ${finding.confidence}`)
           );
           row.addEventListener('click', () => {
             state.selectedVmFindingId = finding.findingId;
+            state.vmDefaultFindingId = null;
             renderVmLab();
             [...elements.vmList.querySelectorAll('.vm-row')]
               .find(candidate => candidate.dataset.findingId === finding.findingId)?.focus();

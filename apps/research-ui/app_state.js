@@ -156,6 +156,8 @@
         eventVmFindings: [],
         malformedVmFindings: 0,
         selectedVmFindingId: null,
+        // The selection made for the researcher before samples were known.
+        vmDefaultFindingId: null,
         vmAnalysisStatus: 'loading',
         vmAnalysisDocument: null,
         vmAnalysisError: null,
@@ -277,6 +279,12 @@
         signalDetailOpen: false,
         signalTabId: 'all',
         signalSelectedKeysByTab: new Map(),
+        // The session's signal records read beyond the event poll's window
+        // (signalStore in fingerprint_view.js), created on first use.
+        signalStore: null,
+        // The page of Activity, and the selection it last drew.
+        signalPage: 0,
+        signalDrawnKey: null,
         signalKnownKeys: null,
         signalNewKeys: new Set(),
         captureStopped: false,
@@ -323,6 +331,8 @@
         signalClearEvents: document.querySelector('#signal-clear-events'),
         signalFeedStatus: document.querySelector('#signal-feed-status'),
         signalLatest: document.querySelector('#signal-latest'),
+        signalNewer: document.querySelector('#signal-newer'),
+        signalOlder: document.querySelector('#signal-older'),
         signalDetailToggle: document.querySelector('#signal-detail-toggle'),
         signalLayout: document.querySelector('#signal-layout'),
         signalNotice: document.querySelector('#signal-notice'),

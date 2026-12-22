@@ -598,7 +598,7 @@ const signalPivots = runInNewContext((await readFile(join(root, "apps/research-u
   textElement: (tag, className, text) => {const node = new TrafficFixtureNode(tag); node.className = className; node.textContent = text; return node;},
   fingerprintSignalLabels: new Map([["canvas", "Canvas"]]), signalCoverageLabel: () => "Bounded",
   decodePayload: () => "getImageData", signalTypeLabel: value => value, signalTabKey: () => "tab",
-  matchingSignalProfileFamily: () => pivotProfile.signals[0], signalEventKey: () => "event", integerText: () => "1",
+  matchingSignalProfileFamily: () => pivotProfile.signals[0], signalEventKey: () => "event", signalTabLabel: id => `Tab ${id}`, integerText: () => "1",
   showScreen: screen => {pivotScreen = screen;}, renderInspector: () => {pivotInspectorOpen = pivotState.trafficDetailOpen;},
   refreshRequestSignalProfile() {}, requestAnimationFrame: callback => callback(),
   fingerprintEventsFromEvents: events => (events ?? []).filter(event => event.category === 'canvas'),

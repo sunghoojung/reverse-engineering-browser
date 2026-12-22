@@ -43,7 +43,7 @@ Tool names are OpenAPI operation IDs. The same names work with
 | A light recording (`light_recording`): did it keep every input? | `list_recording_streams` (`inputs_complete`, or the first value not kept). It holds no steps: the step reads answer 409, which means not recorded, never that nothing ran |
 | How did a native request come about? | `get_origin_trace`, `get_request_signal_profile`, `get_request_stack` (the JavaScript and Wasm stack and async tasks that started it; `navigation_sequence` for a script navigation) |
 | VM analysis of retained samples | `get_vm_analysis`, `get_vm_opcode_workspace`, `get_vm_host_links` (need `--allow-effects`: they write a derived cache) |
-| Start a session with named capture options | `start_live_session` (needs `--permission full`, or `--allow-effects --allow-session-start`) or `reb-api session start` |
+| Start a session with named capture options | `start_live_session` (needs `--permission full`, or `--allow-effects --allow-session-start`) or `reb-api session start`; with `js_dispatch_sites`, check `js_dispatch_sites_left_out` in the answer: left out sites record nothing, and null means unknown |
 | Open a page in a session you started, or end it | `session_action` with `open_url` or `end` (listed with `--allow-session-start`; check `capture_observed`) |
 | Click, type, press keys or scroll in that page | `session_action` with `list_inputs`, then `click`, `type`, `press` or `scroll` (needs macOS Accessibility for the app that started the session) |
 | Read that page with element refs, see it, and list its tabs | `get_browser_snapshot`, `get_browser_screenshot` (an image; `refs` 1 draws the refs), `get_browser_tabs` (need `--permission full`; see the browser-use recipe below) |

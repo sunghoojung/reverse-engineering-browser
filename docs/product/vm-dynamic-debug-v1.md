@@ -123,9 +123,9 @@ Limits:
 - 32 bytes minimum and no maximum, as for every generated artifact. A buffer
   and its allocating script's source are charged to the renderer's 256 MiB
   artifact credit until the browser has copied them out.
-- At most 64 typed-array snapshots per renderer process, 1024 per session, and
-  64 pending at a task checkpoint. A script's repeats of one content are one
-  snapshot.
+- No limit on the number of typed-array snapshots. Buffers waiting for a task
+  checkpoint are bounded by 256 MiB of them and their scripts' text, plus 1 KiB
+  each. A script's repeats of one content are one snapshot.
 - Inactive path: one atomic load, then return.
 - Content is original bytes. Do not inflate, decrypt, or interpret in the
   renderer.

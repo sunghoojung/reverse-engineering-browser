@@ -25,7 +25,6 @@
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
-#include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 #include "brave/components/reverse_engineering_browser/common/native_sequence_counter.h"
 #include "brave/components/reverse_engineering_browser/common/native_vm_dispatch_emit.h"
 #include "brave/components/reverse_engineering_browser/common/native_vm_finding.h"
@@ -44,6 +43,13 @@ class NativeScriptCookieSink;
 // Maximum allocating-script source prefix scanned to admit a runtime buffer.
 // The same bound is the renderer classifier's window.
 inline constexpr std::size_t kRuntimeScriptNoteBytes = 256U * 1024U;
+// What one renderer thread remembers about runtime buffers in one
+// configuration, each table bounded to about 32 MiB of entries. Past the first
+// a new script is not classified, which is named
+// runtime_script_classification_limit. Past the others nothing is lost: a
+// repeat of a content, or a script's source, is sent again.
+inline constexpr std::size_t kRuntimeObservedScripts = 512U * 1024U;
+inline constexpr std::size_t kRuntimeRememberedSnapshots = 256U * 1024U;
 
 // kAdmitted is in the renderer ring, not delivered to the browser or store.
 // kQueueFull already contributes its drop weight to the ring's DroppedCount;
@@ -1237,10 +1243,6 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // waits again in it: a browser that has not returned credit in that time is
   // not going to, and a renderer that is exiting must not be held up.
   std::atomic<std::uint64_t> credit_wait_expired_generation_{0};
-  // Monotonic generation claims are never reset: an old capture cannot spend
-  // or release a replacement configuration's snapshot quota.
-  std::array<std::atomic<std::uint64_t>, kRuntimeTypedArrayMaxSnapshots>
-      runtime_snapshot_generations_{};
   NativeVmDispatchBudget dispatch_sample_budget_;
   // Cumulative dispatch losses for the active capture. reported_ trails
   // dropped_ until a vm gap is admitted. Identity fields describe the losses

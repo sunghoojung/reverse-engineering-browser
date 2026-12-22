@@ -61,6 +61,7 @@ class ScopedClosureRunner {
     return *this;
   }
   ~ScopedClosureRunner() { RunAndReset(); }
+  explicit operator bool() const { return static_cast<bool>(closure_); }
   void RunAndReset() {
     if (closure_) {
       std::move(closure_).Run();

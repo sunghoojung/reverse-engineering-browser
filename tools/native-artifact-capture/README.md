@@ -194,7 +194,8 @@ replay above does not:
   `artifact_channel_lost` gap. Scenarios of their own, one process each because
   the broker writer is single use, lose the broker with records in the ring and
   the spill (the `REB_TRANSPORT_LOSS` line counts them by where they were held,
-  also with the spill bounded), quit with a stalled broker (sends everything, or
+  also with the spill bounded, and after a gap record already
+  reported some of its refusals), quit with a stalled broker (sends everything, or
   gives up at its bound and counts what it could not send), and quit past a
   bounded spill (the browser stream's end record counts only the browser's own
   refused records). `quit_loss_tests.h` holds them.

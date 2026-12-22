@@ -55418,7 +55418,8 @@
           "canonical_endpoint",
           "options",
           "url_opened",
-          "capture_observed"
+          "capture_observed",
+          "js_dispatch_sites_left_out"
         ],
         "properties": {
           "session_id": {
@@ -55476,6 +55477,15 @@
             "minimum": 1,
             "maximum": 8,
             "description": "How many invocation sites this session armed. Present only with js_invocation_sites or js_invocation_saved_sites."
+          },
+          "js_dispatch_sites_left_out": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "How many sites of js_dispatch_sites the launcher left out because this Brave was built before their shapes (indexed-read, compare-chain) could be armed. 0 when it left none out, also without a site file. Those sites leave no record and no gap, so their silence says nothing about whether that code ran. Null when the launcher did not say (a REB_LIVE_SESSION_SCRIPT from an older build): the number is then unknown, not 0. It is about left out sites only; get_session_summary also says whether workers are armed."
           }
         }
       },

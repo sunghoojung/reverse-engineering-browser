@@ -190,7 +190,7 @@ fn buffers_left_out_on_purpose_are_not_reported_as_losses() {
     let summary = summarize(&store, &artifacts, &state);
     for (reason, severity, text) in [
         (reasons[0], "info", "New Tab page"),
-        (reasons[1], "warning", "more than 64 buffers"),
+        (reasons[1], "warning", "256 MiB of buffers"),
         (reasons[2], "info", "no sign of a virtual machine"),
         (reasons[3], "warning", "its 64 buffer snapshots"),
     ] {

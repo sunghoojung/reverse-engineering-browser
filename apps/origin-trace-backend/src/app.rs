@@ -66,7 +66,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 175] = [
+const UI_ASSETS: [&str; 178] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -78,6 +78,9 @@ const UI_ASSETS: [&str; 175] = [
     "block_graph_layout.js",
     "wasm_diff_view.css",
     "wasm_diff_view.js",
+    "wasm_comments.css",
+    "wasm_comments.js",
+    "wasm_carry.js",
     "graph_layout_client.js",
     "flow_graph.css",
     "flow_graph.js",

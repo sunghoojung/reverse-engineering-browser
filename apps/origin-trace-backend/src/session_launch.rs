@@ -27,7 +27,7 @@ pub use options::{StartOptions, Switches};
 
 use backend::{live_instance, open_url};
 use kit::{home, kit};
-use launcher::{exited, failure, ready, stop, with_option_names};
+use launcher::{dispatch_sites_left_out, exited, failure, ready, stop, with_option_names};
 use session_files::{invocation_sites, private_directory, wasm_module_allowlist_file};
 
 const POLL: Duration = Duration::from_millis(200);
@@ -48,6 +48,9 @@ pub struct Started {
     pub capture_observed: Option<bool>,
     /// How many invocation sites this session armed, when it armed any.
     pub js_invocation_sites_armed: Option<usize>,
+    /// JavaScript dispatch sites the launcher left out because this Brave
+    /// cannot observe them. None when the launcher did not say.
+    pub js_dispatch_sites_left_out: Option<u32>,
 }
 
 impl Started {
@@ -60,6 +63,7 @@ impl Started {
             "options": options.effective(),
             "url_opened": self.url_opened,
             "capture_observed": self.capture_observed,
+            "js_dispatch_sites_left_out": self.js_dispatch_sites_left_out,
         });
         if let Some(error) = &self.url_error {
             value["url_error"] = json!(error);
@@ -380,6 +384,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
                         url_error: None,
                         capture_observed: None,
                         js_invocation_sites_armed: armed_sites.as_ref().map(|(_, count, _)| *count),
+                        js_dispatch_sites_left_out: dispatch_sites_left_out(&text),
                     };
                 }
             }

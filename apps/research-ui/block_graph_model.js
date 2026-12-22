@@ -69,7 +69,9 @@ const blockGraphModel = (() => {
     return {count, offsets, ends, firstRow, rowCount, instructionCount, flags, folded, foldNote, foldedBlocks: total - count,
       from: Int32Array.from(from), to: Int32Array.from(to), kind: Uint8Array.from(kind), labels, rows, roots: [0],
       title: `func ${doc.function_index}`, status: doc.status, instructions: doc.instruction_count, omissions: doc.omissions, notice: doc.notice,
-      evidence: 'declared', functionIndex: doc.function_index, byteOffset: doc.byte_offset, byteEnd: doc.byte_end};
+      evidence: 'declared', functionIndex: doc.function_index, byteOffset: doc.byte_offset, byteEnd: doc.byte_end,
+      // Researcher comments as this read found them; the annotation store's replace them.
+      comments: doc.analyst_comments ?? null};
   }
   /** `end ×3, block ×2`: what a run of folded rows held, in first-seen order. */
   function foldSummary(rows, lines, first, count, mnemonic) {

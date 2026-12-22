@@ -637,7 +637,7 @@ impl Inputs {
         self.records += 1;
         let mut r = Reader::new(rec, reg);
         let unknown = match k {
-            kind::HOST_ENTITY => self.entity(&mut r)?,
+            kind::HOST_ENTITY => self.entity(&mut r, reg)?,
             kind::HOST_SLOTS => self.slots(&mut r)?,
             kind::HOST_CALL => self.call(&mut r)?,
             kind::HOST_RETURN => self.ret(&mut r)?,
@@ -700,7 +700,7 @@ impl Inputs {
         Ok(())
     }
 
-    fn entity(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+    fn entity(&mut self, r: &mut Reader, reg: &Registry) -> Result<Option<u32>> {
         let rec = r.rec;
         let number = rec.header.payload;
         if number != self.entities + 1 {
@@ -744,6 +744,28 @@ impl Inputs {
             // (flag bit 6) say so in their size.
             ENTITY_OTHER if flags & NO_CONTENT == 0 && flags & UNDESCRIBED == 0 => {
                 r.expect("a double", |c| c == Cell::Double)?;
+            }
+            // A Wasm module or instance has no content: the two cells say
+            // which (1 a module, 2 an instance) and the number of the record
+            // of the stream that holds it.
+            ENTITY_OTHER
+                if flags & NO_CONTENT != 0 && flags & UNDESCRIBED == 0 && r.at < rec.count =>
+            {
+                // An `int` cell holds its value in the low 56 bits.
+                let mut int = || -> Result<u64> {
+                    r.int()?;
+                    Ok(r.rec.words[r.at - 1] & ((1 << 56) - 1))
+                };
+                let (which, number) = (int()?, int()?);
+                let number = u32::try_from(number).unwrap_or(0);
+                let held = match which {
+                    1 => reg.module(number).is_some(),
+                    2 => reg.instance(number).is_some(),
+                    _ => false,
+                };
+                if !held {
+                    return Err(r.bad("a Wasm object names no record of the stream"));
+                }
             }
             // A regular expression: its source, its flags and `lastIndex`.
             ENTITY_REGEXP if flags & NO_CONTENT == 0 => {

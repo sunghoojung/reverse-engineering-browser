@@ -99,6 +99,48 @@ fn refuse(words: Vec<u64>, what: &str) {
     assert_eq!(reason, Reason::BadWord, "{what}");
 }
 
+/// A `WebAssembly.Module` and an `Instance` have no content: two cells name the
+/// record of the stream that holds them, which must stand before the entity.
+#[test]
+fn a_wasm_object_names_a_record_the_stream_holds() {
+    let named = |records: bool, extra: &[u64]| {
+        let mut s = with_object();
+        if records {
+            let module = s.w.module(b"\0asm\x01\0\0\0");
+            s.rec(0x21, 1, &[&[module as u64]]);
+        }
+        s.entity(10, NO_CONTENT, short(b"Module"), extra);
+        s.words()
+    };
+    for which in [1, 2] {
+        let extra = [int(which), int(1)];
+        read_whole(named(true, &extra), "a named Wasm object");
+        refuse(
+            named(false, &extra),
+            "a Wasm object whose bytes are nowhere",
+        );
+    }
+    refuse(
+        named(true, &[int(1), int(2)]),
+        "a module the stream does not hold",
+    );
+    refuse(named(true, &[int(3), int(1)]), "a Wasm object of no sort");
+    refuse(named(true, &[int(1)]), "a Wasm object with no number");
+    refuse(
+        named(true, &[int(1), int(1), int(1)]),
+        "a Wasm object with a third cell",
+    );
+}
+
+/// One the recorder could not name, as in a light recording, is content the
+/// stream lacks.
+#[test]
+fn a_wasm_object_with_no_record_leaves_the_inputs_not_held() {
+    let (v, _) = read(entity_stream(10, UNDESCRIBED, &[]));
+    assert_eq!(v.inputs.entities_not_described, 1);
+    assert!(!v.inputs.held, "{:?}", v.inputs);
+}
+
 /// A `Date`, a regular expression and a boxed primitive made by the page have
 /// no content in the stream (bit 3) and no words after the name; those the
 /// stream holds the content of have it.

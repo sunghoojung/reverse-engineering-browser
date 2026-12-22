@@ -76,8 +76,13 @@ int main(int argc, char** argv) {
   snprintf(path, sizeof path, "%s/replay.json", out);
   FILE* report = fopen(path, "wx");
   if (!report) return 2;
-  fprintf(report, "{\"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"global\": \"%s\"}\n",
-          line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
+  /* What the launcher says the recording lacks, as it was handed over. */
+  char lacks[2048] = "";
+  for (int at = 1; at + 1 < argc; ++at)
+    if (!strcmp(argv[at], "--recording-lacks"))
+      snprintf(lacks + strlen(lacks), sizeof lacks - strlen(lacks), "[%s]", argv[at + 1]);
+  fprintf(report, "{\"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"global\": \"%s\"}\n",
+          lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
           getenv("REB_TEST_SECRET") ? "true" : "false", signalled ? "true" : "false",
           read_it ? "true" : "false", strrchr(option(argc, argv, "--global"), '/') ?
           strrchr(option(argc, argv, "--global"), '/') + 1 : "");
@@ -95,6 +100,7 @@ def make_session(parent, name, script):
     (recording / "recorder.lock").touch()
     (recording / "manifest.json").write_text("{}")
     (recording / "script").write_text(script)
+    (parent / name / "recording-verification.json").write_text('{"browser_reasons": []}')
     recording.chmod(0o700)
     return parent / name
 
@@ -155,6 +161,7 @@ def check(scratch):
     assert (first / told["global"]).read_bytes() == b'{"schema": "x"}'
     record = json.loads((first / "run.json").read_text())
     assert record["derived"] is True and record["verdict"] == "matched" and record["exit_code"] == 0, record
+    assert told["lacks"] == "" and record["ended_by"] == "process_exit", (told, record)
     after = snapshot(session)
     assert {name: after[name] for name in before} == before, "the session's own files changed"
     assert all(name.startswith("recording-replays/") for name in after.keys() - before.keys()), after.keys()
@@ -181,6 +188,20 @@ def check(scratch):
         assert run(session, program).returncode == code
     assert {path.name for path in (session / "recording-replays").iterdir()} >= {"1", "2", "3", "4", "5"}
     assert json.loads((session / "recording-replays/4/run.json").read_text())["verdict"] == "refused"
+
+    # What the browser said of the recorder is in the session's verification report
+    # and nowhere in the recording; without the report it is unknown.
+    for name, report, said in (("browser", '{"browser_reasons": ["no ring"]}', "[step 1: no ring]"),
+                               ("unverified", None, "no verification report"),
+                               ("damaged", "{", "no verification report")):
+        other = make_session(scratch, name, f"matched 0 {port}")
+        if report is None:
+            (other / "recording-verification.json").unlink()
+        else:
+            (other / "recording-verification.json").write_text(report)
+        assert run(other, program).returncode == 0
+        told = json.loads((other / "recording-replays/1/replay.json").read_text())
+        assert said in told["lacks"], (name, told)
 
     # A report that says another thing than the exit code is no verdict.
     (session / "recording/script").write_text(f"left 0 {port}")

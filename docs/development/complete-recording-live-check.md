@@ -244,9 +244,10 @@ python3 tools/replay-recording.py --session "$SESSION" --stream 1 \
 
 Write down, from the `replay.json` the last line names:
 
-1. `verdict`. A browser that is closed with its page leaves no `stream_end`, so
-   the best verdict there is `matched_incomplete` (exit 5), with `recording_lacks`
-   saying so. With `left` or `refused`, note the `why`, `word` and `place`. That
+1. `verdict` and `ended_by`. A browser that is closed with its page ends the
+   main stream with its process (`process_exit`), and a whole one can be
+   `matched`, [by these rules](../product/replay-tool-v1.md#when-a-match-is-whole).
+   With `matched_incomplete`, `recording_lacks` says why. With `left` or `refused`, note the `why`, `word` and `place`. That
    sentence is the finding: it names the first thing a real page needs that the
    tool lacks. How far it came is `compared_words` of `recording.words`.
 2. `flag_hash`: when the two differ, the browser ran V8 with flags the replay did

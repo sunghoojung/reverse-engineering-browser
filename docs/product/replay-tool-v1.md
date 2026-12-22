@@ -82,8 +82,32 @@ counted in `replay.json`:
 | `matched` | 0 | The same run. The values are the live run's |
 | `left` | 3 | A word differs. The verdict names the first one, the record it is in and the page code that was running. Values read before that word are kept and marked unproved |
 | `refused` | 4 | The replay cannot go on, or cannot start, and says at which word and why |
-| `matched_incomplete` | 5 | Every word the recording holds matched, and it is not the whole run: no `stream_end`, words discarded, a stream the recorder gave up on, or a recording not closed or marked incomplete. `recording_lacks` says which |
+| `matched_incomplete` | 5 | Every word the recording holds matched, and the stream is not whole: [see below](#when-a-match-is-whole). `recording_lacks` says why |
 | usage error | 2 | A bad argument, an unreadable file, no `manifest.json`, or a recording whose chunks do not fit it |
+
+### When a match is whole
+
+`matched` is for a stream that is whole as `reb-recording-verify` means it,
+steps 1 to 4 of ["Complete"](../../protocol/native-recording-stream-v1.md#complete):
+
+1. The manifest is closed, lists the stream as `ended` or `producer_gone` with no
+   discarded word, gives no reason and leaves no stream folder out. What the
+   browser said of the recorder is not in the recording's folder:
+   `replay-recording.py` takes it from the session's
+   `recording-verification.json`, and a session without one is not called whole.
+2. The chunks are the ones the manifest lists. Otherwise nothing is replayed.
+3. and 4. No record is cut, an `ended` stream ends in its `stream_end`, and every
+   `stream_end` and `checkpoint` names its own index.
+
+In one case the replay asks for more than the verifier: step 4 lets a
+`producer_gone` stream cut its last record, and a replay of such a stream is
+`matched_incomplete`.
+
+`ended_by`, also in `run.json` and in the printed line, is `stream_end` when V8
+closed the stream and `process_exit` when it stops where its process did, as a
+renderer's main stream does. Neither says that the page had finished: a match
+covers what the page did until the recording stopped. It is `neither` for a
+stream the recorder or the producer gave up.
 
 A changed input that alters no decision and nothing the page hands out cannot be
 seen by any replay. The digests of the chunk files are what protect against that,

@@ -46,6 +46,10 @@ RESERVE = 4096 * MIB
 MOST_REPORT = 16 * 1024 * 1024
 MOST_LOG = 1024 * 1024
 MOST_INPUT = 64 * MIB
+ENDINGS = ("stream_end", "process_exit", "neither")
+# Enough for every reason reb-recording-verify has for what the browser said.
+MOST_REASONS = 8
+MOST_REASON = 300
 
 
 class Refused(Exception):
@@ -190,6 +194,20 @@ def recorded_bytes(recording):
     return sum(path.stat().st_size for path in (recording / "streams").glob("*/*.rebr"))
 
 
+def browser_reasons(session):
+    """What the browser said of its dealings with the recorder, as the end of the
+    session's verification kept it: step 1 of "Complete" in the protocol asks for
+    it, and the recording's folder does not hold it."""
+    try:
+        with open(session / "recording-verification.json", "rb") as file:
+            said = json.loads(file.read(MOST_REPORT))["browser_reasons"]
+        if not isinstance(said, list):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return ["step 1: the session has no verification report to say how the browser fared with the recorder"]
+    return [f"step 1: {str(reason)[:MOST_REASON]}" for reason in said[:MOST_REASONS]]
+
+
 def replay(options):
     session = options.session.resolve()
     program = options.program.resolve()
@@ -219,6 +237,8 @@ def replay(options):
             command += [f"--{name}", str(path)]
         if options.v8_flags:
             command += ["--v8-flags", options.v8_flags]
+        for reason in browser_reasons(session):
+            command += ["--recording-lacks", reason]
         run, isolation = isolated(command, recording, folder)
         began = time.time()
         problem = None
@@ -236,9 +256,13 @@ def replay(options):
                 code, problem = None, f"stopped after {options.seconds} seconds"
             said = tail(log, MOST_LOG)
         verdict = VERDICTS.get(code)
+        ended_by = None
         if verdict is not None:
             try:
-                told = json.loads(left_behind(held_folder, "replay.json"))["verdict"]
+                report = json.loads(left_behind(held_folder, "replay.json"))
+                told = report["verdict"]
+                ended_by = report.get("ended_by")
+                ended_by = ended_by if ended_by in ENDINGS else None
             except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 told = None
             if told != verdict:
@@ -252,6 +276,7 @@ def replay(options):
             "produced_by": "a replay of this session's recording; nothing here was captured from a page",
             "verdict": verdict or "failed",
             "problem": problem,
+            "ended_by": ended_by,
             "exit_code": code,
             "stream": options.stream,
             "began": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(began)),

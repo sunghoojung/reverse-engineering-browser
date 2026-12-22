@@ -2068,10 +2068,10 @@ index 00000000..8286ca80
 +#endif  // V8_REB_REPLAY_JSON_H_
 diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
 new file mode 100644
-index 00000000..65cd2d92
+index 00000000..da59615f
 --- /dev/null
 +++ b/src/reb-replay/main.cc
-@@ -0,0 +1,532 @@
+@@ -0,0 +1,543 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2155,6 +2155,9 @@ index 00000000..65cd2d92
 +  std::string block_coverage;
 +  std::string isolated;
 +  uint64_t stream = 0;
++  // What the launcher knows that the recording's folder does not say, such as
++  // what the browser said of its dealings with the recorder.
++  std::vector<std::string> lacks;
 +};
 +
 +[[noreturn]] void Usage(const std::string& why) {
@@ -2198,6 +2201,10 @@ index 00000000..65cd2d92
 +      if (value.empty() || *end != '\0' || arguments.stream == 0) {
 +        Usage("--stream takes a number from 1");
 +      }
++      continue;
++    }
++    if (name == "--recording-lacks") {
++      arguments.lacks.push_back(value);
 +      continue;
 +    }
 +    auto known = names.find(name);
@@ -2349,9 +2356,10 @@ index 00000000..65cd2d92
 +            "captured from a page\",\n";
 +    // A recording that is not the whole run cannot be matched whole.
 +    std::vector<std::string> lacking = recording_.incomplete;
-+    if (!session_->expected().whole) {
-+      lacking.push_back("the stream has no stream_end");
-+    }
++    const Ending ending = EndingOf(recording_.words, recording_.state);
++    lacking.insert(lacking.end(), ending.lacks.begin(), ending.lacks.end());
++    lacking.insert(lacking.end(), arguments_.lacks.begin(),
++                   arguments_.lacks.end());
 +    const bool partly =
 +        outcome.verdict == Verdict::kMatched && !lacking.empty();
 +    const std::string verdict =
@@ -2369,6 +2377,8 @@ index 00000000..65cd2d92
 +    text += "  \"verdict\": \"" + verdict + "\",\n";
 +    text += "  \"why\": " + JsonText(why) + ",\n";
 +    text += "  \"recording_lacks\": [" + lacks + "],\n";
++    // Not whether the page finished: a process that exits ends a stream too.
++    text += "  \"ended_by\": \"" + ending.by + "\",\n";
 +    // What the recorder could not watch: the page may have read another value
 +    // there than the replay has, with no word differing.
 +    std::set<uint64_t> unwatched;
@@ -2450,9 +2460,10 @@ index 00000000..65cd2d92
 +      std::fprintf(stderr, "reb-replay: %s\n", error.c_str());
 +      _exit(kExitUsage);
 +    }
-+    std::printf("reb-replay: %s, %zu of %zu words compared%s%s%s%s\n",
++    std::printf("reb-replay: %s, %zu of %zu words compared, stream ended by "
++                "%s%s%s%s%s\n",
 +                verdict.c_str(), compared,
-+                session_->expected().words.size(),
++                session_->expected().words.size(), ending.by.c_str(),
 +                why.empty() ? "" : ": ", why.c_str(),
 +                outcome.verdict == Verdict::kMatched
 +                    ? ""
@@ -2606,10 +2617,10 @@ index 00000000..65cd2d92
 +}
 diff --git a/src/reb-replay/recording.cc b/src/reb-replay/recording.cc
 new file mode 100644
-index 00000000..acf6d77a
+index 00000000..c266db1e
 --- /dev/null
 +++ b/src/reb-replay/recording.cc
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,327 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2794,24 +2805,39 @@ index 00000000..acf6d77a
 +      return Fail(error, manifest_path + " does not list stream " +
 +                             std::to_string(stream));
 +    }
++    // Step 1 of "Complete" (protocol/native-recording-stream-v1.md), in the
++    // words of `reb-recording-verify`. LoadRecording's refusals are step 2.
++    for (uint64_t number : streams) {
++      bool found = false;
++      for (const Json& entry : all->items) {
++        const Json* listing = entry.Find("stream");
++        found = found || (listing != nullptr && listing->Integer(-1) ==
++                                                    static_cast<int64_t>(number));
++      }
++      if (!found) {
++        recording->incomplete.push_back("step 1: stream folder " +
++                                        std::to_string(number) +
++                                        " is not in the manifest");
++      }
++    }
 +    if (const Json* state = mine->Find("state")) recording->state = state->text;
 +    if (recording->state != "ended" && recording->state != "producer_gone") {
-+      recording->incomplete.push_back("the recorder left the stream " +
++      recording->incomplete.push_back("step 1: the recorder left the stream " +
 +                                      (recording->state.empty()
 +                                           ? std::string("in no state")
 +                                           : recording->state));
 +    }
 +    const Json* discarded = mine->Find("discarded_words");
 +    if (discarded == nullptr || discarded->Integer(-1) != 0) {
-+      recording->incomplete.push_back("the recorder discarded words of it");
++      recording->incomplete.push_back("step 1: the recorder discarded words of it");
 +    }
 +    const Json* closed = manifest.Find("closed");
 +    if (closed == nullptr || !closed->boolean) {
-+      recording->incomplete.push_back("the recording was not closed");
++      recording->incomplete.push_back("step 1: the recording was not closed");
 +    }
 +    const Json* lacks = manifest.Find("incomplete");
 +    if (lacks == nullptr || !lacks->items.empty()) {
-+      recording->incomplete.push_back("the recording says it is incomplete");
++      recording->incomplete.push_back("step 1: the recording says it is incomplete");
 +    }
 +    if (const Json* chunks = mine->Find("chunks")) {
 +      for (const Json& chunk : chunks->items) {
@@ -2871,6 +2897,9 @@ index 00000000..acf6d77a
 +    recording->words.resize(before + count);
 +    std::memcpy(recording->words.data() + before, bytes.data() + kHeaderBytes,
 +                count * 8);
++  }
++  if (recording->words.empty() || recording->words[0] == 0) {
++    return Fail(error, base + " holds no word");
 +  }
 +  recording->digests_checked = true;
 +  return true;
@@ -7374,10 +7403,10 @@ index 00000000..4dde28df
 +#endif  // V8_REB_REPLAY_STATE_READER_H_
 diff --git a/src/reb-replay/stream.cc b/src/reb-replay/stream.cc
 new file mode 100644
-index 00000000..7738b7aa
+index 00000000..59c92382
 --- /dev/null
 +++ b/src/reb-replay/stream.cc
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,480 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -7738,6 +7767,55 @@ index 00000000..7738b7aa
 +  return IsStartOf(words[finished], recorded_[finished]);
 +}
 +
++Ending EndingOf(const std::vector<uint64_t>& words, const std::string& state) {
++  Ending ending;
++  // The last word of a stream whose producer did not end it was in progress
++  // when the producer stopped: among a record's words it is no evidence.
++  const bool gone = state == "producer_gone";
++  bool closed = false;
++  size_t at = 0;
++  while (at < words.size()) {
++    const uint64_t word = words[at];
++    closed = false;
++    if (!IsRecord(word)) {
++      if (word == 0 && !(gone && at + 1 == words.size())) {
++        ending.lacks.push_back("step 4: word " + std::to_string(at) +
++                               " is zero");
++        break;
++      }
++      ++at;
++      continue;
++    }
++    const uint8_t kind = (word >> Recorder::kRecordKindShift) & 0x3f;
++    const size_t count = (word >> Recorder::kRecordCountShift) & 0xff;
++    const size_t end = at + 1 + count;
++    if (count != 0 && (end > words.size() || (gone && end == words.size()))) {
++      ending.lacks.push_back("step 4: the record at word " +
++                             std::to_string(at) + " is cut short");
++      break;
++    }
++    const bool stream_end = kind == Kind(v8::NativeRecordKind::kStreamEnd);
++    if ((stream_end || kind == Kind(v8::NativeRecordKind::kCheckpoint)) &&
++        (count == 0 || words[at + 1] != at)) {
++      ending.lacks.push_back("step 3: the record at word " +
++                             std::to_string(at) +
++                             " does not name its own index");
++    }
++    if (kind == Kind(v8::NativeRecordKind::kJsUncovered)) {
++      ending.lacks.push_back("step 3: the stream has a js_uncovered record");
++    }
++    closed = stream_end && end == words.size();
++    at = end;
++  }
++  if (state == "ended" && !closed) {
++    ending.lacks.push_back(
++        "step 4: the stream is marked ended and its last record is not a whole "
++        "stream_end");
++  }
++  ending.by = closed ? "stream_end" : gone ? "process_exit" : "neither";
++  return ending;
++}
++
 +Expected WithoutNotes(const std::vector<uint64_t>& recorded) {
 +  Expected expected;
 +  expected.words.reserve(recorded.size());
@@ -7762,7 +7840,9 @@ index 00000000..7738b7aa
 +  while (at < recorded.size()) {
 +    const uint64_t word = recorded[at];
 +    if ((word & Recorder::kRecordBit) == 0) {
-+      CHECK_NE(0, word);
++      // Only the word in progress when a producer stopped may be zero, and it
++      // holds nothing. EndingOf names a zero anywhere else.
++      if (word == 0) break;
 +      if (!split) {
 +        close();
 +        open = word;
@@ -7809,10 +7889,10 @@ index 00000000..7738b7aa
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/stream.h b/src/reb-replay/stream.h
 new file mode 100644
-index 00000000..94e9db90
+index 00000000..c2902486
 --- /dev/null
 +++ b/src/reb-replay/stream.h
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,180 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -7955,6 +8035,21 @@ index 00000000..94e9db90
 +  const std::vector<bool> own_clock_;
 +  size_t at_ = 0;
 +};
++
++// What keeps a stream from being whole, by "Complete" in
++// protocol/native-recording-stream-v1.md, as `reb-recording-verify` judges it:
++// step 4 and the parts of step 3 that the replay does not already refuse by.
++// Steps 1 and 2 are LoadRecording's. One rule is stricter here: step 4 lets a
++// producer_gone stream cut its last record, and a replay does not call that
++// matched.
++struct Ending {
++  // "stream_end": V8 closed the stream. "process_exit": it stops where its
++  // process did, which says nothing about whether the page had finished.
++  // "neither": the recorder or the producer gave it up.
++  std::string by;
++  std::vector<std::string> lacks;
++};
++Ending EndingOf(const std::vector<uint64_t>& words, const std::string& state);
 +
 +// Whether the decisions in |partial|, a branch word in progress, are the oldest
 +// ones of |whole|.

@@ -427,29 +427,66 @@ def check_altered_either(replays, folder, name, change):
 
 
 def check_not_whole(replays, folders, scratch):
-    """What is not the whole run is never plain "matched"."""
+    """"matched" is for a stream that is whole, step 1 to 4 of "Complete" in the protocol.
+
+    That is what reb-recording-verify asks, but for one thing: a replay does not
+    call a stream matched whose producer died inside a record."""
     stack = folders / "host-inputs-Replay-values-stack-machine"
-    words = words_of(stack)
-    while whole(words):
-        words = words[:[at for at, kind, _, _ in records(words) if kind == STREAM_END][-1]]
+    ran = words_of(stack)
+    while whole(ran):
+        ran = ran[:[at for at, kind, _, _ in records(ran) if kind == STREAM_END][-1]]
+    # A renderer's main stream stops with its process: no stream_end, and a last
+    # word that was in progress.
+    gone = ran + [0]
+    long_record = [(at, count) for at, _, _, count in records(ran) if count >= 2][-1]
+    cut = ran[:long_record[0] + 2]
+    # Every word of the last record is there, so its last one was in progress.
+    last_word = ran[:long_record[0] + 1 + long_record[1]]
     checked = []
-    ended = scratch / "without-end"
-    write_recording(ended, words)
-    shutil.copy(stack / "global.json", ended)
-    answer = replays.run(ended, stack.name)
-    assert answer["verdict"] == "matched_incomplete", answer
-    checked.append(f"no stream_end: {answer['why']}")
-    lost = scratch / "discarded"
-    write_recording(lost, words)
-    shutil.copy(stack / "global.json", lost)
-    manifest = json.loads((lost / "manifest.json").read_text())
-    manifest["streams"][0].update(discarded_words=7, state="disk_full")
-    (lost / "manifest.json").write_text(json.dumps(manifest))
-    answer = replays.run(lost, stack.name)
-    assert answer["verdict"] == "matched_incomplete" and "discarded" in answer["why"], answer
-    checked.append(f"discarded words: {answer['why']}")
-    (lost / "manifest.json").unlink()
-    answer = replays.run(lost, stack.name)
+
+    def one(name, words, state="producer_gone", change=None, extra=(), lay=None):
+        folder = scratch / f"not-whole-{replays.count}-{name}"
+        write_recording(folder, words)
+        shutil.copy(stack / "global.json", folder)
+        manifest = json.loads((folder / "manifest.json").read_text())
+        manifest["streams"][0]["state"] = state
+        if change:
+            change(manifest)
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        if lay:
+            lay(folder)
+        return replays.run(folder, stack.name, *extra)
+
+    def expect(name, words, verdict, why="", ended_by=None, **how):
+        answer = one(name, words, **how)
+        told = f"{name}: {answer['verdict']}, ended by {answer.get('ended_by')}: {answer.get('why')}"
+        assert answer["verdict"] == verdict and why in answer["why"], told
+        assert ended_by is None or answer["ended_by"] == ended_by, told
+        checked.append(told)
+
+    expect("producer gone", gone, "matched", ended_by="process_exit")
+    expect("cut inside a record", cut, "matched_incomplete", "is cut short", "process_exit")
+    expect("last word inside a record", last_word, "matched_incomplete", "is cut short", "process_exit")
+    expect("ended without stream_end", gone[:-1], "matched_incomplete", "marked ended", "neither", state="ended")
+    expect("gave up", gone, "matched_incomplete", "gave_up", state="gave_up")
+    expect("discarded words", gone, "matched_incomplete", "discarded",
+           change=lambda all: all["streams"][0].update(discarded_words=7))
+    expect("not closed", gone, "matched_incomplete", "not closed", change=lambda all: all.update(closed=False))
+    expect("recorder's reason", gone, "matched_incomplete", "says it is incomplete",
+           change=lambda all: all.update(incomplete=["a thread found no ring"]))
+    expect("unlisted stream", gone, "matched_incomplete", "folder 2 is not in the manifest",
+           extra=("--stream", "1"), lay=lambda folder: (folder / "streams/2").mkdir())
+    expect("launcher's reason", gone, "matched_incomplete", "the browser said so",
+           extra=("--recording-lacks", "the browser said so"))
+    end = ran + [(1 << 63) | (STREAM_END << 56) | (1 << 48) | 1]
+    expect("stream_end", end + [len(ran)], "matched", ended_by="stream_end", state="ended")
+    expect("stream_end of another index", end + [len(ran) + 1], "matched_incomplete",
+           "does not name its own index", state="ended")
+    answer = one("chunk missing", gone, change=lambda all: all["streams"][0]["chunks"].append(
+        {"words": 1, "sha256": "0" * 64}))
+    assert answer["verdict"] == "exit 2" and "manifest lists" in answer["why"], answer
+    checked.append("chunk missing: nothing replayed")
+    answer = one("no manifest", gone, lay=lambda folder: (folder / "manifest.json").unlink())
     assert answer["verdict"] == "exit 2" and "manifest.json" in answer["why"], answer
     checked.append("no manifest: nothing replayed")
     for line in checked:

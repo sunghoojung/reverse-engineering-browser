@@ -37,16 +37,21 @@ def load(text: str) -> dict:
     need(isinstance(cases, dict), "cases must be an object")
     for name, case in cases.items():
         need(name in corpus.BY_ID, f"no case {name}")
-        need(isinstance(case, dict) and not set(case) - {"handlers", "program", "capture"},
-             f"{name}: only handlers, program and capture")
+        need(isinstance(case, dict) and not set(case) - {"handlers", "names", "program", "unseen", "capture"},
+             f"{name}: only handlers, names, program, unseen and capture")
         handlers = {} if case.get("handlers") is None else case["handlers"]
         need(isinstance(handlers, dict), f"{name}: handlers must be an object")
         for number, word in handlers.items():
             need(number.isdigit() and str(int(number)) == number, f"{name}: handler key {number!r} is not a number")
             need(word is None or isinstance(word, str), f"{name}: handler {number} must be a word or null")
-        program = case.get("program")
-        need(program is None or isinstance(program, str) and len(program) <= CODE_LIMIT,
-             f"{name}: program must be JavaScript source of at most {CODE_LIMIT} characters, or null")
+        for field in ("program", "names"):
+            code = case.get(field)
+            need(code is None or isinstance(code, str) and len(code) <= CODE_LIMIT,
+                 f"{name}: {field} must be JavaScript source of at most {CODE_LIMIT} characters, or null")
+        unseen = case.get("unseen")
+        need(unseen is None or isinstance(unseen, list) and len(unseen) <= 500 and all(
+            isinstance(pair, list) and len(pair) == 2 and all(type(at) is int for at in pair) for pair in unseen),
+            f"{name}: unseen must be a list of [first offset, last offset] pairs, or null")
         need(case.get("capture") in (None, *CAPTURE), f"{name}: capture must be {' or '.join(CAPTURE)}, or null")
     return document
 
@@ -83,11 +88,39 @@ def handlers(answer: dict, given: dict) -> Tally:
         word = given.get(number)
         if word is None or word == "":
             tally.blank += 1
-        elif word in handler["words"] and word in words.VOCABULARY:
+        elif word in handler["words"] and words.known(word):
             tally.right += 1
         else:
             tally.wrong += 1
     return tally
+
+
+def names(answer: dict, code: str | None) -> Tally:
+    """A function that names the handlers of a build it has not seen, over several such builds."""
+    total = Tally()
+    scripts = [[build["script"], {}] for build in answer["builds"]]
+    if code and code.strip():
+        wrapped = code + "\nfunction __names(script) { return JSON.stringify(recovered_names(script)); }"
+        results = node.run(wrapped, "__names", scripts)
+    else:
+        results = [{"output": "{}"}] * len(scripts)
+    for build, result in zip(answer["builds"], results):
+        try:
+            given = json.loads(result["output"])
+            given = {str(number): word for number, word in given.items() if isinstance(word, str)}
+        except (KeyError, TypeError, ValueError, AttributeError):
+            total.wrong += sum(handler["ran"] for handler in build["handlers"].values())
+            continue
+        total.add(handlers(build, given))
+    return total
+
+
+def unseen(answer: dict, given: list | None) -> Tally:
+    """Over instructions: those the captured run did not execute, and any claimed that it did."""
+    claimed = {line["offset"] for line in answer["instructions"]
+               if any(first <= line["offset"] <= last for first, last in given or [])}
+    truth = set(answer["unseen"])
+    return Tally(right=len(claimed & truth), wrong=len(claimed - truth), blank=len(truth - claimed))
 
 
 def program(answer: dict, code: str | None) -> Tally:
@@ -125,14 +158,18 @@ def record_of(captures: Path | None, name: str) -> dict | None:
 
 def score(document: dict, captures: Path | None = None, every: bool = False) -> dict:
     """The cases the file answers, or with `every` all of them, an unanswered one as blank."""
-    rows, totals = {}, {"handlers": Tally(), "program": Tally(), "capture": Tally()}
+    rows, totals = {}, {"handlers": Tally(), "program": Tally(), "unseen": Tally(), "capture": Tally()}
     for case in corpus.CASES:
         if not every and case.id not in document["cases"]:
             continue
         answer, given = corpus.answer_of(case), document["cases"].get(case.id, {})
-        row = {"handlers": handlers(answer, given.get("handlers") or {}),
+        row = {"handlers": names(answer, given.get("names")) if "builds" in answer
+               else handlers(answer, given.get("handlers") or {}),
                "program": program(answer, given.get("program")),
                "capture": trust(record_of(captures, case.id), given.get("capture"))}
+        if "unseen" in answer:
+            row["unseen"] = unseen(answer, given.get("unseen"))
+            totals["unseen"].add(row["unseen"])
         totals["handlers"].add(row["handlers"])
         totals["program"].add(row["program"])
         if row["capture"] != NOT_MEASURABLE:
@@ -142,9 +179,14 @@ def score(document: dict, captures: Path | None = None, every: bool = False) -> 
 
 
 def show(result: dict) -> str:
-    lines = [f"{name}\n  handlers: {row['handlers']}\n  program:  {row['program']}\n  capture:  {row['capture']}"
-             for name, row in result["cases"].items()]
-    total = result["total"]
-    lines.append(f"total over {len(result['cases'])} of {len(corpus.CASES)} cases\n  handlers: {total['handlers']}\n  program:  {total['program']}\n  capture:  "
-                 + (str(total["capture"]) if total["capture"].total else NOT_MEASURABLE))
+    def block(title: str, parts: dict) -> str:
+        rows = [f"  {name + ':':9} {value}" for name, value in parts.items()]
+        return "\n".join([title, *rows])
+    lines = [block(name, row) for name, row in result["cases"].items()]
+    total = dict(result["total"])
+    if not total["unseen"].total:
+        del total["unseen"]
+    if not total["capture"].total:
+        total["capture"] = NOT_MEASURABLE
+    lines.append(block(f"total over {len(result['cases'])} of {len(corpus.CASES)} cases", total))
     return "\n".join(lines)

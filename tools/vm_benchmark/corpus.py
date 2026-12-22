@@ -18,7 +18,7 @@ import string
 import subprocess
 import sys
 
-from . import node, words
+from . import arrays, node, words
 
 HERE = Path(__file__).resolve().parent
 ANSWERS = HERE / "answers"
@@ -28,7 +28,7 @@ TESTS = 24
 @dataclass(frozen=True)
 class Case:
     id: str
-    machine: str          # jsv, lua or control
+    machine: str          # jsv, lua, control or array (arrays.py)
     program: str          # programs/<program>.js, and .lua for Lua
     demo: str
     seed: int = 0
@@ -44,6 +44,9 @@ CASES = [
     Case("c6", "lua", "loop", "kestrel-42"),
     Case("c7", "lua", "cipher", "kestrel-42"),
     Case("c8", "control", "control", "37"),
+    Case("c9", "array", "nameless", "kestrel-42", seed=91),
+    Case("c10", "array", "changing", "kestrel-42", seed=101),
+    Case("c11", "array", "long", "kestrel-42", seed=111),
 ]
 BY_ID = {case.id: case for case in CASES}
 
@@ -64,6 +67,10 @@ def inputs(case: Case) -> list[list]:
     if case.program == "env":
         return [[text(), {"navigator": {"hardwareConcurrency": rng.choice((2, 4, 6, 8, 12, 16, 24))}}]
                 for _ in range(TESTS)]
+    if case.program == "long":      # half are long enough for the branch the demo never takes
+        longer = [["".join(rng.choice(letters) for _ in range(rng.randrange(arrays.LIMIT + 1, 30))), {}]
+                  for _ in range(TESTS // 2)]
+        return [[text(), {}] for _ in range(TESTS - len(longer))] + longer
     if case.program != "gate":
         return [[text(), {}] for _ in range(TESTS)]
     # A check mostly says no, so half the inputs are built to be accepted.
@@ -250,6 +257,62 @@ def interpreter_place(wasm: bytes, opcodes: int) -> dict:
     return found[0]
 
 
+# How each array case is built, which seeds a solver sees, and which only the scorer does.
+ARRAYS = {"nameless": {"program": arrays.NAMELESS, "fused": True},
+        "changing": {"program": arrays.CHANGING},
+        "long": {"program": arrays.long_program(), "junk": True}}
+LOADS = {"changing": 2}
+UNSEEN_BUILDS = 3
+
+
+def folders(case: Case) -> list[str]:
+    """The page folder of each load of a case."""
+    return [case.id] + [f"{case.id}-load{n}" for n in range(2, LOADS.get(case.program, 1) + 1)]
+
+
+def array_build(case: Case, load: int) -> tuple[arrays.Build, dict]:
+    """One load of an array case, and its handlers with those the demo input runs marked."""
+    built = arrays.build(seed=case.seed + load, **ARRAYS[case.program])
+    ran = set(json.loads(node.run(built.traced, "traced", [[case.demo, {}]])[0]["output"]))
+    numbers = {line["opcode"] for line in built.listing if line["offset"] in ran}
+    handlers = {number: {**handler, "ran": int(number) in numbers} for number, handler in built.handlers.items()}
+    unseen = sorted(line["offset"] for line in built.listing if line["offset"] not in ran)
+    return built, {"handlers": handlers, "unseen": unseen}
+
+
+def array_answer(case: Case, out: Path | None = None) -> dict:
+    """The answer of an array case, and with `out` its pages. Needs no download."""
+    for load, name in enumerate(folders(case)):
+        if out:
+            write_page(out / name, case.demo, array_build(case, load)[0].script)
+    built, seen = array_build(case, 0)
+    pairs = inputs(case)
+    answer = {"case": case.id, "machine": case.machine, "program": case.program,
+              "dispatcher": {"file": "program.js", "what": "p() calls the table T with the next number of C"},
+              "handlers": seen["handlers"], "instructions": built.listing,
+              "demo": {"input": case.demo, "output": expected(case, [[case.demo, {}]])[0]},
+              "tests": [{"input": given, "env": env, "output": output}
+                        for (given, env), output in zip(pairs, expected(case, pairs))]}
+    if case.program == "long":
+        answer["unseen"] = seen["unseen"]
+    if case.program == "changing":
+        first = len(folders(case))
+        later = [array_build(case, load) for load in range(first, first + UNSEEN_BUILDS)]
+        answer["builds"] = [{"script": other.script, "handlers": facts["handlers"]} for other, facts in later]
+    return answer
+
+
+def write_page(folder: Path, demo: str, script: str) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "program.js").write_text(script)
+    (folder / "main.js").write_text("send(demo, p(demo));\n")
+    (folder / "index.html").write_text(
+        '<!doctype html>\n<meta charset="utf-8">\n<title>token</title>\n<script src="program.js"></script>\n'
+        "<script>\nwindow.send = (input, output) => fetch(\"/collect\", {method: \"POST\",\n"
+        "  headers: {\"content-type\": \"application/json\"}, body: JSON.stringify({input, output: String(output)})});\n"
+        f'window.demo = {json.dumps(demo)};\n</script>\n<script src="main.js"></script>\n')
+
+
 def build(deps: Path, out: Path) -> dict[str, dict]:
     """Writes `out/<case>/` pages and returns each case's answer."""
     from agent_swarm import owned_vm
@@ -258,6 +321,8 @@ def build(deps: Path, out: Path) -> dict[str, dict]:
     words_of_control, control_listing = assemble(CONTROL, machine.opcodes)
     plan = []
     for case in CASES:
+        if case.machine == "array":
+            continue
         item = {"id": case.id, "machine": case.machine, "demo": case.demo, "seed": case.seed, "hidden": case.hidden}
         if case.machine == "control":
             item |= {"wasm": base64.b64encode(machine.wasm).decode(), "words": words_of_control}
@@ -280,6 +345,9 @@ def build(deps: Path, out: Path) -> dict[str, dict]:
                  if line.strip().startswith('"')]
     answers = {}
     for case in CASES:
+        if case.machine == "array":
+            answers[case.id] = array_answer(case, out)
+            continue
         result = built[case.id]
         pairs = inputs(case)
         if case.machine == "jsv":

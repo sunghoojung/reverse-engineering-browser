@@ -62,7 +62,7 @@ Every option is off unless the start names it, and none is inherited.
 | JavaScript dispatch sites | `js_dispatch_sites` | F | Covered |
 | Ignore page `debugger;` statements | `quiet` | F | Covered |
 | Pausing debugger experiment | `native_debugger` | F | Covered |
-| Complete recording experiment (request content, request stacks, Wasm dispatch and every Wasm record, with the page allowed to wait for room) | `complete_recording` | F | Covered ([recipe 34](agent-cookbook.md#34-record-a-page-completely-experiment)); off unless named, refused beside a contradicting option or on a Brave without `--reb-complete-recording` |
+| Complete recording experiment (request content, request stacks and every step, with the page allowed to wait for room) | `complete_recording` | F | Covered ([recipe 34](agent-cookbook.md#34-record-a-page-completely-experiment)); off unless named, refused beside a contradicting option or on a Brave without `--reb-complete-recording` |
 | Light recording experiment (the page's outside inputs, no steps, compilers on) | `light_recording` | F | Covered ([recipe 34](agent-cookbook.md#34-record-a-page-completely-experiment)); off unless named, refused beside `complete_recording`, Wasm sampling or a Brave whose V8 lacks `--reb-recording-inputs` |
 | Capture category mask, an optional time limit, loopback-only fixtures | `category_mask`, `duration_seconds`, `localhost_only` | F | Covered; unset, a session runs until it is ended |
 | Request call stacks | `request_stacks` | F | Covered |

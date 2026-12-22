@@ -1515,7 +1515,7 @@ either on in the app, only in `make live`.
 | **Browser-internal traffic** | Off | `REB_CAPTURE_BROWSER_INTERNAL` |
 | **Extension traffic** | Off | `REB_CAPTURE_EXTENSION_TRAFFIC` |
 | **Pausing debugger (experiment)** | Off | None (never read from the app's environment) |
-| **Complete recording (experiment)** (Content only; turns on request stacks, Wasm dispatch sampling and every Wasm record) | Off | None (never read from the app's environment) |
+| **Complete recording (experiment)** (Content only; turns on request stacks, and arms no Wasm sampling) | Off | None (never read from the app's environment) |
 
 A switch whose capture categories the session's mask lacks stays off, as the
 defaults always have, instead of failing the launch. Complete recording is the
@@ -1523,13 +1523,16 @@ exception: it keeps all of those, so a mask that lacks a category refuses the
 start with a cause instead of recording less.
 
 **Complete recording (experiment)** keeps request content, request stacks and
-every Wasm record, and lets the page wait for room instead of dropping a
+every step its pages take, Wasm branches included, and lets the page wait for room instead of dropping a
 record. Its row says in plain words that it is only for a page the researcher
 owns or may test, never for passive observation of public pages, that the page
 runs much slower, that a script can notice that, and that a recording can use
 many gigabytes of disk. Choosing it turns on and holds the options it keeps
 (they read "Part of complete recording; turn that off to change it."). They are
 never saved: turning it off, or the next session, has the choices made before.
+Its stream already holds every branch, so it takes no Wasm dispatch samples:
+**Wasm dispatch sampling** reads off and says why, and turning on **Every Wasm
+record** samples beside the recording.
 Metadata mode does not offer it. A Brave without the recorder
 refuses the start and the failed panel says a newer build is needed. While the
 session runs the title bar shows **Complete recording**, read from

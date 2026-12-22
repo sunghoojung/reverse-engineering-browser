@@ -360,8 +360,6 @@ enum LiveSessionFailureChecks {
       ("text", every.merging(["wasm_dispatch": "true"]) { _, b in b }),
       // Complete recording keeps these, so a start that turns one off is refused.
       ("complete recording without request stacks", every.merging(["request_stacks": no]) { _, b in b }),
-      ("complete recording without Wasm dispatch", every.merging(["wasm_dispatch": no]) { _, b in b }),
-      ("complete recording without every Wasm record", every.merging(["wasm_every_record": no]) { _, b in b }),
     ]
     for (name, value) in optionRefusals {
       guard case .failure = LiveSessionOptions.parse(value) else { preconditionFailure("options refused: \(name)") }
@@ -418,6 +416,13 @@ enum LiveSessionFailureChecks {
     leftBehind.extensionTraffic = true
     precondition(completeStart.afterStart(previous: optionDefaults) == leftBehind,
       "a complete recording start saves nothing it turned on")
+    // The panel sends Wasm dispatch sampling off for a recording that asked for
+    // no samples, which is no choice to sample less later.
+    var unsampledStart = optionDefaults
+    unsampledStart.completeRecording = true
+    unsampledStart.wasmDispatch = false
+    precondition(unsampledStart.afterStart(previous: optionDefaults) == optionDefaults,
+      "a complete recording start saves no sampler it left off")
     var everyRecordStart = optionDefaults
     everyRecordStart.wasmEveryRecord = true
     precondition(everyRecordStart.afterStart(previous: optionDefaults) == everyRecordStart
@@ -436,6 +441,8 @@ enum LiveSessionFailureChecks {
       && everyOn.retried(afterStartup: false) == everyOn && everyOn.retried(afterStartup: true) == everyOnStartedAgain
       && optionDefaults.retried(afterStartup: true) == optionDefaults,
       "Start Again after a session that ran drops the pausing debugger and complete recording")
+    var completeOnly = optionDefaults
+    completeOnly.completeRecording = true
     let switchCases: [(UInt32, LiveSessionOptions, [String: String])] = [
       (4095, optionDefaults, ["REB_FRESH_PROFILE": "0", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "0",
         "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_CALL_INDIRECT": "1", "REB_NATIVE_WASM_EVERY_RECORD": "0",
@@ -453,6 +460,10 @@ enum LiveSessionFailureChecks {
         "REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "", "REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE": ""]),
       (0, everyOn, ["REB_COMPLETE_RECORDING": "1", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "0",
         "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_EVERY_RECORD": "1"]),
+      // Its stream holds every branch, so without Every Wasm record it arms
+      // no sampler, whatever Wasm dispatch sampling is saved as.
+      (4095, completeOnly, ["REB_COMPLETE_RECORDING": "1", "REB_NATIVE_WASM_DISPATCH": "0",
+        "REB_NATIVE_WASM_CALL_INDIRECT": "0", "REB_NATIVE_WASM_EVERY_RECORD": "0"]),
       (4095, optionDefaults, ["REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "1"]),
       // Every Wasm record needs Wasm dispatch.
       (4095, LiveSessionOptions(stored: ["wasm_every_record": yes, "wasm_dispatch": no]),

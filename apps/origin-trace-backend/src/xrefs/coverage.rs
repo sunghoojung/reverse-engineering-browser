@@ -2,6 +2,8 @@
 //! that the store does not hold, and how much of the store the scan read.
 use serde_json::{Value, json};
 
+use crate::session_completeness::files::SAMPLES_LEFT_TO_RECORDING;
+
 use super::{
     PassFacts,
     plan::Plan,
@@ -112,7 +114,11 @@ pub(super) fn gaps_for(plan: &Plan, facts: &PassFacts) -> [Vec<Value>; 2] {
                     gaps[0].push(gap(
                         "no-dispatch-samples",
                         "No dispatch samples for this module",
-                        "No native Wasm observation names this module, so dynamic callers are unknown.".to_owned(),
+                        if facts.samples_recorded {
+                            SAMPLES_LEFT_TO_RECORDING.to_owned()
+                        } else {
+                            "No native Wasm observation names this module, so dynamic callers are unknown.".to_owned()
+                        },
                     ));
                 }
                 for reason in &facts.saw_gap_reasons {

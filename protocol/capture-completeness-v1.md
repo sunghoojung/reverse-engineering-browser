@@ -636,8 +636,11 @@ clean one.
 ## The complete recording
 
 A session started with `complete_recording` (`REB_COMPLETE_RECORDING=1`) stores
-every step its pages' scripts took in `recording/`
-([native-recording-stream-v1.md](native-recording-stream-v1.md)). The verdict
+every step its pages' scripts took, Wasm branches included, in `recording/`
+([native-recording-stream-v1.md](native-recording-stream-v1.md)). It takes no
+Wasm dispatch samples unless asked, so its `wasm_dispatch`,
+`wasm_call_indirect` and `wasm_every_record` captures are `false` without being
+named in `captures_disabled`: what they sample is in the streams. The verdict
 never reads those streams. When the session ends, the launcher stops the
 recorder and runs `reb-recording-verify`, which checks conditions 1 to 4 of
 "Complete" in that contract from the recording's files alone, and stores its

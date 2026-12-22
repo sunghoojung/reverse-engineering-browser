@@ -454,7 +454,9 @@
         if ((workspace.native_guest_sample_count ?? 0) > 0) return 'Native guest state observed. Actual local values and bytecode snapshots are interpreted by the retained adapter. Only verified guest semantics and exact synchronous host parents resolve guest positions; asynchronous causality and request-value provenance remain unproven.';
         if ((workspace.native_wasm_observation_count ?? 0) > 0) return 'Native Wasm dispatch observed. Exact physical br_table site and selector are retained; guest PC, guest opcode ISA and host-call causality remain unknown.';
         if (workspace.sample_count !== 0) return null;
-        if (!workspace.coverage.omissions.some(row => row?.reason === 'sampler-unavailable')) return null;
+        const omission = workspace.coverage.omissions.find(row => row?.reason === 'sampler-unavailable');
+        if (!omission) return null;
+        if (omission.detail?.includes('complete recording')) return `Static only. ${omission.detail}`;
         return 'Static only. sampler-unavailable. No dispatch samples were retained, so host links stay reason dispatch-samples-unavailable and guest_position null. Static handlers remain listed. This is the missing sampler, not an empty workspace. Real samples without rebuilding the browser come from reb-native-vm-fixture --emit-dispatch-events-v1.';
       }
 

@@ -187,7 +187,7 @@ or for public pages the researcher names under SAFETY.md's passive observation r
 `complete_recording`, `light_recording` and `native_debugger` are experiments, off
 unless named: pass one `true` only for a target the researcher owns or is authorized to
 test, never for passive observation. Complete recording keeps every request
-body and every Wasm record and lets the page wait for room, so the page runs
+body and every step and lets the page wait for room, so the page runs
 much slower, a script can notice that, and a recording can use many gigabytes
 of disk; it is refused beside a contradicting option or on a browser that
 cannot record completely ([recipe 34](agent-cookbook.md#34-record-a-page-completely-experiment)).

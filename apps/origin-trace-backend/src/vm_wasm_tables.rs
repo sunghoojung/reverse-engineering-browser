@@ -498,8 +498,6 @@ fn sort_slots(slots: &mut Vec<(u32, Entry)>, meter: &Meter) -> Option<()> {
     Some(())
 }
 
-/// Evaluate the constant-expression subset used for offsets: integer
-/// constants, global.get, and extended-const add, sub and mul.
 /// The table and placement of one element segment, applied in module order:
 /// `trapped` carries the first out-of-range segment on to the later ones.
 /// `minimums` are the declared table minimums, imports first.
@@ -575,6 +573,8 @@ pub(crate) fn expression_entry(expression: &ConstExpr<'_>, meter: &Meter) -> Opt
     })
 }
 
+/// Evaluate the constant-expression subset used for offsets: integer
+/// constants, global.get, and extended-const add, sub and mul.
 pub(crate) fn evaluate(
     expr: &ConstExpr<'_>,
     imported_globals: u32,

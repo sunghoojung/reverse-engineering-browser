@@ -153,7 +153,7 @@ fn store_with(bytes: &[u8], mut body: Value) -> (tempfile::TempDir, Request, Lim
 }
 
 /// Runs, checks and stores as `Runs::run` does, and returns the store.
-fn run_stored(bytes: &[u8], body: Value) -> (tempfile::TempDir, Value) {
+pub(super) fn run_stored(bytes: &[u8], body: Value) -> (tempfile::TempDir, Value) {
     let (directory, request, limits) = store_with(bytes, body);
     let (record, snapshot) = run_blocking(directory.path(), &request, limits).unwrap();
     checked(&record).unwrap();

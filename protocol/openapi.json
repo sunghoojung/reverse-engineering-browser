@@ -8514,7 +8514,7 @@
       "post": {
         "operationId": "run_wasm_function",
         "summary": "Run one function of a captured Wasm module offline",
-        "description": "Explicit, confirmed offline execution of one exported or indexed function of a hash-verified captured core Wasm module in wasmi 2.0.0, a pure-Rust interpreter with fuel metering and no JIT, inside the local backend. Every import is a stub: a function import returns the results the request supplies (results, or one sequence entry per call) and otherwise traps with outcome import_trap; imported memories and tables are fresh and empty, imported globals are zero. No filesystem, network, clock, randomness, browser or page is reachable, so supply every nondeterministic import. Data and element segments initialize as usual; the start function runs only with run_start. memory_writes apply after instantiation (and the start function) and before the call; memory_reads are taken after it, whatever the outcome. Every limit (fuel, memory_pages, table_elements, call_depth, deadline_ms) and every trap is a named outcome.status, with outcome.phase and outcome.trap_kind; wasmi does not report trap byte offsets. Every import call is recorded with every argument and result; the first 256 are kept and import_calls_total counts them all. memory_writes and memory_reads take any number of regions of any size within memory 0; the bytes the reads cover are stored once beside the record and read in pages with get_wasm_run_memory. The memory and table limits are totals across every memory and table of the run. expect compares results and reads exactly, with at most one expected entry per read. The result carries module_sha256, inputs_digest, the interpreter and the limits, and is stored as a derived experiment record, never captured evidence. Running captured code is a content read: through reb-api mcp this tool is listed only at Full access (--allow-content, with --allow-effects), because the outcome, fuel, import calls, timing and repeated expectations of a run can each disclose values the code computed. Requires confirm_offline_execution true; nothing runs without it.",
+        "description": "Explicit, confirmed offline execution of one exported or indexed function of a hash-verified captured core Wasm module in wasmi 2.0.0, a pure-Rust interpreter with fuel metering and no JIT, inside the local backend. Every import is a stub: a function import returns the results the request supplies (results, or one sequence entry per call) and otherwise traps with outcome import_trap; imported memories and tables are fresh and empty, imported globals are zero. No filesystem, network, clock, randomness, browser or page is reachable, so supply every nondeterministic import. Data and element segments initialize as usual; the start function runs only with run_start. memory_writes apply after instantiation (and the start function) and before the call; memory_reads are taken after it, whatever the outcome. Every limit (fuel, memory_pages, table_elements, call_depth, deadline_ms) and every trap is a named outcome.status, with outcome.phase and outcome.trap_kind; wasmi does not report trap byte offsets. Every import call is recorded with every argument and result; the first 256 are kept and import_calls_total counts them all. memory_writes and memory_reads take any number of regions of any size within memory 0; the bytes the reads cover are stored once beside the record and read in pages with get_wasm_run_memory. The memory and table limits are totals across every memory and table of the run. expect compares results and reads exactly, with at most one expected entry per read. observe names instructions by module byte offset: each time the run reaches one, the number it is about to choose by and chosen memory regions are kept as a row, which shows the opcodes and words of an interpreter whose program is decrypted as it runs; a run that keeps 64 MiB of rows ends as observation_limit. The result carries module_sha256, inputs_digest, the interpreter and the limits, and is stored as a derived experiment record, never captured evidence. Running captured code is a content read: through reb-api mcp this tool is listed only at Full access (--allow-content, with --allow-effects), because the outcome, fuel, import calls, timing and repeated expectations of a run can each disclose values the code computed. Requires confirm_offline_execution true; nothing runs without it.",
         "tags": [
           "artifacts"
         ],
@@ -8684,7 +8684,7 @@
             "name": "read",
             "in": "query",
             "required": true,
-            "description": "Index into the run's memory_reads.",
+            "description": "Index into the run's memory_reads, or the observed.read of a run that observed instructions.",
             "schema": {
               "type": "integer",
               "minimum": 0
@@ -36669,6 +36669,48 @@
               }
             }
           },
+          "observe": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "sites"
+            ],
+            "description": "Instructions to observe. Each time the run reaches one, before it executes, a row is kept: the index of the site, the number a br_table, br_if, if or call_indirect there is about to choose by (0 for another instruction), both 32-bit little-endian, and then the bytes of every memory region. The record's observed describes the rows; get_wasm_run_memory reads them as the read with index observed.read. Observing adds fuel and changes nothing the module can see.",
+            "properties": {
+              "sites": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Module byte offsets at which an instruction begins, each once.",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "memory": {
+                "type": "array",
+                "default": [],
+                "description": "Regions of memory 0 to keep in every row, in this order. Each must fit the memory the module begins with.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "offset",
+                    "length"
+                  ],
+                  "properties": {
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "length": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
           "confirm_offline_execution": {
             "const": true,
             "description": "Required. Confirms that captured code runs offline in the local sandbox."
@@ -36746,6 +36788,7 @@
                   "call_depth_exceeded",
                   "memory_limit",
                   "table_limit",
+                  "observation_limit",
                   "instantiation_failed",
                   "memory_write_out_of_bounds"
                 ]
@@ -36968,7 +37011,7 @@
               "byte_size",
               "ranges"
             ],
-            "description": "The bytes the reads cover, stored once as the merged ranges of memory 0 they span, so overlapping and repeated reads cost their memory once. Null when no read was in bounds. Absent from records stored before snapshots.",
+            "description": "The bytes the reads cover, stored once as the merged ranges of memory 0 they span, so overlapping and repeated reads cost their memory once. The observed rows follow them. Null when there was neither. Absent from records stored before snapshots.",
             "properties": {
               "sha256": {
                 "type": "string",
@@ -36980,7 +37023,7 @@
               },
               "ranges": {
                 "type": "array",
-                "minItems": 1,
+                "description": "Empty when the run kept only observed rows.",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
@@ -37003,6 +37046,88 @@
                       "type": "integer",
                       "minimum": 0,
                       "description": "Where the range starts in the stored snapshot."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "observed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "read",
+              "at",
+              "rows",
+              "row_bytes",
+              "length",
+              "sha256",
+              "complete",
+              "sites"
+            ],
+            "description": "The rows of the instructions the request observed, in the order the run reached them. Null when it observed none. Absent from records stored before this.",
+            "properties": {
+              "read": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The read index with which get_wasm_run_memory returns the rows: one past the request's memory_reads."
+              },
+              "at": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Where the rows start in the stored snapshot."
+              },
+              "rows": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "row_bytes": {
+                "type": "integer",
+                "minimum": 8,
+                "description": "8 bytes for the site and the number it chose by, then the regions."
+              },
+              "length": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Bytes of all rows."
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "complete": {
+                "type": "boolean",
+                "description": "False when the run ended as observation_limit, because it kept no more rows."
+              },
+              "sites": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "byte_offset",
+                    "function_index",
+                    "operator",
+                    "chooses"
+                  ],
+                  "properties": {
+                    "byte_offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "function_index": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "operator": {
+                      "type": "string"
+                    },
+                    "chooses": {
+                      "type": "boolean",
+                      "description": "Whether the instruction takes the number of a choice, so the rows of this site hold it."
                     }
                   }
                 }

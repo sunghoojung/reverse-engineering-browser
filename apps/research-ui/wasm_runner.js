@@ -55,7 +55,7 @@ function wasmRunRequest(source, fields) {
 function wasmRunOutcomeText(record) {
   const outcome = record.outcome ?? {};
   const label = {returned: 'Returned', trap: 'Trapped', import_trap: 'Import trapped', fuel_exhausted: 'Fuel exhausted', deadline_exceeded: 'Deadline exceeded',
-    call_depth_exceeded: 'Call depth exceeded', memory_limit: 'Memory limit', table_limit: 'Table limit', instantiation_failed: 'Instantiation failed',
+    call_depth_exceeded: 'Call depth exceeded', memory_limit: 'Memory limit', table_limit: 'Table limit', observation_limit: 'Observation limit', instantiation_failed: 'Instantiation failed',
     memory_write_out_of_bounds: 'Memory write out of bounds'}[outcome.status] ?? 'Unknown outcome';
   return `${label}${outcome.trap_kind ? ` (${outcome.trap_kind})` : ''} · ${outcome.phase ?? 'unknown'} phase`;
 }

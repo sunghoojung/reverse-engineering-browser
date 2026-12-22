@@ -3,12 +3,14 @@
 
   scan      what the page sends, from which code, and the likeliest interpreters
   recipe    derive the guest_adapter that lets the next session save the program's bytes
-  program   the interpreter's steps folded into loops, and the saved bytecode
-  handlers  one row per table slot or br_table arm, with its code, written to a file
-  trace     slot and function of each choice in order, and where choices are missing
+  handlers  what each opcode does: its code, how often it ran and which never did, in a file
+  program   the program as it ran: position, handler, operands and jumps, and the saved bytecode
+  trace     every choice in order, and where choices are missing
+  rerun     run a Wasm machine once more offline, to print a program that is decrypted as it runs
   inputs    reload the page and list the browser properties it reads (runs code in the page)
   builds    compare the captured builds of a module and show which names would move
 
+The interpreter may be Wasm or JavaScript. Start with scan; it names the next command.
 Only for a page you own or are authorized to take apart. It reads at the
 permission level you give and lists what that level, or the session, did not
 let it read. Exits 0 when nothing was missing, 3 when something was, 1 when a
@@ -24,6 +26,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from vmre_kit.mcp import LEVELS, ROOT, TARGET, Client, McpError  # noqa: E402
+from vmre_kit.rerun import Inputs  # noqa: E402
 from vmre_kit.session import NotAuthorized, Session  # noqa: E402
 from vmre_kit.verbs import VERBS, Failed, Options, run  # noqa: E402
 
@@ -42,14 +45,28 @@ def main() -> int:
     parser.add_argument("--opcodes", type=Path, help="a header of DEF(name, size, pops, pushes, format) lines")
     parser.add_argument("--characters", type=int, default=4000, help="how much of the folded steps to print")
     parser.add_argument("--steps", type=int, default=20_000, help="how many steps to read")
-    parser.add_argument("--function", type=int, help="program: the function whose steps to print")
-    parser.add_argument("--at", type=int, help="program: the byte offset of the choice, when a function has several")
+    parser.add_argument("--function", help="handlers, trace, program, rerun: a candidate of scan, as 575 or js:57")
+    parser.add_argument("--at", type=int, help="and its byte or bytecode offset, when a function has several")
+    parser.add_argument("--wait", type=float, default=900, help="seconds to wait for a recording's index (default 900)")
     parser.add_argument("--programs", type=int, default=12, help="how many programs to print")
     parser.add_argument("--requests", type=int, default=2000, help="how many requests of each method scan reads")
     parser.add_argument("--rows", type=int, default=8, help="how many paths, bodies and interpreters scan prints")
     parser.add_argument("--seconds", type=float, default=7, help="how long inputs watches")
     parser.add_argument("--confirm-page-code", action="store_true", help="inputs: running code in this page is authorized")
-    parser.add_argument("--out", type=Path, help="handlers, trace: the file to write (default under build/vmre)")
+    parser.add_argument("--confirm-offline-execution", action="store_true",
+                        help="rerun: running the captured module offline is authorized")
+    page = parser.add_argument_group("what the page gave the module, for rerun (each may be repeated)")
+    page.add_argument("--write", action="append", default=[], metavar="ADDRESS=VALUE", help="a 4-byte number in memory")
+    page.add_argument("--text", action="append", default=[], metavar="ADDRESS=TEXT", help="a text in memory")
+    page.add_argument("--words", action="append", default=[], metavar="ADDRESS=ARTIFACT[:LINE:COLUMN]",
+                      help="the numbers a script lists there, 4 bytes each")
+    page.add_argument("--bytes", action="append", default=[], metavar="ADDRESS=ARTIFACT[:LINE:COLUMN]",
+                      help="the same with one byte each, or a saved buffer")
+    page.add_argument("--import", action="append", default=[], metavar="MODULE.FIELD=VALUE", dest="imports",
+                      help="what an import returns; one that returns nothing needs none")
+    page.add_argument("--call", metavar="NAME", help="the export or function number to call (default the dispatcher's function)")
+    page.add_argument("--arg", action="append", default=[], metavar="TYPE:VALUE", help="an argument of the call, as i32:5")
+    parser.add_argument("--out", type=Path, help="handlers, trace, program, rerun: the file to write (default under build/vmre)")
     parser.add_argument("--carry", action="store_true", help="builds: copy the names instead of a dry run")
     args = parser.parse_args()
     if not args.reb_api.is_file():
@@ -60,10 +77,13 @@ def main() -> int:
         return 2
     endpoint = ["--endpoint-file", args.endpoint_file] if args.endpoint_file else ["--base-url", args.base_url]
     options = Options(args.recipes.resolve(), args.opcodes, args.characters, args.steps, args.programs, args.requests,
-                      args.rows, args.seconds, args.confirm_page_code, args.carry, args.function, args.at, args.out)
+                      args.rows, args.seconds, args.confirm_page_code, args.carry, args.function, args.at, args.out,
+                      args.confirm_offline_execution,
+                      Inputs(args.call, args.arg, args.write, args.text, args.words, args.bytes, args.imports))
     try:
         with Client(args.reb_api, endpoint, ["--permission", args.permission]) as client:
             session = Session(client, set(args.authorized))
+            session.wait = args.wait
             try:
                 run(session, args.verb, options)
                 failed = None

@@ -9,6 +9,7 @@ browser writes them. No browser runs.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -21,8 +22,9 @@ from unittest import mock
 
 from agent_swarm import owned_vm
 from agent_swarm.backend import Backend
-from vmre_kit import bytecode, machine, verbs
+from vmre_kit import bytecode, machine, report, verbs
 from vmre_kit.mcp import TARGET, Refused
+from vmre_kit.rerun import Inputs
 from vmre_kit.session import NotAuthorized, Session
 
 TOOL = Path(__file__).resolve().parent / "vmre.py"
@@ -47,6 +49,11 @@ def byte_machine() -> tuple[bytes, int]:
     asm.br_table([0, 1], 3).end().br(1).end().br(0).end().end()
     module = owned_vm._module([bytes(asm.b)], [1], {"run": 1})
     return module, module.index(bytes(asm.b)) + at
+
+
+# A recording of one thread that was read to its end and proven whole.
+WHOLE = {"recorded": True, "recording": {"verdict": "complete", "reasons": []},
+         "streams": [{"stream": 1, "verdict": {"whole": True, "records": "steps_and_inputs"}}]}
 
 
 class Overlay:
@@ -87,6 +94,38 @@ def arm_machine() -> tuple[bytes, int]:
     idle = bytes(owned_vm.wasmmod.Asm().const(0).const(1).store().b)
     module = owned_vm._module([bytes(asm.b), idle, idle, idle], [2], {"run": 1})
     return module, module.index(bytes(asm.b)) + at
+
+
+def shared_machine() -> tuple[bytes, int]:
+    """A `br_table` of five entries that lead to three places: two arms, and the end of the loop."""
+    asm = owned_vm.wasmmod.Asm().block().loop().block().block()
+    at = len(asm.lget(0).b)
+    asm.br_table([0, 1, 0, 1], 3).end().call(2).br(1).end().call(3).br(0).end().end()
+    idle = bytes(owned_vm.wasmmod.Asm().const(0).const(1).store().b)
+    module = owned_vm._module([bytes(asm.b), idle, idle], [2], {"run": 1})
+    return module, module.index(bytes(asm.b)) + at
+
+
+def sealed_machine() -> tuple[bytes, int, list[int], list[int]]:
+    """A machine that decrypts each word of its program as it runs: the module, where it chooses, the words as the
+    page would hold them, and the functions it runs in order.
+
+    [16] is the counter, [20] the running key, [24] the word that was read last, [28] says stop and [32] is the result."""
+    asm, f = owned_vm.wasmmod.Asm, {"fetch": 2, "halt": 3, "add": 4, "double": 5}
+    run = asm().loop().call(f["fetch"]).const(24).load()
+    at = len(run.b)
+    run.call_indirect().const(28).load().raw(0x45).br_if(0).end()
+    fetch = asm().const(24).const(16).load().const(2).raw(0x74).load(64).const(20).load().raw(0x73).store()
+    fetch.const(20).const(20).load().const(24).load().raw(0x6A).store().const(16).const(16).load().const(1).raw(0x6A).store()
+    halt = asm().const(28).const(1).store()
+    add = asm().call(f["fetch"]).const(32).const(32).load().const(24).load().raw(0x6A).store()
+    double = asm().const(32).const(32).load().const(1).raw(0x74).store()
+    module = owned_vm._module([bytes(one.b) for one in (run, fetch, halt, add, double)], [f["halt"], f["add"], f["double"]], {"run": 1})
+    plain, key, words = [1, 5, 2, 1, 7, 2, 0, 1, 9], 0, []
+    for word in plain:
+        words.append(word ^ key)
+        key += word
+    return module, module.index(bytes(run.b)) + at, words, [f[name] for name in ("add", "double", "add", "double", "halt")]
 
 
 def records(artifact: str, offset: int, chosen: list, indirect: bool = True):
@@ -164,14 +203,15 @@ class Pure(unittest.TestCase):
             "get_requests": requests, "get_request_stack": lambda **_: {"frames": []},
             "get_artifacts": lambda **_: {"artifacts": [], "query": {"limited": False, "budget_exhausted": False}},
             "get_events": lambda **_: {"events": [], "query": {"limited": False, "budget_exhausted": False}},
-            "list_recording_streams": lambda **_: {"recorded": True, "streams": [{"stream": 1}]},
+            "get_session_summary": lambda **_: {"events": {"by_type": []}},
+            "list_recording_streams": lambda **_: WHOLE,
             "get_recording_dispatchers": lambda **_: {"complete": False, "index": {"error": None}, "dispatchers": []}}))
         text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"), requests=300)))
         self.assertIn("5000 requests that send data; the first 300 are grouped here", text)
         self.assertIn("paths: 8 of 20 shown", text)
         self.assertIn("no interpreter: the recording shows no interpreter so far", text)
         self.assertIn("4700 of 5000 requests of method:POST: raise --requests", session.missing)
-        self.assertIn("part of stream 1: the index is still being built", session.missing)
+        self.assertIn("part of stream 1: the index is still being built; run this again, or raise --wait", session.missing)
         whole = Session(session.client)
         text = captured(lambda: verbs.scan(whole, verbs.Options(Path("unused"), requests=9000, rows=99)))
         self.assertIn("5000 requests that send data\n", text)
@@ -194,18 +234,9 @@ class Pure(unittest.TestCase):
         self.assertIn("could hold one: 1 dynamic_javascript, code compiled from a string; newest artifacts 7 (90 bytes)",
                       text)
         self.assertIn("1 bytecode_buffer, saved byte buffers", text)
-        self.assertIn("JavaScript: not observed", text)
-
-    def test_the_selector_is_shifted_only_as_the_code_says(self) -> None:
-        def note(switch: str) -> str:
-            session = mock.Mock()
-            session.readable.return_value = [((90, 120), switch)]
-            return machine.selector_note(session, machine.Site("s", "1", 0, 100, 1, 1, "samples", True))
-        self.assertIn("`l2` = selector + 4 (mod 2^32)", note("switch (l2 - 4) {"))
-        self.assertIn("`l7 = i32.load(p0)` = selector - 1", note("switch ((l7 = i32.load(p0)) + 1) {"))
-        self.assertIn("the selector is `i32.load8_u(l1, offset 77)` itself", note("switch (i32.load8_u(l1, offset 77)) {"))
-        self.assertIn("no fixed offset", note("switch (i32.load((i32.load(p1) & 127) << 2) - 2) {"))
-        self.assertNotIn("= selector", note("switch ((l2 - 4) & (l3 + 1)) {"))
+        self.assertIn("0 JavaScript dispatch records", text)
+        self.assertIn('start_live_session {"url": "...", "complete_recording": true}, cookbook recipe 34', text)
+        self.assertEqual([line.split(":")[0] for line in session.missing], ["whether the page runs an interpreter"])
 
     def test_builds_without_a_module_says_so(self) -> None:
         session = Session(Overlay({"get_artifacts": lambda **_: {
@@ -302,7 +333,9 @@ class OnASession(unittest.TestCase):
         cls.builds = [owned_vm.build(), owned_vm.build(True)]
         module, cls.site = byte_machine()
         arms, cls.arm_site = arm_machine()
-        cls.facts = owned_vm.write_session(root, cls.builds, [module, table_machine(), arms])
+        shared, cls.shared_site = shared_machine()
+        cls.sealed, cls.sealed_site, cls.sealed_words, cls.sealed_order = sealed_machine()
+        cls.facts = owned_vm.write_session(root, cls.builds, [module, table_machine(), arms, shared, cls.sealed])
         cls.backend = Backend(root)
         cls.addClassCleanup(cls.backend.close)
         with cls.backend.client("--permission", "read-only") as client:
@@ -327,6 +360,9 @@ class OnASession(unittest.TestCase):
         self.assertIn(f"bytecode artifact 2: {size} bytes\n  "
                       + b"".join(word.to_bytes(4, "little") for word in self.builds[0].program[:8]).hex(" "), full.stdout)
         less = self.tool("program")
+        self.assertIn(f"the program is artifact 2, a saved buffer of {size} bytes, as 4-byte words\n  steps 1 to "
+                      f"{self.facts['dispatches']} of {self.facts['dispatches']} stand at", full.stdout)
+        self.assertRegex(full.stdout, r"\n +10 +12  f\d+( op_\w+)?  4784  -> 172 or 12  x41\n")
         self.assertEqual(less.returncode, 3, less.stdout + less.stderr)
         self.assertIn("NOT READ: captured bytecode: this permission level does not list get_artifact_text", less.stdout)
 
@@ -352,9 +388,10 @@ class OnASession(unittest.TestCase):
         return [(row["function"], row["analyst_name"]) for row in rows]
 
     def samples(self, **_) -> dict:
-        rows = [{"artifact_id": BYTE_MACHINE, "monotonic_time_ns": str(1000 * index), "wasm_observation": {
-            "status": "decoded", "function_index": 1, "module_byte_offset": self.site, "selector": index % 2,
-            "table_count": 200}} for index in range(9000)]
+        rows = [{"artifact_id": BYTE_MACHINE, "monotonic_time_ns": str(1000 * index), "session_id": "7", "process_id": 501,
+                 "sequence_number": str(index + 1), "type": "wasm_dispatch_observation", "wasm_observation": {
+                     "status": "decoded", "function_index": 1, "module_byte_offset": self.site, "selector": index % 2,
+                     "table_count": 200, "sample_index": index}} for index in range(9000)]
         return {"events": rows, "query": {"limited": False, "budget_exhausted": False, "next_after": None}}
 
     def recipe(self, level: str) -> tuple[Session, Path, str, str]:
@@ -374,21 +411,22 @@ class OnASession(unittest.TestCase):
 
     def test_call_indirect_samples_are_an_interpreter(self) -> None:
         def indirect(type="", **_):
-            rows = [{"artifact_id": BYTE_MACHINE, "monotonic_time_ns": str(1000 * index), "wasm_observation": {
-                "status": "decoded", "function_index": 1, "module_byte_offset": self.site, "slot": 5 + index % 3,
-                "resolution": "resolved", "callee_function_index": index % 3}} for index in range(30)]
+            rows = [{"artifact_id": BYTE_MACHINE, "monotonic_time_ns": str(1000 * index), "session_id": "7", "process_id": 501,
+                     "sequence_number": str(index + 1), "type": "wasm_indirect_observation", "wasm_observation": {
+                         "status": "decoded", "function_index": 1, "module_byte_offset": self.site, "slot": 5 + index % 3,
+                         "resolution": "resolved", "callee_function_index": index % 3, "sample_index": index}} for index in range(30)]
             rows = rows if "wasm_indirect_observation" in type.split(",") else []
             return {"events": rows, "query": {"limited": False, "budget_exhausted": False, "next_after": None}}
         with self.backend.client("--permission", "full") as client:
             session = Session(Overlay({"get_events": indirect}, client))
-            options = verbs.Options(Path("unused"), function=1)
+            options = verbs.Options(Path("unused"), function="1")
             scanned = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"), rows=99)))
             listed = captured(lambda: verbs.program(session, options))
             with self.assertRaisesRegex(verbs.Failed, "function 999"):
-                verbs.program(session, verbs.Options(Path("unused"), function=999))
+                verbs.program(session, verbs.Options(Path("unused"), function="999"))
         self.assertIn(f"function 1 at byte {self.site} of artifact {BYTE_MACHINE}: 30 steps, 3 handlers, from samples, "
                       "by call_indirect\n", scanned)
-        self.assertIn("table slots: f0=5, f1=6, f2=7", listed)
+        self.assertIn("table slots: f0=5; f1=6; f2=7", listed)
         self.assertIn("[x5: f0 f1 f2 f0 f1 f2]", listed)
 
     def test_recipe_reads_the_counter_and_the_program(self) -> None:
@@ -410,7 +448,7 @@ class OnASession(unittest.TestCase):
         """One verb on the real backend with these dispatch samples, and the file it wrote."""
         with tempfile.TemporaryDirectory() as folder, self.backend.client(*(flags or ("--permission", "full"))) as client:
             session = Session(Overlay({"get_events": answer}, client))
-            options = verbs.Options(Path(folder), function=1, out=Path(folder, "out.txt"))
+            options = verbs.Options(Path(folder), function="1", out=Path(folder, "out.txt"))
             text = captured(lambda: verb(session, options))
             return session, text, options.out.read_text()
 
@@ -440,7 +478,7 @@ class OnASession(unittest.TestCase):
         self.assertEqual(session.missing, [])
         self.assertIn("3 handler functions, 2 chosen, 1 never chosen, 2 slots without a function", text)
         self.assertGreater(len([1 for tool, _ in session.client.calls if tool == "inspect_wasm"]), 1)
-        self.assertRegex(written, r"slot 1/4/7/[0-9/]+/2998 \| f3 \| 2x \(.*slot 4: 2,")
+        self.assertRegex(written, r"slot 1/4/7/[0-9/]+/2998 \| f3 \| 2x \(slot 4: 2\)\n")
         self.assertRegex(written, r"/2999 \| f4 \| 1x")
         self.assertIn("slot 3000/3001 | no function\n", written)
         self.assertEqual(written.count("\n== f"), 3)
@@ -474,18 +512,81 @@ class OnASession(unittest.TestCase):
             page = answer(**arguments)
             return page | {"events": [row | {"thread_id": at} for at, row in enumerate(page["events"])]}
         written = self.on_samples(threaded, verbs.trace)[2]
-        self.assertEqual(written.splitlines()[2:], ["# 2 threads are mixed here; the third column says which",
+        self.assertEqual(written.splitlines()[2:], ["# 2 threads are mixed here; the last column says which",
                                                     "0\tf2\tthread 0", "1\tf3\tthread 1"])
 
-    def test_br_table_arms_that_call_one_function_are_handlers(self) -> None:
-        answer = records("12", self.arm_site, [(0, 0, None), (1, 1, None), (2, 2, None)], indirect=False)
+    def test_each_br_table_arm_has_its_code_and_the_helpers_it_calls(self) -> None:
+        answer = records("12", self.arm_site, [(0, 0, None), (1, 1, None), (2, 2, None), (3, 9, None)], indirect=False)
         session, text, written = self.on_samples(answer, verbs.handlers)
-        self.assertIn("1 handler functions, 1 chosen", text)
-        self.assertIn("slot 0 | f2 | 1x\n", written)
-        self.assertIn("slot 1/2 | no single call in the arm | chosen 2x", written)
-        self.assertEqual(self.on_samples(answer, verbs.trace)[2].splitlines()[2:], ["0\tf2", "1\t-", "2\t-"])
-        with self.assertRaisesRegex(ValueError, "could not be read"):
-            self.on_samples(answer, verbs.handlers, "--permission", "read-only")
+        self.assertEqual(session.missing, [])
+        self.assertIn("4 arms, 4 chosen, 0 never chosen\n  the br_table is given `l0`\n", text)
+        self.assertRegex(written, r"slot 0 \| code at \d+ to \d+, calls f2 \| 1x\n")
+        self.assertRegex(written, r"slot 1 \| code at \d+ to \d+, calls f3, f4 \| 1x\n")
+        self.assertRegex(written, r"slot any other \| code at \d+ to \d+ \| 1x\n")
+        self.assertIn("== f4 ==\ncalled by slot 1\n", written)
+        order = [line.split("\t")[0] for line in self.on_samples(answer, verbs.trace)[2].splitlines()[2:]]
+        self.assertEqual(order, ["0", "1", "2", "9"])
+        session, _, written = self.on_samples(answer, verbs.handlers, "--permission", "read-only")
+        self.assertIn("slot 1 | its code was not read | 1x\n", written)
+        self.assertEqual(session.missing, ["readable code of function 1: this permission level omits captured content"])
+
+    def test_arms_that_share_code_are_told_apart_by_their_slots(self) -> None:
+        answer = records("13", self.shared_site, [(0, 0, None), (1, 2, None), (2, 1, None)], indirect=False)
+        session, text, written = self.on_samples(answer, verbs.handlers)
+        self.assertEqual(session.missing, [])
+        self.assertIn("3 arms, 2 chosen, 1 never chosen", text)
+        self.assertRegex(written, r"slot 0, 2 \| code at \d+ to \d+, calls f2 \| 2x \(slot 0: 1, slot 2: 1\)\n")
+        self.assertRegex(written, r"slot 1, 3 \| code at \d+ to \d+, calls f3 \| 1x")
+        self.assertRegex(written, r"slot any other \| .*never chosen\n")
+
+    def rerun(self, words: list[int], confirm: bool = True, level: str = "full") -> tuple[Session, str]:
+        """`rerun` on the machine that decrypts its program, with the recording and the page's script from stand-ins."""
+        script = f"const words = {words};".encode()
+        artifact = {"artifact_id": "90", "kind": "javascript", "byte_size": len(script), "sha256": "5" * 64, "url": "http://127.0.0.1/a.js"}
+        function = {"kind": "wasm", "function": 1, "id": 1, "module_sha256": hashlib.sha256(self.sealed).hexdigest()}
+        steps = [f"wasm:1:{one}" for one in self.sealed_order]
+
+        def artifacts(kind=None, **rest):
+            return client.call("get_artifacts", kind=kind, **rest) if kind != "javascript" else {
+                "artifacts": [artifact], "query": {"limited": False, "budget_exhausted": False}}
+
+        def text(artifact_id, **rest):
+            return {"text": script.decode(), "next_offset": None} if artifact_id == "90" else \
+                client.call("get_artifact_text", artifact_id=artifact_id, **rest)
+
+        def dispatchers(id=None, **_):
+            if id is None:
+                return {"complete": True, "index": {"error": None}, "dispatchers": [{
+                    "function": function, "offset": self.sealed_site, "executions": len(steps), "handler_count": 3, "form": "call",
+                    "handlers": [{"handler": one, "count": steps.count(one)} for one in set(steps)], "handlers_truncated": False}]}
+            return {"sequence": {"choices": [{"handler": one, "depth": 1} for one in steps], "exhausted": True, "index_complete": True}}
+        with tempfile.TemporaryDirectory() as folder, self.backend.client("--permission", level) as client:
+            session = Session(Overlay({
+                "list_recording_streams": lambda **_: WHOLE,
+                "get_recording_dispatchers": dispatchers, "get_artifacts": artifacts, "get_artifact_text": text}, client))
+            said = captured(lambda: verbs.rerun(session, verbs.Options(
+                Path(folder), out=Path(folder, "out.txt"), confirm_offline_execution=confirm, inputs=Inputs(words=["64=90"]))))
+            return session, said
+
+    def test_a_program_decrypted_as_it_runs_is_read_from_one_more_run(self) -> None:
+        session, said = self.rerun(self.sealed_words)
+        self.assertEqual(session.missing, [])
+        self.assertIn("it chose what the recording says at all 5 steps, so these inputs are the page's", said)
+        self.assertIn("the counter stands at [16]; f2 puts each word at [24], from the words at 64", said)
+        self.assertRegex(said, r"\n +0 +slot +1  f4  5  x1\n +2 +slot +2  f5  x1\n +3 +slot +1  f4  7  x1\n +5 +slot +2  f5  x1\n"
+                               r" +6 +slot +0  f3  x1\n")
+        self.assertIn("never read, so still encrypted here: 7-8", said)
+
+    def test_a_run_with_other_inputs_is_not_called_the_pages(self) -> None:
+        session, said = self.rerun([self.sealed_words[0], *self.sealed_words[1:2], self.sealed_words[2] ^ 2, *self.sealed_words[3:]])
+        self.assertIn("it leaves the recorded order at step 2 of 5", said)
+        self.assertTrue(any(line.startswith("the run that the page made") for line in session.missing), session.missing)
+
+    def test_captured_code_runs_only_when_that_was_confirmed(self) -> None:
+        with self.assertRaisesRegex(verbs.Failed, "--confirm-offline-execution"):
+            self.rerun(self.sealed_words, confirm=False)
+        with self.assertRaisesRegex(verbs.Failed, "--permission full"):
+            self.rerun(self.sealed_words, level="read-only")
 
     def test_no_program_bytes_says_where_to_look(self) -> None:
         with self.backend.client("--permission", "full") as client:
@@ -494,6 +595,8 @@ class OnASession(unittest.TestCase):
             text = captured(lambda: verbs.program(session, verbs.Options(Path("unused"))))
         self.assertIn("no program bytes saved", text)
         self.assertIn("encrypted with run-time state", text)
+        self.assertIn(f"{self.facts['dispatches']} steps in 1 runs, from recording, all of them", text)
+        self.assertIn("the code of the handlers: the module was not stored", session.missing)
 
     def test_samples_with_a_gap_are_not_the_whole_program(self) -> None:
         def summary(**_):
@@ -502,7 +605,8 @@ class OnASession(unittest.TestCase):
             for answers, whole in (({}, True), ({"get_session_summary": summary}, False)):
                 session = Session(Overlay({"get_events": self.samples, **answers}, client))
                 site = next(site for site in machine.sites(session) if site.source == "samples")
-                self.assertEqual((site.whole, machine.steps(session, site, 20_000)[1]), (whole, whole))
+                built = report.build(session, site, [site], 20_000)
+                self.assertEqual((site.whole, built.holes is None), (whole, whole))
                 self.assertEqual(bool(session.missing), not whole)
 
 

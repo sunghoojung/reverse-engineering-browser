@@ -100,6 +100,7 @@ vm-benchmark-check:
 .PHONY: agent-swarm-check agent-swarm-stress
 agent-swarm-check: origin-trace-backend
 	python3 tools/check-agent-swarm-test.py
+	python3 tools/check-vmre-machines-test.py
 	python3 tools/check-vmre-test.py
 
 agent-swarm-stress:

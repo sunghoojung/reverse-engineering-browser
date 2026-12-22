@@ -1,7 +1,7 @@
 //! What the module can reach: the resource limiter that keeps memory and table
 //! totals and counts denials, and the import stubs that return only supplied
 //! values, record every call and check the deadline.
-use super::{MAX_MEMORIES, MAX_RECORDED_CALLS, MAX_TABLES, values::encode};
+use super::{MAX_MEMORIES, MAX_RECORDED_CALLS, MAX_TABLES, observe::Observed, values::encode};
 use serde_json::{Value, json};
 use std::time::Instant;
 use wasmi::{ResourceLimiter, Val};
@@ -90,8 +90,9 @@ impl ResourceLimiter for Limiter {
     fn instances(&self) -> usize {
         1
     }
+    /// The table of an observed run's hook is not one of the module's.
     fn tables(&self) -> usize {
-        MAX_TABLES as usize
+        MAX_TABLES as usize + 1
     }
     fn memories(&self) -> usize {
         MAX_MEMORIES as usize
@@ -125,6 +126,7 @@ pub(super) struct HostState {
     /// deadline and ends the run once it has passed.
     pub(super) deadline: Instant,
     pub(super) deadline_hit: bool,
+    pub(super) observed: Option<Observed>,
 }
 
 pub(super) fn stub_call(

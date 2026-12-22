@@ -3312,9 +3312,9 @@ index 00000000..9200a1a7
 +      if (name == "Date" && !entity.extra.empty()) {
 +        size_t at = 1;
 +        SkipCell(record.words, &at);
-+        v8::Local<v8::Value> number = Value(record.words, &at);
-+        Need(number->IsNumber());
-+        const double time = number.As<v8::Number>()->Value();
++        v8::Local<v8::Value> time_value = Value(record.words, &at);
++        Need(time_value->IsNumber());
++        const double time = time_value.As<v8::Number>()->Value();
 +        return bind(v8::Date::New(context, time).ToLocalChecked());
 +      }
 +      Refuse("the embedder hands out an object of class " + name +

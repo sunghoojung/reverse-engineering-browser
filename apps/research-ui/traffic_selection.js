@@ -457,7 +457,7 @@
           const empty = document.createElement('div');
           empty.className = 'field-empty';
           empty.textContent = request?.origin === 'live'
-            ? 'Structured fields were not captured. Request-level origin evidence is still available.'
+            ? 'Tracing starts from the whole request, not from one of its fields. The Payload tab shows its captured query and body.'
             : request?.origin === 'demo'
               ? 'Demo request fields are not traceable. Select a live request for broker-backed origin evidence.'
               : request
@@ -469,7 +469,8 @@
             ? `${request.method} ${request.path} · request ${integerText(root, 'request_id')}`
             : 'No broker-backed trace target selected';
           elements.traceButton.disabled = !root;
-          elements.requestDecoderPivot.disabled = true;
+          // It decodes a selected field, and this request has none to select.
+          elements.requestDecoderPivot.hidden = true;
           return;
         }
 
@@ -491,5 +492,6 @@
           ? `request-${state.selectedRequestId} · ${selected.label} · ${selected.path}`
           : 'Select a traceable field';
         elements.traceButton.disabled = !selected;
+        elements.requestDecoderPivot.hidden = false;
         elements.requestDecoderPivot.disabled = !selected;
       }

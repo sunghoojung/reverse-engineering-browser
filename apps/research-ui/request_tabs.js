@@ -170,8 +170,8 @@
     return row.origin === 'live' && rowTabs(row).length === 0;
   }
 
-  // The tab's current page: the host of its newest main-frame navigation.
-  function tabPageLabel(requests, domainOf) {
+  // The tab's current page: the URL of its newest main-frame navigation, or null.
+  function tabPage(requests) {
     let newest = null;
     for (const request of requests) {
       const start = (request.events ?? []).find(event => event.type === 'request_started');
@@ -180,8 +180,37 @@
         newest = {time: start.monotonic_time_ns, request};
       }
     }
-    if (newest) return domainOf(newest.request);
-    return requests.map(domainOf).find(domain => domain && domain !== 'unknown') ?? '';
+    return newest?.request.path ?? null;
+  }
+
+  // A tab is named by its page's host. Tabs that share a host are named by the
+  // page's last path segment instead, by its whole path where that is shared
+  // too, and with their tab ID where nothing captured tells them apart. `menu`
+  // is the whole page and the tab ID, which the "+N tabs" menu lists because it
+  // has no tooltip per entry. `groups` are {id, title, page, domains}; the
+  // answer has one entry for each.
+  function tabNames(groups, domainOf, shortName) {
+    const named = groups.map((group, index) => {
+      const extension = scopeLabel(group.id);
+      if (extension) return {fixed: extension, menu: `Extension ${group.id.slice(EXTENSION_SCOPE.length)}`};
+      const known = domain => domain && domain !== 'unknown';
+      const page = String(group.page ?? '');
+      const paged = page ? domainOf({path: page}) : null;
+      const host = known(paged) ? paged : (group.domains ?? []).find(known) ?? null;
+      const bare = page.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+      const path = known(paged) && bare.includes('/') ? bare.slice(bare.indexOf('/')) : '';
+      const full = `${host ?? `Tab ${index + 1}`}${path}`;
+      const menu = `${group.title || (full.length > 90 ? `${full.slice(0, 89)}…` : full)} · tab ${group.id}`;
+      if (group.title) return {fixed: group.title.length > 42 ? `${group.title.slice(0, 41)}…` : group.title, menu, full: group.title};
+      return {host: host ?? `Tab ${index + 1}`, short: shortName(path) || (path && `${host}${path}`), path, menu, full};
+    });
+    const tally = key => named.reduce((counts, entry) => entry.fixed ? counts : counts.set(key(entry), (counts.get(key(entry)) ?? 0) + 1), new Map());
+    const inHost = field => entry => `${entry.host}\n${entry[field]}`;
+    const hosts = tally(entry => entry.host), shorts = tally(inHost('short')), paths = tally(inHost('path'));
+    return named.map((entry, index) => ({menu: entry.menu, full: entry.full ?? entry.menu,
+      label: entry.fixed ?? (hosts.get(entry.host) === 1 ? entry.host
+        : entry.short && shorts.get(inHost('short')(entry)) === 1 ? entry.short
+          : entry.path && paths.get(inHost('path')(entry)) === 1 ? entry.path : `${groups[index].id} · ${entry.short || entry.host}`)}));
   }
 
   function unresolvedNotice(count) {
@@ -189,7 +218,7 @@
   }
 
   const api = Object.freeze({decodeTabSet, decodeTabLink, decodeExtensionLink, tabSetsFrom, attachRequestTabs, rowTabs,
-    scopeLabel, isUnresolved, tabPageLabel, unresolvedNotice, linkLabel, unresolvedReason});
+    scopeLabel, isUnresolved, tabPage, tabNames, unresolvedNotice, linkLabel, unresolvedReason});
   global.RebRequestTabs = api;
   if (typeof module === 'object' && module?.exports) module.exports = api;
 })(globalThis);

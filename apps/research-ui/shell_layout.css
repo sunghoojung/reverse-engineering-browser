@@ -34,8 +34,9 @@
       .local-only { margin-left: auto; gap: 4px; }
       .local-only svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linejoin: round; }
 
-      /* Keep field actions beside their evidence without narrowing the request timeline. */
-      @media (min-width: 901px) {
+      /* Field actions sit beside their evidence where the detail pane is wide
+         enough to keep the values readable, and below it otherwise. */
+      @container (min-width: 760px) {
         .request-inspector:has(.trace-dock:not([hidden])) {
           display: grid;
           grid-template-columns: minmax(0, 1fr) 250px;
@@ -292,7 +293,4 @@
       @media (min-width: 1200px) {
         .detail-pane { display: flex; flex-direction: column; }
         .exchange-inspector { flex: 1; }
-        .request-inspector:has(.trace-dock:not([hidden])) { display: block; }
-        .request-inspector > .trace-dock { display: flex; padding: 12px 0; border-left: 0; border-top: 1px solid var(--line); }
-        .trace-dock button { flex: 0 1 auto; }
       }

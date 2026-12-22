@@ -246,7 +246,7 @@ pub(super) fn fixture() -> Store {
         7,
         910,
         "response_started",
-        b"Font/WOFF2; protocol=h2",
+        b"Font/WOFF2; protocol=unknown",
         tab(json!({"status_code": 304})),
     );
     store.push(

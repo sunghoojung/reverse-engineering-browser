@@ -77,6 +77,8 @@ input[type="file"]:hover::file-selector-button { background: var(--panel-3); }
 #screen-traffic .secondary-button:hover:not(:disabled) { border-color: var(--line); background: var(--panel-3); }
 #screen-traffic #request-detail-close:hover { border-color: transparent; color: var(--text); }
 #screen-traffic .inspector-tabs { gap: 0 16px; padding: 0 12px; }
+/* Beside the list in the normal window, 16px gaps left the last tab alone on a second row. */
+@container (max-width: 600px) { #screen-traffic .inspector-tabs { column-gap: 9px; } }
 #screen-traffic .field-tabs { gap: 16px; }
 #screen-traffic .traffic-general { padding: 12px; border-bottom: 0; }
 #screen-traffic .request-inspector { padding: 12px; }
@@ -131,9 +133,8 @@ input[type="file"]:hover::file-selector-button { background: var(--panel-3); }
 #screen-traffic .trace-label { font-size: 11px; }
 #screen-traffic .trace-target { color: var(--text); }
 #screen-traffic .trace-dock :is(.secondary-button, .trace-button) { font-weight: 500; }
-@media (max-width: 900px), (min-width: 1200px) {
+@container (max-width: 759.98px) {
   #screen-traffic .request-inspector > .trace-dock { margin-top: 16px; }
-  #screen-traffic .trace-dock .trace-button { margin-top: 0; }
 }
 
 /* Export dialog: one column of fields, a quiet close and one primary action. */

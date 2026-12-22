@@ -58,6 +58,9 @@ const HELD_ROWS: usize = 4096;
 const HELD_KEYS: usize = 65_536;
 const DEFAULT_PAGE: usize = 100;
 const MAX_PAGE: usize = 500;
+/// What Chromium names a connection that negotiated no protocol, as plain HTTP
+/// does. The record keeps it; a row answers null, as it does for no protocol.
+const NO_ALPN: &str = "unknown";
 /// Domains a tab facet previews; the domain facet of that tab lists them all.
 const TAB_DOMAINS: usize = 8;
 const MAX_NAMED: usize = 64;

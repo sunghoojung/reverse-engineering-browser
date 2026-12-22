@@ -479,11 +479,11 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     return view.verified ? null : 'The retained digest could not be rechecked in this view.';
   }
 
-  function codeView(text, artifact, language, {rows = codeViewRows(text), layout = null, status = null, marks = new Map()} = {}) {
+  function codeView(text, artifact, language, {rows = codeViewRows(text), layout = null, status = null, marks = new Map(), wrap = options.wrap} = {}) {
     const syntax = language === 'text' ? {kind: 'plain', mime_type: 'text/plain'}
       : {kind: artifact.kind === 'wasm' ? 'wasm' : 'response_body', mime_type: artifact.mime_type, url: artifact.url};
     return createCodeView({text, rows, syntax, label: 'Response body', className: 'traffic-response-code', rowClass: 'traffic-response-line',
-      wrap: options.wrap, marks, current: -1, layout: layout?.map ? layout : null, onRaw: status && (raw => {status.textContent = codeViewRawText(raw);})});
+      wrap, marks, current: -1, layout: layout?.map ? layout : null, onRaw: status && (raw => {status.textContent = codeViewRawText(raw);})});
   }
 
   // The count over the shown document: a new query or document stops the
@@ -594,7 +594,8 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
       bar.append(button);
     };
     toggle('pretty', 'Pretty print', options.pretty && prettyable, !prettyable || options.hex);
-    toggle('wrap', 'Wrap', options.wrap);
+    // Hex rows stay whole, so the offset, bytes and text line up; a narrow pane scrolls sideways.
+    toggle('wrap', 'Wrap', options.wrap && !binary && !options.hex, binary || options.hex);
     toggle('hex', 'Hex', binary || options.hex, binary);
     const copy = trafficNode('button', 'secondary-button', 'Copy');
     copy.type = 'button';
@@ -682,7 +683,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
       key: JSON.stringify([view.key, hex ? 'hex' : layout?.status === 'ready' ? `pretty:${layout.engine}` : 'text'])};
     shown.search = () => findIn(shown.key, document);
     shown.marks = (first, last) => codeViewFindMarks(shown.marked.search, rows, first, last, shown.base);
-    shown.view = codeView(value, artifact, hex ? 'text' : language, {rows, marks: shown.marks,
+    shown.view = codeView(value, artifact, hex ? 'text' : language, {rows, marks: shown.marks, wrap: options.wrap && !hex,
       layout: layout?.status === 'ready' ? layout : null, status: hex ? null : raw});
     const tools = toolbar(container, binary, prettyable, value, copyNote);
     shown.count = tools.count;

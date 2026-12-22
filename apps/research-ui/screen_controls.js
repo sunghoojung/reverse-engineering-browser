@@ -125,7 +125,6 @@
     function bindTrafficControls() {
       document.querySelectorAll('.type-filter').forEach(button => button.addEventListener('click', () => {
         state.requestType = button.dataset.filter;
-        state.requestDomain = 'all';
         document.querySelectorAll('.type-filter').forEach(candidate => candidate.setAttribute('aria-pressed', String(candidate === button)));
         renderRequests();
       }));
@@ -184,8 +183,10 @@
         event.preventDefault(); event.stopPropagation();
       });
       document.querySelectorAll('[data-request-sort]').forEach(button => button.addEventListener('click', () => {
-        state.trafficSortDirection = state.trafficSort === button.dataset.requestSort ? -state.trafficSortDirection : 1;
-        state.trafficSort = button.dataset.requestSort;
+        // Ascending, descending, then back to capture order.
+        const active = state.trafficSort === button.dataset.requestSort;
+        state.trafficSort = active && state.trafficSortDirection < 0 ? 'capture' : button.dataset.requestSort;
+        state.trafficSortDirection = active ? -1 : 1;
         renderRequests();
       }));
       document.querySelector('#request-order').addEventListener('click', () => {
@@ -287,9 +288,6 @@
     function bindRequestPivots() {
       elements.requestDomain.addEventListener('change', () => {
         state.requestDomain = elements.requestDomain.value;
-        state.requestType = 'all';
-        document.querySelectorAll('.type-filter').forEach(candidate =>
-          candidate.setAttribute('aria-pressed', String(candidate.dataset.filter === 'all')));
         renderRequests();
       });
       elements.traceButton.addEventListener('click', () => {

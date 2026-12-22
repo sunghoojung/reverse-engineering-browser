@@ -409,30 +409,18 @@ def release_gn_arguments(gn_args):
     return release
 
 
-TEMPORAL_GROUP = """group("v8_maybe_temporal") {
-  if (v8_enable_temporal_support) {
-    public_deps = [ "//third_party/rust/temporal_capi" ]
-  }
-}
-"""
-
-
-def temporal_headers_only(build, crate):
-    """V8's BUILD.gn with Temporal's C++ headers in place of its Rust library.
+def temporal_headers_only(crate):
+    """The BUILD.gn of Temporal's Rust crate without the Rust library.
 
     The library needs Chromium's Rust toolchain, which this job never fetches,
-    but only a link needs the library. The headers are in the checkout, and the
-    crate's own BUILD.gn has the two configs that put them on the include path.
+    but only a link needs the library. An object needs the crate's C++ headers,
+    which are in the checkout and stay on the include path.
     """
-    found = list(re.finditer(r'^config\("(temporal_capi_\w+)"\) \{\n.*?^\}\n', crate, flags=re.M | re.S))
-    configs = [config[1] for config in found]
-    if sorted(configs) != ["temporal_capi_include_dirs", "temporal_capi_versioning_defines"]:
-        raise ValueError("The configs of temporal_capi changed: " + ", ".join(configs))
-    if build.count(TEMPORAL_GROUP) != 1:
-        raise ValueError("V8's v8_maybe_temporal group changed")
-    names = ", ".join(f'":{name}"' for name in configs)
-    return build.replace(TEMPORAL_GROUP, "\n".join(config[0] for config in found) + "\n" + TEMPORAL_GROUP.replace(
-        'public_deps = [ "//third_party/rust/temporal_capi" ]', f"public_configs = [ {names} ]"))
+    changed, count = re.subn(
+        r'^  public_deps = \[ "//third_party/rust/temporal_capi/v\w+:lib" \]\n', "", crate, flags=re.M)
+    if count != 1 or "temporal_capi_include_dirs" not in changed:
+        raise ValueError("The temporal_capi group no longer names one library and its headers")
+    return changed
 
 
 # Patched folders the browser build leaves out: V8's tests, and the Wasm
@@ -685,23 +673,12 @@ def check_release_objects():
         ("v8_enable_temporal_support=false", "v8_enable_temporal_support=true"),
         ("v8_enable_i18n_support=false", "v8_enable_i18n_support=true"),
         ("v8_dcheck_always_on=true", "v8_dcheck_always_on=false")]
-    defines = 'config("temporal_capi_versioning_defines") {\n  defines = [ "V" ]\n}\n'
-    include_dirs = 'config("temporal_capi_include_dirs") {\n  include_dirs = [ "//cpp" ]\n}\n'
-    crate = f'# Crate.\n{defines}\ngroup("temporal_capi") {{\n}}\n\n{include_dirs}'
-    build = temporal_headers_only("before\n" + TEMPORAL_GROUP + "after\n", crate)
-    assert build == f"""before
-{defines}
-{include_dirs}
-group("v8_maybe_temporal") {{
-  if (v8_enable_temporal_support) {{
-    public_configs = [ ":temporal_capi_versioning_defines", ":temporal_capi_include_dirs" ]
-  }}
-}}
-after
-""", build
-    for bad_build, bad_crate in (("no group", crate), (TEMPORAL_GROUP, defines)):
+    group = 'group("temporal_capi") {\n  public_configs = [ ":temporal_capi_include_dirs" ]\n%s}\n'
+    library = '  public_deps = [ "//third_party/rust/temporal_capi/v0_2:lib" ]\n'
+    assert temporal_headers_only(group % library) == group % ""
+    for changed in (group % "", group % (library * 2), library):
         try:
-            temporal_headers_only(bad_build, bad_crate)
+            temporal_headers_only(changed)
         except ValueError:
             continue
         raise AssertionError("A changed Temporal dependency was accepted")
@@ -1213,10 +1190,9 @@ def main():
         # The release browser's objects, on the processor it ships for.
         if args.v8_target_cpu == "arm64":
             started = time.monotonic()
-            build_file = v8 / "BUILD.gn"
-            patched_build = build_file.read_text()
-            build_file.write_text(temporal_headers_only(
-                patched_build, (v8 / "third_party/rust/temporal_capi/BUILD.gn").read_text()))
+            # The other two configurations have Temporal off and never read this.
+            crate = v8 / "third_party/rust/temporal_capi/BUILD.gn"
+            crate.write_text(temporal_headers_only(crate.read_text()))
             run([str(gn_binary), "gen", "out/native-release", "--fail-on-unused-args",
                  "--script-executable=" + receipt["gn_script_executable"],
                  "--args=" + release_gn_arguments(gn_args)], v8)
@@ -1226,7 +1202,6 @@ def main():
             compdb = json.loads(run(["ninja", "-C", "out/native-release", "-t", "compdb"], v8, True))
             objects = release_objects(sources, compdb, str(v8))
             run(["ninja", "-C", "out/native-release", "-k", "0", "-j", str(args.jobs), *objects], v8)
-            build_file.write_text(patched_build)
             receipt["release_objects"] = {"sources": sources, "objects": objects,
                                           "seconds": round(time.monotonic() - started)}
             print(f"PASS {len(sources)} patched sources compile without debug checks: "

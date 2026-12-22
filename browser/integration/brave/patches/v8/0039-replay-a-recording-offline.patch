@@ -1939,10 +1939,10 @@ index 00000000..8286ca80
 +#endif  // V8_REB_REPLAY_JSON_H_
 diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
 new file mode 100644
-index 00000000..fc5b2a37
+index 00000000..65cd2d92
 --- /dev/null
 +++ b/src/reb-replay/main.cc
-@@ -0,0 +1,529 @@
+@@ -0,0 +1,532 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2447,6 +2447,9 @@ index 00000000..fc5b2a37
 +  if (arguments.describe.empty()) {
 +    v8::V8::SetFlagsFromString(kRecordingFlag);
 +  }
++  // Some of V8's switches are set by what the recording shows, which is read
++  // once V8 runs.
++  v8::V8::SetFlagsFromString("--no-freeze-flags-after-init");
 +  v8::V8::SetFlagsFromString(kStackFlag);
 +#if USE_SIMULATOR
 +  v8::V8::SetFlagsFromString(kSimulatorStackFlag);
@@ -5283,10 +5286,10 @@ index 00000000..ea84278a
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..2b785221
+index 00000000..94ba3b57
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,785 @@
+@@ -0,0 +1,794 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5988,6 +5991,15 @@ index 00000000..2b785221
 +    icu::TimeZone::adoptDefault(zone.release());
 +  }
 +#endif  // V8_INTL_SUPPORT
++  // V8 asks whether a window may have SharedArrayBuffer only when its embedder
++  // runs it so, and then the recording holds the question.
++  for (const HostRecord& record : stream_.records) {
++    if (record.kind == reb::kRecordCallback &&
++        (record.payload & 0xffff) == 5) {
++      v8_flags.enable_sharedarraybuffer_per_context = true;
++      break;
++    }
++  }
 +  v8::Isolate::CreateParams params;
 +  params.array_buffer_allocator = allocator;
 +  isolate_ = v8::Isolate::New(params);

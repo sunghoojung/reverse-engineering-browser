@@ -2785,6 +2785,15 @@
             }
           },
           {
+            "name": "sequence_number",
+            "in": "query",
+            "required": false,
+            "description": "Keep events whose sequence_number is this value. With session_id and process_id it names one record; a gap marker repeats the number of the record before it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
             "name": "since_ns",
             "in": "query",
             "required": false,
@@ -4981,6 +4990,15 @@
             "in": "query",
             "required": false,
             "description": "Keep events whose parent_event_id is this value.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "sequence_number",
+            "in": "query",
+            "required": false,
+            "description": "Keep events whose sequence_number is this value. With session_id and process_id it names one record; a gap marker repeats the number of the record before it.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }

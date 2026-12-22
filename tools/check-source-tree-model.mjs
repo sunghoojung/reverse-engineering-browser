@@ -296,7 +296,7 @@ export async function checkSourceTreeModel(root) {
       artifact(4,`https://a.invalid/${'long-'.repeat(200)}.js`)];
     t.api.renderSourceTree();const nav=t.nav();
     assert(nav.list.some(value=>value.label.includes(hostile)));assert.equal(nav.model.limits.omitted,1);assert.equal(nav.model.limits.deep,1);
-    assert(Math.max(...nav.list.map(value=>value.depth))<=20);assert.match(t.tree.children[0].textContent,/not listed/);assert.match(t.tree.children[0].textContent,/shortened/);
+    assert(Math.max(...nav.list.map(value=>value.depth))<=20);assert.match(t.tree.children[0].textContent,/1 source exceeds .* and is not listed\./);assert.match(t.tree.children[0].textContent,/1 path is shortened/);
     for(const value of nav.rows.values()){assert.equal(value.row.children.length,4);assert.equal(value.raw.children.length,0,'Labels never create markup');}
     assert(entry(t,file(t,4).key).raw.textContent.length<=t.api.SOURCE_TREE_LIMITS.label);
     // 20,000 sources each under 16 unique folders, the worst layout, are all listed; more than that can reach the bound, which is shown.
@@ -304,8 +304,8 @@ export async function checkSourceTreeModel(root) {
     t.state.artifacts=deep(20000);t.api.renderSourceTree();
     assert.equal(nav.model.limits.omitted,0,'20,000 sources in the deepest layout lose no row');assert.equal(nav.model.files.size,20000);
     t.state.artifacts=deep(23000);t.api.renderSourceTree();
-    assert(nav.model.limits.omitted>0);assert.match(t.tree.children[0].textContent,/node limit/);
-    t.state.artifacts=[artifact(1),artifact(1)];t.api.renderSourceTree();assert.equal(nav.model.limits.ambiguous,1);assert.match(t.tree.children[0].textContent,/ambiguous/);
+    assert(nav.model.limits.omitted>1);assert.match(t.tree.children[0].textContent,/\d+ sources exceed .*node limit and are not listed\./);
+    t.state.artifacts=[artifact(1),artifact(1)];t.api.renderSourceTree();assert.equal(nav.model.limits.ambiguous,1);assert.match(t.tree.children[0].textContent,/1 duplicate source identity is not shown twice; ambiguous/);
     assert(rows(t).every(row=>row.getAttribute('aria-selected')!=='true'),'An ambiguous identity cannot claim a selected document');
     t.state.artifacts=[artifact(1),{...artifact(1),session_id:'99'}];t.api.renderSourceTree();
     assert.equal(nav.list.filter(value=>value.kind==='file').length,2,'Reused IDs in distinct sessions stay separate');

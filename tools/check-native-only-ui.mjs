@@ -461,6 +461,42 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
   assert.equal(dock.querySelectorAll('.xrefs-row').length, 0, 'closing releases the rows');
   await nextTurn();
   assert.equal(context.__xrefRequests.length, 1, 'closed dock stays idle');
+
+  // A reference opens its exact stored record, wherever in the session it is.
+  // Until it is found, and when it is not, the workspace and the dock stay.
+  const turns = async () => { for (let turn = 0; turn < 12; turn += 1) await nextTurn(); };
+  const text = Buffer.from('Date.now'), record = {protocol_version: 3, session_id: '7', sequence_number: '4', monotonic_time_ns: '4000', navigation_id: '0', frame_id: '0',
+    artifact_id: '0', parent_event_id: '0', request_id: '0', process_id: 1, thread_id: 1, browser_context_id_high: '0', browser_context_id_low: '0', tab_id: 1,
+    initiator_request_id: 0, initiator_process_id: 0, encoded_data_length: '0', decoded_body_length: '0', status_code: 0, error_code: 0, resource_type: 0, flags: 0,
+    category: 'runtime', type: 'api_call', payload_encoding: 'hex', payload_size: text.length, payload: text.toString('hex'), payload_truncated: false};
+  context.__xrefDocument = {...context.__xrefDocument, gaps: {in: [], out: []}, counts: {in: {total: 1, matching: 1}, out: {total: 0, matching: 0}},
+    pages: {in: {offset: 0, limit: 128, returned: 1, rows: [{...context.__xrefDocument.pages.in.rows[0], name: 'Date.now', source: 'runtime', operation: 'api_call',
+      evidence: {type: 'event', session_id: '7', process_id: 1, sequence_number: '4', category: 'runtime', request_id: '0'}}]}, out: {offset: 0, limit: 128, returned: 0, rows: []}}};
+  context.__records = []; context.__recordReads = [];
+  runInContext(`state.eventStoreEnd = '900'; const __xrefFetch = fetch; globalThis.fetch = async (input, init) => {
+    if (!String(input).startsWith('/api/events?')) return __xrefFetch(input, init);
+    __recordReads.push(String(input)); await __recordGate;
+    return new Response(JSON.stringify({count: __records.length, events: __records, network_events: [], event_window: {scan_start: '0'},
+      query: {store_end: '900', limited: false, budget_exhausted: false, malformed_lines: 0, next_before: null, next_after: '900'}}), {status: 200}); };`, context);
+  const screenOf = () => runInContext('investigationScreen()', context), selectedOf = () => runInContext('evidenceWorkspace.selectedEvent()', context);
+  const openFirst = () => { rows.dispatchEvent(Object.assign(new window.Event('keydown', {bubbles: true, cancelable: true}), {key: 'Home'}));
+    rows.dispatchEvent(Object.assign(new window.Event('keydown', {bubbles: true, cancelable: true}), {key: 'Enter'})); };
+  let openGate; context.__recordGate = new Promise(resolve => { openGate = resolve; });
+  toggle.click(); await turns();
+  const query = context.__xrefRequests.length;
+  openFirst(); await turns();
+  assert.match(dock.textContent, /Finding event 4 in the stored session…/, 'a read of the stored session is stated in the dock');
+  assert.match(context.__recordReads[0], /session_id=7&process_id=1&sequence_number=4&/);
+  assert.equal(screenOf(), 'traffic', 'the workspace waits for the record');
+  openGate(); await turns();
+  assert.match(dock.textContent, /Event 4 of process 1 is not in the stored session\. Nothing was opened\./, 'a missing record is refused where it was asked for');
+  assert.equal(screenOf(), 'traffic');
+  context.__records = [record]; openFirst(); await turns();
+  assert.equal(screenOf(), 'evidence'); assert.equal(selectedOf()?.sequence_number, '4', 'the exact record is selected, not the newest one');
+  assert.doesNotMatch(dock.textContent, /Finding event|Nothing was opened/);
+  assert.equal(context.__xrefRequests.length, query, 'the dock keeps the selection its reference belongs to');
+  assert(dock.querySelector('.xrefs-row').textContent.includes('Date.now'));
+  toggle.click(); await nextTurn();
   window.location.protocol = 'file:';
 }
 

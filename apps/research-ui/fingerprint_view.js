@@ -528,6 +528,14 @@
         elements.signalRows.querySelector('.signal-event-row')?.focus({preventScroll: true});
       }
 
+      // Whether Activity lists this exact record, on any page, under the chosen
+      // tab and surface. A link to any other record must not come here: the
+      // list would select its newest one instead.
+      function fingerprintLists(key) {
+        return signalEventsOf(fingerprintSignalEvents(), state.signalTabId, state.signalCategoryFilter)
+          .some(event => signalEventKey(event) === key);
+      }
+
       function renderFingerprintActivity() {
         syncSignalStore();
         const allSignalEvents = fingerprintSignalEvents(), readStatus = signalReadStatus();

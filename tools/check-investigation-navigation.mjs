@@ -410,6 +410,13 @@ async function checkInvestigationReturns(root) {
     assert.equal(t.state.selectedRequestId,null);
   }
   {
+    // "Opened from ..." describes the screen it was shown on. A warning stays until something answers it.
+    const t=setup();t.run('investigationNavigation={record(){}}');
+    t.run("investigationNotice('Opened from Cross-references.')");t.run("investigationBeforeScreen('sources')");assert.equal(t.notice.textContent,'Opened from Cross-references.');
+    t.run("investigationBeforeScreen('traffic')");assert.equal(t.notice.textContent,'');
+    t.run("investigationNotice('This source is gone.','stale')");t.run("investigationBeforeScreen('tools')");assert.equal(t.notice.textContent,'This source is gone.');
+  }
+  {
     // A stale row id selects nothing and must not cancel the trace in flight.
     const t=setup();let aborted=0;t.state.originTraceController={abort(){aborted++;}};const generation=t.state.originTraceGeneration;
     t.run('selectRequest("request-gone")');

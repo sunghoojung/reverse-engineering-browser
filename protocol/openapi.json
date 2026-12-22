@@ -54501,6 +54501,7 @@
         "description": "A popup window is in front. switch_tab goes back to a tab and leaves it open, close_tab closes it."
       },
       "BrowserNote": {
+        "x-reb-content": false,
         "type": "string",
         "maxLength": 600,
         "description": "What to know before the next action, such as that a popup window is in front."

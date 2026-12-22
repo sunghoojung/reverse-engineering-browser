@@ -256,6 +256,7 @@ fn a_dialog_keeps_its_kind_and_heading_and_drops_what_the_page_says() {
             "get_browser_screenshot",
             "get_browser_snapshot",
             "get_browser_tabs",
+            "get_native_console",
             "session_action"
         ]
     );
@@ -273,7 +274,8 @@ fn a_sentence_of_this_program_comes_through_whole() {
             json!({"incomplete": said, "more": said, "artifact_lookup_error": said,
                 "dispatchers": [row]}),
         ),
-        ("browser_action", json!({"unconfirmed": said})),
+        ("browser_action", json!({"unconfirmed": said, "note": said})),
+        ("get_browser_tabs", json!({"note": said})),
         ("session_action", json!({"unconfirmed": said})),
         (
             "get_session_completeness",

@@ -107,7 +107,7 @@ index ef83e95a..4ce19738 100644
    if (v8_flags.correctness_fuzzer_suppressions) {
      FATAL("Aborting on stack overflow");
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index 0fa89f06..9c081b19 100644
+index 0fa89f06..73d0baf7 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
 @@ -19,6 +19,7 @@
@@ -132,12 +132,34 @@ index 0fa89f06..9c081b19 100644
    const auto key = std::make_pair(callback, kind);
    auto found = callbacks_.find(key);
    if (found != callbacks_.end()) return found->second;
+@@ -2103,6 +2109,10 @@ void RebHostCall::Begin(Isolate* isolate, v8::ExceptionContext context,
+   }
+   RebHostInputs* inputs = RebHostInputs::Get(isolate);
+   if (inputs == nullptr) return;
++  if (RebReplayHooks* hooks = RebReplayHooks::Get();
++      V8_UNLIKELY(hooks) && hooks->Quiet()) {
++    return;
++  }
+   if (inputs->busy()) {
+     inputs->NoteLostCrossing();
+     return;
+@@ -2287,6 +2297,10 @@ struct RebHostCallbackScope::State {
+ RebHostCallbackScope::RebHostCallbackScope(Isolate* isolate, uint32_t kind) {
+   RebHostInputs* inputs = RebHostInputs::Get(isolate);
+   if (inputs == nullptr) return;
++  if (RebReplayHooks* hooks = RebReplayHooks::Get();
++      V8_UNLIKELY(hooks) && hooks->Quiet()) {
++    return;
++  }
+   if (inputs->busy()) {
+     inputs->NoteLostCrossing();
+     return;
 diff --git a/src/execution/reb-replay-hooks.h b/src/execution/reb-replay-hooks.h
 new file mode 100644
-index 00000000..cad9ffb9
+index 00000000..d23f646b
 --- /dev/null
 +++ b/src/execution/reb-replay-hooks.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,56 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -170,6 +192,11 @@ index 00000000..cad9ffb9
 +  // of them |callback|, called with the call kind |kind|, stands for. The answer
 +  // is used in place of the address.
 +  virtual Address NameCallback(Address callback, uint32_t kind) = 0;
++
++  // True while the replay builds a global: what V8 asks of the embedder then,
++  // such as a lookup of a property being defined, is not the page's and writes
++  // no record.
++  virtual bool Quiet() const = 0;
 +
 +  // V8 handles interrupts at a stack check. True when the recorded run was
 +  // ended here, or ran out of stack: |result| is then what the check answers.
@@ -539,10 +566,10 @@ index 00000000..b45504ed
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..81e7dc3e
+index 00000000..c33548d2
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
-@@ -0,0 +1,1015 @@
+@@ -0,0 +1,1032 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -724,6 +751,7 @@ index 00000000..81e7dc3e
 +  std::map<uint64_t, std::string> names;
 +  // The recorder asks no name of a guarded object, which would run the check.
 +  std::set<uint64_t> guarded;
++  std::set<uint64_t> globals;
 +  std::map<uint64_t, std::string> functions;
 +  for (const HostRecord& record : stream.records) {
 +    if (record.kind == reb::kRecordEntity) {
@@ -760,6 +788,15 @@ index 00000000..81e7dc3e
 +      }
 +      continue;
 +    }
++    if (record.kind == reb::kRecordGet && (record.payload & 0xff) == 5 &&
++        record.words.size() > 1 &&
++        reb::CellTag(record.words.back()) ==
++            static_cast<uint8_t>(reb::Tag::kObject)) {
++      Reader asked(stream, record.words, 0);
++      if (Unquoted(asked.Cell()) == "Context::Global") {
++        globals.insert(reb::ObjectNumber(record.words.back()));
++      }
++    }
 +    if (record.kind != reb::kRecordCall) continue;
 +    const int kind = static_cast<int>(record.payload >> 42);
 +    if (record.words.empty()) continue;
@@ -788,7 +825,11 @@ index 00000000..81e7dc3e
 +      behaviour.not_on_window.insert(Unquoted(asked.Cell()));
 +    }
 +    if (kind > 4) {
-+      known.interceptors.insert(kind);
++      if (globals.count(reb::ObjectNumber(receiver)) != 0) {
++        behaviour.global_interceptors.insert(kind);
++      } else {
++        known.interceptors.insert(kind);
++      }
 +      continue;
 +    }
 +    Reader reader(stream, record.words, 1);
@@ -980,7 +1021,7 @@ index 00000000..81e7dc3e
 +
 +// Gives a template what the recording shows of a class.
 +void GlobalBuilder::Behave(v8::Local<v8::ObjectTemplate> made,
-+                           const std::string& name, int fields) {
++                           const std::string& name, int fields, bool global) {
 +  auto found = behaviour_.classes.find(name);
 +  const Behaviour::Class* known =
 +      found == behaviour_.classes.end() ? nullptr : &found->second;
@@ -990,8 +1031,11 @@ index 00000000..81e7dc3e
 +    fields = 0;
 +  }
 +  if (fields > 0) made->SetInternalFieldCount(fields);
-+  if (known == nullptr) return;
-+  auto has = [&](int kind) { return known->interceptors.count(kind) != 0; };
++  if (known == nullptr && !global) return;
++  auto has = [&](int kind) {
++    return (global ? behaviour_.global_interceptors : known->interceptors)
++               .count(kind) != 0;
++  };
 +  const bool named = has(11) || has(12) || has(13) || has(14) || has(15) ||
 +                     has(16) || has(17);
 +  if (named) {
@@ -1019,7 +1063,7 @@ index 00000000..81e7dc3e
 +        has(10) ? Replayer::IndexedDelete : nullptr, nullptr,
 +        has(9) ? Replayer::IndexedDefine : nullptr,
 +        has(7) ? Replayer::IndexedDescribe : nullptr));
-+  } else if (known->special && !named) {
++  } else if (known != nullptr && known->special && !named) {
 +    // Nothing the page did reached the interceptor, so it answers nothing.
 +    made->SetHandler(v8::IndexedPropertyHandlerConfiguration());
 +  }
@@ -1157,7 +1201,7 @@ index 00000000..81e7dc3e
 +      shape_.objects[constructor->object].function_name == "Object") {
 +    // The global of an embedder without an interface for it.
 +    v8::Local<v8::ObjectTemplate> made = v8::ObjectTemplate::New(isolate);
-+    Behave(made, "", 0);
++    Behave(made, "", 0, true);
 +    return made;
 +  }
 +  const int number = constructor->object;
@@ -1169,7 +1213,7 @@ index 00000000..81e7dc3e
 +  made->SetClassName(Text(object.function_name));
 +  ++functions_;
 +  if (HasReadOnlyPrototype(object)) made->ReadOnlyPrototype();
-+  Behave(made->InstanceTemplate(), "", 0);
++  Behave(made->InstanceTemplate(), "", 0, true);
 +  templates_[number].Reset(isolate_, made);
 +  return made->InstanceTemplate();
 +}
@@ -1560,10 +1604,10 @@ index 00000000..81e7dc3e
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/global-shape.h b/src/reb-replay/global-shape.h
 new file mode 100644
-index 00000000..4c22aeff
+index 00000000..044b1e85
 --- /dev/null
 +++ b/src/reb-replay/global-shape.h
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,204 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1659,6 +1703,9 @@ index 00000000..4c22aeff
 +  // Names a window's named properties object was asked for. It is asked only
 +  // for what neither the window nor its prototype has, so these were not there.
 +  std::set<std::string> not_on_window;
++  // The interceptors a window itself was asked through, such as window[0].
++  // A global has no name, and other nameless objects have interceptors too.
++  std::set<int> global_interceptors;
 +  // The attributes of a window that V8 answers from a private value of it,
 +  // without calling the embedder: those whose value the recording shows being
 +  // put there, as the getter's name and the private's description.
@@ -1712,7 +1759,8 @@ index 00000000..4c22aeff
 +  void AddMembers(v8::Local<v8::ObjectTemplate> made,
 +                  const std::string& name);
 +  void Behave(v8::Local<v8::ObjectTemplate> made, const std::string& name,
-+              int fields);
++              int fields,
++              bool global = false);
 +  int OwnerOfThePrototypeOf(int number) const;
 +  v8::Local<v8::FunctionTemplate> TemplateOf(int number);
 +  bool Primitive(const ShapeProperty& property, v8::Local<v8::Value>* value);
@@ -3007,10 +3055,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..c8ad5c3a
+index 00000000..969857e6
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2172 @@
+@@ -0,0 +1,2173 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4004,6 +4052,7 @@ index 00000000..c8ad5c3a
 +  // What the callback may return differs by its type; the slot does not.
 +  const auto& info =
 +      reinterpret_cast<const v8::PropertyCallbackInfo<v8::Value>&>(typed);
++  if (quiet_) return v8::Intercepted::kNo;
 +  v8::HandleScope scope(isolate_);
 +  const size_t index = BeginAnswer(-1);
 +  const HostRecord& call = records()[index];
@@ -5185,10 +5234,10 @@ index 00000000..c8ad5c3a
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..c39f793d
+index 00000000..deb655ff
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,322 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5338,6 +5387,9 @@ index 00000000..c39f793d
 +
 +  // --- V8's questions to a replay ---
 +  Address NameCallback(Address callback, uint32_t kind) override;
++  bool Quiet() const override { return quiet_; }
++  // While quiet, the interceptors of a global answer nothing.
++  void set_quiet(bool quiet) { quiet_ = quiet; }
 +  bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) override;
 +
 +  // Functions of the embedder that stood for the same recorded function, by the
@@ -5489,6 +5541,7 @@ index 00000000..c39f793d
 +  std::map<uint64_t, v8::Global<v8::Script>> bound_scripts_;
 +  std::vector<uint32_t> instantiated_;
 +  std::vector<uint64_t> forced_names_;
++  bool quiet_ = false;
 +  std::map<std::pair<int, int>, uint64_t> callback_of_;
 +  std::map<uint64_t, std::vector<int>> functions_of_;
 +  std::vector<double> clock_;
@@ -5509,10 +5562,10 @@ index 00000000..c39f793d
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..c5f76be3
+index 00000000..685ed03c
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,795 @@
+@@ -0,0 +1,799 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5804,7 +5857,11 @@ index 00000000..c5f76be3
 +  }
 +  realm.context.Reset(isolate_, context);
 +  realms_.push_back(std::move(realm));
-+  if (realms_.back().builder != nullptr) realms_.back().builder->Complete();
++  if (realms_.back().builder != nullptr) {
++    if (replayer_ != nullptr) replayer_->set_quiet(true);
++    realms_.back().builder->Complete();
++    if (replayer_ != nullptr) replayer_->set_quiet(false);
++  }
 +  return scope.Escape(context);
 +}
 +

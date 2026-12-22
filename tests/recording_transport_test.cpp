@@ -21,6 +21,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -659,7 +660,22 @@ void TestProcessWhoseRingsNobodyClaimedIsNamed() {
   close(running[0].descriptor);
   Check(WaitFor(10000, [&] { return running_progress.get().begun.load() > 0; }),
         "its thread is running");
-  Check(client.Release(81, error) && client.Release(82, error) && client.Release(83, error),
+  // The browser's spare renderers: one that never got a page and claimed nothing,
+  // one that never got a page and whose thread had claimed its ring, and one that
+  // was granted no ring at all.
+  std::vector<ReceivedRing> spare;
+  std::vector<ReceivedRing> started;
+  Check(client.Announce(84, 8400, status, error) && client.Grant(84, 1, 1, status, spare, error) &&
+            spare.size() == 2 && client.Announce(85, 8500, status, error) &&
+            client.Grant(85, 1, 0, status, started, error) && started.size() == 1 &&
+            client.Announce(86, 8600, status, error),
+        "three spare renderers are announced: " + error);
+  const pid_t started_pid =
+      SpawnProducer(started[0].descriptor, 45, progress_path, "finish", 20000);
+  Check(started_pid > 0 && Reap(started_pid) == 0, "a thread of the second writes a stream");
+  Check(client.Release(81, error) && client.Release(82, error) && client.Release(83, error) &&
+            client.Release(84, error, true) && client.Release(85, error, true) &&
+            client.Release(86, error, true),
         "all are released: " + error);
   RecorderReply reply;
   Check(client.Status(reply, error), "the recorder answers: " + error);
@@ -669,6 +685,10 @@ void TestProcessWhoseRingsNobodyClaimedIsNamed() {
     close(ring.descriptor);
   }
   close(used[0].descriptor);
+  close(started[0].descriptor);
+  for (const ReceivedRing& ring : spare) {
+    close(ring.descriptor);
+  }
   const int code = recorder.Stop();
   Check(code == 0, "the recorder closes the recording, status " + std::to_string(code));
   const Manifest manifest = ReadManifestFile(recording);
@@ -684,6 +704,25 @@ void TestProcessWhoseRingsNobodyClaimedIsNamed() {
   Check(unused_named, "the process none of whose rings was claimed is named");
   Check(!used_named, "the process whose thread claimed a ring and ended is not");
   Check(!running_named, "the process whose thread claimed a ring and still ran is not");
+  // What the browser says of a spare renderer is kept in the list of processes,
+  // and none of them is a loss.
+  std::set<std::uint64_t> unused_owners;
+  for (const ProcessRecord& process : manifest.processes) {
+    if (process.unused) {
+      unused_owners.insert(process.owner);
+    }
+  }
+  Check(unused_owners == std::set<std::uint64_t>{84, 86},
+        "the spare renderers that claimed no ring are listed as unused, the one that did is not");
+  Check(manifest.processes.size() == 6, "and every process is still listed");
+  for (const std::string& reason : manifest.incomplete) {
+    Check(reason.find("8100") != std::string::npos, "nothing else is a reason: " + reason);
+  }
+  Manifest again;
+  std::string parse_error;
+  Check(ParseManifest(ManifestToJson(manifest), again, parse_error) &&
+            again.processes.size() == 6 && again.processes[3].unused && !again.processes[4].unused,
+        "the field survives a manifest that is read and written again: " + parse_error);
 }
 
 // A reply that does not agree with itself is not acted on: the descriptors that

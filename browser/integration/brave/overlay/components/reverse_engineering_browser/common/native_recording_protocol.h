@@ -73,7 +73,10 @@ struct RecorderRequest final {
   std::uint32_t worker_rings = 0;
   // kAnnounce: the operating system's id of the process, or 0.
   std::uint32_t process_id = 0;
-  std::uint32_t reserved = 0;
+  // kRelease: 1 when the browser put no page in the process (its spare
+  // renderer), so no page script ran in it. 0 when it did, or when nobody says.
+  // The recorder reads it only of a process whose rings nobody claimed.
+  std::uint32_t unused = 0;
 };
 
 struct RecorderGrantedRing final {

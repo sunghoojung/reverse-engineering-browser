@@ -53,6 +53,9 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // queued is published now. Messages it sent first can still be in its pipe,
   // so the host handles them too and goes once the pipe closes.
   static void FinishAfterExit(std::unique_ptr<NativeProbeHost> host);
+  // Tells the recorder that this renderer is done, and whether it ever got a
+  // page. Said once, when the process or the session ends.
+  void ReleaseRecordingRings();
 
   // The client the session requested on this renderer's IPC channel at
   // launch. Configures the renderer at once while a session is active.
@@ -263,7 +266,6 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // asks that come sooner are joined and answered by one request, never
   // dropped.
   void RunPendingRecordingRequest();
-  void ReleaseRecordingRings();
   void ReportExclusions();
   [[nodiscard]] std::uint32_t FrameTab(const std::unordered_map<std::uint64_t, std::uint32_t>& live,
                                        std::uint64_t frame_id) const;

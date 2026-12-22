@@ -396,6 +396,9 @@ void NativeProbeSession::StopSession(const NativeStreamEndReason reason,
   // turns unresolved work into gaps, while the session can still record them.
   for (NativeProbeHost* const host : hosts_) {
     host->Disable(reason);
+    // The recorder releases what a closed connection leaves, but only the browser
+    // knows which of these renderers never got a page.
+    host->ReleaseRecordingRings();
   }
   NativeArtifactCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
   NativeNetworkCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);

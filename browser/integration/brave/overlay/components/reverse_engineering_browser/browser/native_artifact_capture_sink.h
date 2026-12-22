@@ -245,6 +245,17 @@ class NativeArtifactCaptureSink final {
     std::size_t offset = 0;
     NativeArtifactStream stream;
   };
+  // A generated artifact of at most one frame that found the pool full. It is
+  // sent whole once there is room.
+  struct WaitingArtifact final {
+    NativeArtifactHeader header;
+    std::string url;
+    std::string mime_type;
+    mojo_base::BigBuffer content;
+    // Declared after content: the renderer's credit returns once it is gone.
+    // That credit is what bounds the bytes that wait here.
+    base::ScopedClosureRunner content_released;
+  };
   // A script or Wasm response streaming through the tee.
   struct ResponseStream final {
     std::uint64_t request_id = 0;
@@ -386,6 +397,8 @@ class NativeArtifactCaptureSink final {
                          std::span<const std::uint8_t> chunk,
                          base::OnceClosure resume);
   void PumpGeneratedStream(std::uint64_t artifact_id, std::uint64_t generation);
+  void WaitToSendArtifacts();
+  void SendWaitingArtifacts(std::uint64_t generation);
   void OnBodyComplete(std::uint64_t artifact_id, NativeArtifactBodyEnd end);
   // Ends a response stream that failed, with the reason it carries.
   void FailResponseStream(std::uint64_t artifact_id, const char* reason);
@@ -425,10 +438,12 @@ class NativeArtifactCaptureSink final {
   std::atomic<std::uint64_t> next_artifact_id_{1};
   NativeArtifactMemoryPool memory_pool_{kNativeArtifactInFlightBytes,
                                         &NativeArtifactStream::OnPoolSpace};
-  std::atomic<std::size_t> runtime_typed_array_count_{0};
   std::map<std::uint64_t, PendingContext> pending_;
   std::map<std::uint64_t, ResponseStream> response_streams_;
   std::map<std::uint64_t, GeneratedStream> generated_streams_;
+  // By artifact ID, so they are sent in the order they came. While any waits,
+  // one resume is asked for, and every newcomer that can wait joins the end.
+  std::map<std::uint64_t, WaitingArtifact> waiting_artifacts_;
   // One artifact per exact module and document for physical observations.
   // Value is the artifact ID and whether its transfer was already accepted.
   using WasmModuleKey = std::tuple<std::uint32_t,
@@ -439,7 +454,8 @@ class NativeArtifactCaptureSink final {
                                    std::array<std::uint8_t, 32>>;
   std::map<WasmModuleKey, std::pair<std::uint64_t, bool>> wasm_dispatch_modules_;
   NativeWasmSampleBudgetPolicy wasm_sample_budget_{};
-  // Only the browser assigns artifact IDs. Never key this relation by URL.
+  // Only the browser assigns artifact IDs. Never key this relation by URL. One
+  // entry per script whose source this session stored, emptied with it.
   using ScriptKey = std::tuple<int, std::uint64_t, std::uint64_t, std::uint64_t>;
   std::map<ScriptKey, std::uint64_t> allocating_scripts_;
 };

@@ -36,6 +36,12 @@ SpaceWaiters& Waiters() {
   return *waiters;
 }
 
+void AddWaiter(base::OnceClosure resume) {
+  SpaceWaiters& waiters = Waiters();
+  base::AutoLock lock(waiters.lock);
+  waiters.waiting.emplace_back(base::SequencedTaskRunner::GetCurrentDefault(), std::move(resume));
+}
+
 }  // namespace
 
 NativeArtifactStream::NativeArtifactStream() = default;
@@ -140,12 +146,17 @@ std::size_t NativeArtifactStream::Offer(const std::span<const std::uint8_t> data
 }
 
 void NativeArtifactStream::WaitForSpace(base::OnceClosure resume) {
-  {
-    SpaceWaiters& waiters = Waiters();
-    base::AutoLock lock(waiters.lock);
-    waiters.waiting.emplace_back(base::SequencedTaskRunner::GetCurrentDefault(), std::move(resume));
-  }
+  AddWaiter(std::move(resume));
   if (state_ != NativeArtifactStreamState::kOpen || !pool_->ArmSpaceHook()) {
+    OnPoolSpace();
+  }
+}
+
+// static
+void NativeArtifactStream::WaitForPoolSpace(NativeArtifactMemoryPool& pool,
+                                            base::OnceClosure resume) {
+  AddWaiter(std::move(resume));
+  if (!pool.ArmSpaceHook()) {
     OnPoolSpace();
   }
 }

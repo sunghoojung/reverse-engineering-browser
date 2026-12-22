@@ -964,13 +964,17 @@ class NativeRecordingRelay final {
     }
     return grant;
   }
-  void ReleaseRings(std::uint64_t owner) {
+  void ReleaseRings(std::uint64_t owner, bool unused) {
     events.push_back("release:" + std::to_string(owner));
     released.push_back(owner);
+    if (unused) {
+      released_unused.push_back(owner);
+    }
   }
   void Reset(std::uint32_t pool) {
     calls.clear();
     released.clear();
+    released_unused.clear();
     announced.clear();
     events.clear();
     announce_ok = true;
@@ -978,6 +982,7 @@ class NativeRecordingRelay final {
   }
   std::vector<Call> calls;
   std::vector<std::uint64_t> released;
+  std::vector<std::uint64_t> released_unused;
   std::vector<std::pair<std::uint64_t, std::uint32_t>> announced;
   // Every call in the order it was made.
   std::vector<std::string> events;
@@ -1093,8 +1098,10 @@ class RenderProcessHost {
     for (auto* frame : frames)
       callback(frame);
   }
+  bool IsUnused() const { return unused; }
   int id = 1;
   bool present = true;
+  bool unused = false;
   std::vector<RenderFrameHost*> frames;
   TestProcess process_{123};
 };

@@ -312,9 +312,9 @@ setInterval(() => {}, 1000);
     // The browser's transport says what it could not deliver, or what it
     // flushed at a clean quit, on its own stderr; the end report carries it.
     {name: "browser-reports-lost-records", stubborn: [], signal: "browser", code: 0,
-      log: "REB_TRANSPORT_LOSS session=7 reason=quit_flush_timeout lost=12 ring=4 spill=8 sent=100 in_flight=0 after_close=0 unreported_drops=0 unsent_artifacts=0\n" +
+      log: "REB_TRANSPORT_LOSS session=7 reason=quit_flush_timeout lost=12 ring=4 spill=8 sent=100 in_flight=0 after_close=0 unreported_drops=0 unsent_artifacts=0 reported_drops=0 gap_records=0\n" +
         "[1:2:ERROR:native_probe_socket_client.cc(1)] REB_TRANSPORT_LOSS session=7 chromium copy\n",
-      note: " The browser reported records it could not deliver to the broker: session=7 reason=quit_flush_timeout lost=12 ring=4 spill=8 sent=100 in_flight=0 after_close=0 unreported_drops=0 unsent_artifacts=0."},
+      note: " The browser reported records it could not deliver to the broker: session=7 reason=quit_flush_timeout lost=12 ring=4 spill=8 sent=100 in_flight=0 after_close=0 unreported_drops=0 unsent_artifacts=0 reported_drops=0 gap_records=0."},
     {name: "browser-flushed-at-quit", stubborn: [], signal: "browser", code: 0,
       log: "REB_TRANSPORT_FLUSH session=7 sent=5000 spill_dropped=0 after_close=0\n",
       note: " The browser delivered its queue to the broker at quit: session=7 sent=5000 spill_dropped=0 after_close=0."},

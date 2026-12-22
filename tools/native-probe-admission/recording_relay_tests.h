@@ -361,7 +361,7 @@ void RecordingRelayReleaseNeverWaits() {
   std::uint32_t sent = 0;
   while (relay.counters().releases_failed == 0 && sent < 1'000'000) {
     const auto start = std::chrono::steady_clock::now();
-    relay.ReleaseRings(3);
+    relay.ReleaseRings(3, false);
     slowest = std::max(slowest, std::chrono::steady_clock::now() - start);
     ++sent;
   }
@@ -447,9 +447,15 @@ void RecordingChainReachesTheDisk() {
   }
   assert(emitted.size() == kMainEvents + kWorkerEvents);
 
+  // The browser's spare renderer ends too, with rings no thread took. The
+  // browser says it never got a page, so the recording is still whole.
+  assert(relay.AnnounceProcess(9, 0));
+  assert(relay.GrantRings(9, 1, 1).rings.size() == 2);
+  relay.ReleaseRings(9, true);
+
   // The recorder sends no answer to a release, so the browser waits for none.
   const auto release_start = std::chrono::steady_clock::now();
-  relay.ReleaseRings(7);
+  relay.ReleaseRings(7, false);
   assert(std::chrono::steady_clock::now() - release_start < std::chrono::milliseconds(100));
   assert(relay.counters().releases_failed == 0);
   base::RunPostedTasks();
@@ -467,8 +473,10 @@ void RecordingChainReachesTheDisk() {
   assert(report.complete() && report.streams.size() == 2);
   const reb::recording::Manifest manifest = rt::ReadManifestFile(recording);
   assert(manifest.closed && manifest.streams.size() == 2);
-  assert(manifest.processes.size() == 1 && manifest.processes[0].owner == 7 &&
-         manifest.processes[0].process_id == 4242 && manifest.processes[0].rings == 2);
+  assert(manifest.processes.size() == 2 && manifest.processes[0].owner == 7 &&
+         manifest.processes[0].process_id == 4242 && manifest.processes[0].rings == 2 &&
+         !manifest.processes[0].unused);
+  assert(manifest.processes[1].owner == 9 && manifest.processes[1].unused);
   std::size_t main_events = 0;
   std::size_t worker_events = 0;
   for (const auto& stream : manifest.streams) {
@@ -541,7 +549,7 @@ void RecordingChainNamesASecondIsolate() {
   v8::AppendNativeRecord(first, v8::NativeRecordKind::kJsFunction, 1, entry, 1);
   NativeRecording::Get().DetachIsolate(first);
   reb_test::DeleteIsolate(first);
-  relay.ReleaseRings(8);
+  relay.ReleaseRings(8, false);
   relay.StopSession();
   transport.Disable();
   assert(recorder.Stop() == 0);

@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import threading
 import time
+from types import SimpleNamespace
 
+from live_acceptance.stored import alive, launcher_of
 from vmre_kit.mcp import TARGET
 
 from . import corpus
@@ -62,6 +64,24 @@ def evidence(session: Path) -> dict:
     return counts
 
 
+def ended(launcher: int, seconds: float) -> bool:
+    """Whether the session's launcher left within `seconds`."""
+    deadline = time.monotonic() + seconds
+    while alive(launcher):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def recording_verdict(stored: Path) -> str:
+    """What the launcher's check of the recording said when the session ended."""
+    checked = stored / "recording-verification.json"
+    if not checked.is_file():
+        raise RuntimeError(f"the session ended without a check of its recording: {checked}")
+    return "complete" if json.loads(checked.read_text())["complete"] else "incomplete"
+
+
 def capture(case: corpus.Case, pages: Path, out: Path, brave: Path, complete: bool = False,
             seconds: float = 8) -> dict:
     """One session for each load of the case. The record is that of the first."""
@@ -86,12 +106,15 @@ def load(case: corpus.Case, folder: Path, out: Path, given: Path, suffix: str, b
     brave_arguments, env = brave_environment(brave, work / "home")
     server = Server(folder)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    session = None
+    session = launcher = None
     try:
         flags = [*FLAGS[case.machine], *(["--complete-recording"] if complete else [])]
         session = reb_api("session", "start", "--url", server.url, "--localhost-only", "--fresh-profile",
                           "--confirm-sensitive-capture", "--sessions-root", str(work / "sessions"), *flags,
                           *brave_arguments, env=env)
+        launcher = launcher_of(SimpleNamespace(session_id=session["session_id"]))
+        if launcher is None:
+            raise RuntimeError("the session's launcher is not running")
         if not server.arrived.wait(120):
             raise RuntimeError("the page did not send its result within 120 seconds")
         time.sleep(seconds)                     # what the page did still has to reach the store
@@ -104,17 +127,14 @@ def load(case: corpus.Case, folder: Path, out: Path, given: Path, suffix: str, b
         server.shutdown()
         server.server_close()
     stored = Path(session["session_dir"])
-    deadline = time.monotonic() + 60
-    while subprocess.run(["pgrep", "-f", str(work)], capture_output=True, check=False).returncode == 0:
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"processes of {work} are still running; end them")
-        time.sleep(0.5)
+    # The launcher leaves last, after it checked the recording, which takes a while for a large one.
+    if not ended(launcher, 900 if complete else 60):
+        raise RuntimeError(f"the session's launcher {launcher} is still running; end it")
     posted, answer = server.posted[0], corpus.answer_of(case)["demo"]
     if case.program != "env" and posted != {"input": answer["input"], "output": answer["output"]}:
         raise RuntimeError(f"the page computed {posted}, not {answer}")
-    verdict_path = stored / "recording-verification.json"
-    verdict = json.loads(verdict_path.read_text()).get("verdict") if verdict_path.is_file() else None
-    record = {"case": case.id, "brave": str(brave), "recorder": verdict_path.is_file(), "verdict": verdict,
+    record = {"case": case.id, "brave": str(brave), "recorder": complete,
+              "verdict": recording_verdict(stored) if complete else None,
               "options": flags, "evidence": evidence(stored)}
     # What the solver gets: the store and the page, without logs, profile or anything of ours.
     given.mkdir(parents=True, exist_ok=True)

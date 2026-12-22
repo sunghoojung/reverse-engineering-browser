@@ -320,7 +320,15 @@
       modules.set(sha256, {version: null, names}); etag = null; writes++;
       if (before !== name) renamed();
     }
-    return {read, rename, ready: () => modules !== null, nameOf: identity => modules?.get(identity.sha256)?.names.get(identity.function) ?? null,
+    // Where one module stands in the last list read, for views that keep more
+    // of it than the names (wasm_comments.js): `version` moves with every
+    // write, null means read it again. Undefined before the first list.
+    const moduleState = sha256 => {
+      if (modules === null) return undefined;
+      const kept = modules.get(sha256);
+      return kept ? {version: kept.version, damaged: Boolean(kept.damaged)} : {version: 'none', damaged: false};
+    };
+    return {read, rename, moduleState, ready: () => modules !== null, nameOf: identity => modules?.get(identity.sha256)?.names.get(identity.function) ?? null,
       any: () => [...modules?.values() ?? []].some(module => module.names.size)};
   }
   const conflictMessage = current => current
@@ -465,7 +473,7 @@
     };
     const has = type => type === 'wasm-function' && wasm.ready() ? wasm.any() : [...names.keys()].some(key => key.startsWith(`["${type}"`));
     const cancel = () => {for (const controller of active) controller.abort(); following?.abort();};
-    return {model, load, rename, observe, poll, nameOf, has, cancel, entries: () => [...names]};
+    return {model, load, rename, observe, poll, nameOf, has, cancel, wasmModule: wasm.moduleState, entries: () => [...names]};
   }
 
   // Resolve names for a set of retained records. A record whose identity is
@@ -600,7 +608,7 @@
     const controller = {
       model: store.model, load: () => supported ? store.load() : Promise.resolve(false), observe: store.observe,
       poll: () => supported ? store.poll() : Promise.resolve(false),
-      nameOf: store.nameOf, has: store.has, identityFor, nameFor, begin, close, editing: () => editor?.target.identity ?? null,
+      nameOf: store.nameOf, has: store.has, wasmModule: store.wasmModule, identityFor, nameFor, begin, close, editing: () => editor?.target.identity ?? null,
       // Handing the provider to a palette transfers registration to it.
       paletteProvider: () => {registered = true; return provider;}, registerPalette: register
     };

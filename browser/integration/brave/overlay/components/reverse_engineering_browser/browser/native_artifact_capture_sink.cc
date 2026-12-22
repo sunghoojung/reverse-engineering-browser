@@ -31,7 +31,6 @@
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
 #include "brave/components/reverse_engineering_browser/browser/native_response_body_capture.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
-#include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 #include "crypto/hash.h"
 #include "services/network/public/cpp/data_element.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -108,6 +107,27 @@ const char* OpenFailure(const NativeArtifactStream& stream) {
                                                                    : "transfer_disconnected";
 }
 
+// Queues `content` in one frame. False when the writer is gone. BigBuffer may
+// be shared memory the renderer can still write, so it is copied once here,
+// before anything reads it.
+bool EnqueueWhole(const NativeArtifactHeader& header,
+                  const std::string& url,
+                  const std::string& mime_type,
+                  const mojo_base::BigBuffer& content,
+                  NativeArtifactReservation reservation) {
+  const std::span<const std::uint8_t> received(content);
+  auto transfer = std::make_unique<NativeArtifactTransfer>();
+  transfer->header = header;
+  transfer->header.content_size = received.size();
+  transfer->header.url_size = static_cast<std::uint32_t>(url.size());
+  transfer->header.mime_type_size = static_cast<std::uint32_t>(mime_type.size());
+  transfer->url = url;
+  transfer->mime_type = mime_type;
+  transfer->content.assign(received.begin(), received.end());
+  transfer->reservation = std::move(reservation);
+  return NativeArtifactSocketClient::Get().Enqueue(std::move(transfer));
+}
+
 }  // namespace
 
 NativeArtifactCaptureSink& NativeArtifactCaptureSink::Get() {
@@ -157,6 +177,7 @@ void NativeArtifactCaptureSink::SetEmitter(
   pending_.clear();
   response_streams_.clear();
   generated_streams_.clear();
+  waiting_artifacts_.clear();
   guest_groups_.clear();
   guest_invocations_.clear();
   guest_dispatches_.clear();
@@ -168,7 +189,6 @@ void NativeArtifactCaptureSink::SetEmitter(
   guest_host_parent_lost_gap_emitted_ = false;
   wasm_dispatch_modules_.clear();
   wasm_sample_budget_ = {};
-  runtime_typed_array_count_.store(0, std::memory_order_relaxed);
   allocating_scripts_.clear();
   emitter_.store(emitter, std::memory_order_release);
   NativeResponseBodyCapture::Get().Configure(emitter, session_id, category_mask,
@@ -549,11 +569,6 @@ void NativeArtifactCaptureSink::CaptureRuntimeTypedArray(
     if (script_source.size() == 0) {
       EmitResult(NativeProbeType::kArtifactCaptureFailed, 0, 0, frame_id,
                  "allocating_script_unavailable", NativeProbeCategory::kVm);
-      return;
-    }
-    if (allocating_scripts_.size() >= kRuntimeTypedArraySessionSnapshots) {
-      EmitResult(NativeProbeType::kArtifactCaptureFailed, 0, 0, frame_id,
-                 "allocating_script_registry_limit", NativeProbeCategory::kVm);
       return;
     }
     // Eval source uses the same exact-script capture path. is_eval is kept on
@@ -1523,15 +1538,6 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
                creator_process_id);
     return 0;
   }
-  if (is_runtime_typed_array &&
-      runtime_typed_array_count_.fetch_add(1, std::memory_order_relaxed) >=
-          kRuntimeTypedArraySessionSnapshots) {
-    EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "runtime_typed_array_session_limit", result_category, parent_event,
-               creator_process_id);
-    return 0;
-  }
-
   const std::string captured_url(source_url);
   const std::string mime_type = kind == NativeArtifactKind::kJavaScript         ? "text/javascript"
                                 : kind == NativeArtifactKind::kWasm             ? "application/wasm"
@@ -1585,33 +1591,80 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
     PumpGeneratedStream(artifact_id, capture_generation);
     return artifact_id;
   }
-  // BigBuffer may be shared writable memory owned by the renderer. Copy once
-  // in the browser before transfer to avoid a TOCTOU race.
-  auto reservation = NativeArtifactReservation::Acquire(
-      memory_pool_, content.size() + captured_url.size() + mime_type.size(),
-      NativeArtifactPoolUse::kWhole);
-  if (!reservation.is_valid()) {
-    EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "active_memory_limit", result_category, parent_event, creator_process_id);
-    return 0;
-  }
-  const std::span<const std::uint8_t> received(content);
-  auto transfer = std::make_unique<NativeArtifactTransfer>();
-  transfer->header = header;
-  transfer->header.content_size = received.size();
-  transfer->header.url_size = static_cast<std::uint32_t>(captured_url.size());
-  transfer->header.mime_type_size = static_cast<std::uint32_t>(mime_type.size());
-  transfer->url = captured_url;
-  transfer->mime_type = mime_type;
-  transfer->content.assign(received.begin(), received.end());
-  transfer->reservation = std::move(reservation);
-  if (!NativeArtifactSocketClient::Get().Enqueue(std::move(transfer))) {
-    EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "transfer_disconnected", result_category, parent_event, creator_process_id);
-    return 0;
+  // A page can hand over thousands of small artifacts in one task, faster than
+  // the writer drains them. What is still charged to its renderer's credit
+  // waits for room below the stream mark, as a stream's bytes do; the headroom
+  // above the mark stays for content that nothing else bounds.
+  const bool can_wait = static_cast<bool>(content_released);
+  if (!can_wait || waiting_artifacts_.empty()) {
+    auto reservation = NativeArtifactReservation::Acquire(
+        memory_pool_, content.size() + captured_url.size() + mime_type.size(),
+        can_wait ? NativeArtifactPoolUse::kStream : NativeArtifactPoolUse::kWhole);
+    if (reservation.is_valid()) {
+      if (!EnqueueWhole(header, captured_url, mime_type, content, std::move(reservation))) {
+        EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
+                   "transfer_disconnected", result_category, parent_event, creator_process_id);
+        return 0;
+      }
+      pending_.emplace(artifact_id, std::move(context));
+      return artifact_id;
+    }
+    if (!can_wait) {
+      EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
+                 "active_memory_limit", result_category, parent_event, creator_process_id);
+      return 0;
+    }
   }
   pending_.emplace(artifact_id, std::move(context));
+  const bool first = waiting_artifacts_.empty();
+  waiting_artifacts_.emplace(artifact_id,
+                             WaitingArtifact{.header = header,
+                                             .url = captured_url,
+                                             .mime_type = mime_type,
+                                             .content = std::move(content),
+                                             .content_released = std::move(content_released)});
+  if (first) {
+    WaitToSendArtifacts();
+  }
   return artifact_id;
+}
+
+void NativeArtifactCaptureSink::WaitToSendArtifacts() {
+  NativeArtifactStream::WaitForPoolSpace(
+      memory_pool_,
+      base::BindOnce(&NativeArtifactCaptureSink::SendWaitingArtifacts, base::Unretained(this),
+                     generation_.load(std::memory_order_acquire)));
+}
+
+void NativeArtifactCaptureSink::SendWaitingArtifacts(const std::uint64_t generation) {
+  if (generation != generation_.load(std::memory_order_acquire)) {
+    return;
+  }
+  // Settling can run a hook that offers or ends more, so each turn starts
+  // from the map as it is.
+  while (!waiting_artifacts_.empty() && generation == generation_.load(std::memory_order_acquire)) {
+    const auto next = waiting_artifacts_.begin();
+    WaitingArtifact& waiting = next->second;
+    auto reservation = NativeArtifactReservation::Acquire(
+        memory_pool_, waiting.content.size() + waiting.url.size() + waiting.mime_type.size(),
+        NativeArtifactPoolUse::kStream);
+    if (!reservation.is_valid()) {
+      WaitToSendArtifacts();
+      return;
+    }
+    const std::uint64_t artifact_id = next->first;
+    const bool sent = EnqueueWhole(waiting.header, waiting.url, waiting.mime_type, waiting.content,
+                                   std::move(reservation));
+    waiting_artifacts_.erase(next);
+    if (sent) {
+      // The receiver's ACK reports it through pending_.
+      continue;
+    }
+    // No ACK will come, so this settles everything that waited for one.
+    if (auto context = pending_.extract(artifact_id)) {
+      SettleTransfer(artifact_id, context.mapped(), false, "transfer_disconnected");
+    }
+  }
 }
 
 void NativeArtifactCaptureSink::PumpGeneratedStream(const std::uint64_t artifact_id,

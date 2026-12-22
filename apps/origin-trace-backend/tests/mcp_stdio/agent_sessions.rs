@@ -186,6 +186,12 @@ fn an_agent_starts_drives_and_ends_its_own_live_session() {
     );
     let session = &started["result"]["structuredContent"];
     assert_eq!(session["session_id"], "4242");
+    // This stand-in launcher does not say how many sites it left out, which
+    // the answer gives as null and never as 0.
+    assert_eq!(
+        session.get("js_dispatch_sites_left_out"),
+        Some(&Value::Null)
+    );
     assert_eq!(session["url_opened"], true);
     assert_eq!(session["capture_observed"], true);
     assert_eq!(session["canonical_endpoint"], false);

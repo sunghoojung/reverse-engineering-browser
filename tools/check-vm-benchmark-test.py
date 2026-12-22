@@ -102,6 +102,43 @@ class Corpus(unittest.TestCase):
                 run = node.run(corpus.array_build(case, 0)[0].script, "p", pairs)
                 self.assertEqual([result["output"] for result in run], corpus.expected(case, pairs))
 
+    def test_the_sealed_machine_computes_its_reference_and_its_answer(self):
+        case = corpus.BY_ID["c12"]
+        answer = corpus.answer_of(case)
+        self.assertEqual(json.loads(json.dumps(corpus.sealed_answer(case))), answer)
+        with tempfile.TemporaryDirectory() as folder:
+            pages = Path(folder)
+            corpus.sealed_answer(case, pages)
+            key = json.loads((pages / "c12.key.json").read_text())
+            self.assertNotIn(str(key["seal"]), "".join((pages / "c12" / name).read_text()
+                                                       for name in ("program.js", "main.js", "index.html")))
+            words = (pages / "c12/program.js").read_text().split("=", 1)[1].strip(" ;\n")
+            tests = answer["tests"][:3] + answer["tests"][-3:]      # short and long inputs
+            script = corpus.MAIN.replace("(async () => {", "const run = async (demo) => {").replace(
+                "})();", "};")
+            node_script = f"""const fs = require("node:fs"), window = {{program: {words}}};
+              const navigator = {{hardwareConcurrency: 6}}, got = [];
+              const send = (_, output) => got.push(output);
+              const fetch = async (url) => url.startsWith("/key")
+                ? {{json: async () => ({{t: ({key["seal"]} - 6 * {key["factor"]}) >>> 0}})}} : url;
+              WebAssembly.instantiateStreaming = async (_, imports) => WebAssembly.instantiate(
+                fs.readFileSync({json.dumps(str(pages / "c12/vm.wasm"))}), imports);
+              {script}
+              (async () => {{ for (const demo of {json.dumps([test["input"] for test in tests])}) await run(demo);
+                console.log(JSON.stringify(got)); }})();"""
+            done = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, check=True, timeout=60)
+        self.assertEqual(json.loads(done.stdout), [test["output"] for test in tests])
+
+    def test_the_bytes_of_the_sealed_program_do_not_name_their_handlers(self):
+        answer = corpus.answer_of(corpus.BY_ID["c12"])
+        numbers: dict[int, set] = {}
+        for line in answer["instructions"]:
+            numbers.setdefault(line["opcode"], set()).add(line["stored"] % len(answer["handlers"]))
+        self.assertTrue(any(len(found) > 1 for found in numbers.values()))
+        self.assertGreaterEqual(len(answer["handlers"]), 90)
+        self.assertGreaterEqual(sum(handler["ran"] for handler in answer["handlers"].values()), 35)
+        self.assertGreater(len(answer["unseen"]), 8)
+
     def test_nothing_in_an_array_page_names_a_handler(self):
         script = corpus.array_build(corpus.BY_ID["c9"], 0)[0].script
         for name in ("push", "load", "store"):
@@ -277,6 +314,20 @@ class Kit(unittest.TestCase):
 
 
 class Page(unittest.TestCase):
+    def test_the_fetched_value_and_the_browser_value_make_the_seal(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()):
+            pages = Path(folder) / "c12"
+            pages.mkdir()
+            pages.with_name("c12.key.json").write_text(json.dumps({"seal": 5, "factor": 3}))
+            server = Server(pages)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                answer = json.load(urllib.request.urlopen(server.url + "key?c=4", timeout=10))
+                self.assertEqual((answer["t"] + 4 * 3) % 2**32, 5)
+            finally:
+                server.shutdown()
+                server.server_close()
+
     def test_the_server_takes_only_the_result(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()):
             (Path(folder) / "index.html").write_text("page")
@@ -289,6 +340,8 @@ class Page(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError):
                     urllib.request.urlopen(server.url + "other", b"{}", timeout=10)
                 self.assertEqual(server.posted, [{"input": "a"}])
+                with self.assertRaises(urllib.error.HTTPError):
+                    urllib.request.urlopen(server.url + "key?c=8", timeout=10)
             finally:
                 server.shutdown()
                 server.server_close()

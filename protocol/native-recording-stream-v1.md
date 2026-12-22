@@ -1392,13 +1392,15 @@ its SHA-256 and length.
 
 **When.** Two calls can end in another order than they were made. A `host_read` of
 kind 12 stands where V8 went on with a call: for a compilation, and again for the
-instantiation that followed it. It stands right before the `host_settle` that
-answers the call, and an entity names only the call of the last such record.
+instantiation that followed it. It stands right before the `host_settle` it leads
+to, and an entity names only the call of the last such record. `instantiate` of
+bytes has two: the first settles a promise of V8's own with the module, the second
+the page's with both objects.
 Where an instantiation runs the page's code (the getters of the imports, a start
 function), the calls that code makes stand between the two records. That code is
 entered by V8 for the page and not by the embedder, so there is no `host_enter`.
-What V8 does with promises of its own on the way is not a record either: the
-same call does it again.
+Where V8 settles or runs something for the call without the embedder, there is no
+record either: the same call does it again.
 
 **Its bytes.** The blob number of the `wasm_module` record says where they are:
 

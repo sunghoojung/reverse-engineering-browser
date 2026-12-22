@@ -71,9 +71,11 @@ pub struct CaseReport {
 }
 
 /// The light cases that lose an input: a program that passes a value V8 does
-/// not keep, and Wasm bytes that came on a thread the recorder does not see.
-const LIGHT_CASES_WITH_A_MARK: [&str; 2] = [
+/// not keep, an error whose text reads as the lines of frames, and Wasm bytes
+/// that came on a thread the recorder does not see.
+const LIGHT_CASES_WITH_A_MARK: [&str; 3] = [
     "host-inputs-Light-paths-1",
+    "host-inputs-Light-Errors",
     "host-inputs-Light-WasmBytesOfAnotherThread",
 ];
 

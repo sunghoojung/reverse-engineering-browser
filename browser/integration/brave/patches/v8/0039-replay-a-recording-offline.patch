@@ -539,10 +539,10 @@ index 00000000..b45504ed
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..6b7714c3
+index 00000000..9816c0a6
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
-@@ -0,0 +1,933 @@
+@@ -0,0 +1,1009 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -721,9 +721,18 @@ index 00000000..6b7714c3
 +Behaviour BehaviourOf(const Stream& stream) {
 +  Behaviour behaviour;
 +  std::map<uint64_t, std::string> names;
++  // The recorder asks no name of a guarded object, which would run the check.
++  std::set<uint64_t> guarded;
++  std::map<uint64_t, std::string> functions;
 +  for (const HostRecord& record : stream.records) {
 +    if (record.kind == reb::kRecordEntity) {
 +      const EntityRecord entity = ParseEntity(stream, record);
++      if (entity.kind == reb::EntityKind::kFunction) {
++        functions[entity.number] = Unquoted(entity.name);
++      } else if (entity.kind == reb::EntityKind::kHostObject &&
++                 (entity.name.empty() || entity.name.front() != '"')) {
++        guarded.insert(entity.number);
++      }
 +      if (entity.kind == reb::EntityKind::kSymbol) {
 +        const std::string description = Unquoted(entity.name);
 +        const std::string getter = CachedGetter(description);
@@ -737,6 +746,8 @@ index 00000000..6b7714c3
 +      }
 +      const std::string name = Unquoted(entity.name);
 +      names[entity.number] = name;
++      behaviour.embedder_fields |=
++          (entity.flags & reb::kEntityEmbedderFields) != 0;
 +      // The recorder calls an object with embedder fields a host object, so an
 +      // embedder's class that it calls another has none.
 +      Behaviour::Class& known = behaviour.classes[name];
@@ -748,6 +759,19 @@ index 00000000..6b7714c3
 +    }
 +    if (record.kind != reb::kRecordCall) continue;
 +    const int kind = static_cast<int>(record.payload >> 42);
++    if (record.words.empty()) continue;
++    // A guarded object is named by the interface whose constructor made it.
++    if (kind == 1 && record.words.size() > 1 &&
++        reb::CellTag(record.words[0]) ==
++            static_cast<uint8_t>(reb::Tag::kObject) &&
++        guarded.count(reb::ObjectNumber(record.words[0])) != 0 &&
++        reb::CellTag(record.words[1]) ==
++            static_cast<uint8_t>(reb::Tag::kObject)) {
++      auto maker = functions.find(reb::ObjectNumber(record.words[1]));
++      if (maker != functions.end()) {
++        behaviour.access_checked.insert(maker->second);
++      }
++    }
 +    if (kind < 3) continue;
 +    const uint64_t receiver = record.words[0];
 +    if (reb::CellTag(receiver) != static_cast<uint8_t>(reb::Tag::kObject)) {
@@ -818,6 +842,15 @@ index 00000000..6b7714c3
 +    }
 +  }
 +  FindReceivers();
++  // Its members stand on the object itself, such as those of location.
++  for (const auto& instance : shape_.instances) {
++    const ShapeObject& object = shape_.objects[instance.second];
++    if (behaviour_.access_checked.count(object.name) == 0) continue;
++    for (const ShapeProperty& property : object.properties) {
++      guarded_functions_.insert(property.object);
++      guarded_functions_.insert(property.setter);
++    }
++  }
 +  number_ = Builders().size();
 +  Builders().push_back(this);
 +  // Reading what is not known is no call of the embedder.
@@ -950,6 +983,8 @@ index 00000000..6b7714c3
 +      found == behaviour_.classes.end() ? nullptr : &found->second;
 +  if (known != nullptr && known->embedder_fields >= 0) {
 +    fields = known->embedder_fields;
++  } else if (!behaviour_.embedder_fields) {
++    fields = 0;
 +  }
 +  if (fields > 0) made->SetInternalFieldCount(fields);
 +  if (known == nullptr) return;
@@ -1030,6 +1065,10 @@ index 00000000..6b7714c3
 +                constructs ? v8::ConstructorBehavior::kAllow
 +                           : v8::ConstructorBehavior::kThrow);
 +  made->SetClassName(Text(object.function_name));
++  // A function of a guarded interface asks again before it runs.
++  if (guarded_functions_.count(number) != 0) {
++    made->SetAcceptAnyReceiver(false);
++  }
 +  ++functions_;
 +  if (constructs) {
 +    // A second constructor for the objects of another, such as Option for those
@@ -1048,6 +1087,10 @@ index 00000000..6b7714c3
 +        (real_[parent].IsEmpty() || !templates_[parent].IsEmpty())) {
 +      made->Inherit(TemplateOf(parent));
 +    }
++    if (behaviour_.access_checked.count(object.function_name) != 0) {
++      made->InstanceTemplate()->SetAccessCheckCallback(Replayer::MayAccess);
++      AddMembers(made->InstanceTemplate(), object.function_name);
++    }
 +    Behave(made->InstanceTemplate(), object.function_name, 1);
 +    // A property of the objects themselves that a callback answers.
 +    const Behaviour::Class* known = BehaviourOf(object.function_name);
@@ -1061,6 +1104,39 @@ index 00000000..6b7714c3
 +  }
 +  templates_[number].Reset(isolate_, made);
 +  return made;
++}
++
++// The members of a guarded interface stand on each object, as those of location
++// do, so an object the embedder builds or copies has them from the start.
++void GlobalBuilder::AddMembers(v8::Local<v8::ObjectTemplate> made,
++                               const std::string& name) {
++  for (const auto& instance : shape_.instances) {
++    const ShapeObject& object = shape_.objects[instance.second];
++    if (object.name != name) continue;
++    for (const ShapeProperty& property : object.properties) {
++      const auto attributes =
++          static_cast<v8::PropertyAttribute>(property.attributes);
++      auto function = [this](int number) {
++        return number >= 0 && shape_.objects[number].function
++                   ? TemplateOf(number)
++                   : v8::Local<v8::FunctionTemplate>();
++      };
++      v8::Local<v8::Value> value;
++      if (property.kind == "get") {
++        made->SetAccessorProperty(
++            KeyOf(property.key), function(property.object),
++            function(property.setter),
++            static_cast<v8::PropertyAttribute>(attributes & ~v8::ReadOnly));
++      } else if (property.kind == "object") {
++        if (!function(property.object).IsEmpty()) {
++          made->Set(KeyOf(property.key), function(property.object), attributes);
++        }
++      } else if (Primitive(property, &value)) {
++        made->Set(KeyOf(property.key), value, attributes);
++      }
++    }
++    return;
++  }
 +}
 +
 +v8::Local<v8::ObjectTemplate> GlobalBuilder::GlobalTemplate(
@@ -1478,10 +1554,10 @@ index 00000000..6b7714c3
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/global-shape.h b/src/reb-replay/global-shape.h
 new file mode 100644
-index 00000000..47232bbe
+index 00000000..792238d4
 --- /dev/null
 +++ b/src/reb-replay/global-shape.h
-@@ -0,0 +1,189 @@
+@@ -0,0 +1,198 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1566,6 +1642,12 @@ index 00000000..47232bbe
 +    int embedder_fields = -1;                 // below 0 when none was seen
 +  };
 +  std::map<std::string, Class> classes;
++  // Whether any object of the stream has embedder fields. Where the recorded
++  // browser's wrappers have none, a class the stream does not name has none.
++  bool embedder_fields = false;
++  // The interfaces whose objects the embedder guards: V8 asks it before an
++  // access to one, and the recording holds each answer.
++  std::set<std::string> access_checked;
 +  // Names a window's named properties object was asked for. It is asked only
 +  // for what neither the window nor its prototype has, so these were not there.
 +  std::set<std::string> not_on_window;
@@ -1619,6 +1701,8 @@ index 00000000..47232bbe
 +  void Know(int number, v8::Local<v8::Object> value);
 +  void Match(int number, v8::Local<v8::Value> value);
 +  void MatchAll();
++  void AddMembers(v8::Local<v8::ObjectTemplate> made,
++                  const std::string& name);
 +  void Behave(v8::Local<v8::ObjectTemplate> made, const std::string& name,
 +              int fields);
 +  int OwnerOfThePrototypeOf(int number) const;
@@ -1655,6 +1739,7 @@ index 00000000..47232bbe
 +  std::vector<std::string> problems_;
 +  bool describing_ = false;
 +  size_t number_ = 0;  // among the builders of the process
++  std::set<int> guarded_functions_;
 +  int functions_ = 0;
 +  int found_ = 0;
 +  int unknown_values_ = 0;
@@ -2885,10 +2970,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..2e20cbf7
+index 00000000..6b229590
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2124 @@
+@@ -0,0 +1,2154 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2975,6 +3060,7 @@ index 00000000..2e20cbf7
 +  for (auto& entry : scripts_) entry.second.Reset();
 +  for (auto& entry : modules_) entry.second.Reset();
 +  for (auto& entry : bound_scripts_) entry.second.Reset();
++  guarded_.Reset();
 +  kept_.clear();
 +}
 +
@@ -3297,6 +3383,11 @@ index 00000000..2e20cbf7
 +    Refuse("the page gets document.all, whose typeof is undefined and which "
 +           "nothing here can stand for",
 +           definition.record);
++  }
++  if (entity.kind == EntityKind::kHostObject &&
++      (entity.name.empty() || entity.name.front() != '"') &&
++      !guarded_.IsEmpty()) {
++    return bind(guarded_.Get(isolate_)->Clone(isolate_));
 +  }
 +  v8::Local<v8::Value> made = host_->Make(entity);
 +  if (!made.IsEmpty()) return bind(made);
@@ -4252,6 +4343,21 @@ index 00000000..2e20cbf7
 +         end);
 +  }
 +  BindCell(exit.words[0], finished ? result : try_catch.Exception());
++  if (kind == 2 && finished && IsGuarded(exit.words[0]) &&
++      result->IsObject()) {
++    guarded_.Reset(isolate_, result.As<v8::Object>());
++  }
++}
++
++// An object V8 asks about before an access, whose name the recorder left out.
++bool Replayer::IsGuarded(uint64_t cell) const {
++  if (!Is(cell, Tag::kObject)) return false;
++  auto found = definitions_.find(reb::ObjectNumber(cell));
++  if (found == definitions_.end()) return false;
++  const EntityRecord entity =
++      ParseEntity(stream_, records()[found->second.record]);
++  return entity.kind == EntityKind::kHostObject &&
++         (entity.name.empty() || entity.name.front() != '"');
 +}
 +
 +void Replayer::Settle(const HostRecord& record) {
@@ -4924,6 +5030,15 @@ index 00000000..2e20cbf7
 +  return reb::IntValue(words[0]) != 0;
 +}
 +
++bool Replayer::MayAccess(v8::Local<v8::Context>, v8::Local<v8::Object> object,
++                         v8::Local<v8::Value>) {
++  Replayer* self = Current();
++  v8::HandleScope scope(self->isolate_);
++  const Words& words = self->records()[self->NextQuestion(16)].words;
++  self->BindCell(words[0], object);
++  return reb::IntValue(words[1]) != 0;
++}
++
 +v8::MaybeLocal<v8::Value> Replayer::AskStackTrace(v8::Local<v8::Context>,
 +                                                  v8::Local<v8::Value> error,
 +                                                  v8::Local<v8::Array>) {
@@ -5015,10 +5130,10 @@ index 00000000..2e20cbf7
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..ea84278a
+index 00000000..402e7101
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,318 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5119,6 +5234,8 @@ index 00000000..ea84278a
 +
 +  // Data: the number of the function, or undefined for one that has none.
 +  static void Call(const v8::FunctionCallbackInfo<v8::Value>& info);
++  static bool MayAccess(v8::Local<v8::Context> context,
++                        v8::Local<v8::Object> object, v8::Local<v8::Value> data);
 +  static void Getter(v8::Local<v8::Name> name,
 +                     const v8::PropertyCallbackInfo<v8::Value>& info);
 +  static void Setter(v8::Local<v8::Name> name, v8::Local<v8::Value> value,
@@ -5246,6 +5363,7 @@ index 00000000..ea84278a
 +  void PlayStrayTasks();
 +  bool LookUpBeforeWrite(const HostRecord& call, const HostRecord& write);
 +  bool IsNamedProperties(uint64_t number) const;
++  bool IsGuarded(uint64_t cell) const;
 +  // The window in which the embedder did what |record| says: that of the
 +  // object it did it to.
 +  v8::Local<v8::Context> RealmOf(const HostRecord& record);
@@ -5305,6 +5423,9 @@ index 00000000..ea84278a
 +  std::vector<bool> applied_;
 +  std::vector<size_t> exit_of_;
 +  std::map<uint64_t, v8::Global<v8::Value>> bound_;
++  // The guarded object the embedder built last. It keeps the first of a class as
++  // a pattern and hands out copies, and no record says that it copied.
++  v8::Global<v8::Object> guarded_;
 +  std::set<uint64_t> globals_;  // the windows' own global objects
 +  std::map<uint64_t, v8::Global<v8::Private>> privates_;
 +  std::vector<std::shared_ptr<v8::BackingStore>> kept_;
@@ -5333,10 +5454,10 @@ index 00000000..ea84278a
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..94ba3b57
+index 00000000..c5f76be3
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,794 @@
+@@ -0,0 +1,795 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5543,6 +5664,7 @@ index 00000000..94ba3b57
 +        case 5:
 +        case 9:
 +        case 14:
++        case 16:
 +          break;
 +        case 6:
 +        case 7:

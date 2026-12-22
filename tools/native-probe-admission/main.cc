@@ -1265,9 +1265,12 @@ std::vector<std::uint8_t> JavaScriptSwitchProgram() {
 }
 
 std::vector<std::uint8_t> WasmBrTableModule() {
-  std::vector<std::uint8_t> body{0x00};
-  body.insert(body.end(), 16, 0x01);
-  body.insert(body.end(), {0x41, 0x00, 0x0E, 0x00, 0x00, 0x0B});
+  // No locals, sixteen nops, then i32.const 0, br_table and end. Spelled out:
+  // GCC 15 with ThreadSanitizer reports a false out-of-bounds write when a
+  // one-byte vector grows by sixteen.
+  constexpr std::array<std::uint8_t, 23> body{0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+                                              0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+                                              0x01, 0x41, 0x00, 0x0E, 0x00, 0x00, 0x0B};
   std::vector<std::uint8_t> module{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
                                    0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0A};
   module.push_back(static_cast<std::uint8_t>(body.size() + 2));
@@ -2632,6 +2635,7 @@ void NativeWasmExecutionOutcomes() {
 #include "compiled_script_tests.h"
 #include "debugger_observation_tests.h"
 #include "guest_sampler_tests.h"
+#include "js_dispatch_stress_tests.h"
 #include "js_dispatch_tests.h"
 #include "js_invocation_tests.h"
 #include "network_scope_tests.h"
@@ -2730,9 +2734,15 @@ void RunInFreshProcess() {
   }
 }
 
-int main() {
+int main(int argc, char** argv) {
   reb::mojom::NativeProbeHost host;
   transport.Connect(mojo::PendingRemote<reb::mojom::NativeProbeHost>(&host));
+  // The sanitizer runs want only the case whose threads really overlap.
+  if (argc == 2 && std::string_view(argv[1]) == "--js-dispatch-threads") {
+    Run<&NativeJsDispatchThreads>();
+    return 0;
+  }
+  assert(argc == 1);
   RunInFreshProcess<&recording_tests::RecordingChainNamesASecondIsolate>();
   Run<&InactiveHooksAllocateNothing>();
   Run<&NativeGuestAdmission>();
@@ -2759,6 +2769,7 @@ int main() {
   Run<&NativeGuestSampleLimitIsNamedBeforeBacklog>();
   Run<&NativeJsDispatchWire>();
   Run<&NativeJsDispatchAdmission>();
+  Run<&NativeJsDispatchThreads>();
   Run<&NativeJsInvocationRevisions>();
   Run<&NativeJsInvocationAdmission>();
   Run<&NativeJsInvocationOpenStarts>();

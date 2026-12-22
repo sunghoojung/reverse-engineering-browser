@@ -101,8 +101,12 @@ it.
   Native JavaScript dispatch-site capture is a separate opt-in: it needs a
   rebuilt browser and a researcher-supplied site file, observes up to 256
   sites and every dispatch of them, and records only selector kinds and
-  integer low bits, V8 script IDs, source positions and the armed site's
-  source digest, never argument, receiver or string contents.
+  integer low bits, V8 script IDs, source positions, the armed site's
+  source digest and where the dispatch ran, never argument, receiver or
+  string contents. The same site file also arms the page's workers and
+  worklets. A record made in one holds the kind of worker, a 64-bit identity
+  of the worker itself as its `frame_id`, and, for a dedicated worker or a
+  worklet, a 64-bit identity of the document or worker that created it.
   Native JavaScript invocation identity is a separate opt-in with the same
   rebuilt-browser and site-file requirements (`REB_NATIVE_JS_INVOCATION_SITES`,
   up to 256 functions). It records, for every call of a tracked function,

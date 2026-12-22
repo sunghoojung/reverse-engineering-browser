@@ -482,6 +482,53 @@ fn native_javascript_nesting_refuses_unknown_parents_threads_and_reentry() {
     );
 }
 
+/// The same record from a dedicated worker with its own context.
+fn in_worker(mut row: Value, context: &str) -> Value {
+    let mut payload = hex::decode(row["payload"].as_str().unwrap()).unwrap();
+    payload[0] = 4;
+    payload[44..48].fill(0);
+    payload[80] = 43;
+    payload[88] = 2;
+    row["payload"] = json!(hex::encode(payload));
+    row["frame_id"] = json!(context);
+    row
+}
+
+#[test]
+fn native_javascript_nesting_keeps_two_workers_with_one_thread_id_apart() {
+    let (outer, inner, _) = two_level_sites();
+    let root = tempfile::tempdir().unwrap();
+    // The worker's own artifact: no frame.
+    let mut source = artifact(root.path(), 1, "javascript", TWO_LEVEL.as_bytes(), 0, 0);
+    source["frame_id"] = json!("0");
+    let add = table_function(TWO_LEVEL, 0);
+    let first = js_row(TWO_LEVEL, 10, outer, false, Some(11), None, 1, 0, 1);
+    let second = js_row(TWO_LEVEL, 11, inner, true, Some(0), Some(add), 2, 1, 1);
+    let nested = |outer_context, inner_context| {
+        let events = [
+            in_worker(first.clone(), outer_context),
+            in_worker(second.clone(), inner_context),
+        ];
+        let workspace = analyze(root.path(), std::slice::from_ref(&source), &events);
+        assert_eq!(workspace["native_js_observation_count"], 2);
+        // A worker's record needs no artifact of its own frame to be matched.
+        let analysis = fs::read_to_string(root.path().join("analysis/vm-analysis-v1.json"));
+        assert!(
+            !analysis
+                .unwrap()
+                .contains("native-js-observation-unmatched")
+        );
+        workspace
+            .get("nested_guests")
+            .map(|rows| rows.as_array().unwrap().len())
+    };
+    // One worker links its inner interpreter. A later worker that was given
+    // the ended one's thread ID counts activations from 1 again, so its
+    // parent 1 is not the first worker's.
+    assert_eq!(nested("77", "77"), Some(1));
+    assert_eq!(nested("77", "78"), None);
+}
+
 /// A version 3 record of `source` for the shapes that version added.
 fn read_row(
     source: &str,

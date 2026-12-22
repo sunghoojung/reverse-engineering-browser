@@ -7,6 +7,7 @@
 //! only; it never includes payloads, source or bodies.
 use crate::{
     artifact_lookup,
+    config::JsDispatchWorkers,
     error::Result,
     event_index::{self, Indexes},
     index_db::{self, Position, SqlResult},
@@ -682,6 +683,27 @@ pub fn add_js_dispatch_left_out(summary: &mut Value, left_out: Option<u32>) {
         ),
     );
     item["count"] = json!(left_out.to_string());
+    if let Some(checks) = summary["checks"].as_array_mut() {
+        checks.push(item);
+    }
+}
+
+/// Says that this Brave does not record JavaScript dispatch in workers, or that
+/// the launcher could not tell. As above, the stored evidence cannot say it.
+pub fn add_js_dispatch_workers(summary: &mut Value, workers: Option<JsDispatchWorkers>) {
+    let item = match workers {
+        None => return,
+        Some(JsDispatchWorkers::BrowserUnsupported) => check(
+            "js_dispatch_workers_unsupported",
+            "warning",
+            "JavaScript dispatch was armed in documents only: this Brave was built before workers and worklets could be observed. Nothing in this session says whether a worker ran an armed site. Use the Brave Browser Development build released with this Origin Trace to record them.",
+        ),
+        Some(JsDispatchWorkers::Unknown) => check(
+            "js_dispatch_workers_unknown",
+            "warning",
+            "The launcher could not tell whether this Brave records JavaScript dispatch in workers and worklets, so a session without such records does not say that no worker ran an armed site.",
+        ),
+    };
     if let Some(checks) = summary["checks"].as_array_mut() {
         checks.push(item);
     }

@@ -477,6 +477,7 @@ console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, p
   assert.equal(flow.flowGapMeaning('native_wasm_module_backlog'), `${credit}; the count is records`);
   for (const reason of ['native_wasm_dispatch_module_backlog', 'native_wasm_indirect_module_backlog', 'native_wasm_execution_module_backlog'])
     assert.equal(flow.flowGapMeaning(reason), `${credit}; the count is sample windows, not records`, reason);
+  assert.match(flow.flowGapMeaning('native_js_dispatch_ids_exhausted'), /^one V8 isolate, .* or one worker's, used every/);
   assert.equal(flow.flowGapMeaning('native_guest_module_backlog'), `${credit}; the count is guest adapter configurations, not records`);
   assert.equal(flow.flowGapMeaning('native_wasm_dispatch_budget_incomplete'),
     'the Wasm br_table dispatch sampling budget filled; later executions were not sampled');

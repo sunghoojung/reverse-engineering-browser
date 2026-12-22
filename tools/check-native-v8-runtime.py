@@ -117,6 +117,11 @@ TEST_NAMES = [
     "test-reb-js-dispatch-reads/RebJsDispatchReadsAreInvisibleToThePage",
     "test-reb-js-dispatch-reads/RebJsDispatchReadsBytecodeLifetime",
     "test-reb-js-dispatch-reads/RebJsDispatchReadsAnchorOperand",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersKeepTheirOwnSitesAndRecords",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersFollowTheConfigurationAndEndWhole",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersTerminatedInsideADispatch",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersArmedLateReportAtTheNextCompile",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersRefuseAnotherIsolatesCodeCache",
     "test-api/RebNativeJsInvocationDisabledAndUnarmedBytecodeIdentity",
     "test-api/RebNativeJsInvocationCompilePathOnlyForArmedScripts",
     "test-api/RebNativeJsInvocationArgumentsAndSynchronousSettlement",
@@ -529,6 +534,7 @@ def check_every_listed_test_file_runs():
           "0042-name-wrappers-as-host-objects.patch"), "test-reb-light-recording", 14),
         (("0036-replay-a-page-on-a-global-from-a-dump.patch",), "test-reb-replay-globals", 1),
         (("0037-skip-refused-wasm-dispatch.patch",), "wasm/test-reb-wasm-dispatch-skip", 8),
+        (("0040-observe-dispatch-in-worker-isolates.patch",), "test-reb-js-dispatch-workers", 4),
     ):
         written = set()
         for patch_name in patch_names:

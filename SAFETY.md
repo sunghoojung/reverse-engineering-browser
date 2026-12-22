@@ -682,7 +682,9 @@ it.
   bytecode, disassembly, request or response bodies, header or cookie values or
   page text) go to the selected model provider. Names a page chose and URLs of
   up to 160 characters, query included, are among those results and can hold a
-  secret. A script the agent runs in the page (Ask for actions and above) can
+  secret. A complete recording also gives the order in which an interpreter ran
+  its opcodes, without their operands or places in its bytecode. A script the
+  agent runs in the page (Ask for actions and above) can
   put page data into one, so read a script before allowing it. Read only
   offers only read-only tools. Ask for actions runs each effectful tool only
   after the researcher's **Allow once**; Auto-approve actions runs them without

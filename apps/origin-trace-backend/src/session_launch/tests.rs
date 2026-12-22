@@ -242,8 +242,9 @@ fn complete_recording_turns_on_what_it_implies_and_refuses_contradictions() {
     let plain = StartOptions::from_json(&json!({}));
     assert_eq!(plain.effective()["complete_recording"], false);
     assert!(!plain.wasm_every_record);
-    // Named with the consent, it turns on request content, request stacks,
-    // Wasm dispatch and every Wasm record, and its request stacks are strict.
+    // Named with the consent, it turns on request content and request stacks,
+    // and its request stacks are strict. It takes no Wasm samples: its
+    // stream holds every branch.
     let complete = StartOptions::from_json(
         &json!({"complete_recording":true,"confirm_sensitive_capture":true}),
     );
@@ -252,17 +253,32 @@ fn complete_recording_turns_on_what_it_implies_and_refuses_contradictions() {
         "{}",
         complete.validate().unwrap_err()
     );
-    for key in [
-        "complete_recording",
-        "request_content",
-        "request_stacks",
-        "wasm_dispatch",
-        "wasm_call_indirect",
-        "wasm_every_record",
-    ] {
+    for key in ["complete_recording", "request_content", "request_stacks"] {
         assert_eq!(complete.effective()[key], true, "{key}");
     }
+    for key in ["wasm_dispatch", "wasm_call_indirect", "wasm_every_record"] {
+        assert_eq!(complete.effective()[key], false, "{key}");
+    }
     assert!(!complete.request_stacks_if_supported);
+    // Sampling asked for beside it is taken, and keeps every record.
+    for (named, taken) in [
+        (
+            "wasm_every_record",
+            ["wasm_dispatch", "wasm_call_indirect"].as_slice(),
+        ),
+        ("wasm_dispatch", &["wasm_dispatch"]),
+        ("wasm_call_indirect", &["wasm_call_indirect"]),
+    ] {
+        let mut value = json!({"complete_recording":true,"confirm_sensitive_capture":true});
+        value[named] = json!(true);
+        let asked = StartOptions::from_json(&value);
+        asked.validate().unwrap();
+        let ran = asked.effective();
+        for key in ["wasm_dispatch", "wasm_call_indirect"] {
+            assert_eq!(ran[key], taken.contains(&key), "{named}: {key}");
+        }
+        assert_eq!(ran["wasm_every_record"], true, "{named}");
+    }
     // Named alone it still turns request content on, so the missing consent is
     // the refusal, and it names the mode and the passive-observation rule.
     for (value, message) in [
@@ -276,15 +292,7 @@ fn complete_recording_turns_on_what_it_implies_and_refuses_contradictions() {
             "cannot start with request_stacks false",
         ),
         (
-            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_dispatch":false}),
-            "cannot start with wasm_dispatch false",
-        ),
-        (
-            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_call_indirect":false}),
-            "cannot start with wasm_call_indirect false",
-        ),
-        (
-            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_every_record":false}),
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_dispatch":true,"wasm_every_record":false}),
             "cannot start with wasm_every_record false",
         ),
         (
@@ -324,6 +332,60 @@ fn complete_recording_turns_on_what_it_implies_and_refuses_contradictions() {
     // The default request stacks stay droppable by an older Brave; a complete
     // recording never is.
     assert!(StartOptions::from_json(&json!({})).request_stacks_if_supported);
+}
+
+#[test]
+fn light_recording_keeps_request_content_and_takes_no_wasm_samples() {
+    let plain = StartOptions::from_json(&json!({}));
+    assert_eq!(plain.effective()["light_recording"], false);
+    assert!(plain.wasm_dispatch);
+    let light =
+        StartOptions::from_json(&json!({"light_recording":true,"confirm_sensitive_capture":true}));
+    light.validate().unwrap();
+    let ran = light.effective();
+    assert_eq!(ran["light_recording"], true);
+    assert_eq!(ran["request_content"], true);
+    for key in [
+        "complete_recording",
+        "wasm_dispatch",
+        "wasm_call_indirect",
+        "wasm_every_record",
+    ] {
+        assert_eq!(ran[key], false, "{key}");
+    }
+    for (change, message) in [
+        (json!({"complete_recording":true}), "two different"),
+        (json!({"request_content":false}), "request_content false"),
+        (json!({"wasm_dispatch":true}), "no Wasm samples"),
+        (json!({"wasm_call_indirect":true}), "no Wasm samples"),
+        (json!({"wasm_function_deny":[4]}), "no Wasm samples"),
+        (
+            json!({"category_mask":512}),
+            "light_recording records every category",
+        ),
+        (
+            json!({"category_mask":1280}),
+            "light_recording records every category",
+        ),
+        (
+            json!({"category_mask":1281}),
+            "light_recording records every category",
+        ),
+        (
+            json!({"confirm_sensitive_capture":false}),
+            "passive observation",
+        ),
+    ] {
+        let mut value = json!({"light_recording":true,"confirm_sensitive_capture":true});
+        for (key, new) in change.as_object().unwrap() {
+            value[key] = new.clone();
+        }
+        let error = StartOptions::from_json(&value).validate().unwrap_err();
+        assert!(error.contains(message), "{value}: {error}");
+    }
+    for value in [json!(null), json!("true"), json!(1)] {
+        assert!(!StartOptions::from_json(&json!({"light_recording":value})).light_recording);
+    }
 }
 
 #[test]

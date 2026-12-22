@@ -5,6 +5,15 @@ use std::{
     path::PathBuf,
 };
 
+/// Why a session's JavaScript dispatch sites may stay silent in workers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum JsDispatchWorkers {
+    /// This Brave arms documents only.
+    BrowserUnsupported,
+    /// The launcher could not read this Brave's code.
+    Unknown,
+}
+
 #[derive(Debug, Parser, Clone)]
 #[command(about = "Origin Trace local evidence and native capture backend")]
 pub struct Options {
@@ -57,11 +66,23 @@ pub struct Options {
     /// The launcher started this session as a complete recording, which keeps
     /// request content and so cannot be named without it. Passed only after
     /// the launcher found the browser defines the switch.
-    #[arg(long, requires = "session_request_content")]
+    #[arg(
+        long,
+        requires = "session_request_content",
+        group = "session_recording"
+    )]
     pub session_complete_recording: bool,
-    /// This session's complete recording folder. `capture clear` removes it, and
+    /// The launcher started this session as a light recording: the outside
+    /// inputs and no step. Never beside the one above (they are one group).
+    #[arg(
+        long,
+        requires = "session_request_content",
+        group = "session_recording"
+    )]
+    pub session_light_recording: bool,
+    /// This session's recording folder, of either kind. `capture clear` removes it, and
     /// refuses while its recorder runs; see `recording_clear`.
-    #[arg(long, requires = "session_complete_recording")]
+    #[arg(long, requires = "session_recording")]
     pub recording_directory: Option<PathBuf>,
     /// The Wasm sampling the launcher passed to Brave: each stream that
     /// records, the per-function and per-site allowances it named, and how
@@ -80,6 +101,14 @@ pub struct Options {
     pub session_wasm_function_deny_count: Option<u32>,
     #[arg(long, requires = "socket")]
     pub session_wasm_module_allowlist: bool,
+    /// JavaScript dispatch sites the launcher left out because this Brave
+    /// cannot observe their shape. The session summary reports it.
+    #[arg(long, requires = "socket", value_parser = clap::value_parser!(u32).range(1..=256))]
+    pub session_js_dispatch_left_out: Option<u32>,
+    /// What the launcher found when this Brave is not known to record
+    /// JavaScript dispatch in workers. The session summary reports it.
+    #[arg(long, requires = "socket", value_enum)]
+    pub session_js_dispatch_workers: Option<JsDispatchWorkers>,
     /// Every record: no per-window pacing and no per-function or per-site
     /// allowance, so it names neither.
     #[arg(

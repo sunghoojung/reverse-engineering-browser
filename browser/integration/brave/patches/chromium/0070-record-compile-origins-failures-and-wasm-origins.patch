@@ -1,5 +1,4 @@
 diff --git a/third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.cc b/third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.cc
-index 6d024bb..02f10cc 100644
 --- a/third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.cc
 @@ -4,6 +4,11 @@
@@ -41,7 +40,6 @@ index 6d024bb..02f10cc 100644
      block.SetVerbose(true);
      v8::MaybeLocal<v8::Function> maybe_result =
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-index 386d9fa..2b19f1f 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 @@ -32,6 +32,7 @@
@@ -61,7 +59,36 @@ index 386d9fa..2b19f1f 100644
  #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
-@@ -247,6 +250,10 @@ bool NativeCompiledScriptCaptureEnabled() {
+@@ -209,28 +212,6 @@ std::uint64_t StableFrameId(const ExecutionContext& context) {
+   return token.Is<LocalFrameToken>() ? StableExecutionContextId(context) : 0;
+ }
+ 
+-void CaptureGeneratedSource(v8::Local<v8::Context> context,
+-                            const reb::NativeArtifactKind kind,
+-                            const reb::NativeArtifactCaptureOrigin capture_origin,
+-                            const base::span<const std::uint8_t> content) {
+-  reb::NativeProbeSink& sink = reb::NativeProbeSink::Get();
+-  if (!sink.IsArtifactCaptureEnabled()) {
+-    return;
+-  }
+-  ExecutionContext* execution_context = ToExecutionContext(context);
+-  if (!execution_context) {
+-    return;
+-  }
+-  const std::string source_url = execution_context->Url().GetString().Utf8();
+-  if (source_url.empty()) {
+-    return;
+-  }
+-  sink.CaptureGeneratedArtifact(
+-      kind, capture_origin, StableExecutionContextId(*execution_context),
+-      StableFrameId(*execution_context),
+-      std::string_view(source_url.data(), source_url.length()), content);
+-}
+-
+ static_assert(static_cast<int>(v8::CompiledScriptKind::kScript) ==
+               static_cast<int>(reb::NativeCompiledScriptKind::kScript));
+ static_assert(static_cast<int>(v8::CompiledScriptKind::kModule) ==
+@@ -247,6 +228,10 @@ bool NativeCompiledScriptCaptureEnabled() {
    return reb::NativeProbeSink::Get().IsArtifactCaptureEnabled();
  }
  
@@ -72,7 +99,7 @@ index 386d9fa..2b19f1f 100644
  std::string NativeStringUtf8(v8::Isolate* isolate,
                               v8::Local<v8::String> value,
                               const std::size_t size) {
-@@ -257,28 +264,157 @@ std::string NativeStringUtf8(v8::Isolate* isolate,
+@@ -257,28 +242,157 @@ std::string NativeStringUtf8(v8::Isolate* isolate,
    return written == size ? utf8 : std::string();
  }
  
@@ -242,7 +269,7 @@ index 386d9fa..2b19f1f 100644
    std::string script_url;
    if (!script.name.IsEmpty()) {
      const std::size_t size = script.name->Utf8Length(isolate);
-@@ -286,21 +422,22 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
+@@ -286,21 +400,22 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
        script_url = NativeStringUtf8(isolate, script.name, size);
      }
    }
@@ -280,7 +307,7 @@ index 386d9fa..2b19f1f 100644
    sink.RecordCompiledScript(compiled);
  }
  
-@@ -1205,22 +1342,52 @@ void ProbeWasmDispatchLimits() noexcept {
+@@ -1205,22 +1320,52 @@ void ProbeWasmDispatchLimits() noexcept {
    }
  }
  
@@ -318,13 +345,13 @@ index 386d9fa..2b19f1f 100644
 +  }
 +  if (!sink.IsArtifactCaptureEnabled()) {
 +    return;
-+  }
-+  ExecutionContext* execution_context = ToExecutionContext(report.context);
-+  if (!execution_context) {
-+    return;
    }
 -  CaptureGeneratedSource(context, reb::NativeArtifactKind::kWasm, capture_origin,
 -                         UNSAFE_BUFFERS(base::span(bytes, size)));
++  ExecutionContext* execution_context = ToExecutionContext(report.context);
++  if (!execution_context) {
++    return;
++  }
 +  v8::Isolate* isolate = v8::Isolate::GetCurrent();
 +  std::string context_url;
 +  reb::NativeCompileFacts facts = NativeCompileFactsOf(
@@ -348,7 +375,7 @@ index 386d9fa..2b19f1f 100644
  }
  
  struct PendingRuntimeBuffer {
-@@ -1604,6 +1771,34 @@ void SetCrashKeyString(v8::CrashKey key, std::string_view value) {
+@@ -1604,6 +1749,34 @@ void SetCrashKeyString(v8::CrashKey key, std::string_view value) {
  
  }  // namespace
  
@@ -383,7 +410,7 @@ index 386d9fa..2b19f1f 100644
  void V8Initializer::MessageHandlerInMainThread(v8::Local<v8::Message> message,
                                                 v8::Local<v8::Value> data) {
    DCHECK(IsMainThread());
-@@ -2243,7 +2438,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
+@@ -2243,7 +2416,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
        CaptureWasmCallIndirectDispatch, NativeWasmCallIndirectDispatchEnabled);
    isolate->SetCompiledScriptCallback(CaptureCompiledScript,
                                       NativeCompiledScriptCaptureEnabled);
@@ -394,7 +421,6 @@ index 386d9fa..2b19f1f 100644
                                          NativeWasmBrTableDispatchEnabled);
    isolate->SetWasmGuestDispatchCallback(
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.h b/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
-index 7a85620..81f941f 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
 @@ -26,11 +26,18 @@
@@ -436,7 +462,6 @@ index 7a85620..81f941f 100644
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc b/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
-index 6a843e5..9357c4b 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
 @@ -26,9 +26,16 @@
@@ -456,7 +481,7 @@ index 6a843e5..9357c4b 100644
  #include "brave/components/reverse_engineering_browser/renderer/native_request_stack_blink.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_worker_source_sink.h"
  #include "build/build_config.h"
-@@ -384,6 +391,61 @@ int GetMicrotasksScopeDepth(v8::Isolate* isolate,
+@@ -384,6 +391,76 @@ int GetMicrotasksScopeDepth(v8::Isolate* isolate,
    return v8::MicrotasksScope::GetCurrentDepth(isolate);
  }
  
@@ -477,12 +502,27 @@ index 6a843e5..9357c4b 100644
 +      return reb::NativeCompiledScriptOrigin::kJavascriptUrl;
 +    case ScriptSourceLocationType::kInternal:
 +    case ScriptSourceLocationType::kInspector:
-+    // Blink names no location for what an extension or an injected script
-+    // runs, which is the embedder's, not an unknown origin.
-+    case ScriptSourceLocationType::kUnknown:
 +      return reb::NativeCompiledScriptOrigin::kEmbedder;
++    case ScriptSourceLocationType::kUnknown:
++      return reb::NativeCompiledScriptOrigin::kUnknown;
 +  }
-+  return reb::NativeCompiledScriptOrigin::kEmbedder;
++  return reb::NativeCompiledScriptOrigin::kUnknown;
++}
++
++// Blink names no location for a worker's classic scripts, nor for what an
++// extension or an injected script runs, so the script itself says which it is.
++reb::NativeCompiledScriptOrigin NativeClassicScriptOriginOf(
++    const ClassicScript& script) {
++  const ScriptSourceLocationType type = script.SourceLocationType();
++  if (type == ScriptSourceLocationType::kUnknown) {
++    if (script.RebFetched()) {
++      return reb::NativeCompiledScriptOrigin::kFetched;
++    }
++    if (script.RebFromEmbedder()) {
++      return reb::NativeCompiledScriptOrigin::kEmbedder;
++    }
++  }
++  return NativeCompiledScriptOriginOf(type);
 +}
 +
 +// A page's script text read in chunks from Blink's string, so a script too
@@ -518,7 +558,7 @@ index 6a843e5..9357c4b 100644
  }  // namespace
  
  v8::MaybeLocal<v8::Script> V8ScriptRunner::CompileScript_ChromiumImpl(
-@@ -394,7 +456,28 @@ v8::MaybeLocal<v8::Script> V8ScriptRunner::CompileScript_ChromiumImpl(
+@@ -394,7 +471,28 @@ v8::MaybeLocal<v8::Script> V8ScriptRunner::CompileScript_ChromiumImpl(
      v8::ScriptCompiler::NoCacheReason no_cache_reason,
      bool can_use_crowdsourced_compile_hints) {
    v8::Isolate* isolate = script_state->GetIsolate();
@@ -526,7 +566,7 @@ index 6a843e5..9357c4b 100644
 +  // the compiling call returns. A fetched script carries the request that
 +  // loaded it, the one the network records use.
 +  const reb::NativeCompiledScriptScope reb_origin_scope(
-+      NativeCompiledScriptOriginOf(classic_script.SourceLocationType()),
++      NativeClassicScriptOriginOf(classic_script),
 +      classic_script.RebFetchRequestId());
 +
    if (classic_script.SourceText().length() >= v8::String::kMaxLength) {
@@ -535,7 +575,7 @@ index 6a843e5..9357c4b 100644
 +    if (ExecutionContext* execution_context =
 +            ExecutionContext::From(script_state)) {
 +      NativeParkableStringSource source(classic_script.SourceText());
-+      const std::string url = classic_script.SourceUrl().Utf8();
++      const std::string url = classic_script.SourceUrl().GetString().Utf8();
 +      V8Initializer::RecordOversizedScript(
 +          *execution_context, source, url,
 +          static_cast<std::uint32_t>(
@@ -547,7 +587,7 @@ index 6a843e5..9357c4b 100644
      V8ThrowException::ThrowError(isolate, "Source file too large.");
      return v8::Local<v8::Script>();
    }
-@@ -467,6 +550,29 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule_ChromiumImpl(
+@@ -467,6 +565,29 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule_ChromiumImpl(
      v8::ScriptCompiler::CompileOptions compile_options,
      v8::ScriptCompiler::NoCacheReason no_cache_reason,
      const ReferrerScriptInfo& referrer_info) {
@@ -564,7 +604,7 @@ index 6a843e5..9357c4b 100644
 +    if (ExecutionContext* execution_context =
 +            script_state ? ExecutionContext::From(script_state) : nullptr) {
 +      NativeParkableStringSource source(params.GetSourceText());
-+      const std::string url = params.SourceURL().Utf8();
++      const std::string url = params.SourceURL().GetString().Utf8();
 +      V8Initializer::RecordOversizedScript(
 +          *execution_context, source, url,
 +          static_cast<std::uint32_t>(start_position.line_.ZeroBasedInt()),
@@ -578,7 +618,6 @@ index 6a843e5..9357c4b 100644
    constexpr const char* kTraceEventCategoryGroup = "v8,devtools.timeline";
    TRACE_EVENT_BEGIN(kTraceEventCategoryGroup, "v8.compileModule", "fileName",
 diff --git a/third_party/blink/renderer/core/script/classic_script.cc b/third_party/blink/renderer/core/script/classic_script.cc
-index c718ebb..c7eeb99 100644
 --- a/third_party/blink/renderer/core/script/classic_script.cc
 +++ b/third_party/blink/renderer/core/script/classic_script.cc
 @@ -115,7 +115,7 @@ ClassicScript* ClassicScript::CreateFromResource(
@@ -590,7 +629,7 @@ index c718ebb..c7eeb99 100644
        resource->GetSourceText(), source_url, base_url, fetch_options,
        ScriptSourceLocationType::kExternalFile,
        resource->GetResponse().IsCorsSameOrigin()
-@@ -124,6 +124,14 @@ ClassicScript* ClassicScript::CreateFromResource(
+@@ -124,27 +124,39 @@ ClassicScript* ClassicScript::CreateFromResource(
        resource->CacheHandler(), TextPosition::MinimumPosition(), streamer,
        not_streamed_reason, cache_consumer,
        SourceMapUrlFromResponse(resource->GetResponse()));
@@ -605,11 +644,37 @@ index c718ebb..c7eeb99 100644
  }
  
  ClassicScript* ClassicScript::CreateUnspecifiedScript(
+     const String& source_text,
+     ScriptSourceLocationType source_location_type,
+     SanitizeScriptErrors sanitize_script_errors) {
+-  return MakeGarbageCollected<ClassicScript>(
++  ClassicScript* script = MakeGarbageCollected<ClassicScript>(
+       ParkableString(source_text.Impl()), NullUrl(), NullUrl(),
+       ScriptFetchOptions(), source_location_type, sanitize_script_errors);
++  script->reb_from_embedder_ = true;
++  return script;
+ }
+ 
+ ClassicScript* ClassicScript::CreateUnspecifiedScript(
+     const WebScriptSource& source,
+     SanitizeScriptErrors sanitize_script_errors,
+     ScriptStreamer* streamer) {
+-  return MakeGarbageCollected<ClassicScript>(
++  ClassicScript* script = MakeGarbageCollected<ClassicScript>(
+       ParkableString(String(source.code).Impl()),
+       StripFragmentIdentifier(source.url), NullUrl() /* base_url */,
+       ScriptFetchOptions(), ScriptSourceLocationType::kUnknown,
+       sanitize_script_errors, nullptr, TextPosition::MinimumPosition(),
+       streamer, ScriptStreamer::NotStreamingReason::kInlineScript);
++  script->reb_from_embedder_ = true;
++  return script;
+ }
+ 
+ ClassicScript::ClassicScript(
 diff --git a/third_party/blink/renderer/core/script/classic_script.h b/third_party/blink/renderer/core/script/classic_script.h
-index af086e1..fab8076 100644
 --- a/third_party/blink/renderer/core/script/classic_script.h
 +++ b/third_party/blink/renderer/core/script/classic_script.h
-@@ -94,6 +94,10 @@ class CORE_EXPORT ClassicScript final : public Script {
+@@ -94,6 +94,23 @@ class CORE_EXPORT ClassicScript final : public Script {
  
    const String& SourceMapUrl() const { return source_map_url_; }
  
@@ -617,16 +682,136 @@ index af086e1..fab8076 100644
 +  // use, or zero for a script that was not fetched.
 +  uint64_t RebFetchRequestId() const { return reb_fetch_request_id_; }
 +
++  // A worker's scripts are made from text alone, so the worker global scope
++  // says when a request of its own fetched that text. Zero when Blink holds no
++  // ID for the request.
++  void RebMarkFetched(uint64_t request_id) {
++    reb_fetched_ = true;
++    reb_fetch_request_id_ = request_id;
++  }
++  bool RebFetched() const { return reb_fetched_; }
++
++  // Made by CreateUnspecifiedScript: a script the embedder, an extension or an
++  // injection handed to Blink, not one the HTML specification loads.
++  bool RebFromEmbedder() const { return reb_from_embedder_; }
++
    // Unlike RunScript(), callers of the following methods must enter a
    // v8::HandleScope before calling.
    [[nodiscard]] ScriptEvaluationResult RunScriptOnScriptStateAndReturnValue(
-@@ -129,6 +133,9 @@ class CORE_EXPORT ClassicScript final : public Script {
+@@ -129,6 +146,11 @@ class CORE_EXPORT ClassicScript final : public Script {
    const Member<ScriptCacheConsumer> cache_consumer_;
  
    const String source_map_url_;
 +
-+  // Set once by CreateFromResource, before the script is shared.
++  // Set once, before the script is shared.
 +  uint64_t reb_fetch_request_id_ = 0;
++  bool reb_fetched_ = false;
++  bool reb_from_embedder_ = false;
  };
  
  }  // namespace blink
+diff --git a/third_party/blink/renderer/core/workers/worker_classic_script_loader.cc b/third_party/blink/renderer/core/workers/worker_classic_script_loader.cc
+--- a/third_party/blink/renderer/core/workers/worker_classic_script_loader.cc
++++ b/third_party/blink/renderer/core/workers/worker_classic_script_loader.cc
+@@ -255,6 +255,11 @@ void WorkerClassicScriptLoader::DidReceiveResponse(
+   }
+ 
+   identifier_ = identifier;
++  // The browser loads some top-level scripts itself and numbers them below
++  // zero, which names no renderer request.
++  if (response.RequestId() > 0) {
++    reb_request_id_ = static_cast<uint64_t>(response.RequestId());
++  }
+   response_url_ = response.ResponseUrl();
+   response_encoding_ = response.TextEncodingName();
+ 
+diff --git a/third_party/blink/renderer/core/workers/worker_classic_script_loader.h b/third_party/blink/renderer/core/workers/worker_classic_script_loader.h
+--- a/third_party/blink/renderer/core/workers/worker_classic_script_loader.h
++++ b/third_party/blink/renderer/core/workers/worker_classic_script_loader.h
+@@ -110,6 +110,9 @@ class CORE_EXPORT WorkerClassicScriptLoader final
+   bool Failed() const { return failed_; }
+   bool Canceled() const { return canceled_; }
+   uint64_t Identifier() const { return identifier_; }
++  // The ID the network records use for the request that fetched the script, or
++  // zero when the response names none.
++  uint64_t RebRequestId() const { return reb_request_id_; }
+ 
+   std::unique_ptr<Vector<uint8_t>> ReleaseCachedMetadata() {
+     return std::move(cached_metadata_);
+@@ -178,6 +181,7 @@ class CORE_EXPORT WorkerClassicScriptLoader final
+   bool is_top_level_script_ = false;
+ 
+   uint64_t identifier_ = 0;
++  uint64_t reb_request_id_ = 0;
+   std::unique_ptr<Vector<uint8_t>> cached_metadata_;
+   Member<ContentSecurityPolicy> content_security_policy_;
+   std::unique_ptr<Vector<String>> origin_trial_tokens_;
+diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.cc b/third_party/blink/renderer/core/workers/worker_global_scope.cc
+--- a/third_party/blink/renderer/core/workers/worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/worker_global_scope.cc
+@@ -395,6 +395,7 @@ void WorkerGlobalScope::ImportScriptsInternal(const Vector<String>& urls,
+     // object, passing along any custom perform the fetch steps provided. If
+     // this succeeds, let script be the result. Otherwise, rethrow the
+     // exception."
++    reb_fetched_request_.reset();
+     if (!FetchClassicImportedScript(complete_url, &response_url, &source_code,
+                                     &cached_meta_data, &encoding)) {
+       // TODO(vogelheim): In case of certain types of failure - e.g. 'nosniff'
+@@ -424,6 +425,9 @@ void WorkerGlobalScope::ImportScriptsInternal(const Vector<String>& urls,
+         source_code, ClassicScript::StripFragmentIdentifier(complete_url),
+         response_url /* base_url */, ScriptFetchOptions(),
+         ScriptSourceLocationType::kUnknown, sanitize_script_errors, handler);
++    if (reb_fetched_request_) {
++      script->RebMarkFetched(*std::exchange(reb_fetched_request_, std::nullopt));
++    }
+ 
+     // Step 5.2: "Run the classic script script, with the rethrow errors
+     // argument set to true."
+@@ -468,6 +472,7 @@ bool WorkerGlobalScope::FetchClassicImportedScript(
+   *out_source_code = classic_script_loader->SourceText();
+   *out_cached_meta_data = classic_script_loader->ReleaseCachedMetadata();
+   *out_response_encoding = classic_script_loader->GetScriptEncoding();
++  reb_fetched_request_ = classic_script_loader->RebRequestId();
+   probe::ScriptImported(execution_context, classic_script_loader->Identifier(),
+                         classic_script_loader->SourceText());
+   return true;
+@@ -649,6 +654,7 @@ void WorkerGlobalScope::DidFetchClassicScript(
+   // Step 16. "Invoke Run Service Worker algorithm given worker, with the force
+   // bypass cache for importscripts flag set if job’s force bypass cache flag
+   // is set, and with the following callback steps given evaluationStatus:"
++  reb_fetched_request_ = classic_script_loader->RebRequestId();
+   RunClassicScript(
+       classic_script_loader->ResponseURL(), response_referrer_policy,
+       classic_script_loader->GetContentSecurityPolicy()
+@@ -704,11 +710,15 @@ void WorkerGlobalScope::EvaluateClassicScript(
+       script_url, std::move(cached_meta_data), std::move(encoding));
+   // Cross-origin workers are disallowed, so use
+   // SanitizeScriptErrors::kDoNotSanitize.
+-  Script* worker_script = ClassicScript::Create(
++  ClassicScript* worker_script = ClassicScript::Create(
+       source_code, script_url, script_url /* base_url */, ScriptFetchOptions(),
+       ScriptSourceLocationType::kUnknown, SanitizeScriptErrors::kDoNotSanitize,
+       handler, TextPosition::MinimumPosition(),
+       ScriptStreamer::NotStreamingReason::kWorkerTopLevelScript);
++  if (reb_fetched_request_) {
++    worker_script->RebMarkFetched(
++        *std::exchange(reb_fetched_request_, std::nullopt));
++  }
+   WorkerScriptFetchFinished(*worker_script, stack_id);
+ }
+ 
+diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.h b/third_party/blink/renderer/core/workers/worker_global_scope.h
+--- a/third_party/blink/renderer/core/workers/worker_global_scope.h
++++ b/third_party/blink/renderer/core/workers/worker_global_scope.h
+@@ -451,6 +451,11 @@ class CORE_EXPORT WorkerGlobalScope
+   // can be used, for instance, to check if the top level frame has an opaque
+   // origin.
+   scoped_refptr<const SecurityOrigin> top_level_frame_security_origin_;
++
++  // The request ID of the classic script this scope has just fetched itself
++  // (zero when Blink holds none), until the ClassicScript made from its text
++  // takes it. Empty for text read from installed service worker storage.
++  std::optional<uint64_t> reb_fetched_request_;
+ };
+ 
+ template <>

@@ -162,7 +162,7 @@ pub(super) fn gap_meaning(reason: &str) -> &'static str {
     } else if reason == "native_js_invocation_ids_exhausted" {
         "V8 used every invocation ID of this renderer process, so its later calls of tracked functions were not recorded. A new session starts new renderer processes."
     } else if reason == "native_js_dispatch_ids_exhausted" {
-        "V8 used every dispatch activation ID of this renderer process, so later activations of armed dispatch sites were not recorded. A new session starts new renderer processes."
+        "One V8 isolate used every dispatch activation ID it has, so later activations of armed dispatch sites in it were not recorded. A renderer process has one isolate for its documents and one for each worker, and the others are not affected. A new session starts new ones."
     } else if reason == "native_wasm_module_backlog" {
         "A renderer's 256 MiB artifact credit had less room left than these Wasm records' module copies needed, because the browser had not yet copied out earlier modules, scripts and buffers, so those records were not sent; a record with a smaller module, or one naming a module already sent, could still be. The count is the refused records: the build that recorded this session named each one in its own sequence slot (protocol/native-wasm-dispatch-v1.md)."
     } else if reason == "native_guest_module_backlog" {

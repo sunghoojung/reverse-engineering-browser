@@ -77,7 +77,9 @@ instrumented Brave and is not established by these offline checks.
 through a Brave built from this tree. It serves the owned fixtures in
 `live_acceptance/` on 127.0.0.1, plus `localhost` at the same port as a second
 site, and starts one visibly labeled `--localhost-only` session per kind, each
-with `--fresh-profile` so no browser state carries from one kind to the next:
+with `--fresh-profile` so no browser state carries from one kind to the next, and
+without [filter lists](../docs/development/brave-filter-lists.md), whatever the Mac
+holds:
 
 | Session | Start | Areas |
 | --- | --- | --- |
@@ -114,6 +116,44 @@ requests every fixture route, syntax-checks the page scripts and compares the
 expected stack frames with the frames V8 records (with Node.js), and runs each
 check against a stand-in backend with the real API's JSON shapes, on matching
 and on differing evidence. Its test cases live in `live_acceptance_tests/`.
+
+## Many agents, and one virtual machine
+
+`vmre.py VERB --endpoint-file FILE` answers the first questions about a virtual
+machine in a captured page over `reb-api mcp`, at the permission level you give:
+[vmre](vmre_kit/README.md). `agent-swarm.py` puts many agents on one owned
+session, as a load test and as a scripted run of the
+[swarm playbook](../docs/development/agent-swarm-playbook.md):
+[agent swarm](agent_swarm/README.md). `make agent-swarm-check` tests both.
+
+## How well do agents take a virtual machine apart
+
+`vm-benchmark.py` serves small programs of ours inside virtual machines that
+other projects wrote, makes a stored session of each, and scores what a solver
+says about it: [VM benchmark](vm_benchmark/README.md). `make vm-benchmark-check`
+tests the scorer and the corpus.
+
+## Twin runs
+
+`twin-runs.py LOW HIGH --control LOW2` compares two stored sessions of one page
+and says whether they differ in ways capture should not cause.
+`check-twin-runs.py` measures, with an owned page and a real Brave, what each
+capture configuration costs a page that times itself. See
+[twin runs](twin_runs/README.md).
+
+## The first real recording
+
+`first-real-recording.py` records owned pages completely and, given a
+`reb-replay`, replays them, then prints what held for each. See the
+[live check](../docs/development/complete-recording-live-check.md#start-with-one-command).
+
+## Shape of a page's global
+
+`tools/global-shape/collect.mjs` opens an owned loopback page in a browser with a new
+profile and writes what `walk.js` finds there: the names, kinds and order of
+everything on the page's global, with digests in place of values. `compare.mjs` names
+each difference between two dumps. The result and its use are in
+[reading values from a replay](../docs/product/value-replay-v1.md#the-pages-global).
 
 ## Integrated browser inputs
 

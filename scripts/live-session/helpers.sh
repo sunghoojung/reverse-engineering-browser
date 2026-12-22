@@ -111,7 +111,7 @@ start_recorder() {
   recorder_start_error="Recorder socket did not become ready. See: ${recorder_log}"
   return 1
 }
-if [[ "${complete_recording}" == 1 ]] && ! start_recorder; then
+if [[ "${recording_mode}" != off ]] && ! start_recorder; then
   fail_live_session 1 "${recorder_start_error}"
 fi
 
@@ -209,6 +209,8 @@ if [[ "${complete_recording_state}" == on ]]; then
   # The backend removes the recording folder when the capture is cleared, and
   # refuses while the recorder still holds it.
   ui_arguments+=(--session-complete-recording --recording-directory "${recording_directory}")
+elif [[ "${light_recording_state}" == on ]]; then
+  ui_arguments+=(--session-light-recording --recording-directory "${recording_directory}")
 fi
 # The Wasm sampling policy, as the VM view shows it beside its reset control.
 if [[ "${native_wasm_dispatch}" == 1 ]]; then
@@ -240,6 +242,15 @@ if [[ "${native_wasm_dispatch}" == 1 || "${native_wasm_call_indirect}" == 1 ]]; 
   if [[ -n "${native_wasm_module_allowlist}" ]]; then
     ui_arguments+=(--session-wasm-module-allowlist)
   fi
+fi
+# Dispatch sites this Brave could not observe, so a reader of the session
+# summary does not take their silence for code that never ran.
+if (( js_dispatch_left_out > 0 )); then
+  ui_arguments+=(--session-js-dispatch-left-out "${js_dispatch_left_out}")
+fi
+# The same for workers, which such a Brave never arms.
+if [[ "${js_dispatch_workers}" == browser_unsupported || "${js_dispatch_workers}" == unknown ]]; then
+  ui_arguments+=(--session-js-dispatch-workers "${js_dispatch_workers/_/-}")
 fi
 # The session header says which functions this capture tracks, or why not.
 if [[ -n "${js_invocation_session_state}" ]]; then

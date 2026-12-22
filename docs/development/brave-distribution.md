@@ -3,8 +3,9 @@
 The fast `Component_arm64` output is for local probe iteration. It links to
 shared libraries in `out/`, so copying only its `.app` does not make a portable
 download. Use a separate `Static_arm64` output for a self-contained Apple
-silicon app. This is a non-component, non-debug development-channel build,
-not an official Brave release. The updater and Sparkle are disabled so the
+silicon app. This is a non-component, non-debug development-channel build
+without Chromium's debug checks (`dcheck_always_on=false`), not an official
+Brave release; [what a page can tell apart](brave-parity.md) is measured. The updater and Sparkle are disabled so the
 custom probes cannot be replaced by an automatic stock-browser update.
 
 ## Build

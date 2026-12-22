@@ -52,7 +52,9 @@ const fetch = async url => {
   const artifact = /artifact_id=(\d+)/.exec(url)[1];
   if (url.startsWith('/api/wasm/functions')) return new Response(JSON.stringify({schema: 'wasm-function-index-v1', artifact_id: artifact, functions: [[1, 10, 90, 1]], names: [[1, 'readable_run']], status: 'decoded', omissions: []}));
   const offset = Number(/line_offset=(\d+)/.exec(url)[1]);
-  return new Response(JSON.stringify(documentFor(offset, Math.min(cut, total - offset), total, {artifact_id: artifact})));
+  return new Response(JSON.stringify(documentFor(offset, Math.min(cut, total - offset), total, {artifact_id: artifact,
+    analyst_comments: {analyst_comment: 'Decodes <b>frames</b>.\nSecond line.', omitted_instructions: 0,
+      instructions: [{offset: 103, analyst_comment: 'the\nfallback'}, {offset: 5000, analyst_comment: 'elsewhere'}]}})));
 };
 const context = createContext({window, document, console, fetch, Response, AbortController, Error, TypeError, Map, JSON, Number, String, Math, setTimeout});
 // The researcher-names helper (wasm_function_names.js) loads after the panel
@@ -94,6 +96,12 @@ assert.equal(host.querySelector('.wasm-readable-analyst').hidden, false);
 assert.equal(host.querySelectorAll('.wasm-readable-header b').length, 0, 'a researcher name stays text');
 researcherName = null; nameListeners.forEach(listener => listener());
 assert.equal(host.querySelector('.wasm-readable-analyst').hidden, true, 'a cleared name repaints');
+// Comments are text: the function's below the header, an instruction's on the
+// line that folds its offset.
+assert.equal(host.querySelector('.wasm-readable-note').textContent, 'Decodes <b>frames</b>.\nSecond line.');
+assert.equal(host.querySelector('.wasm-readable-note').hidden, false);
+assert.equal(rows()[1].querySelector('.wasm-readable-comment').textContent, '; the fallback');
+assert.equal(host.querySelectorAll('.wasm-readable-comment').length, 1);
 // Choosing a line reveals its first byte; keys move the selection.
 rows()[2].dispatchEvent(new window.Event('click'));
 assert.deepEqual(revealed, [104]);

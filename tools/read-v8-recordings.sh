@@ -21,20 +21,28 @@ repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # failure, so the number of recordings has a floor. Raise it with new tests.
 # JavaScript: 40 from the decoder tests, and 75 more from the outside input tests
 # (40 of test-reb-host-inputs.cc that run a program, 33 replayed runs, and the
-# two that nest JavaScript and Wasm in test-reb-js-recording.cc).
-readonly minimum_javascript=115
+# two that nest JavaScript and Wasm in test-reb-js-recording.cc), and 20 from
+# test-reb-dispatch.cc, one per way an interpreter picks its next handler and
+# one program that is no interpreter.
+readonly minimum_javascript=135
+# Light recordings (outside inputs and no step) from test-reb-light-recording.cc,
+# beside those: one for each program it runs in TurboFan and two of single tests.
+readonly minimum_light=40
 readonly minimum_wasm=60
 javascript="$(find "${folder}/javascript" -mindepth 2 -maxdepth 2 -name streams -type d | wc -l | tr -d ' ')"
 wasm="$(find "${folder}/wasm" -maxdepth 1 -name '*.words' -type f | wc -l | tr -d ' ')"
-echo "Recordings from V8: ${javascript} JavaScript, ${wasm} Wasm."
-if ((javascript < minimum_javascript || wasm < minimum_wasm)); then
-  echo "Too few recordings: at least ${minimum_javascript} JavaScript and ${minimum_wasm} Wasm are expected." >&2
+light="$(find "${folder}/javascript" -mindepth 1 -maxdepth 1 -name '*-Light-*' -type d | wc -l | tr -d ' ')"
+javascript=$((javascript - light))
+echo "Recordings from V8: ${javascript} JavaScript, ${light} light, ${wasm} Wasm."
+if ((javascript < minimum_javascript || light < minimum_light || wasm < minimum_wasm)); then
+  echo "Too few recordings: at least ${minimum_javascript} JavaScript, ${minimum_light} light and ${minimum_wasm} Wasm are expected." >&2
   exit 1
 fi
 
 readonly tests=(
   recording_stream::tests::js_folder_cases::the_javascript_streams_v8_dumped_match_their_scripts_and_marks
   recording_stream::tests::dump::the_streams_v8_dumped_are_whole
+  recording_stream::tests::dispatch::the_recordings_name_every_dispatcher_and_the_order_of_its_handlers
 )
 log="$(mktemp)"
 trap 'rm -f "${log}"' EXIT
@@ -49,6 +57,6 @@ if ((status != 0)); then
 fi
 # A renamed test would match nothing and pass.
 if ! grep -q "^test result: ok\. ${#tests[@]} passed" "${log}"; then
-  echo "The reader's two tests did not both run." >&2
+  echo "The reader's ${#tests[@]} tests did not all run." >&2
   exit 1
 fi

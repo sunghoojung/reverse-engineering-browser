@@ -51,7 +51,8 @@ selector or table slot is not copied into a document observation. The Liftoff
 admission predicate stays true after a stream's window is full, so a worker or
 worklet execution after it is still visited. It goes false only while that
 window's omitted counter is saturated, and true again once the window's second
-has passed. A scope notice that does arrive is still recorded; the budget gap
+has passed. Workers and worklets are never [skipped](#cost-of-an-execution-that-is-not-kept).
+A scope notice that does arrive is still recorded; the budget gap
 does not consume the scope slot. A full ring does not mark the scope gap sent.
 
 Jitless on this desktop pin does not execute Wasm. `--jitless` does not imply
@@ -707,6 +708,57 @@ that emits neither. The six `RebNativeCallIndirect*` cctests run in the native
 V8 runtime workflow. None of these is a rebuilt-Brave run: live acceptance
 still needs the pinned browser build. The new Liftoff hooks are not executed
 by the portable tests.
+
+## Cost of an execution that is not kept
+
+A hot loop executes its `br_table` far more often than a window keeps records,
+so what matters to a page is the price of an execution that is refused. Through
+v0.6.0 it was the price of one that is kept: the refusal came after a runtime
+call, a stack walk, a copy of the document URL and two clock reads, about 1.2
+microseconds in a default session on the `br_table` of a small loop.
+
+From the next paired Brave build (V8 patch `0037`,
+`v8/include/v8-native-wasm-dispatch.h`), the renderer can ask V8 to skip an
+instruction. While a skip holds, the instruction adds one to a counter in
+generated code and calls nothing. The records do not change. The renderer asks
+only when an execution became one more of its window's omitted count and every
+later one of that instruction would do the same: a full window, the per-function
+allowance, a filter, or the per-call-site maximum of a session without a
+per-function one. An execution refused for an invalid input, a module the
+artifact credit cannot take, a full queue or the transport is never followed by
+a skip. The skipped executions join the omitted count of their window.
+
+A skip ends in four ways, and the instruction then calls again:
+
+- The window's second passes, or the session expires. A timer on the renderer's
+  IO thread ends the skips, so a page that never leaves its loop still gets its
+  next window. If the timer is late, the executions until then are counted in
+  the window that is closing.
+- The window's last full record is taken. The refusals after it have another
+  gap reason, which each window names once.
+- The sample budgets are reset, or the configuration changes.
+- Another isolate of the process takes the skips of a window first. One isolate
+  has them in each window; the others call every time.
+
+A session with a guest adapter skips no `br_table`, because the adapter reads
+the interpreter's state at each one. A session that keeps every record has
+nothing to skip but what its filters refuse. The skip is per compiled
+instruction, not per document: when two documents of one isolate run the same
+compiled module, an execution in either is counted, also in one whose own record
+the renderer would have refused for its input.
+
+The cctest `RebWasmSkippedDispatchCostIsPrinted` prints the prices and holds the
+skipped one under a ceiling that a call exceeds. On the x64 CI machine, in
+nanoseconds per step of a loop that does little else, V8 alone:
+
+| Loop | Hook not compiled | Hook, no session | Kept | Refused by a call | Skipped |
+| --- | --- | --- | --- | --- | --- |
+| `br_table` | 1.00 | 16.8 | 735 | 728 | 1.29 |
+| `call_indirect` | 35.7 | 53.5 | 545 | 538 | 36.8 |
+
+The `call_indirect` loop also pays the function entry and return hook of the
+execution outcomes, in every column. That hook is not skipped (#661). No browser
+has been built with the skip yet, so its price in a live session is not measured.
 
 ## Overflow identities
 

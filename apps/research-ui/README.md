@@ -747,9 +747,13 @@ then follows the Inspect listing (on headers and after call rows), the Graph
 title and function list, Flow cards and Details, Initiator frames and
 cross-reference rows, beside `func N` and any import, export or name-section
 name. Agents read the same names as `analyst_name` in every Wasm tool result.
-See [Wasm function names v1](../../protocol/wasm-function-names-v1.md).
+These names have their own store, which several agents can write at once; a
+name one saves appears here within the 2 s poll. **Readable** also shows an
+agent's comment on the function and on its instructions, as text. See
+[Wasm function names v1](../../protocol/wasm-function-names-v1.md) and
+[Wasm annotations v1](../../protocol/wasm-annotations-v1.md).
 
-Names survive relaunch in one non-executable `Evidence names.reb-names.json`
+The other names survive relaunch in one non-executable `Evidence names.reb-names.json`
 scratchpad in the Analyst library, written through the existing local Analyst
 routes. Each save rereads the library first; a name changed elsewhere since you
 opened the editor is shown to you instead of being overwritten. When the command
@@ -1511,7 +1515,7 @@ either on in the app, only in `make live`.
 | **Browser-internal traffic** | Off | `REB_CAPTURE_BROWSER_INTERNAL` |
 | **Extension traffic** | Off | `REB_CAPTURE_EXTENSION_TRAFFIC` |
 | **Pausing debugger (experiment)** | Off | None (never read from the app's environment) |
-| **Complete recording (experiment)** (Content only; turns on request stacks, Wasm dispatch sampling and every Wasm record) | Off | None (never read from the app's environment) |
+| **Complete recording (experiment)** (Content only; turns on request stacks, and arms no Wasm sampling) | Off | None (never read from the app's environment) |
 
 A switch whose capture categories the session's mask lacks stays off, as the
 defaults always have, instead of failing the launch. Complete recording is the
@@ -1519,19 +1523,24 @@ exception: it keeps all of those, so a mask that lacks a category refuses the
 start with a cause instead of recording less.
 
 **Complete recording (experiment)** keeps request content, request stacks and
-every Wasm record, and lets the page wait for room instead of dropping a
+every step its pages take, Wasm branches included, and lets the page wait for room instead of dropping a
 record. Its row says in plain words that it is only for a page the researcher
 owns or may test, never for passive observation of public pages, that the page
 runs much slower, that a script can notice that, and that a recording can use
 many gigabytes of disk. Choosing it turns on and holds the options it keeps
 (they read "Part of complete recording; turn that off to change it."). They are
 never saved: turning it off, or the next session, has the choices made before.
+Its stream already holds every branch, so it takes no Wasm dispatch samples:
+**Wasm dispatch sampling** reads off and says why, and turning on **Every Wasm
+record** samples beside the recording.
 Metadata mode does not offer it. A Brave without the recorder
 refuses the start and the failed panel says a newer build is needed. While the
 session runs the title bar shows **Complete recording**, read from
 `/api/session/context` (`capture_options.complete_recording`, asked again up
 to four times at 2 second intervals if the read fails, and nothing shown
-before or when the session does not have it).
+before or when the session does not have it). A light recording has no row here:
+only `make live` and `reb-api` start one, an inherited `REB_LIGHT_RECORDING` never
+reaches an app session, and its title bar shows **Light recording**.
 
 By default every app session also enables quiet mode and native Wasm
 `br_table` and `call_indirect` dispatch capture; Wasm dispatch forces

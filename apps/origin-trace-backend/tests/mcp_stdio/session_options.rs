@@ -184,7 +184,14 @@ fn agent_session_options_are_named_never_inherited() {
         json!({"source":"launcher","request_content":true,
             "canvas_images":false,"request_stacks":true,"document_start":"permitted",
             "js_invocation":{"state":"armed","live":false,"count":1,"digests":false},
-            "wasm_sampling":null,"native_debugger":false,"complete_recording":false})
+            "wasm_sampling":null,"native_debugger":false,"complete_recording":false,"light_recording":false,
+            "shields_lists":{"state":"unknown","default_list_version":null,
+                "default_list_sha256":null,"components":0}})
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.session("4242").join("lists")).unwrap(),
+        "unset\n",
+        "filter lists in the caller's environment reach no agent session"
     );
     assert_eq!(
         std::fs::read_to_string(fixture.session("4242").join("live")).unwrap(),
@@ -327,7 +334,7 @@ fn agent_session_options_are_named_never_inherited() {
 }
 
 /// Complete recording is named, never inherited: it turns on request content,
-/// strict request stacks, Wasm dispatch and every Wasm record, shows in the
+/// strict request stacks and no Wasm sampling, shows in the
 /// result and the session context, and a start that contradicts it is refused
 /// before anything launches. The caller's environment has it on and changes
 /// nothing for a start that does not name it.
@@ -352,7 +359,7 @@ fn agent_complete_recording_is_named_never_inherited() {
             "cannot start with request_stacks false",
         ),
         (
-            json!({"complete_recording": true, "wasm_every_record": false}),
+            json!({"complete_recording": true, "wasm_dispatch": true, "wasm_every_record": false}),
             "cannot start with wasm_every_record false",
         ),
         (
@@ -406,19 +413,16 @@ fn agent_complete_recording_is_named_never_inherited() {
     );
     fixture.wait_ended("4242");
     let result = &started["result"]["structuredContent"];
-    for option in [
-        "complete_recording",
-        "request_content",
-        "request_stacks",
-        "wasm_dispatch",
-        "wasm_call_indirect",
-        "wasm_every_record",
-    ] {
+    for option in ["complete_recording", "request_content", "request_stacks"] {
         assert_eq!(result["options"][option], true, "{option}");
+    }
+    // Its stream holds every branch, so no sampler is armed unasked.
+    for option in ["wasm_dispatch", "wasm_call_indirect", "wasm_every_record"] {
+        assert_eq!(result["options"][option], false, "{option}");
     }
     assert_eq!(
         std::fs::read_to_string(fixture.session("4243").join("complete")).unwrap(),
-        "1 1 1\n"
+        "1 0 0\n"
     );
     assert_eq!(
         std::fs::read_to_string(fixture.session("4243").join("stacks")).unwrap(),
@@ -429,6 +433,53 @@ fn agent_complete_recording_is_named_never_inherited() {
     let context: Value = serde_json::from_str(tool_text(&context)).unwrap();
     assert_eq!(context["capture_options"]["complete_recording"], true);
     assert_eq!(context["capture_options"]["request_content"], true);
+    assert_eq!(context["capture_options"]["wasm_sampling"], Value::Null);
+}
+
+/// Light recording is named the same way, takes no Wasm samples, and is
+/// labeled for what it is.
+#[cfg(unix)]
+#[test]
+fn agent_light_recording_is_named_never_inherited() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp();
+    let start = |mcp: &mut Mcp, arguments: Value| {
+        mcp.request(
+            "tools/call",
+            json!({"name": "start_live_session", "arguments": arguments}),
+        )
+    };
+    let refused = start(
+        &mut mcp,
+        json!({"light_recording": true, "complete_recording": true}),
+    );
+    assert_eq!(refused["result"]["isError"], true);
+    assert!(tool_text(&refused).contains("two different recordings"));
+    // Not named: off, whatever the caller's environment says.
+    let plain = start(&mut mcp, json!({"timeout_seconds": 30}));
+    assert_eq!(plain["result"]["isError"], false, "{}", tool_text(&plain));
+    let passed = |id: &str| std::fs::read_to_string(fixture.session(id).join("light")).unwrap();
+    assert_eq!(passed("4242"), "0 1\n");
+    let started = start(
+        &mut mcp,
+        json!({"light_recording": true, "timeout_seconds": 30}),
+    );
+    assert_eq!(
+        started["result"]["isError"],
+        false,
+        "{}",
+        tool_text(&started)
+    );
+    fixture.wait_ended("4242");
+    let options = &started["result"]["structuredContent"]["options"];
+    assert_eq!(options["light_recording"], true);
+    assert_eq!(options["request_content"], true);
+    assert_eq!(options["complete_recording"], false);
+    assert_eq!(passed("4243"), "1 0\n");
+    let context = mcp.request("tools/call", json!({"name": "get_session_context"}));
+    let context: Value = serde_json::from_str(tool_text(&context)).unwrap();
+    assert_eq!(context["capture_options"]["light_recording"], true);
+    assert_eq!(context["capture_options"]["complete_recording"], false);
 }
 
 /// The CLI keeps the start tool's gate: request content needs the
@@ -529,6 +580,23 @@ fn session_start_cli_switches_name_or_leave_their_defaults() {
                 "1792",
             ][..],
             "category_mask must be 4095",
+        ),
+        (&["--light-recording"][..], "--confirm-sensitive-capture"),
+        (
+            &[
+                "--light-recording",
+                "--complete-recording",
+                "--confirm-sensitive-capture",
+            ][..],
+            "cannot be used with",
+        ),
+        (
+            &[
+                "--light-recording",
+                "--confirm-sensitive-capture",
+                "--wasm-dispatch",
+            ][..],
+            "takes no Wasm samples",
         ),
         // Left unset, the defaults pass these checks; the missing launcher is
         // the first refusal.

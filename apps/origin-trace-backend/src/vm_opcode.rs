@@ -55,7 +55,7 @@ pub(crate) fn annotate_wasm_observations(events: &mut [Value]) {
     }
 }
 
-const PRODUCER_VERSION: &str = "2.21.0";
+const PRODUCER_VERSION: &str = "2.23.0";
 const MAX_SAMPLES: usize = 4096;
 
 fn event_identity(event: &Value) -> Option<(String, u32, String)> {

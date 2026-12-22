@@ -18,7 +18,8 @@ interpreter-candidate rule belong to the same unreleased unit: release tags
 up to v0.3.2 predate the schema. So does `location.anchor_offset`, the native
 JavaScript dispatch probe anchor. VM detector producer 1.10.0 and workspace
 producer 2.17.0 write them; documents from the earlier drafts lack the fields
-and are not accepted.
+and are not accepted. VM detector producer 1.17.0 adds the optional
+`selector.ladder_left_out`; documents without it stay valid.
 
 ## Why it exists
 
@@ -46,7 +47,8 @@ statically bound helper call returns; it is evidence, not a role input.
   arguments (`buffer_kind` `string` or `arguments`), whose cases are
   characters or argument values, and a switch or ladder whose selector is a
   second-level lookup (`through_lookup`, such as `types[q[head++]]`), which is
-  a walk. A handler table, threaded or not, reads its handler through one
+  a walk, and except a JavaScript if ladder that records
+  `selector.ladder_left_out` ([below](#if-ladders)). A handler table, threaded or not, reads its handler through one
   lookup by design, so `through_lookup` does not demote it. A threaded site
   qualifies when each step fetches its next-handler index at an advancing
   cursor.
@@ -218,6 +220,76 @@ error produces one counted `parse-failed` artifact omission and no site or table
 proof. The artifact's classification is unknown, not a guessed interpretation of
 a partial AST; recovered claims are withheld with that reason.
 
+## If ladders
+
+Ordinary JavaScript that walks an array and tests each value
+(`const o = statuses[i]; if (o === 200) ... else if (o === 404) ...`) has the
+same form as an interpreter. An armed ladder records the value it tests on
+every pass, so for such code that would record page data as opcodes. A ladder
+that would otherwise be a candidate therefore stays one only if its value is an
+indexed or accessor read, no scanner sign is present, and something other than
+a plain step moves the read position. In order:
+
+1. **Scanner sign** (`js-dispatch-ladder-scans-ahead`). The loop compares an
+   element of the same buffer with a number or string literal, or an `if`,
+   conditional or inner loop test reads one. The dispatch loop's own test does
+   not count, so `while (code[pc] !== 0)` is allowed, and neither does the
+   fetch `(o = code[pc++]) === 1`.
+2. **Jump.** Some write of the position in the loop is not `++`, `--`,
+   `+= n`, `-= n` or `p = p ± n` with a literal `n`, and is not in the loop's
+   own `for` initializer or update: `pc = code[pc]`, `pc = 0`, `pc += length`.
+3. **A branch moves it.** A branch chosen by the ladder's tests, or a
+   statically bound helper it calls, writes the position, and either the
+   position is also stepped outside the branches (`o = code[pc++]` or a `for`
+   update, then `pc += 1` in a branch) or a branch also reads the buffer
+   (`code[pc + 1]` then `pc += 2`). Branches that only repeat the loop's one
+   step, as in `if (o === 1) { a++; i++; } else { i++; }`, do not count.
+
+In all three, a `this` member read or written by a method that a branch calls
+counts as the same member, so a class VM whose jump lives in `jump()` is
+found.
+
+With neither 2 nor 3 the reason is `js-dispatch-ladder-walks-in-order`.
+`js-dispatch-ladder-position-unknown` means the value is not such a read (a
+state counter in an object member, say) or the check reached the 4096-step
+bound, which also adds `classification-trace-limit`. A left-out site has
+`role: other`, keeps its `anchor_offset`, and is listed with the reason in the
+workspace's `js_dispatch_arming.refused`. Nothing arms it by default.
+
+**Tokenizers and parsers are left out, on purpose.** They are the nearest
+thing to an interpreter in ordinary code, and what they test is the page's
+text. A tokenizer that looks at neighbouring characters or loops while the
+current one is a digit or a space has the scanner sign, whatever it does to
+its position. The cost is that an interpreter which compares an operand with a
+literal in the same buffer is left out too, and says so.
+
+The rule reads shape, not meaning, so it is wrong in both directions.
+
+Left out although they interpret:
+
+- fixed-width instructions whose operands are read by offset from the loop's
+  own counter (`for (...; i += 2) { const o = code[i], a = code[i + 1]; ... }`);
+- no operands and no jumps, such as a byte-code of pure stack operations;
+- operand reads or jumps through calls that do not resolve statically
+  (`ops.jump()`), or a jump in a helper through a member of its own parameter;
+- an instruction word decoded from `for (const word of program)`, an opcode
+  passed to the ladder as an argument, or a position in an array slot
+  (`frame[0]`): these were never candidates and carry no reason.
+
+Still candidates although ordinary:
+
+- a parser that takes values out of its buffer by moving the position, with
+  no test of a neighbouring element (`field += s[++i]`, or a length-prefixed
+  record reader such as `size = bytes[i++]; i += size`);
+- a key and value pair reader whose branches read the value with `items[i++]`;
+- a loop that advances by a variable stride in its body, or restarts its
+  position (`i = next`);
+- a test of a buffer element through a temporary or a call outside any `if`
+  or inner loop test is not a scanner sign.
+
+This rule applies to if ladders only. A `switch` on the same ordinary loop is
+still a candidate.
+
 ## Record evidence
 
 Every site carries the artifact ID, `location` (Wasm function index and code
@@ -231,18 +303,30 @@ range.
 
 `location.anchor_offset` is where the
 [native JavaScript dispatch probe](native-js-dispatch-v1.md) anchors the site,
-as an artifact byte offset: the `switch` keyword (equal to `byte_offset`), or
+as an artifact byte offset: the `switch` keyword (equal to `byte_offset`),
 the `[` that opens the callee's computed member of an `indexed call`, including
-the receiver member of `t[k].call(...)` and `t[k].apply(...)`. V8 records the
-same two positions for `SwitchStatement` and a keyed `Property`, so the anchor,
-not the call's start, names one site exactly even when two calls start at the
-same byte. The Oxc worker finds the `[` from the AST: it scans forward from the
+the receiver member of `t[k].call(...)` and `t[k].apply(...)`, the `[` of the
+read an `aliased call`'s temporary holds, or the variable in the first test of
+an `if ladder`. V8 records the same positions for `SwitchStatement`, a keyed
+`Property` and a variable, so the anchor, not the call's start, names one site
+exactly even when two calls start at the same byte. The Oxc worker finds the `[`
+from the AST: it scans forward from the
 end of the member's object, skipping only whitespace, comments, `)` and `?.`,
-and leaves the anchor null if anything else precedes the bracket. It is null
-for WebAssembly, for aliased calls, self calls and if ladders, which have no
-single dispatching node, and for optional-chain calls (`t?.[k]()`,
-`t[k]?.()`), which the probe does not instrument. A null anchor never changes
-the role; it only means the site cannot be armed.
+and leaves the anchor null if anything else precedes the bracket.
+
+A `self call` has one anchor for every read that can supply its next handler,
+so its `anchor_offset` is null and `location.read_anchor_offsets` lists the `[`
+of each, in source order. The list is present only when every such read is
+known; the [probe review](../docs/product/native-js-dispatch-v1.md#handlers-picked-before-the-call)
+has the rule, and the one for if ladders. An aliased or indexed call whose read
+already anchors another site has a null anchor.
+
+`anchor_offset` is also null for WebAssembly, for optional-chain calls
+(`t?.[k]()`, `t[k]?.()`), which the probe does not instrument, and for if
+ladders whose first test does not stand for the chain. VM detector producers
+before 1.16.0 left it null for every aliased call and if ladder and had no
+`read_anchor_offsets`. A missing anchor never changes the role; it only means
+the site cannot be armed.
 
 `call_indirect` sites keep `table`: table index, type index, and the real table
 slots whose function signature equals the call type, scanned once per table

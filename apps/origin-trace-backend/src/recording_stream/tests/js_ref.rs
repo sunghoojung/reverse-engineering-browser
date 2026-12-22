@@ -13,7 +13,7 @@ const TABLE: &[(u8, &str, &[&str])] = &[
     (1, "ExtraWide", &[]),
     (2, "TraceEnter", &[]),
     (3, "LdaSmi", &["Imm"]),
-    (4, "Star", &["Reg"]),
+    (4, "Star", &["RegOut"]),
     (5, "Ldar", &["Reg"]),
     (6, "Add", &["Reg"]),
     (7, "Sub", &["Reg"]),
@@ -37,6 +37,8 @@ const TABLE: &[(u8, &str, &[&str])] = &[
     (21, "CallWasm", &["UImm", "UImm"]),
     (22, "Inc", &[]),
     (23, "SuspendGenerator", &[]),
+    (24, "CallUndefinedReceiver0", &[]),
+    (25, "StaGlobal", &[]),
 ];
 
 /// V8's own answers for a bytecode of the table, as the stream's table says
@@ -106,6 +108,10 @@ pub enum JI {
     /// `SuspendGenerator`: returns from the frame like `Return`.
     Suspend,
     Throw,
+    /// Calls the function whose number the accumulator holds.
+    CallAcc,
+    /// Stores the accumulator where only other code sees it.
+    Store,
     CallFn(u32),
     CallVia(u32),
     CallHost(u32),
@@ -184,6 +190,8 @@ fn id_of(op: &JI) -> u8 {
         JI::CallWasm(..) => 21,
         JI::Inc => 22,
         JI::Suspend => 23,
+        JI::CallAcc => 24,
+        JI::Store => 25,
         JI::Label(_) => unreachable!(),
     }
 }
@@ -493,6 +501,11 @@ impl World {
                     Err(e) => return After::Fail(e),
                 }
             }
+            JI::CallAcc => match self.js_call(*acc as u32, 0, enc.starts[pc], *acc) {
+                Ok(v) => *acc = v,
+                Err(e) => return After::Fail(e),
+            },
+            JI::Store => {}
             JI::CallWasm(inst, func) => {
                 if let Err(e) = self.enter(*inst, *func, enc.starts[pc]) {
                     return After::Fail(e);

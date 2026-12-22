@@ -26,6 +26,7 @@ fn read_only_classification_uses_effects_not_the_http_verb() {
         "get_recording_functions",
         "get_recording_steps",
         "get_recording_site_executions",
+        "get_recording_dispatchers",
         "locate_recording_event",
         "validate_evidence_package",
         "export_evidence_package",
@@ -414,5 +415,22 @@ fn operation_discovery_rejects_malformed_and_duplicate_ids() {
         operations(&spec)
             .unwrap_err()
             .contains("Duplicate operation ID")
+    );
+}
+
+#[test]
+fn a_description_puts_the_parameters_first_and_a_missing_one_lists_them() {
+    let spec = specification().unwrap();
+    let operation = &operations(&spec).unwrap()["get_wasm_pseudocode"];
+    let detail = describe(&spec, operation, None).unwrap();
+    let text = describe_text(&detail).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), detail);
+    let at = |key: &str| text.find(&format!("\n  \"{key}\": ")).unwrap();
+    assert!(at("parameters") < at("responses") && at("parameters") < at("components"));
+    let message = missing_parameter(&operation.2, "function");
+    assert_eq!(
+        message,
+        "Missing parameter: \"function\". The parameters are: artifact_id (required), \
+         function (required), line_offset, line_limit"
     );
 }

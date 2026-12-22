@@ -10,7 +10,9 @@ pub(super) struct Trace<'a> {
     pub(super) source: Source,
     pub(super) repeats: bool,
     pub(super) anchor: Option<u32>,
-    buffer: Option<Key<'a>>,
+    pub(super) buffer: Option<Key<'a>>,
+    /// The variable, member or slot that indexes an indexed read.
+    pub(super) position: Option<Key<'a>>,
     pub(super) buffer_kind: Option<&'static str>,
     pub(super) lookup: bool,
     /// The selector is the value a statically bound helper returns.
@@ -19,6 +21,18 @@ pub(super) struct Trace<'a> {
 /// A followed helper call and the function it resolves to. Its parameters
 /// stand for the call's arguments.
 type Frame<'a> = (&'a CallExpression<'a>, NodeId);
+/// Methods that read one element of their receiver at a given position.
+pub(super) const ACCESSORS: [&str; 9] = [
+    "charCodeAt",
+    "charAt",
+    "codePointAt",
+    "getUint8",
+    "getInt8",
+    "getUint16",
+    "getInt16",
+    "getUint32",
+    "at",
+];
 /// Nested helper calls followed for one selector.
 const MAX_HELPER_FRAMES: usize = 4;
 impl Trace<'_> {
@@ -28,6 +42,7 @@ impl Trace<'_> {
             repeats: false,
             anchor: None,
             buffer: None,
+            position: None,
             buffer_kind: None,
             lookup: false,
             helper: false,
@@ -39,7 +54,7 @@ pub(super) struct Query {
     pub(super) limited: bool,
 }
 impl Query {
-    fn step(&mut self, meter: &Meter, depth: u8) -> bool {
+    pub(super) fn step(&mut self, meter: &Meter, depth: u8) -> bool {
         if self.left == 0 || depth > 16 {
             self.limited = true;
             return false;
@@ -105,8 +120,7 @@ impl<'s, 'a> Facts<'s, 'a> {
             .count();
         if self.parameters.contains(&symbol)
             || writes.iter().any(|write| write.arithmetic)
-            || self.symbol_write_counts.get(&symbol).copied().unwrap_or(0)
-                != writes.len() + initializers
+            || self.bound(symbol).len() != writes.len() + initializers
         {
             return None;
         }
@@ -135,6 +149,212 @@ impl<'s, 'a> Facts<'s, 'a> {
             }
         }
         table
+    }
+    /// Every keyed read that can supply the handler of a self call: each other
+    /// write of its variable and each value a handler of its table returns,
+    /// as the read's object end and key start. None unless all of them are
+    /// known: the table must be one variable's literal whose entries are all
+    /// functions written in it, no other code may reach or change the table,
+    /// and every value must be a read of that table or a value that ends the
+    /// chain.
+    pub(super) fn self_call_reads(&self, candidate: &Candidate<'a>) -> Option<Vec<(u32, u32)>> {
+        let nodes = self.semantic.nodes();
+        let table = candidate.table?;
+        let AstKind::AssignmentExpression(assignment) = nodes.kind(candidate.node) else {
+            return None;
+        };
+        let call = assignment.right.get_inner_expression().span();
+        let Key::Symbol(symbol) = table else {
+            return None;
+        };
+        let key = self.key(candidate.selector, self.context(candidate.node))?;
+        if !self.only_indexed(symbol, 0)
+            || !matches!(key, Key::Symbol(next) if !self.written_by_other_code(next))
+        {
+            return None;
+        }
+        let mut literals = self
+            .objects
+            .iter()
+            .filter(|(_, (key, _, _))| self.meter.charge(1) && *key == table);
+        let (&literal, &(_, at, scope)) = literals.next()?;
+        if literals.next().is_some() || self.stable(table, at, scope).is_err() {
+            return None;
+        }
+        let entries = match nodes.kind(literal) {
+            AstKind::ArrayExpression(array) => array.elements.len(),
+            // An accessor is a function in the literal, not an entry.
+            AstKind::ObjectExpression(object)
+                if object.properties.iter().all(|property| {
+                    matches!(property, ObjectPropertyKind::ObjectProperty(property) if property.kind == PropertyKind::Init)
+                }) =>
+            {
+                object.properties.len()
+            }
+            _ => return None,
+        };
+        let members = self
+            .table_members
+            .get(&table)
+            .map_or(&[][..], Vec::as_slice);
+        if members.len() != entries {
+            return None;
+        }
+        let writes = self.definitions.get(&key).into_iter().flatten();
+        let returns = members
+            .iter()
+            .flat_map(|function| self.returns.get(function).into_iter().flatten().copied());
+        let mut reads = Vec::new();
+        for value in writes.map(|definition| definition.value).chain(returns) {
+            if !self.meter.charge(1) {
+                return None;
+            }
+            match value.get_inner_expression() {
+                Expression::ComputedMemberExpression(member) if !member.optional => {
+                    let read = self.key(&member.object, self.context(member.node_id()))?;
+                    if self.resolve_table(read) != table {
+                        return None;
+                    }
+                    reads.push((member.object.span().end, member.expression.span().start));
+                }
+                // The self call itself, whose value a handler returned.
+                Expression::CallExpression(value) if value.span == call => (),
+                Expression::NullLiteral(_)
+                | Expression::BooleanLiteral(_)
+                | Expression::NumericLiteral(_) => (),
+                Expression::Identifier(id)
+                    if id.name == "undefined" && self.symbol(id).is_none() => {}
+                Expression::UnaryExpression(unary) if unary.operator.as_str() == "void" => (),
+                _ => return None,
+            }
+        }
+        reads.sort_unstable();
+        (!reads.is_empty()).then_some(reads)
+    }
+    /// Whether every use of a table variable, or of a variable bound to it, only
+    /// reads an entry or its length, and no other code can reach either.
+    /// Anything else could add a handler this source does not show: passing the
+    /// table to a function, or calling an entry in place, which hands the
+    /// table over as `this` and, by a name such as `push`, changes it.
+    fn only_indexed(&self, symbol: SymbolId, depth: u8) -> bool {
+        let nodes = self.semantic.nodes();
+        depth < 8
+            && !self.element_writes.contains(&Key::Symbol(symbol))
+            && !self.exported.contains(&symbol)
+            && !self.seen_by_other_code(symbol)
+            && self
+                .semantic
+                .scoping()
+                .get_resolved_references(symbol)
+                .all(|reference| {
+                    let node = reference.node_id();
+                    let span = nodes.get_node(node).span();
+                    self.meter.charge(1)
+                        && match nodes.parent_kind(node) {
+                            AstKind::ComputedMemberExpression(member) => {
+                                member.object.span() == span
+                                    && self.only_read(nodes.parent_id(node))
+                            }
+                            AstKind::StaticMemberExpression(member) => {
+                                member.property.name == "length"
+                                    && self.only_read(nodes.parent_id(node))
+                            }
+                            AstKind::VariableDeclarator(declarator) => match &declarator.id {
+                                BindingPattern::BindingIdentifier(id) => id
+                                    .symbol_id
+                                    .get()
+                                    .is_some_and(|alias| self.only_indexed(alias, depth + 1)),
+                                _ => false,
+                            },
+                            _ => false,
+                        }
+                })
+    }
+    /// Whether a member expression is read for its value, not written, deleted
+    /// or called in place.
+    fn only_read(&self, member: NodeId) -> bool {
+        let nodes = self.semantic.nodes();
+        let mut child = member;
+        loop {
+            let parent = nodes.parent_id(child);
+            let span = nodes.get_node(child).span();
+            if !self.meter.charge(1) {
+                return false;
+            }
+            return match nodes.kind(parent) {
+                AstKind::ParenthesizedExpression(_) | AstKind::ChainExpression(_) => {
+                    child = parent;
+                    continue;
+                }
+                AstKind::CallExpression(call) => call.callee.span() != span,
+                AstKind::TaggedTemplateExpression(tagged) => tagged.tag.span() != span,
+                AstKind::AssignmentExpression(assignment) => assignment.left.span() != span,
+                AstKind::UnaryExpression(unary) => unary.operator.as_str() != "delete",
+                AstKind::ForInStatement(f) => f.left.span() != span,
+                AstKind::ForOfStatement(f) => f.left.span() != span,
+                AstKind::UpdateExpression(_)
+                | AstKind::ArrayAssignmentTarget(_)
+                | AstKind::ObjectAssignmentTarget(_)
+                | AstKind::AssignmentTargetRest(_)
+                | AstKind::AssignmentTargetWithDefault(_)
+                | AstKind::AssignmentTargetPropertyProperty(_) => false,
+                _ => true,
+            };
+        }
+    }
+    /// Whether the value in an if ladder's first test is the value the whole
+    /// chain selects on. The test must begin its `if`; every later test must
+    /// sit in that `if` or after it in the same statement list, so none runs
+    /// without it; and nothing may write the variable from the first test to
+    /// the last. A write from another function could run in between, so the
+    /// variable may only be written where the chain is, and not by code this
+    /// source does not show. `arguments` can write a parameter.
+    pub(super) fn first_test_stands_for_chain(
+        &self,
+        first: NodeId,
+        symbol: SymbolId,
+        last: Span,
+    ) -> bool {
+        let nodes = self.semantic.nodes();
+        let start = nodes.get_node(first).span().start;
+        let mut child = first;
+        let statement = loop {
+            let parent = nodes.parent_id(child);
+            if !self.meter.charge(1) {
+                return false;
+            }
+            match nodes.kind(parent) {
+                AstKind::ParenthesizedExpression(_) => (),
+                AstKind::LogicalExpression(logical)
+                    if logical.left.span() == nodes.get_node(child).span() => {}
+                AstKind::IfStatement(statement)
+                    if statement.test.span() == nodes.get_node(child).span() =>
+                {
+                    break parent;
+                }
+                _ => return false,
+            }
+            child = parent;
+        };
+        let container = match nodes.parent_kind(statement) {
+            AstKind::BlockStatement(block) => block.span,
+            AstKind::FunctionBody(body) => body.span,
+            AstKind::Program(program) => program.span,
+            _ => nodes.get_node(statement).span(),
+        };
+        let function = self.context(first).function;
+        last.end <= container.end
+            && !self.scope_opaque(nodes.get_node(first).scope_id())
+            && !self.written_by_other_code(symbol)
+            && !self
+                .parameter_positions
+                .get(&symbol)
+                .is_some_and(|(owner, _)| self.arguments_users.contains(owner))
+            && self.bound(symbol).iter().all(|write| {
+                self.meter.charge(1)
+                    && write.function == function
+                    && (write.span.end <= start || write.span.start >= last.end)
+            })
     }
     /// The next-handler index of a self call `h = h(...)`. Untied, it is
     /// a chain of handler addresses. Tied to a table, each other write of
@@ -214,7 +434,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                 break;
             };
             if !self.meter.charge(1)
-                || self.symbol_write_counts.get(&symbol) != Some(&1)
+                || self.bound(symbol).len() != 1
                 || self.parameters.contains(&symbol)
                 || self.scope_opaque(definition.scope)
             {
@@ -462,18 +682,7 @@ impl<'s, 'a> Facts<'s, 'a> {
             Expression::CallExpression(call) => {
                 if let Expression::StaticMemberExpression(member) =
                     call.callee.get_inner_expression()
-                    && matches!(
-                        member.property.name.as_str(),
-                        "charCodeAt"
-                            | "charAt"
-                            | "codePointAt"
-                            | "getUint8"
-                            | "getInt8"
-                            | "getUint16"
-                            | "getInt16"
-                            | "getUint32"
-                            | "at"
-                    )
+                    && ACCESSORS.contains(&member.property.name.as_str())
                     && let Some(index) = call.arguments.first().and_then(Argument::as_expression)
                 {
                     let text = matches!(
@@ -587,6 +796,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                 None => self.executes_in_loop(context.function, span, candidate),
             };
             trace.anchor = Some(span.start);
+            trace.position = Some(key);
             let buffer = match buffer.get_inner_expression() {
                 Expression::Identifier(id) => self
                     .symbol(id)
@@ -649,10 +859,9 @@ impl<'s, 'a> Facts<'s, 'a> {
             .get(&key)
             .is_some_and(|definitions| definitions.len() == 1 && definitions[0].at == at);
         let single_write = match key {
-            Key::Symbol(symbol) => self.symbol_write_counts.get(&symbol) == Some(&1),
+            Key::Symbol(symbol) => self.bound(symbol).len() == 1,
             Key::Member(symbol, _) => {
-                self.symbol_write_counts.get(&symbol).copied().unwrap_or(0) <= 1
-                    && self.member_write_counts.get(&key) == Some(&1)
+                self.bound(symbol).len() <= 1 && self.member_write_counts.get(&key) == Some(&1)
             }
             Key::This(owner, _) => {
                 self.member_write_counts.get(&key) == Some(&1)

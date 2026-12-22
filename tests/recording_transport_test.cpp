@@ -1153,6 +1153,43 @@ void TestKilledRecorderAndProducer() {
   }
 }
 
+// A recorder killed while it makes a chunk file leaves one with no header, or a
+// part of it. No word was in it, so recovery makes the chunk again from the ring.
+void TestKilledRecorderLeftAChunkWithoutHeader() {
+  for (const std::size_t bytes : {std::size_t{0}, std::size_t{40}}) {
+    const TempDirectory directory("half-chunk");
+    const std::string recording = directory.path() + "/recording";
+    auto recorder = std::make_unique<RecorderProcess>(recording, directory.path());
+    RecorderClient client;
+    Check(recorder->Connect(client), "the browser connects");
+    RecorderStatus status = RecorderStatus::kInvalid;
+    std::vector<ReceivedRing> rings;
+    std::string error;
+    Check(client.Grant(1, 1, 0, status, rings, error) && rings.size() == 1, "a ring arrives");
+    const std::uint64_t stream = rings[0].ring.stream_number;
+    recorder->Kill();
+    recorder.reset();
+    const std::string progress_path = directory.path() + "/progress";
+    const ProgressFile progress(progress_path, true);
+    constexpr std::uint64_t kSeed = 71;
+    constexpr std::uint64_t kItems = 20;
+    const pid_t pid = SpawnProducer(rings[0].descriptor, kSeed, progress_path, "finish", kItems);
+    close(rings[0].descriptor);
+    Check(Reap(pid) == 0, "the producer ends with its words in the ring");
+    std::filesystem::create_directories(StreamDirectoryPath(recording, stream));
+    std::ofstream(ChunkPath(recording, stream, 0), std::ios::binary) << std::string(bytes, 'R');
+    RecorderProcess second(RecorderProcess::RecoverOnly{}, recording);
+    Check(second.Wait() == 0, "recovery ends with status 0");
+    const VerifyReport report = VerifyRecording(recording);
+    const StreamVerdict* verdict = Find(report, stream);
+    const std::string label = "a chunk file of " + std::to_string(bytes) + " bytes: ";
+    Check(verdict != nullptr && verdict->state == StreamState::kEnded && verdict->whole(),
+          label + "the stream is whole" + Describe(report));
+    Check(ReadStreamWords(recording, stream) == ExpectedWords(kSeed, kItems, true),
+          label + "with every word of the ring");
+  }
+}
+
 // The browser dies and takes its control connection with it. Streams already
 // claimed keep draining.
 void TestBrowserDeathKeepsDraining() {
@@ -1340,6 +1377,7 @@ int main(const int argc, char* argv[]) {
       {"restart reads no sealed chunk", TestRestartDoesNotReadSealedChunks},
       {"one recorder at a time", TestOneRecorderAtATime},
       {"killed recorder and producer", TestKilledRecorderAndProducer},
+      {"chunk file without a header", TestKilledRecorderLeftAChunkWithoutHeader},
       {"full disk by reserve", TestFullDiskByReserve},
       {"full disk on a small image", TestFullDiskOnSmallImage},
   };

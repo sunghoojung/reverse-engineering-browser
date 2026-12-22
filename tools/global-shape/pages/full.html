@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Global shape, page with content</title>
+<script src="/walk.js"></script>
+<script src="/report.js"></script>
+<script>reportGlobalShape('full');</script>
+<script>
+  // What a page adds. The second dump of this page has it, the first does not.
+  var pageVariable = 1;
+  function pageFunction() {}
+  let pageLexical = 2;
+  window.pageProperty = { secret: 'not in the dump' };
+</script>
+<form id="namedForm" name="alsoNamed"><input name="field" id="namedInput"></form>
+<img id="namedImage" name="picture" alt="">
+<div id="namedDivision"></div>
+<iframe name="namedFrame" src="/frame.html"></iframe>
+<iframe id="blank"></iframe>
+<script>
+  // A frame without a document of its own: pages take unchanged natives here.
+  const add = (target, source) => new Promise((resolve) => {
+    const script = target.createElement('script');
+    script.src = new URL(source, location);
+    script.onload = resolve;
+    target.head.append(script);
+  });
+  const blank = document.getElementById('blank').contentDocument;
+  const blankDone = new Promise((resolve) => {
+    addEventListener('message', resolve, { once: true });
+  });
+  add(blank, '/walk.js').then(() => add(blank, '/report.js')).then(() => {
+    const run = blank.createElement('script');
+    run.textContent = "reportGlobalShape('blank').then(() => parent.postMessage(0, '*'))";
+    blank.head.append(run);
+  });
+  new Worker('/worker.js');
+  const loaded = new Promise((resolve) => { addEventListener('load', resolve); });
+  // The late walk enters the frames through the global, so it comes last.
+  Promise.all([blankDone, loaded]).then(() => reportGlobalShape('late')).then(() => {
+    // How the names of elements reach the global: found by a lookup, listed
+    // by nothing.
+    const named = Object.getPrototypeOf(Object.getPrototypeOf(Window.prototype)) &&
+      Object.getPrototypeOf(Window.prototype);
+    const facts = {};
+    for (const name of ['namedForm', 'alsoNamed', 'namedInput', 'field', 'picture',
+      'namedDivision', 'namedFrame', '0', 'pageLexical', 'nothing']) {
+      const found = Object.getOwnPropertyDescriptor(named, name);
+      facts[name] = [typeof window[name], name in window, Object.hasOwn(window, name),
+        found ? [found.writable, found.enumerable, found.configurable] : null];
+    }
+    // V8 makes Temporal at its first use, with the prototypes of whoever read it.
+    const unread = document.createElement('iframe');
+    document.body.append(unread);
+    facts.temporalOfUnreadFrame = unread.contentWindow.Temporal === Temporal ?
+      'the object of the frame that read it' : 'its own';
+    facts.listed = Reflect.ownKeys(named).map(String);
+    facts.all = [typeof document.all, 'all' in document, Object.prototype.toString.call(document.all)];
+    return fetch('/facts', { method: 'POST', body: JSON.stringify(facts) });
+  });
+</script>
+</html>

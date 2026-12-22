@@ -25,7 +25,7 @@ use super::{
     registry::Registry,
     source::WordSource,
     wasm_map::WasmFn,
-    words::{Pos, kind},
+    words::{Pos, kind, kind_name},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -46,6 +46,11 @@ pub const FLIGHT: u16 = 64;
 /// something called out of first: its own decision (a jump, a return) comes
 /// after the callee, as for any frame that waits at its call.
 pub const PARKED: u16 = 128;
+/// The instruction the frame is at has entered a function already. A builtin
+/// or a host function it calls can call back many times, and a tail call puts
+/// its target above the same caller: only the first entry is what the
+/// instruction called. Gone as soon as the frame is at another instruction.
+pub const CALLED: u16 = 256;
 
 /// Whether a frame is one of V8's Wasm frames. The stand-in a tail call to a
 /// host function leaves is not: it only holds the place of the host function
@@ -165,7 +170,9 @@ pub trait Sink {
         Flow::Go
     }
     /// A frame was pushed. `caller` is the frame it was called from, which is
-    /// parked at its call.
+    /// parked at its call; its `CALLED` flag says that the call entered
+    /// something before. After a tail call it is the frame below the one that
+    /// left, which did not make the call.
     fn enter(&mut self, w: &Walker, caller: Option<&Frame>, callee: &Frame) -> Flow {
         Flow::Go
     }
@@ -259,6 +266,14 @@ pub struct Walker<'a> {
     /// after it ran on the code's word alone: straight code after the last
     /// stored decision, which a killed producer may never have executed.
     pub fed_step: u64,
+    /// The last work was done with no word left to say that it happened. The
+    /// next word can say that it did not: a call among the steps that entered
+    /// a function, a trap. So this is no place to go on from when the stream
+    /// grows.
+    pub guessed: bool,
+    /// Stop where the words end instead of guessing on: what an answer over a
+    /// stream that still grows may say.
+    pub settled_only: bool,
     /// Index of a record the stream ends inside.
     pub cut: Option<u64>,
     pub(super) rec: Box<Record>,
@@ -304,6 +319,8 @@ impl<'a> Walker<'a> {
             skipped: Skipped::default(),
             inputs: Inputs::default(),
             fed_step: 0,
+            guessed: false,
+            settled_only: false,
             cut: None,
             rec: Box::new(Record::empty()),
             cur_wasm: None,
@@ -426,8 +443,12 @@ impl<'a> Walker<'a> {
         Ok(code)
     }
 
-    pub(super) fn set_top(&mut self, f: Frame) {
-        *self.frames.last_mut().expect("a frame is on the stack") = f;
+    pub(super) fn set_top(&mut self, mut f: Frame) {
+        let top = self.frames.last_mut().expect("a frame is on the stack");
+        if top.pc != f.pc {
+            f.flags &= !CALLED;
+        }
+        *top = f;
     }
 
     pub(super) fn bit(&mut self) -> Result<Bit> {
@@ -444,7 +465,10 @@ impl<'a> Walker<'a> {
         loop {
             halt_on!(s.boundary(self));
             let before = self.cursor.pos();
-            let result = self.advance(s);
+            let result = match self.skip_annotations(s) {
+                Ok(Prog::Go) => self.advance_and_judge(s),
+                other => other,
+            };
             if self.cursor.pos() != before {
                 self.fed_step = self.step;
             }
@@ -469,11 +493,33 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn advance<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
-        match self.skip_annotations(s)? {
-            Prog::Go => {}
-            other => return Ok(other),
+    /// As `advance`, and says whether the walk now rests on a guess. An
+    /// annotation settles nothing: a definition stands between a call and the
+    /// entry of the function it defines. A decision, an entry or an exception
+    /// that fits does.
+    fn advance_and_judge<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
+        let at_end = self.cursor.peek()? == Item::End;
+        if at_end && !self.guessed {
+            // The last place the words settle: the sink may keep it.
+            halt_on!(s.boundary(self));
         }
+        if at_end && self.settled_only {
+            return Ok(Prog::End);
+        }
+        let before = self.cursor.pos();
+        let result = self.advance(s);
+        if self.cursor.pos() != before {
+            self.guessed = self.guessed && result.is_err();
+        } else if at_end {
+            // Even a walk that says it is at the end may have moved a frame
+            // past the call it stood at.
+            self.guessed = true;
+        }
+        result
+    }
+
+    /// One unit of work where no annotation stands.
+    fn advance<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
         let item = self.cursor.peek()?;
         if let Some(end) = self.ended
             && item != Item::End
@@ -566,10 +612,16 @@ impl<'a> Walker<'a> {
                 // that a `host_more` could still continue. The end of the
                 // words does not: more may still be written.
                 if item != Item::End {
+                    if self.reg.begin.is_some_and(|b| b.light) {
+                        return Err(self.step_in_light_stream("a decision or an entry"));
+                    }
                     self.inputs.interrupt(self.cursor.pos().word)?;
                 }
                 return Ok(Prog::Go);
             };
+            if self.reg.begin.is_some_and(|b| b.light) && !in_light_stream(h.kind) {
+                return Err(self.step_in_light_stream(kind_name(h.kind)));
+            }
             if !is_annotation(h.kind) {
                 self.inputs.interrupt(self.cursor.pos().word)?;
                 return Ok(Prog::Go);
@@ -582,6 +634,16 @@ impl<'a> Walker<'a> {
             // checkpoint inside it, and the state here is consistent.
             halt_on!(s.boundary(self));
         }
+    }
+
+    /// A light stream holds no step. One that does is not what it says it is,
+    /// and a reader that went on would show an execution with holes.
+    fn step_in_light_stream(&self, what: &str) -> StreamError {
+        StreamError::at(
+            Reason::BadWord,
+            self.cursor.pos(),
+            format!("{what} stands in a light stream, which says that it holds no step"),
+        )
     }
 
     /// What one annotation record means to the walker itself.
@@ -656,7 +718,11 @@ impl<'a> Walker<'a> {
                     ));
                 }
             }
-            kind::HOST_ENTITY..=kind::HOST_MORE => {
+            kind::HOST_PLACE if !self.reg.begin.is_some_and(|b| b.light) => {
+                self.skipped.records += 1;
+                self.skipped.first.get_or_insert((index, k, None));
+            }
+            kind::HOST_ENTITY..=kind::HOST_PLACE => {
                 self.inputs.apply(&self.rec, &self.reg, &mut self.skipped)?;
             }
             kind::STREAM_END => {
@@ -718,6 +784,15 @@ impl<'a> Walker<'a> {
         }
         Ok(())
     }
+}
+
+/// The kinds a light stream may hold: what every stream has beside its steps,
+/// the texts of scripts and the outside inputs. A kind this reader does not
+/// know is stepped over and reported, as in any stream.
+pub fn in_light_stream(k: u8) -> bool {
+    !matches!(k, kind::TASK_BEGIN | kind::TASK_END)
+        && !(kind::JS_FUNCTION..=kind::JS_UNCOVERED).contains(&k)
+        && !(kind::WASM_MODULE..=kind::WASM_RESUME).contains(&k)
 }
 
 /// Records that stand between instructions and say nothing about control.

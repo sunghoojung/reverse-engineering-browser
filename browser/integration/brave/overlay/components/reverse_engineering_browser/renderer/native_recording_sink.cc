@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "base/files/memory_mapped_file.h"
+#include "base/memory/raw_ptr.h"
 #include "base/process/process_handle.h"
 #include "base/threading/platform_thread.h"
 #include "brave/components/reverse_engineering_browser/common/native_recording_ring.h"
@@ -121,8 +122,8 @@ class NativeRecordingStream final : public v8::NativeRecordingSink {
   [[nodiscard]] bool installed() const noexcept { return installed_; }
 
  private:
-  v8::Isolate* const isolate_;
-  MappedRing* const ring_;
+  const raw_ptr<v8::Isolate> isolate_;
+  const raw_ptr<MappedRing> ring_;
   RingProducer producer_;
   bool installed_ = false;
 };

@@ -345,7 +345,11 @@ cause. A clean quit writes `REB_TRANSPORT_FLUSH` with what it sent. Patch
 `0025-flush-native-capture-at-quit` calls
 `NativeProbeSocketClient::FlushAtQuit()` as the last statement of
 `ChromeBrowserMainParts::PreShutdown()`, which runs on the main thread after the
-run loop stops and before the browser's threads are shut down. It stops the
+run loop stops and before the browser's threads are shut down. SIGTERM, which
+is how a live session ends its browser, never gets there: Chromium answers it
+with `chrome::SessionEnding()`, which ends the process inside that function.
+`0028-flush-native-capture-at-session-end` therefore calls the same flush after
+`EndSession()` in `BraveBrowserProcessImpl`. The flush stops the
 session, which closes and drains every page process's queue and writes each
 stream's end record, then sends the ring and the spill, writes the browser
 stream's end record and closes the connection. It waits at most three seconds, by
@@ -453,7 +457,6 @@ V8 script ID or frame token from selecting a previous document's source. Offline
 nonzero-navigation mismatch tests verify the workspace join contract, not a
 live navigation-ID producer.
 
-
 ### Runtime byte-buffer admission
 
 The renderer keeps a buffer only when its exact allocating script has a trusted
@@ -518,8 +521,6 @@ Snapshot reservations are owned by monotonically increasing generations, so a
 stale capture cannot consume or release a replacement configuration's quota.
 Generation checks reject stale work at admission boundaries, including after
 emitter callbacks; they do not wait for already-admitted in-flight transfers.
-
-
 
 ### Runtime buffer task-checkpoint timing
 
@@ -707,6 +708,12 @@ is copied; `0022` adds the direct-caller arguments on the document observation;
 `0024` installs the jitless and left-Liftoff callback after `0023`. See
 [wire contract and verification limits](../../../protocol/native-wasm-dispatch-v1.md).
 
+V8 patch `0037` lets the generated code skip an execution that the renderer sink
+would only count. The sink decides (`SkipNativeWasmSite`), and
+`native_probe_transport.cc` gives it V8's counters and the IO-thread timer, so no
+Chromium patch is needed. See
+[the cost of an execution that is not kept](../../../protocol/native-wasm-dispatch-v1.md#cost-of-an-execution-that-is-not-kept).
+
 `call_indirect` and `return_call_indirect` dispatch has a separate opt-in:
 `REB_NATIVE_WASM_CALL_INDIRECT=1`, or `--js-flags=--reb-wasm-call-indirect-dispatch`.
 Each record names the table slot and, when the entry is a function of the same
@@ -755,27 +762,40 @@ All CDP capture/transport functionality has been removed from the companion.
 ## Native JavaScript dispatch (opt-in)
 
 Rebuilt browsers can record live dispatch at up to 256 static interpreter-candidate
-JavaScript sites (`switch` and `t[k](...)`) named in an analyzer-written site
+JavaScript sites (`switch`, `t[k](...)`, the read `t[k]` that picks a handler
+called elsewhere, and the first test of an if ladder) named in an analyzer-written site
 file. Launch with `REB_NATIVE_JS_DISPATCH_SITES=/absolute/path/sites.json`; the
 launcher adds `--js-flags=--reb-js-dispatch-capture` and
 `--reb-js-dispatch-sites=<path>`, and the session requires the VM category. The
 browser validates the canonical file once per session, refuses a changed file
 until restart, and sends the renderer fixed 44-byte site records. Chromium patch
-`0020` installs the V8 callbacks for the main-thread isolate only, so workers
-are never armed. Every dispatch is recorded through the ordinary renderer ring
-with its site's ordinal, and every refusal is a coalesced `gap`. V8 patch
+`0020` installs the V8 callbacks and patch `0073` installs them in every
+isolate, so that dedicated, shared and service workers and worklets are armed
+from the same file; `renderer/native_js_dispatch_blink.h` names them. No browser
+has been built with patch `0073` yet and no worker kind has been observed, so
+this is what the code is written to do
+([contract](../../../protocol/native-js-dispatch-v1.md#workers)). Every dispatch
+is recorded through the ordinary renderer ring with its site's ordinal on its
+thread, and every refusal is a coalesced `gap`. V8 patch
 `0023` and Chromium patch `0066` removed the earlier 8-site limit and the 256
-and 64 sample budgets.
+and 64 sample budgets. V8 patch `0034` added the read and the if ladder; the
+`test-reb-js-dispatch-reads` cctests check both against small guest programs in
+the native V8 CI jobs. The launcher recognises a browser with that patch by the
+shape names in its site-file error message, and gives an earlier browser only
+the sites it can read. The realm names in the same message tell it whether the
+browser records workers; when they are missing it says so in the launch output
+and the session summary.
 
 The V8 flag sends only a script that an armed site names through the capture
-compile path (no code cache, no compilation cache, a main-thread recompile of a
+compile path (no code cache, no compilation cache, a recompile on the isolate's own thread of a
 streamed result and eager source positions) and never optimizes an armed
 function. Every other script keeps its caches and streaming, so the cost falls
 on the tracked scripts. See the
 [wire contract and limits](../../../protocol/native-js-dispatch-v1.md) and the
 [design review](../../../docs/product/native-js-dispatch-v1.md).
 `./tools/check-native-probe-admission.sh` covers the renderer ordinals, expiry
-and gaps; `native_js_dispatch_sites_unittests` covers the site-file parser and
+and gaps, per thread, and runs the worker naming header against a stand-in
+ExecutionContext; `native_js_dispatch_sites_unittests` covers the site-file parser and
 needs the pinned Chromium build.
 
 ## Native recording stream (opt-in, in progress)
@@ -867,6 +887,77 @@ compiles it against the patched public V8 header with
 `-Wunsafe-buffer-usage` as an error (`tools/check-native-host-label.py`), since
 no Chromium build runs in CI.
 
+V8 patch `0032` changes nothing that V8 records: it holds test programs only.
+`test-reb-dispatch.cc` records twenty small programs: nineteen interpreters of
+one guest program, one per way of picking the next handler (a `switch`, a table
+of functions, handlers that return the next one, `if` ladders, glued handlers, a
+Wasm `br_table`, a Wasm `call_indirect`, handlers that leave their work to
+another function with a tail call, and others), and one that is no interpreter. An executor in C++ runs the same guest program and
+leaves the numbers it ran, in order, in `dispatch.txt` beside each stream. The
+job that reads the recordings back must find the dispatcher and that exact order
+from the stream alone.
+
+V8 patch `0033` adds only tests, `test-reb-replay-values`: they replay the
+recording of a small guest VM in JavaScript or Wasm and read its state at every
+dispatch through V8's debug interface, while the replay writes the same stream
+again. See [reading values from a replay](../../../docs/product/value-replay-v1.md).
+
+V8 patch `0035` adds only cctests (`test-reb-light-recording`). They ask whether
+the outside inputs can be recorded without the control-flow words while
+Sparkplug, Maglev and TurboFan run, so that a later replay adds the rest. Each
+program runs at each tier, its inputs are compared with the interpreter's, and
+the light stream is replayed with and without flow words. The tests start the
+recorder by hand; no flag, launcher option or reader knows such a recording. The
+job log holds the answers on the lines that begin with `REB_LIGHT_`: which input
+escapes at which tier, the replays and the cost.
+
+V8 patch `0036` adds only tests, `test-reb-replay-globals`: they replay a page that
+looks at its whole global on a global built from a dump of
+[`tools/global-shape`](../../../tools/global-shape/walk.js), whose walker the patch
+holds a copy of. Change both together.
+
+V8 patch `0038` makes that measurement a mode: `--js-flags=--reb-recording-inputs`,
+off by default, records the outside inputs alone. `--reb-recording` beside it wins,
+and its stream is unchanged. The light flag keeps every compiler, turns off fast
+API calls alone, and ends V8's NoProfiling
+protector when an isolate starts recording, because optimized code would
+otherwise call the browser without passing the recorder. The stream opens with
+version 2, so a reader of version 1 refuses it. It also holds each script's text and
+the place in the page that made each host call, by which a replay can tell that it
+took another path. See
+[the light stream](../../../protocol/native-recording-stream-v1.md#the-light-stream).
+The `RebLight*` cctests run the corpus of `0035` through the flag and print the
+cost table; `RebLightFlagKeepsTheCompilersAndDropsTheFastCalls` checks which flags
+it changes. The browser half needs no change: the launcher passes the same
+switches in both modes and only the V8 flag differs.
+
+V8 patch `0042` fixes three kinds of object that made every recording of a real
+page incomplete. `0031` asked V8 whether an object's map was an API wrapper with
+a call that tests the map object itself, so only objects with embedder fields or
+an access check were named as host objects, and no Blink wrapper was. A
+`v8::External` (Chromium's extension bindings keep one on every global) is a
+host object too. A `WebAssembly.Module` or `Instance` is named by the number of
+the module or instance record the stream already holds, or writes then. A light
+recording writes no Wasm records, so one of a page with Wasm stays incomplete.
+The patch needs no Chromium change. It applies whole on top of `0039`, whose
+test files it extends. On a checkout that has the V8 patches up to `0037`,
+`0038` or `0039`, apply its source part alone and rebuild, from the V8
+repository (`src/v8` under Chromium):
+
+```sh
+git apply --include='src/*' <repository>/browser/integration/brave/patches/v8/0042-name-wrappers-as-host-objects.patch
+```
+
+V8 patch `0039` moves the replaying code of those tests into a library,
+`src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
+folder. In V8 it changes three places a browser runs, each behind one pointer that
+only a replay sets: the name of a callback, a stack check and the depth of a stack
+overflow. The targets are `v8:reb_replay` and `v8:reb-replay`, only in a build that
+is no component build. `tools/check-native-replays.py` runs the program in the
+V8 jobs on every JavaScript recording the cctests left, reads both streams again by
+itself, and then breaks recordings on purpose. See
+[the replay tool](../../../docs/product/replay-tool-v1.md).
+
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
 Wasm records of that contract (modules, instances, entries, callees, traps,
 landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`
@@ -920,7 +1011,7 @@ a reader that has both bytecodes can read the same streams without the numbers.
 these dumps; a reader that follows both languages does.
 
 With `REB_COMPLETE_RECORDING=1` the launcher starts the recorder, adds
-`--js-flags=--reb-recording` (refused before any window opens by a Brave whose
+`--js-flags=--reb-recording` (`REB_LIGHT_RECORDING=1`: `--reb-recording-inputs`; refused before any window opens by a Brave whose
 V8 lacks the flag) and passes `--reb-complete-recording`,
 `--reb-recorder-socket=<path>` and the session's `--reb-broker-token-file`.
 Chromium patch `0072-record-recording-streams-per-isolate` is the whole change

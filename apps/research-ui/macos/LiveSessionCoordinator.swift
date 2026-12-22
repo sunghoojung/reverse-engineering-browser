@@ -727,6 +727,9 @@ final class LiveSessionCoordinator {
     let mask = categoryMask(environment["REB_CAPTURE_CATEGORY_MASK"]) ?? 0
     let allows = { (required: UInt32) in mask & required == required }
     for name in LiveCaptureContent.names { environment.removeValue(forKey: name) }
+    // Shields' filter lists are one `make live` session's choice, and the app
+    // has no option for them, so an inherited folder never reaches a launch.
+    environment.removeValue(forKey: "REB_BRAVE_COMPONENTS")
     environment.merge(content.switches) { _, resolved in resolved }
     environment.merge(options.launcherEnvironment(mask: mask)) { _, chosen in chosen }
     let capturesContent = content.mode.capturesNetworkContent

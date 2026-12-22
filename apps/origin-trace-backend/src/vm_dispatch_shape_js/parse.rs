@@ -4,8 +4,8 @@
 use super::PARSER_ARENA;
 use super::trace::{Query, Trace};
 use super::{
-    ANCHOR_UNOBSERVABLE, ANCHOR_UNRESOLVED, Classified, Facts, Key, Lines, Memory, Meter, Probe,
-    Proofs, Refusal, Repeats, Role, Site, Source, member_bracket, unavailable,
+    ANCHOR_SHARED, ANCHOR_UNOBSERVABLE, ANCHOR_UNRESOLVED, Classified, Facts, Key, Lines, Memory,
+    Meter, Probe, Proofs, Refusal, Repeats, Role, Site, Source, member_bracket, unavailable,
 };
 use oxc_allocator::Allocator;
 use oxc_ast::{AstKind, ast::*};
@@ -16,6 +16,41 @@ use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::{node::NodeId, scope::ScopeId};
 use serde_json::json;
 use std::{collections::HashMap, rc::Rc};
+
+/// One read can pick the handler of several calls, as when a temporary is
+/// called twice. A record names one site, so an interpreter candidate, then
+/// the first site in source order, keeps the read and the others say so.
+fn share_reads(sites: &mut [Site], meter: &Meter) {
+    if !meter.charge(sites.len() as u64) {
+        return;
+    }
+    let mut order = (0..sites.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&index| {
+        let site = &sites[index];
+        (
+            site.role() != Role::InterpreterCandidate,
+            site.byte_offset,
+            site.byte_size,
+        )
+    });
+    let mut taken = std::collections::HashSet::new();
+    for index in order {
+        let site = &mut sites[index];
+        let anchors = site
+            .anchor_offset
+            .iter()
+            .chain(&site.read_anchors)
+            .copied()
+            .collect::<Vec<_>>();
+        if anchors.iter().any(|anchor| taken.contains(anchor)) {
+            site.anchor_offset = None;
+            site.read_anchors.clear();
+            site.anchor_refusal = Some(ANCHOR_SHARED.into());
+        } else {
+            taken.extend(anchors);
+        }
+    }
+}
 
 pub(super) fn parsed(
     source: &str,
@@ -145,6 +180,7 @@ pub(super) fn parsed(
                 _ => 0,
             })
             .unwrap_or(0);
+        let mut read_anchors = Vec::new();
         let (anchor_offset, anchor_refusal) = match candidate.probe {
             Probe::Switch => (Some(span.start as usize), None),
             Probe::Member {
@@ -154,9 +190,29 @@ pub(super) fn parsed(
                 Some(at) => (Some(at), None),
                 None => (None, Some(ANCHOR_UNRESOLVED.into())),
             },
+            Probe::Compare(at) => (Some(at as usize), None),
+            Probe::SelfCall => {
+                let refusal = match facts.self_call_reads(candidate) {
+                    None => Some(ANCHOR_UNOBSERVABLE.into()),
+                    // All of them or none: a chain observed at some of its
+                    // reads would look complete and is not.
+                    Some(reads) => match reads
+                        .iter()
+                        .map(|&(end, key)| member_bracket(source, end as usize, key as usize))
+                        .collect::<Option<Vec<_>>>()
+                    {
+                        Some(found) => {
+                            read_anchors = found;
+                            None
+                        }
+                        None => Some(ANCHOR_UNRESOLVED.into()),
+                    },
+                };
+                (None, refusal)
+            }
             Probe::Optional | Probe::Unobservable => (None, Some(ANCHOR_UNOBSERVABLE.into())),
         };
-        let site = Site {
+        let mut site = Site {
             strength: strengths[*index],
             kind: candidate.kind,
             source: trace.source,
@@ -189,8 +245,15 @@ pub(super) fn parsed(
             },
             anchor_offset,
             anchor_refusal,
+            read_anchors,
             table: None,
+            ladder_left_out: None,
         };
+        // Ordinary loops over data have this form too, so a ladder is kept
+        // only when its position moves like a program counter.
+        if candidate.instruction == "if ladder" && site.role() == Role::InterpreterCandidate {
+            site.ladder_left_out = facts.ladder_left_out(candidate, &trace).map(Into::into);
+        }
         if !meter.retain(site.retained_bytes()) {
             meter.count_unclassified(1);
             continue;
@@ -205,6 +268,7 @@ pub(super) fn parsed(
         }
         sites.push(site);
     }
+    share_reads(&mut sites, meter);
     let memory = Memory::new(meter);
     let mut handlers = HashMap::new();
     let mut positions = HashMap::new();

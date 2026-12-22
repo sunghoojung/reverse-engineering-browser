@@ -79,6 +79,36 @@ with the same name the `sections` filter uses, so a row label and the request
 that selects it cannot drift apart. A `call`, `return_call` or `ref.func` row
 names its target in `target_function_index`.
 
+### Element segments
+
+In a machine that calls its handlers through a table, the element segments list
+the handlers, those a run never chose included. `sections=element` pages just
+them. Each segment is an `element` row and then one `element_item` row per item.
+The fields are numbers and fixed words, so a read that omits row text keeps them.
+
+| Field | Rows | Value |
+| --- | --- | --- |
+| `segment` | both | The segment's index |
+| `table` | both | The table of an active segment, else null |
+| `mode` | `element` | `active`, `passive` or `declared` |
+| `placement` | `element` | `placed`, `relative`, `unresolved`, `out-of-range`, `unreached`, `passive` or `declared` |
+| `offset` | `element` | The evaluated constant offset, else null |
+| `offset_global` | `element` | The imported global a `relative` offset reads |
+| `items` | `element` | How many items the segment has |
+| `item` | `element_item` | The item's place in the segment |
+| `slot` | `element_item` | `offset + item`, only when the segment is `placed`, else null |
+| `holds` | `element_item` | `function`, `null`, or `not_resolved` for any other expression, such as `global.get` |
+| `target_function_index` | `element_item` | The function, when `holds` is `function` |
+
+A slot is **not resolved** when the offset reads an imported global or a mutable
+or unreadable one (`relative`, `unresolved`), when the segment ends past the
+table's declared minimum (`out-of-range`), when it follows such a segment, at
+which instantiation traps (`unreached`), and for passive and declared segments,
+which fill no table. A slot is what the module's bytes place there at
+instantiation. A later segment, `table.set`, `table.init`, `table.copy` or the
+host can change it. A segment that does not decode fails the whole request, as
+any malformed section does.
+
 All offsets are zero-based positions in the original binary. `byte_end` is an
 exclusive end for sections, bodies, instructions, local groups and segments.
 Metadata entries without a complete item range use a point coordinate

@@ -25,6 +25,7 @@ is_component_build=false
 target_cpu="arm64"
 is_official_build=false
 is_debug=false
+dcheck_always_on=false
 brave_channel="development"
 skip_signing=true
 enable_updater=false

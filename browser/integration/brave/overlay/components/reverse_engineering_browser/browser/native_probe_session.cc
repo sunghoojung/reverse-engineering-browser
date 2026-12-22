@@ -12,6 +12,7 @@
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/process/process_handle.h"
 #include "base/strings/string_number_conversions.h"
@@ -220,6 +221,13 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
     }
     js_dispatch_sites_ = ParseNativeJsDispatchSites(json);
     if (js_dispatch_sites_.empty()) {
+      // The launcher looks for the shape list and for the realm list to learn
+      // which shapes a build knows and whether it records workers
+      // (scripts/live-session/preflight.sh); change both together.
+      LOG(ERROR) << "Refused the JavaScript dispatch site file. Known shapes: "
+                    "switch, indexed-call, indexed-read, compare-chain. Known realms: "
+                    "document, dedicated-worker, shared-worker, service-worker, worklet, "
+                    "audio-worklet";
       guest_adapter_json_.clear();
       return false;
     }
@@ -540,7 +548,7 @@ std::uint64_t NativeProbeSession::TakeRefusedEvents(const std::uint32_t process_
   return refused_.Take(process_id);
 }
 
-void NativeProbeSession::NoteBrowserRecordSent() noexcept {
+void NativeProbeSession::NoteBrowserRecordSent() const noexcept {
   static_cast<void>(browser_sent_.fetch_add(1, std::memory_order_relaxed));
 }
 

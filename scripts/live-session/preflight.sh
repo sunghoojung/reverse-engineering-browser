@@ -65,10 +65,10 @@ fi
 if [[ ! -x "${artifact_receiver_binary}" ]]; then
   fail_live_session 1 "Artifact receiver is missing. Run: make artifact-receiver"
 fi
-if [[ "${complete_recording}" == 1 && ! -x "${recorder_binary}" ]]; then
+if [[ "${recording_mode}" != off && ! -x "${recorder_binary}" ]]; then
   fail_live_session 1 "Recorder is missing. Run: make recorder"
 fi
-if [[ "${complete_recording}" == 1 && ! -x "${recording_verify_binary}" ]]; then
+if [[ "${recording_mode}" != off && ! -x "${recording_verify_binary}" ]]; then
   fail_live_session 1 "Recording verifier is missing. Run: make recording-verify"
 fi
 if [[ ! -x "${heap_snapshot_binary}" ]]; then
@@ -216,6 +216,12 @@ if [[ "${complete_recording:-0}" == 1 ]]; then
   add_native_js_flag --reb-recording \
     REB_COMPLETE_RECORDING=1 REB_COMPLETE_RECORDING=0
 fi
+# A light recording has a flag of its own. A V8 that knows only the one above
+# has no light stream, and is refused here.
+if [[ "${light_recording:-0}" == 1 ]]; then
+  add_native_js_flag --reb-recording-inputs \
+    REB_LIGHT_RECORDING=1 REB_LIGHT_RECORDING=0
+fi
 
 # Print the one file that holds the V8 flag table Brave will load.
 # chrome/app/chrome_exe_main_mac.cc dlopens a path compiled into the executable,
@@ -362,6 +368,56 @@ require_brave_v8_flags() {
     fail_live_session 1 "Brave at ${brave_binary} does not define the requested V8 ${missing_noun} ${missing} in ${image}. V8 would stop at ${first_missing} and ignore every later --js-flags entry, so that evidence would be silently missing. Use the Brave Browser Development build released with this Origin Trace, or rebuild Brave from this checkout, or turn that capture off with ${opt_outs}."
   fi
 }
+# A Brave built before the read and if ladder shapes refuses a whole site file
+# that names one. The analyzer writes them beside the shapes such a Brave can
+# observe, so they are left out for it, and the count is printed and told to
+# the session summary, instead of losing every site. The text looked for is in
+# the browser code that knows them.
+js_dispatch_left_out=0
+js_dispatch_newer_sites=0
+if [[ -n "${native_js_dispatch_sites:-}" ]]; then
+  js_dispatch_newer_sites="$(LC_ALL=C grep -a -o -E '"shape":"(indexed-read|compare-chain)"' \
+    "${native_js_dispatch_sites}" | wc -l | tr -d ' ' || true)"
+fi
+if (( js_dispatch_newer_sites > 0 )) &&
+   js_dispatch_image="$(locate_brave_browser_image "${brave_binary}")"; then
+  js_dispatch_scan_status=0
+  scan_brave_v8_image "${js_dispatch_image}" \
+    'switch, indexed-call, indexed-read, compare-chain' || js_dispatch_scan_status=$?
+  if (( js_dispatch_scan_status != 1 )); then
+    :
+  elif js_dispatch_cause="$("${vm_analyzer}" --prepare js-dispatch-call-sites \
+       --input "${native_js_dispatch_sites}" --output "${native_js_dispatch_sites}" 2>&1)"; then
+    js_dispatch_left_out="${js_dispatch_newer_sites}"
+    echo "This Brave cannot observe handler reads or if ladders, so ${js_dispatch_left_out} of the JavaScript dispatch sites are left out. Use the Brave Browser Development build released with this Origin Trace to arm them."
+  else
+    fail_live_session 1 "Brave at ${brave_binary} cannot observe any site in REB_NATIVE_JS_DISPATCH_SITES: it was built before handler reads and if ladders could be armed, and the file ${js_dispatch_cause//$'\n'/ }. Use the Brave Browser Development build released with this Origin Trace, or unset REB_NATIVE_JS_DISPATCH_SITES."
+  fi
+fi
+# A Brave built before Chromium patch 0073 arms the main thread only: workers
+# run the same sites and leave no record and no gap. A session without a worker
+# loses nothing, so the launch goes on, and says it here, in its switch line and
+# in the session summary. "unknown" is a browser whose code could not be read.
+js_dispatch_workers=off
+if [[ -n "${native_js_dispatch_sites:-}" ]]; then
+  js_dispatch_workers=unknown
+  if js_dispatch_image="$(locate_brave_browser_image "${brave_binary}")"; then
+    js_dispatch_scan_status=0
+    scan_brave_v8_image "${js_dispatch_image}" \
+      'document, dedicated-worker, shared-worker, service-worker, worklet, audio-worklet' ||
+      js_dispatch_scan_status=$?
+    case "${js_dispatch_scan_status}" in
+      0) js_dispatch_workers=on ;;
+      1) js_dispatch_workers=browser_unsupported ;;
+    esac
+  fi
+  case "${js_dispatch_workers}" in
+    browser_unsupported)
+      echo "This Brave records JavaScript dispatch in documents only: workers and worklets that run an armed site leave no record and no gap. Use the Brave Browser Development build released with this Origin Trace to record them." ;;
+    unknown)
+      echo "Could not tell whether this Brave records JavaScript dispatch in workers and worklets. If it does not, a worker that runs an armed site leaves no record and no gap." ;;
+  esac
+fi
 # Invocation identity arms function entries at bytecode generation and takes
 # the dispatch flag's compile-path settings by implication. Sites the packaged
 # app saved are asked for only if this Brave defines the flag: one built before
@@ -457,12 +513,16 @@ if [[ "${js_invocation_session_state}" == armed ]]; then
     REB_NATIVE_JS_INVOCATION_SITES "unset REB_NATIVE_JS_INVOCATION_SITES"
 fi
 # A V8 code cache is accepted for any text of the same length unless V8 hashes
-# the text, so a complete recording asks for the hash: a script that ran from a
+# the text, so a recording asks for the hash: a script that ran from a
 # cache then ran the text its record digests, never a different one that only
 # had the same length.
 if [[ "${complete_recording:-0}" == 1 ]]; then
   add_native_js_flag --code-cache-source-hash-sha256 \
     REB_COMPLETE_RECORDING=1 REB_COMPLETE_RECORDING=0
+fi
+if [[ "${light_recording:-0}" == 1 ]]; then
+  add_native_js_flag --code-cache-source-hash-sha256 \
+    REB_LIGHT_RECORDING=1 REB_LIGHT_RECORDING=0
 fi
 if [[ ${#native_js_flags[@]} -gt 0 ]]; then
   require_brave_v8_flags
@@ -511,17 +571,28 @@ readonly request_content_state canvas_images_state
 # the start is refused when the name is absent or the image cannot be read:
 # never a guess.
 complete_recording_state=off
-if [[ "${complete_recording}" == 1 ]]; then
+light_recording_state=off
+if [[ "${recording_mode}" != off ]]; then
+  recording_opt_out=REB_COMPLETE_RECORDING=0
+  recording_verb="record completely"
+  if [[ "${recording_mode}" == light ]]; then
+    recording_opt_out=REB_LIGHT_RECORDING=0
+    recording_verb="record its inputs"
+  fi
   if ! complete_image="$(locate_brave_browser_image "${brave_binary}")"; then
-    fail_live_session 1 "Cannot locate the browser code of Brave at ${brave_binary}, so its support for complete recording cannot be checked, and a session is never started that claims complete recording without it. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, or start without complete recording (REB_COMPLETE_RECORDING=0)."
+    fail_live_session 1 "Cannot locate the browser code of Brave at ${brave_binary}, so its support for ${recording_mode} recording cannot be checked, and a session is never started that claims ${recording_mode} recording without it. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, or start without ${recording_mode} recording (${recording_opt_out})."
   fi
   complete_scan_status=0
   scan_brave_v8_image "${complete_image}" reb-recorder-socket || complete_scan_status=$?
   if (( complete_scan_status == 1 )); then
-    fail_live_session 1 "Brave at ${brave_binary} does not define --reb-recorder-socket, so it has no recorder and cannot record completely. A newer Brave Browser Development build is needed: use the one released with this Origin Trace, or rebuild Brave from this checkout. Or start without complete recording (REB_COMPLETE_RECORDING=0). No session was started."
+    fail_live_session 1 "Brave at ${brave_binary} does not define --reb-recorder-socket, so it has no recorder and cannot ${recording_verb}. A newer Brave Browser Development build is needed: use the one released with this Origin Trace, or rebuild Brave from this checkout. Or start without ${recording_mode} recording (${recording_opt_out}). No session was started."
   elif (( complete_scan_status != 0 )); then
     fail_live_session 1 "Could not inspect ${complete_image}, the browser code of Brave at ${brave_binary}, for --reb-recorder-socket. Check that the file is readable."
   fi
-  complete_recording_state=on
+  if [[ "${recording_mode}" == light ]]; then
+    light_recording_state=on
+  else
+    complete_recording_state=on
+  fi
 fi
-readonly complete_recording_state
+readonly complete_recording_state light_recording_state

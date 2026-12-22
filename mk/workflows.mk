@@ -29,9 +29,9 @@ artifact-producer: $(ARTIFACT_PRODUCER_BINARY)
 
 artifact-receiver: $(ARTIFACT_RECEIVER_BINARY)
 
-# The recorder of a complete recording and the program that checks its files
-# (services/recorder/README.md). A session starts them only with
-# REB_COMPLETE_RECORDING=1.
+# The recorder of a complete or light recording and the program that checks its
+# files (services/recorder/README.md). A session starts them only with
+# REB_COMPLETE_RECORDING=1 or REB_LIGHT_RECORDING=1.
 recorder: $(RECORDER_BINARY)
 
 recording-verify: $(RECORDING_VERIFY_BINARY)
@@ -55,6 +55,7 @@ e2e: native-request-identity-check origin-trace-backend native-vm-fixture produc
 	python3 tools/check-native-js-invocation.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	python3 tools/check-broker-refusals.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	python3 tools/check-capture-completeness.py --broker $(BROKER_BINARY) --receiver $(ARTIFACT_RECEIVER_BINARY) --artifact-producer $(ARTIFACT_PRODUCER_BINARY) --backend $(ORIGIN_TRACE_BACKEND) --recording-throughput $(RECORDING_THROUGHPUT) --recording-verify $(RECORDING_VERIFY_BINARY)
+	python3 tools/check-twin-runs-stored.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	node tools/check-evidence-names.mjs --persistence $(ORIGIN_TRACE_BACKEND)
 	node tools/check-source-search.mjs --backend $(ORIGIN_TRACE_BACKEND)
 	$(PRODUCER_BINARY) | $(BROKER_BINARY) \

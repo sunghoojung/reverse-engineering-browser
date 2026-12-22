@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -156,6 +157,7 @@ struct RuntimeThreadState final {
 struct WasmHostCall;
 struct WasmModuleBindings;
 struct GuestThreadState;
+struct JsDispatchThreadState;
 
 // A thread's sink state beyond a few words. Each part is made by the first
 // active-path use that writes it and freed when the thread exits; a read
@@ -171,6 +173,7 @@ struct SinkThreadState final {
   std::unique_ptr<WasmHostCall> wasm;
   std::unique_ptr<WasmModuleBindings> wasm_modules;
   std::unique_ptr<GuestThreadState> guest;
+  std::unique_ptr<JsDispatchThreadState> js_dispatch;
 };
 
 // A thread_local unique_ptr would need an exit-time destructor, which
@@ -193,6 +196,33 @@ SinkThreadState& EnsureSinkThreadState() {
     SinkThreadStates().Set(std::move(fresh));
   }
   return *state;
+}
+
+// What one thread of a configuration counted at the armed JavaScript sites.
+// Each worker runs its own isolate on its own thread, so counts shared by the
+// process could not say which thread lost a record, and one thread's gap would
+// hide another's.
+struct JsDispatchThreadState final {
+  std::uint64_t generation = 0;
+  // Each site's next dispatch ordinal.
+  std::array<std::uint32_t, kNativeJsDispatchSiteLimit> ordinals{};
+  // The gaps already retained: transport, input, IDs exhausted, then one per
+  // site slot.
+  std::bitset<3 + kNativeJsDispatchSiteLimit> gaps;
+};
+// This thread's counts of `generation`; an older configuration's are cleared.
+// Only an active configuration's path may call it: it allocates once a thread.
+JsDispatchThreadState& EnsureJsDispatchThread(const std::uint64_t generation) {
+  SinkThreadState& state = EnsureSinkThreadState();
+  if (!state.js_dispatch) {
+    state.js_dispatch = std::make_unique<JsDispatchThreadState>();
+  }
+  if (state.js_dispatch->generation != generation) {
+    state.js_dispatch->generation = generation;
+    state.js_dispatch->ordinals.fill(0);
+    state.js_dispatch->gaps.reset();
+  }
+  return *state.js_dispatch;
 }
 
 const RuntimeThreadState* FindRuntimeThreadState() noexcept {
@@ -1622,10 +1652,13 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
   // Flush dispatch losses and held invocation gaps into the configuration
   // that observed them before the emitter and generation change. A
   // replacement session must opt in again.
+  CloseNativeWasmSkips();
   PublishVmDispatchBudgetGap();
   PublishNativeJsInvocationGaps(config_generation_.load(std::memory_order_acquire));
-  PublishNativeWasmOverflow(native_wasm_overflow_, NativeProbeType::kWasmDispatchOverflow);
-  PublishNativeWasmOverflow(native_wasm_indirect_overflow_, NativeProbeType::kWasmIndirectOverflow);
+  PublishNativeWasmOverflow(native_wasm_overflow_, native_wasm_skips_,
+                            NativeProbeType::kWasmDispatchOverflow);
+  PublishNativeWasmOverflow(native_wasm_indirect_overflow_, native_wasm_indirect_skips_,
+                            NativeProbeType::kWasmIndirectOverflow);
   DisableOwnedRegisterSampling();
   DisablePageGuestSampling();
   // SetEmitters is serialized by NativeProbeTransport's bound sequence. Stop
@@ -1647,7 +1680,9 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
     config_generation_.store(std::numeric_limits<std::uint64_t>::max(), std::memory_order_release);
     return;
   }
-  config_generation_.fetch_add(1, std::memory_order_acq_rel);
+  config_generation_.fetch_add(1, std::memory_order_seq_cst);
+  // An execution may have opened them again before the generation turned odd.
+  CloseNativeWasmSkips();
   // If a reader sees any replacement policy field, its acquire fence also
   // observes the preceding odd generation and rejects the mixed snapshot.
   std::atomic_thread_fence(std::memory_order_release);
@@ -3629,7 +3664,7 @@ void NativeProbeSink::RememberNativeWasmOverflowScope(NativeWasmOverflowAccount&
   account.writing.store(0, std::memory_order_release);
 }
 
-void NativeProbeSink::NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& account,
+bool NativeProbeSink::NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& account,
                                                     const VmAdmission& admission,
                                                     const std::uint64_t budget_epoch,
                                                     std::atomic<std::uint64_t>& capped) noexcept {
@@ -3650,7 +3685,7 @@ void NativeProbeSink::NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& a
                                                            admission.generation, budget_epoch)) {
         std::atomic_thread_fence(std::memory_order_acquire);
         if (account.scope_sequence.load(std::memory_order_relaxed) == sequence)
-          return;
+          return false;
         continue;
       }
       RememberNativeWasmOverflowScope(account, admission, budget_epoch);
@@ -3668,7 +3703,7 @@ void NativeProbeSink::NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& a
       while (previous < budget_epoch &&
              !capped.compare_exchange_weak(previous, budget_epoch, std::memory_order_acq_rel)) {
       }
-      return;
+      return false;
     }
     const auto next = WasmOverflowOmittedWord(budget_epoch, count + 1);
     if (!account.omitted.compare_exchange_weak(word, next, std::memory_order_acq_rel))
@@ -3681,11 +3716,117 @@ void NativeProbeSink::NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& a
              !capped.compare_exchange_weak(previous, budget_epoch, std::memory_order_acq_rel)) {
       }
     }
-    return;
+    return true;
   }
+  return false;
+}
+
+void NativeProbeSink::SetNativeWasmSkips(const NativeWasmSkipControl& br_table,
+                                         const NativeWasmSkipControl& call_indirect,
+                                         const NativeWasmSkipDeadline deadline) noexcept {
+  if (!br_table.window || !br_table.skipped || !br_table.skip_site || !call_indirect.window ||
+      !call_indirect.skipped || !call_indirect.skip_site || !deadline ||
+      native_wasm_skip_deadline_.load(std::memory_order_acquire))
+    return;
+  native_wasm_skips_.control = br_table;
+  native_wasm_indirect_skips_.control = call_indirect;
+  native_wasm_skip_deadline_.store(deadline, std::memory_order_release);
+}
+
+void NativeProbeSink::SkipNativeWasmSite(NativeWasmSkips& skips,
+                                         const VmAdmission& admission,
+                                         const std::uint64_t budget_epoch,
+                                         const NativeWasmOmission reason) noexcept {
+  const auto deadline = native_wasm_skip_deadline_.load(std::memory_order_acquire);
+  if (!deadline)
+    return;
+  switch (reason) {
+    case NativeWasmOmission::kBudget:
+    case NativeWasmOmission::kFiltered:
+    case NativeWasmOmission::kFunctionBudget:
+      break;
+    case NativeWasmOmission::kSiteBudget:
+      // The function's own cap can fill later in the window, and its gap has
+      // another name.
+      if (native_wasm_budget_policy_.samples_per_function != 0)
+        return;
+      break;
+    case NativeWasmOmission::kInput:
+    case NativeWasmOmission::kModuleBacklog:
+      return;  // The next execution of the site may be kept.
+  }
+  if (skips.control.window->load(std::memory_order_acquire) == 0) {
+    auto armed = native_wasm_skip_armed_epoch_.load(std::memory_order_acquire);
+    if (armed > budget_epoch)
+      return;
+    if (armed < budget_epoch && native_wasm_skip_armed_epoch_.compare_exchange_strong(
+                                    armed, budget_epoch, std::memory_order_acq_rel)) {
+      const auto now = MonotonicTimeNs();
+      const auto ends = std::min(native_wasm_window_started_ns_.load(std::memory_order_acquire) +
+                                     kNativeWasmSampleWindowNs,
+                                 expires_at_monotonic_ns_.load(std::memory_order_relaxed));
+      deadline(budget_epoch, ends > now ? ends - now : 0);
+    }
+    if (skips.epoch.load(std::memory_order_acquire) != budget_epoch) {
+      // Skips that arrived after their own window closed belong to none.
+      skips.counted.store(skips.control.skipped->load(std::memory_order_relaxed),
+                          std::memory_order_relaxed);
+      skips.epoch.store(budget_epoch, std::memory_order_release);
+    }
+    const auto window = native_wasm_skip_next_window_.fetch_add(1, std::memory_order_relaxed);
+    if (window > std::numeric_limits<std::uint32_t>::max())
+      return;
+    skips.control.window->store(window << 32, std::memory_order_seq_cst);
+    // Whoever ends the window or the configuration changes one of these before
+    // it stores 0, so either the change is seen here or that 0 comes later.
+    if (native_wasm_skip_ended_epoch_.load(std::memory_order_seq_cst) >= budget_epoch ||
+        native_wasm_budget_epoch_.load(std::memory_order_seq_cst) != budget_epoch ||
+        config_generation_.load(std::memory_order_seq_cst) != admission.generation) {
+      CloseNativeWasmSkips(skips);
+      return;
+    }
+  }
+  skips.control.skip_site();
+}
+
+// static
+void NativeProbeSink::CloseNativeWasmSkips(NativeWasmSkips& skips) noexcept {
+  if (skips.control.window)
+    skips.control.window->store(0, std::memory_order_seq_cst);
+}
+
+void NativeProbeSink::CloseNativeWasmSkips() noexcept {
+  if (!native_wasm_skip_deadline_.load(std::memory_order_acquire))
+    return;
+  CloseNativeWasmSkips(native_wasm_skips_);
+  CloseNativeWasmSkips(native_wasm_indirect_skips_);
+}
+
+void NativeProbeSink::EndNativeWasmSkips(const std::uint64_t budget_epoch) noexcept {
+  auto ended = native_wasm_skip_ended_epoch_.load(std::memory_order_seq_cst);
+  while (ended < budget_epoch && !native_wasm_skip_ended_epoch_.compare_exchange_weak(
+                                     ended, budget_epoch, std::memory_order_seq_cst)) {
+  }
+  // Ending a newer window's skips too costs its instructions one call each.
+  CloseNativeWasmSkips();
+}
+
+// static
+std::uint64_t NativeProbeSink::TakeNativeWasmSkipped(NativeWasmSkips& skips,
+                                                     const std::uint64_t budget_epoch) noexcept {
+  if (!skips.control.skipped || skips.epoch.load(std::memory_order_acquire) != budget_epoch)
+    return 0;
+  const auto skipped = skips.control.skipped->load(std::memory_order_relaxed);
+  auto counted = skips.counted.load(std::memory_order_relaxed);
+  while (counted < skipped) {
+    if (skips.counted.compare_exchange_weak(counted, skipped, std::memory_order_relaxed))
+      return skipped - counted;
+  }
+  return 0;
 }
 
 void NativeProbeSink::PublishNativeWasmOverflow(NativeWasmOverflowAccount& account,
+                                                NativeWasmSkips& skips,
                                                 const NativeProbeType type) noexcept {
   // One cumulative snapshot of one admission. A queue that cannot take the
   // record leaves that count unpublished. A late increment after the exchange
@@ -3736,7 +3877,11 @@ void NativeProbeSink::PublishNativeWasmOverflow(NativeWasmOverflowAccount& accou
     account.omitted.compare_exchange_strong(restored, word, std::memory_order_acq_rel);
     return;
   }
-  const auto omitted = static_cast<std::uint32_t>(word);
+  // Skipped executions of this epoch were refused for the reason the first
+  // one was, so they are part of its count.
+  const auto omitted = static_cast<std::uint32_t>(std::min<std::uint64_t>(
+      static_cast<std::uint32_t>(word) + TakeNativeWasmSkipped(skips, epoch),
+      std::numeric_limits<std::uint32_t>::max()));
   if (omitted == 0) {
     return;
   }
@@ -3865,16 +4010,19 @@ void NativeProbeSink::RecordDispatchBudgetOverflow(
     const NativeWasmDispatchObservation& observation) noexcept {
   // A refused gap already consumed this execution's sequence. An identity
   // beside it would count the same execution twice.
-  if (native_wasm_budget_epoch_.load(std::memory_order_acquire) != budget_epoch ||
-      NoteNativeWasmDispatchOmission(admission, reason, budget_epoch) ==
-          NativeWasmGapClaim::kRefused ||
+  if (native_wasm_budget_epoch_.load(std::memory_order_acquire) != budget_epoch)
+    return;
+  const auto gap = NoteNativeWasmDispatchOmission(admission, reason, budget_epoch);
+  if (gap == NativeWasmGapClaim::kRefused ||
       native_wasm_budget_epoch_.load(std::memory_order_acquire) != budget_epoch)
     return;
   RememberNativeWasmOverflowScope(native_wasm_overflow_, admission, budget_epoch);
   if (StoreNativeWasmDispatchOverflow(admission, budget_epoch, observation) ==
-      WasmOverflowStore::kRingFull) {
-    NoteNativeWasmOverflowOmitted(native_wasm_overflow_, admission, budget_epoch,
-                                  native_wasm_capped_epoch_);
+          WasmOverflowStore::kRingFull &&
+      NoteNativeWasmOverflowOmitted(native_wasm_overflow_, admission, budget_epoch,
+                                    native_wasm_capped_epoch_) &&
+      gap == NativeWasmGapClaim::kRecorded) {
+    SkipNativeWasmSite(native_wasm_skips_, admission, budget_epoch, reason);
   }
 }
 
@@ -3883,16 +4031,19 @@ void NativeProbeSink::RecordIndirectBudgetOverflow(
     const std::uint64_t budget_epoch,
     const NativeWasmOmission reason,
     const NativeWasmIndirectObservation& observation) noexcept {
-  if (native_wasm_budget_epoch_.load(std::memory_order_acquire) != budget_epoch ||
-      NoteNativeWasmIndirectOmission(admission, reason, budget_epoch) ==
-          NativeWasmGapClaim::kRefused ||
+  if (native_wasm_budget_epoch_.load(std::memory_order_acquire) != budget_epoch)
+    return;
+  const auto gap = NoteNativeWasmIndirectOmission(admission, reason, budget_epoch);
+  if (gap == NativeWasmGapClaim::kRefused ||
       native_wasm_budget_epoch_.load(std::memory_order_acquire) != budget_epoch)
     return;
   RememberNativeWasmOverflowScope(native_wasm_indirect_overflow_, admission, budget_epoch);
   if (StoreNativeWasmIndirectOverflow(admission, budget_epoch, observation) ==
-      WasmOverflowStore::kRingFull) {
-    NoteNativeWasmOverflowOmitted(native_wasm_indirect_overflow_, admission, budget_epoch,
-                                  native_wasm_indirect_capped_epoch_);
+          WasmOverflowStore::kRingFull &&
+      NoteNativeWasmOverflowOmitted(native_wasm_indirect_overflow_, admission, budget_epoch,
+                                    native_wasm_indirect_capped_epoch_) &&
+      gap == NativeWasmGapClaim::kRecorded) {
+    SkipNativeWasmSite(native_wasm_indirect_skips_, admission, budget_epoch, reason);
   }
 }
 
@@ -4059,6 +4210,11 @@ void NativeProbeSink::RecordNativeWasmDispatch(std::uint64_t execution_context_i
       RecordDispatchBudgetOverflow(admission, epoch, NativeWasmOmission::kBudget, observation);
     return;
   }
+  // A full window refuses every instruction, the skipped ones too, and its
+  // gap has its own name: each calls once more to say so.
+  if (!every_record &&
+      WasmWindowFull(native_wasm_window_claims_, epoch, kNativeWasmDispatchSampleBudget))
+    CloseNativeWasmSkips(native_wasm_skips_);
   const auto module =
       DescribeWasmModule(admission.generation, epoch, frame_id, execution_context_id,
                          document_token_high, document_token_low, module_bytes);
@@ -4125,17 +4281,22 @@ void NativeProbeSink::CloseNativeWasmBudgetEpoch() noexcept {
   auto epoch = native_wasm_budget_epoch_.load(std::memory_order_acquire);
   if (epoch < 2 || (epoch & 1U) != 0 || epoch > std::numeric_limits<std::uint64_t>::max() - 2)
     return;
+  CloseNativeWasmSkips();
   // Publish the epoch being closed before its ring slots become reusable.
   // An omitted count must not be retagged onto the next epoch. Two closers
   // may both publish; the second finds nothing left to count.
-  PublishNativeWasmOverflow(native_wasm_overflow_, NativeProbeType::kWasmDispatchOverflow);
-  PublishNativeWasmOverflow(native_wasm_indirect_overflow_, NativeProbeType::kWasmIndirectOverflow);
+  PublishNativeWasmOverflow(native_wasm_overflow_, native_wasm_skips_,
+                            NativeProbeType::kWasmDispatchOverflow);
+  PublishNativeWasmOverflow(native_wasm_indirect_overflow_, native_wasm_indirect_skips_,
+                            NativeProbeType::kWasmIndirectOverflow);
   // Odd stops admission. The following even value makes every window count,
   // key and overflow ring slot of the closed epoch reusable. A closer that
   // lost the exchange leaves the turnover to the one that won it.
   if (!native_wasm_budget_epoch_.compare_exchange_strong(epoch, epoch + 1,
-                                                         std::memory_order_acq_rel))
+                                                         std::memory_order_seq_cst))
     return;
+  // Another thread may have opened them again while the count was published.
+  CloseNativeWasmSkips();
   native_wasm_budget_epoch_.store(epoch + 2, std::memory_order_release);
 }
 
@@ -4351,6 +4512,9 @@ void NativeProbeSink::RecordNativeWasmIndirect(NativeWasmIndirectObservation obs
       RecordIndirectBudgetOverflow(admission, epoch, NativeWasmOmission::kBudget, observation);
     return;
   }
+  if (!every_record &&
+      WasmWindowFull(native_wasm_indirect_window_claims_, epoch, kNativeWasmIndirectSampleBudget))
+    CloseNativeWasmSkips(native_wasm_indirect_skips_);
   const auto module = DescribeWasmModule(
       admission.generation, epoch, frame_id, observation.execution_context_id,
       observation.document_token_high, observation.document_token_low, observation.module_bytes);
@@ -4905,8 +5069,6 @@ void NativeProbeSink::ConfigureNativeJsDispatch(
     NoteNativeJsDispatchOmission(generation, 0, kNativeJsInputGap);
     return;
   }
-  for (auto& ordinal : native_js_site_ordinals_)
-    ordinal.store(0, std::memory_order_relaxed);
   native_js_generation_.store(generation, std::memory_order_release);
 }
 
@@ -4951,7 +5113,8 @@ bool NativeProbeSink::IsNativeJsDispatchEnabled(const std::uint64_t epoch,
 bool NativeProbeSink::NoteNativeJsDispatchOmission(const std::uint64_t generation,
                                                    const std::uint64_t frame_id,
                                                    const std::size_t gap) noexcept {
-  if (generation == 0 || (generation & 1U) != 0 || gap >= native_js_gap_generations_.size())
+  if (generation == 0 || (generation & 1U) != 0 ||
+      gap >= kNativeJsCompiledBeforeArmingGap + kNativeJsDispatchSiteLimit)
     return false;
   static constexpr std::array<std::string_view, kNativeJsCompiledBeforeArmingGap> kReasons{
       "native_js_dispatch_transport_unavailable", "native_js_dispatch_input_unavailable",
@@ -4962,20 +5125,14 @@ bool NativeProbeSink::NoteNativeJsDispatchOmission(const std::uint64_t generatio
           ? kReasons[gap]
           : NativeJsSiteReason(text, "native_js_dispatch_site_",
                                gap - kNativeJsCompiledBeforeArmingGap, "_compiled_before_arming");
-  auto& slot = native_js_gap_generations_[gap];
-  auto previous = slot.load(std::memory_order_acquire);
-  // Odd generation is an in-flight claim; never overwrite a newer configuration.
-  while (previous < generation - 1) {
-    if (slot.compare_exchange_weak(previous, generation - 1, std::memory_order_acq_rel)) {
-      const bool retained =
-          RecordRuntimeBufferEvent(NativeProbeType::kGap, frame_id, reason, generation) != 0;
-      auto claimed = generation - 1;
-      slot.compare_exchange_strong(claimed, retained ? generation : previous,
-                                   std::memory_order_acq_rel);
-      return retained;
-    }
-  }
-  return previous == generation;
+  static_assert(decltype(JsDispatchThreadState::gaps){}.size() ==
+                kNativeJsCompiledBeforeArmingGap + kNativeJsDispatchSiteLimit);
+  JsDispatchThreadState& thread = EnsureJsDispatchThread(generation);
+  // A gap the ring refused is tried again at the next occasion.
+  if (!thread.gaps.test(gap) &&
+      RecordRuntimeBufferEvent(NativeProbeType::kGap, frame_id, reason, generation) != 0)
+    thread.gaps.set(gap);
+  return thread.gaps.test(gap);
 }
 
 void NativeProbeSink::RecordNativeJsDispatch(const std::uint64_t epoch,
@@ -5005,9 +5162,12 @@ void NativeProbeSink::RecordNativeJsDispatch(const std::uint64_t epoch,
     NoteNativeJsDispatchOmission(epoch, frame_id, kNativeJsInputGap);
     return;
   }
-  // Every dispatch takes the next ordinal, so a dropped record leaves a
-  // missing ordinal beside the ring's drop count.
-  payload.site_ordinal = NextNativeJsOrdinal(native_js_site_ordinals_[site_slot]);
+  // Every dispatch takes this thread's next ordinal of the site, saturating, so
+  // a dropped record leaves a missing ordinal beside the ring's drop count.
+  std::uint32_t& next = EnsureJsDispatchThread(epoch).ordinals[site_slot];
+  payload.site_ordinal = next;
+  if (next != std::numeric_limits<std::uint32_t>::max())
+    ++next;
   NativeProbeEvent event;
   event.header.category = NativeProbeCategory::kVm;
   event.header.type = NativeProbeType::kJsDispatchObservation;

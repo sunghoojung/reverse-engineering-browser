@@ -982,6 +982,13 @@
           "type": "integer",
           "minimum": 0
         },
+        "native_js_contexts": {
+          "description": "Producer 2.23.0 and later: every document, worker and worklet the accepted records ran in, in the order first seen, with how many of its records were accepted and how many have a row.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nativeJsContext"
+          }
+        },
         "js_dispatch_arming": {
           "$ref": "#/$defs/jsDispatchArming"
         }
@@ -2811,7 +2818,7 @@
             "multiplexer",
             "other"
           ],
-          "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
+          "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. An if ladder with selector.ladder_left_out is never a candidate. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
         },
         "confidence": {
           "const": "structural"
@@ -2891,7 +2898,16 @@
                 "null"
               ],
               "minimum": 0,
-              "description": "JavaScript only: artifact byte offset where the native dispatch probe anchors the site, the switch keyword or the [ that opens the callee's computed member. Null for WebAssembly and for sites the probe cannot observe: aliased calls, self calls, if ladders and optional-chain calls."
+              "description": "JavaScript only: artifact byte offset where the native JavaScript dispatch probe anchors this site: the switch keyword, the [ that opens the computed member an indexed call calls or an aliased call's temporary holds, or the compared variable in an if ladder's first test. Null for Wasm, for optional chains, for a self call, whose anchors are read_anchor_offsets, and for sites without one resolvable anchor."
+            },
+            "read_anchor_offsets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "description": "Self calls the native JavaScript dispatch probe can observe, only: artifact byte offsets of the [ of every keyed read that supplies the next handler, in source order. Absent on every other site and from documents of VM detector producers before 1.16.0."
             }
           }
         },
@@ -2926,6 +2942,14 @@
             "through_helper": {
               "type": "boolean",
               "description": "The selector is the value a statically bound helper call returns, followed into the helper: a JavaScript function, unreassigned binding or this method, or a Wasm function whose result is a fetch at a global or frame-slot position it advances. It does not change the role."
+            },
+            "ladder_left_out": {
+              "enum": [
+                "js-dispatch-ladder-walks-in-order",
+                "js-dispatch-ladder-scans-ahead",
+                "js-dispatch-ladder-position-unknown"
+              ],
+              "description": "JavaScript if ladders only: why a ladder that the other fields would make a candidate is not one. Present only then, and the role is other. VM detector producers before 1.17.0 never write it."
             }
           }
         },
@@ -3235,7 +3259,10 @@
               ],
               "properties": {
                 "kind": {
-                  "const": "switch-case"
+                  "enum": [
+                    "switch-case",
+                    "compare-case"
+                  ]
                 },
                 "case_value": {
                   "type": "integer",
@@ -3561,6 +3588,7 @@
                   "kind": {
                     "enum": [
                       "switch-case",
+                      "compare-case",
                       "handler-span"
                     ]
                   }
@@ -4024,7 +4052,10 @@
                       ],
                       "properties": {
                         "kind": {
-                          "const": "switch-case"
+                          "enum": [
+                            "switch-case",
+                            "compare-case"
+                          ]
                         },
                         "case_value": {
                           "type": "integer",
@@ -4177,8 +4208,53 @@
         }
       ]
     },
+    "nativeJsContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "realm",
+        "context_id",
+        "owner_context_id",
+        "accepted_count",
+        "retained_count"
+      ],
+      "properties": {
+        "realm": {
+          "enum": [
+            "document",
+            "dedicated-worker",
+            "shared-worker",
+            "service-worker",
+            "worklet",
+            "audio-worklet"
+          ]
+        },
+        "context_id": {
+          "$ref": "#/$defs/nativeNonzeroUint64"
+        },
+        "owner_context_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nativeNonzeroUint64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "accepted_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "retained_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        }
+      }
+    },
     "nativeJsObservation": {
-      "description": "Producer 2.17.0 and later: one native JavaScript dispatch record of this artifact's script text, in the artifact's session and frame. Offsets are artifact bytes; start and end are the UTF-16 positions V8 reported.",
+      "description": "Producer 2.17.0 and later: one native JavaScript dispatch record of this artifact's script text, in the artifact's session and, for a document, its frame. Offsets are artifact bytes; start and end are the UTF-16 positions V8 reported.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -4213,10 +4289,38 @@
           "minimum": 1,
           "maximum": 4294967295
         },
+        "realm": {
+          "description": "Producer 2.23.0 and later: where the dispatch ran. Payload versions 1 to 3 were written for documents only.",
+          "enum": [
+            "document",
+            "dedicated-worker",
+            "shared-worker",
+            "service-worker",
+            "worklet",
+            "audio-worklet"
+          ]
+        },
+        "context_id": {
+          "description": "Producer 2.23.0 and later: the event's frame_id, the document's frame or the worker's own context.",
+          "$ref": "#/$defs/nativeNonzeroUint64"
+        },
+        "owner_context_id": {
+          "description": "Producer 2.23.0 and later: the context_id of the document or worker that created a dedicated worker or worklet; null when the record names none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nativeNonzeroUint64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "shape": {
           "enum": [
             "switch",
-            "indexed-call"
+            "indexed-call",
+            "indexed-read",
+            "compare-chain"
           ]
         },
         "site_slot": {
@@ -4319,7 +4423,7 @@
               }
             }
           ],
-          "description": "The function an indexed call invoked. Byte offsets are null when it belongs to another script."
+          "description": "The function an indexed call invoked or an indexed read picked. Byte offsets are null when it belongs to another script."
         },
         "activation_id": {
           "type": "integer",
@@ -4354,7 +4458,7 @@
           "maximum": 4294967295
         },
         "sample_index": {
-          "description": "The payload version 1 per-configuration sample index; null for version 2, which records every dispatch.",
+          "description": "The payload version 1 per-configuration sample index; null for later versions, which record every dispatch.",
           "type": [
             "integer",
             "null"
@@ -4368,7 +4472,10 @@
           "if": {
             "properties": {
               "shape": {
-                "const": "switch"
+                "enum": [
+                  "switch",
+                  "compare-chain"
+                ]
               }
             }
           },
@@ -4406,7 +4513,7 @@
       ]
     },
     "jsDispatchArming": {
-      "description": "Producer 2.17.0 and later: the native-js-dispatch-sites-v1 file for this artifact's interpreter-candidate switch and indexed-call sites, at most 256 in source order (8 before producer 2.18.0), and every refused interpreter candidate. file is the exact canonical file text, or null when nothing can be armed.",
+      "description": "Producer 2.17.0 and later: the native-js-dispatch-sites-v1 file for this artifact's interpreter candidates, at most 256 entries in source order (8 before producer 2.18.0), and every refused interpreter candidate. A self call takes one entry for each read that feeds it, all or none (producer 2.22.0). file is the exact canonical file text, or null when nothing can be armed.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -4478,7 +4585,9 @@
               "shape": {
                 "enum": [
                   "switch",
-                  "indexed-call"
+                  "indexed-call",
+                  "indexed-read",
+                  "compare-chain"
                 ]
               },
               "source_length": {
@@ -4520,8 +4629,12 @@
                 "enum": [
                   "js-dispatch-shape-unobservable",
                   "js-dispatch-anchor-unresolved",
+                  "js-dispatch-read-shared",
                   "js-dispatch-site-limit",
-                  "js-dispatch-source-not-utf8"
+                  "js-dispatch-source-not-utf8",
+                  "js-dispatch-ladder-walks-in-order",
+                  "js-dispatch-ladder-scans-ahead",
+                  "js-dispatch-ladder-position-unknown"
                 ]
               }
             }

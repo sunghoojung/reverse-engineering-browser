@@ -3,7 +3,9 @@
 Status: reviewed design, implemented by V8 patch `0010`, Chromium patch
 `0020`, the overlay and the analyzer (probe P3). V8 patch `0023` and Chromium
 patch `0066` later removed the sample budgets and raised the site limit from 8
-to 256; the bounds below are the current ones. The review was written before
+to 256, and V8 patch `0034` added the reads and if ladders described in
+[Handlers picked before the call](#handlers-picked-before-the-call); the bounds
+below are the current ones. The review was written before
 any probe code; [Implementation map](#implementation-map) records what each
 layer now does and which acceptance layers remain.
 
@@ -37,17 +39,17 @@ pinned V8 tree after the Brave and REB V8 patches.
 
 ## Which AST shapes are dispatch sites
 
-The probe instruments exactly two of the five JavaScript static instructions.
-Each maps one V8 AST node, found by its V8 source position, to one static site.
+The probe instruments all five JavaScript static instructions. Each anchor maps
+one V8 AST node, found by its V8 source position, to one static site.
 
 | Static `instruction` | Static `dispatch_kind` | V8 node and position | Probe |
 | --- | --- | --- | --- |
 | `switch` | `switch_on_value` | `SwitchStatement`, position of the `switch` keyword (`parser-base.h:6476`) | yes |
 | `indexed call` (`t[k](...)`) | `handler_table`, or `threaded` in a handler cycle | `Call` of type `KEYED_PROPERTY_CALL` (`ast.cc:1060`); anchor is the callee `Property` position, the `[` token (`parser-base.h:4386`) | yes |
 | `indexed call` (`t[k].call(...)`, `t[k].apply(...)`) | as above | `NAMED_PROPERTY_CALL` named `call` or `apply` whose receiver is a keyed `Property`; anchor is that inner `[` | yes |
-| `aliased call` (`const h = t[k]; h(s)`) | `handler_table` | plain variable call; the selector was read at an earlier load | no, `js-dispatch-shape-unobservable` |
-| `self call` (`h = h(s)`) | `threaded` | plain variable call | no, `js-dispatch-shape-unobservable` |
-| `if ladder` | `compare_chain` | a chain of `CompareOperation` and jumps, no single node | no, `js-dispatch-shape-unobservable` |
+| `aliased call` (`const h = t[k]; h(s)`) | `handler_table` | the keyed `Property` its temporary was bound to; anchor is that `[` | yes, at the read |
+| `self call` (`h = h(s)`) | `threaded` | every keyed `Property` that can supply the next `h`; anchor is each `[` | yes, at every read, or `js-dispatch-shape-unobservable` when one is unknown |
+| `if ladder` | `compare_chain` | the first `CompareOperation`; anchor is the start of its variable | yes, when that test stands for the chain, or `js-dispatch-shape-unobservable` |
 
 Optional-chain keyed calls (`t?.[k]()`, `t[k]?.()`), super, private and
 spread-through-`%reflect_apply` calls are not instrumented. The analyzer
@@ -56,6 +58,66 @@ static interpreter candidate is never silently treated as unobserved. A V8
 `Call` position is not used as an anchor: for a keyed call it is the `(` token
 but for `t[k].call(...)` it is the `call` identifier (`Token::IsCallable`), so
 it is not a stable anchor.
+
+### Handlers picked before the call
+
+Some interpreters choose the handler in one place and call it in another. The
+probe watches the place that chooses, because the index is there and the call
+no longer has it:
+
+```js
+const h = ops[code[pc++]];   // aliased call: the read is armed
+h(state);
+
+while (h) h = h(state);      // self call: every `return ops[code[pc++]]` is armed
+
+if (op === 1) { ... }        // if ladder: the first test is armed
+else if (op === 2) { ... }
+```
+
+A read record means "this index picked this handler". It does not mean the
+handler was called: V8 evaluates `ops[k]` without knowing what the program
+does with the value. The analyzer owns that link and arms a read only where its
+scope graph ties it to a call.
+
+One rule holds for all three. Every form that writes a variable counts as a
+write of it: an assignment, a second `var`, destructuring, a loop head, a
+function declaration in a block. A variable or table that code outside the
+analyzer's view can reach is refused, because its other writes cannot be found:
+one at the top level of a script that is not a module, one a module exports, or
+one in the scope of a direct `eval`. A `const` that holds a handler or an opcode
+stays armed there, since nothing can write it. A name inside a `with` is not
+followed.
+
+- **Aliased call.** The temporary is bound once, so one read supplies every
+  call of it. A temporary written twice is not a candidate. A read inside its own
+  call (`h(s, h = ops[k])`) is refused: V8 has already chosen the callee, so the
+  read says nothing about that call. When a temporary is
+  called twice, the first call keeps the read and the others are refused as
+  `js-dispatch-read-shared`, because a record names one site.
+- **Self call.** The next handler comes from a read in the loop function or from
+  a read in the handler that just ran. All of them are armed or none: a chain
+  observed at some of its reads would look complete and would not be. The
+  analyzer must see every one, so it refuses unless the table is a variable
+  bound once to a literal whose entries are all functions written there, every
+  use of the table only reads an entry or its length (a call in place, such as
+  `ops[k](s)` or `ops["push"](f)`, hands the table over as `this`), and every value that can
+  reach the variable is a read of that table or ends the chain (`null`,
+  `undefined`, a number or a boolean). A table held in an object field
+  (`this.ops`) is refused, because its other uses cannot all be found.
+- **If ladder.** The first test sees the value every later test compares, if
+  nothing changes it on the way. The analyzer checks that the first test begins
+  its `if`, that every later test is in that `if` or after it in the same block,
+  and that nothing writes the variable from the first test to the last, in this
+  function or another one, nor through `arguments`. Otherwise the ladder stays unobservable. A ladder
+  written as nested `?:` is refused too.
+
+The cost model does not change: one runtime call at each armed read or first
+test, nothing anywhere else, and unarmed functions keep identical bytecode. The
+runtime call receives the value after the read finished, so getters, proxies,
+exceptions and evaluation order are what the page would have seen. The
+`RebJsDispatchReads*` cctests check the records of small guest programs, whose
+right answer is known, and the page-visible behavior against an unarmed run.
 
 ### Site naming
 
@@ -73,19 +135,21 @@ sides can compute exactly from the same text:
   raw bytes; both are recorded.
 - `source_length`: the source length in UTF-16 code units.
 - `anchor_offset`: UTF-16 code-unit offset in that text of the `switch`
-  keyword, or of the `[` that opens the callee's computed member. The analyzer
+  keyword, of the `[` that opens the computed member called or read, or of the
+  variable in an if ladder's first test. The analyzer
   finds the `[` by scanning forward from the end of the member's object span,
   skipping only whitespace, comments, `)` and `?.`; any other character refuses
   the site (`js-dispatch-anchor-unresolved`) rather than guessing.
-- `shape`: `switch` or `indexed-call`.
+- `shape`: `switch`, `indexed-call`, `indexed-read` or `compare-chain`.
 
 A site name is `(source_sha256, source_length, anchor_offset, shape)`. Two
 scripts with equal text are the same site, by design: a reload compiles a new
 V8 `Script` with a new script ID, and the probe must follow it. An artifact
 decoded by Blink with a different charset produces a different key and never
 binds; that absence is reported, not inferred. Inline scripts and worker
-scripts have no captured JavaScript artifact today, so the analyzer has
-nothing to arm for them.
+scripts are artifacts since
+[compiled-script capture](../../protocol/native-compiled-scripts-v3.md), which
+stores the text V8 compiled, so their key needs no charset.
 
 ## Bytecode flushing
 
@@ -218,17 +282,27 @@ flushing discards optimized code together with the bytecode it was built from.
   records' one-byte slot names, in an immutable file for the browser
   lifetime, as with the Wasm guest adapter. The browser validates it and sends
   it with each renderer configuration. The renderer sink owns the active
-  configuration generation, the per-site ordinals and expiry.
+  configuration generation and expiry, and each thread its per-site ordinals.
 - **Per isolate, pulled by V8.** V8 holds a fixed per-isolate copy of the
   armed sites and the embedder epoch. It pulls the epoch from the embedder at
   generation and at each trace, and refreshes the sites when the epoch changes,
   so configuration can change on any thread without V8 calls from that thread.
   Epoch 0 means inactive: disable, expiry or a configuration without sites
   clears the armed table, and new compiles emit plain bytecode.
-- **Per document.** Arming matches script text, not documents. Each
-  observation is admitted only in a live local document context and carries
-  its frame identity. Workers, worklets and service workers have no arming and
-  are unsupported.
+- **Per realm.** Arming matches script text, not documents. An observation
+  is admitted from a live local document, with its frame identity, or from a
+  worker or worklet, with its own context and its owner's.
+- **Workers.** A worker is one more isolate on its own thread. All V8 state of
+  the probe is in the isolate, and the renderer sink's configuration is read
+  through atomics, so only two limits kept workers out: patch `0020` installed
+  the callbacks on the main thread only, and Blink admitted only a document.
+  Patch `0073` removes both. The counts the renderer shared between threads
+  moved into each thread, because a shared ordinal cannot say which thread
+  lost a record and one thread's gap hid another's. The V8 half is checked by
+  `test-reb-js-dispatch-workers`: isolates on their own threads with different
+  site files and with the same script, a configuration that changes under
+  running workers, a worker terminated inside a dispatch, late arming, and a
+  code cache from an unarmed isolate.
 - **Expiry.** The embedder's admission predicate rechecks session, category,
   generation and expiry before any frame walk or handle. Already armed bytecode
   keeps its call after expiry and returns at that check.
@@ -281,12 +355,12 @@ A walk that hits the 64-frame bound is flagged as truncated.
 | Frames walked for a parent | 64 | `parent_search_truncated` flag in the record |
 | Activation parents retained | the 256 most recent | an older activation's later dispatches carry `parent_unknown`; its first dispatch carries the parent |
 | Armed functions | every one whose script lives | entries of collected scripts are dropped; no loss |
-| Activation IDs per isolate | 2^30 - 1 | one coalesced `gap` (`native_js_dispatch_ids_exhausted`) per configuration |
+| Activation IDs per isolate | 2^30 - 1 | one coalesced `gap` (`native_js_dispatch_ids_exhausted`) per thread and configuration |
 | Script bindings cached per epoch | 64 | the oldest is evicted and rehashed on demand; no loss |
-| Renderer ring | 8,192 records | existing visible drop counter and a missing site ordinal |
+| Renderer ring | 8,192 records | existing visible drop counter, and a missing site ordinal if the thread records that site again |
 
 Every refusal of an admitted sample before the ring (emitter rejected,
-invalid record) is one coalesced gap per configuration and reason. A
+invalid record) is one coalesced gap per thread, configuration and reason. A
 `compiled_before_arming` status is a gap naming the site slot. Nothing copies
 arguments, receivers or string contents: a string, symbol, BigInt or object
 selector records only its kind, a number records its low 32 bits only when it
@@ -316,8 +390,8 @@ optimizing an armed function, reopens this review.
 
 | Layer | Change |
 | --- | --- |
-| V8 | patch `v8/0010`: flag and implications, arming table and SHA-256 binding, generator emission for the two shapes, `Runtime_RebTraceJsDispatch`, cache refusal, cctests; patch `v8/0024` scopes the cache, streaming and position settings to armed scripts |
-| Chromium | patch `chromium/0020`: install the V8 callbacks in `V8Initializer`, admit only live local documents |
+| V8 | patch `v8/0010`: flag and implications, arming table and SHA-256 binding, generator emission for the two shapes, `Runtime_RebTraceJsDispatch`, cache refusal, cctests; patch `v8/0024` scopes the cache, streaming and position settings to armed scripts; patch `v8/0034` adds the indexed read and compare chain shapes and their cctests; patch `v8/0040` adds only the worker isolate cctests |
+| Chromium | patch `chromium/0020`: install the V8 callbacks in `V8Initializer`, admit live local documents; patch `chromium/0073`: install them in every isolate, admit workers and worklets through `renderer/native_js_dispatch_blink.h` |
 | Overlay | wire header, site-file parsing, renderer ordinals and gaps, Mojo configuration, browser forwarding |
 | Protocol and analyzer | event `js_dispatch_observation`, C++/Rust/JavaScript validators, site-scoped JavaScript observed claims, JavaScript nesting through the parent activation, arming export |
 

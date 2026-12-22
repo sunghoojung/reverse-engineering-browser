@@ -52,6 +52,10 @@ pub struct CaseReport {
     pub streams: usize,
     pub words: u64,
     pub steps: u64,
+    /// Light streams (version 2): no steps, so no `mark()` to reach.
+    pub light: usize,
+    /// Of those, the ones that hold every input.
+    pub light_held: usize,
     /// `mark()` calls the reader reached.
     pub marks: usize,
     /// `js_script` records in the stream.
@@ -66,8 +70,34 @@ pub struct CaseReport {
     pub unseen_files: usize,
 }
 
+/// The one light case whose program passes a value V8 does not keep.
+const LIGHT_CASE_WITH_A_MARK: &str = "host-inputs-Light-paths-1";
+
+/// The light cases that lost an input and may not have.
+pub fn light_cases_without_every_input(cases: &[CaseReport]) -> Vec<&str> {
+    cases
+        .iter()
+        .filter(|case| case.light_held < case.light && case.name != LIGHT_CASE_WITH_A_MARK)
+        .map(|case| case.name.as_str())
+        .collect()
+}
+
 impl CaseReport {
     pub fn summary(&self) -> String {
+        if self.light > 0 {
+            return format!(
+                "{}: light, {} words, {} scripts, inputs {}, {} problems",
+                self.name,
+                self.words,
+                self.scripts,
+                if self.light_held == self.light {
+                    "held"
+                } else {
+                    "not all held"
+                },
+                self.problems.len()
+            );
+        }
         format!(
             "{}: {} streams, {} words, {} steps, {} marks, {} scripts ({} compared, {} lossy, \
              {} without a file, {} files for scripts the stream never named), {} problems",
@@ -339,6 +369,9 @@ pub fn check_case(case: &Path) -> CaseReport {
     let Some(found) = found else {
         return report;
     };
+    if report.light > 0 {
+        return report;
+    }
     report.marks = found.len();
     let expected = match fs::read_to_string(case.join("marks.txt")) {
         Ok(text) => parse_marks(&text),
@@ -463,6 +496,26 @@ fn check_stream(
         ));
     }
     match reader.verdict(None) {
+        // A light stream has no steps to compare with marks.txt. What is judged
+        // is that it reads whole and says of itself what the contract asks:
+        // conditions 3 to 5, which need no manifest.
+        Ok(verdict) if verdict.records == Some("inputs_only") => {
+            s.report.light += 1;
+            s.report.light_held += usize::from(verdict.inputs.held);
+            if built.step != 0 {
+                s.problem(format!("a light stream walked {} steps", built.step));
+            }
+            for condition in &verdict.conditions[2..] {
+                if condition.state != "pass" {
+                    s.problem(format!(
+                        "condition {} is {}: {}",
+                        condition.number,
+                        condition.state,
+                        condition.message.as_deref().unwrap_or("")
+                    ));
+                }
+            }
+        }
         Ok(verdict) => match verdict.coverage {
             None => s.problem("the stream holds no stream_begin"),
             Some(c) if c.bits & 1 == 0 && built.uncovered.is_none() && built.no_text.is_none() => {

@@ -39,7 +39,7 @@ else
 $(error REB_RUST_TEST_RUNNER must be cargo or nextest, not $(REB_RUST_TEST_RUNNER))
 endif
 
-check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check
+check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check vm-benchmark-check
 	$(RUST_SUITE) apps/origin-trace-backend/Cargo.toml
 	$(if $(RUST_DOCTESTS),$(RUST_DOCTESTS) apps/origin-trace-backend/Cargo.toml)
 	$(RUST_SUITE) apps/deobfuscator-worker/Cargo.toml
@@ -87,6 +87,24 @@ wasm-readable-values-check:
 .PHONY: wasm-flow-check
 wasm-flow-check:
 	python3 -I tools/wasm-flow/check.py
+
+# Many MCP clients on one private backend, the scripted swarm playbook and the
+# vmre kit, all on owned modules. The long load needs a release build and about
+# nine minutes; docs/development/agent-swarm-playbook.md has the steps it plays.
+SWARM_TARGET = $(or $(CARGO_TARGET_DIR),apps/origin-trace-backend/target)
+# Scorer tests and corpus integrity. No browser, network or downloaded tool.
+.PHONY: vm-benchmark-check
+vm-benchmark-check:
+	python3 tools/check-vm-benchmark-test.py
+
+.PHONY: agent-swarm-check agent-swarm-stress
+agent-swarm-check: origin-trace-backend
+	python3 tools/check-agent-swarm-test.py
+	python3 tools/check-vmre-test.py
+
+agent-swarm-stress:
+	cargo build --release --locked --manifest-path apps/origin-trace-backend/Cargo.toml
+	python3 tools/agent-swarm.py --target $(SWARM_TARGET)/release --filler 1500 stress --clients 8 32 --seconds 240
 
 # Rebuild the checked-in .wasm fixtures after editing a .wat source.
 dispatch-shape-fixtures:
@@ -199,6 +217,7 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-debugger-pause-ui.mjs
 	node tools/check-native-only-startup.cjs
 	node tools/check-native-only-launch.mjs
+	node tools/check-shields-lists.mjs
 	node tools/check-recorder-launch.mjs
 	python3 tools/native-js-invocation-site.py --self-test
 
@@ -220,6 +239,11 @@ native-recorder-check:
 
 # The C++ and Python validators of a script_compiled payload must agree on every
 # payload, valid or mutated.
+# Chromium's unsafe buffer rule, on the overlay headers that stand alone.
+.PHONY: overlay-unsafe-buffer-check
+overlay-unsafe-buffer-check:
+	python3 tools/check-overlay-unsafe-buffers.py
+
 compiled-script-validators-check:
 	CXX="$(CXX)" python3 tools/check-compiled-script-validators.py
 
@@ -312,6 +336,8 @@ sanitize:
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-recorder.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-transport-loss.sh
 	REB_PROBE_TEST_SANITIZERS=thread CXX="$(CXX)" ./tools/check-native-transport-loss.sh
+	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" REB_RECORDER_BINARY="$(abspath $(SANITIZE_BUILD_DIR))/reb-recorder" CXX="$(CXX)" ./tools/check-native-probe-admission.sh --js-dispatch-threads
+	REB_PROBE_TEST_SANITIZERS=thread REB_RECORDER_BINARY="$(abspath $(SANITIZE_BUILD_DIR))/reb-recorder" CXX="$(CXX)" ./tools/check-native-probe-admission.sh --js-dispatch-threads
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-network-capture.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-tab-registry.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" python3 tools/check-native-artifact-capture.py --receiver $(SANITIZE_BUILD_DIR)/reb-artifact-receiver --broker $(SANITIZE_BUILD_DIR)/reb-event-broker
@@ -350,8 +376,11 @@ python-check: vm-lab-check
 	python3 tools/check-header-observer-patch.py
 	python3 tools/check-project-headers.py
 	python3 tools/check-live-acceptance-test.py
+	python3 tools/check-twin-runs-test.py
+	python3 tools/check-first-real-recording.py
 	python3 tools/check-macos-deployment-target.py --self-test
 	python3 tools/ci-scope-test.py
+	python3 tools/check-brave-parity-test.py
 	python3 -m compileall -q tools
 	$(RUFF) check tools
 
@@ -406,6 +435,8 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-graphql-sdl.mjs
 	node tools/check-passive-security.mjs
 	node tools/check-marker-fuzz.mjs
+	node tools/check-global-shape.mjs
+	python3 tools/check-replay-recording.py
 	node tools/check-cookie-import.mjs
 	node tools/check-owned-vm-integration.mjs
 	node tools/check-owned-vm-debugger-ui.mjs

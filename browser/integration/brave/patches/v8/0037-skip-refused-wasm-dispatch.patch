@@ -1,0 +1,1055 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 785a9cd..2d76c8b 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -3899,6 +3899,7 @@ v8_header_set("v8_headers") {
+     "include/v8-native-recording.h",
+     "include/v8-native-runtime-buffer.h",
+     "include/v8-native-stack.h",
++    "include/v8-native-wasm-dispatch.h",
+     "include/v8-object.h",
+     "include/v8-persistent-handle.h",
+     "include/v8-primitive-object.h",
+@@ -5283,6 +5284,7 @@ v8_header_set("v8_internal_headers") {
+       "src/wasm/names-provider.h",
+       "src/wasm/pgo.h",
+       "src/wasm/reb-wasm-dispatch-scope.h",
++      "src/wasm/reb-wasm-dispatch-skip.h",
+       "src/wasm/signature-hashing.h",
+       "src/wasm/stacks.h",
+       "src/wasm/std-object-sizes.h",
+@@ -6923,6 +6925,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+       "src/wasm/module-instantiate.cc",
+       "src/wasm/names-provider.cc",
+       "src/wasm/pgo.cc",
++      "src/wasm/reb-wasm-dispatch-skip.cc",
+       "src/wasm/stacks.cc",
+       "src/wasm/streaming-decoder.cc",
+       "src/wasm/value-type.cc",
+diff --git a/include/v8-native-wasm-dispatch.h b/include/v8-native-wasm-dispatch.h
+new file mode 100644
+index 0000000..47e6c3c
+--- /dev/null
++++ b/include/v8-native-wasm-dispatch.h
+@@ -0,0 +1,48 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef INCLUDE_V8_NATIVE_WASM_DISPATCH_H_
++#define INCLUDE_V8_NATIVE_WASM_DISPATCH_H_
++
++#include <stdint.h>
++
++#include <atomic>
++
++#include "v8config.h"
++
++namespace v8 {
++
++// What the code of an observed br_table or call_indirect reads before it calls
++// the runtime (--reb-wasm-br-table-dispatch,
++// --reb-wasm-call-indirect-dispatch). Process-wide, one for each instruction,
++// in static storage.
++//
++// An embedder that counts an execution instead of keeping it can say so with
++// SkipWasmDispatchSite. While `window` then keeps its value, an execution of
++// that instruction in that isolate adds 1 to `skipped` and calls nothing.
++struct WasmDispatchSkips {
++  // 0, the default: every execution calls the runtime. Otherwise a nonzero
++  // multiple of 2^32 that the embedder never uses twice. Any thread may store
++  // it. A store reaches the running code at one of its next executions.
++  std::atomic<uint64_t> window{0};
++  // Only grows. Written by the one isolate that has skips in this window, so
++  // that isolate's thread reads it exactly and any other thread a lower bound.
++  std::atomic<uint64_t> skipped{0};
++};
++
++V8_EXPORT WasmDispatchSkips* GetWasmBrTableDispatchSkips();
++V8_EXPORT WasmDispatchSkips* GetWasmCallIndirectDispatchSkips();
++
++// Only during a WasmBrTableDispatchCallback or a
++// WasmCallIndirectDispatchCallback: skip the instruction being reported for as
++// long as `window` keeps its present value. Nothing happens anywhere else,
++// while `window` is 0, for an isolate other than the first that skipped in this
++// window, or under --reb-wasm-guest-capture, whose adapter needs every
++// br_table.
++V8_EXPORT void SkipWasmDispatchSite();
++
++}  // namespace v8
++
++#endif  // INCLUDE_V8_NATIVE_WASM_DISPATCH_H_
+diff --git a/src/runtime/runtime-wasm.cc b/src/runtime/runtime-wasm.cc
+index 5da8972..cb34928 100644
+--- a/src/runtime/runtime-wasm.cc
++++ b/src/runtime/runtime-wasm.cc
+@@ -50,6 +50,7 @@
+ #include "src/wasm/wasm-value.h"
+ #include "src/wasm/wasm-tracing.h"
+ #include "src/wasm/reb-wasm-dispatch-scope.h"
++#include "src/wasm/reb-wasm-dispatch-skip.h"
+ 
+ #if V8_ENABLE_WEBASSEMBLY && V8_ENABLE_DRUMBRAKE
+ #include "src/wasm/interpreter/wasm-interpreter.h"
+@@ -696,10 +697,13 @@ RUNTIME_FUNCTION(Runtime_WasmRebTraceBrTable) {
+       }
+     }
+   }
+-  if (physical_enabled)
++  if (physical_enabled) {
++    wasm::RebWasmDispatchSkipScope skip_scope(
++        wasm::RebWasmBrTableSkips(), info->site, isolate->isolate_root());
+     callback(context, bytes.data(), bytes.size(),
+              static_cast<uint32_t>(function_index), offset, info->selector,
+              info->table_count, caller, caller_function_index);
++  }
+   // Physical observers may replace or revoke the guest callback/policy.
+   // Recheck before accessing guest state so setter, epoch and disable
+   // invalidation take effect at this boundary, not just the next dispatch.
+@@ -825,6 +829,9 @@ RUNTIME_FUNCTION(Runtime_WasmRebTraceCallIndirect) {
+     }
+   }
+   HandleScope scope(isolate);
++  wasm::RebWasmDispatchSkipScope skip_scope(wasm::RebWasmCallIndirectSkips(),
++                                            info->site,
++                                            isolate->isolate_root());
+   callback(Utils::ToLocal(direct_handle(instance->native_context(), isolate)),
+            bytes.data(), bytes.size(), static_cast<uint32_t>(function_index),
+            offset, info->table_index, info->slot, resolution,
+diff --git a/src/wasm/baseline/liftoff-compiler.cc b/src/wasm/baseline/liftoff-compiler.cc
+index 8bce4a3..1f2f43a 100644
+--- a/src/wasm/baseline/liftoff-compiler.cc
++++ b/src/wasm/baseline/liftoff-compiler.cc
+@@ -35,6 +35,7 @@
+ #include "src/wasm/compilation-environment-inl.h"
+ #include "src/wasm/function-body-decoder-impl.h"
+ #include "src/wasm/function-compiler.h"
++#include "src/wasm/reb-wasm-dispatch-skip.h"
+ #include "src/wasm/wasm-code-coverage.h"
+ #include "src/wasm/wasm-debug.h"
+ #include "src/wasm/wasm-engine.h"
+@@ -4334,8 +4335,64 @@ class LiftoffCompiler {
+   std::vector<RebGuestSiteDescriptor> ReleaseRebGuestSites() {
+     return std::move(reb_guest_sites_);
+   }
++
++  // Before a dispatch hook whose operand is on top of the stack: jumps to
++  // {done} when the embedder skips this instruction, and falls through to the
++  // hook otherwise. Returns the number the hook reports, or 0 without a check.
++  uint32_t SkipRebDispatch(const RebWasmDispatchSkipTable& table, Label* done) {
++    // The hook reads the operand into a register and spills it, which turns a
++    // constant into a stack slot. The path around the hook ends in the same
++    // state, so the slot must be written before the paths part.
++    __ SpillAllRegisters();
++    if (__ cache_state()->stack_state.back().is_const()) {
++      __ PeekToRegister(0, {});
++      __ SpillAllRegisters();
++    }
++    if constexpr (kSystemPointerSize != sizeof(uint64_t)) return 0;
++    const uint32_t site = AllocateRebWasmDispatchSite();
++    if (site == 0) return 0;
++    using Table = RebWasmDispatchSkipTable;
++    constexpr uint32_t kShared = offsetof(Table, shared);
++    LiftoffRegList pinned;
++    LiftoffRegister base = pinned.set(__ GetUnusedRegister(kGpReg, pinned));
++    LiftoffRegister want = pinned.set(__ GetUnusedRegister(kGpReg, pinned));
++    LiftoffRegister have = pinned.set(__ GetUnusedRegister(kGpReg, pinned));
++    FREEZE_STATE(frozen);
++    Label call;
++    // Process-wide static memory. This code is never serialized: the dispatch
++    // flags refuse the module cache.
++    __ LoadConstant(base, WasmValue(static_cast<int64_t>(
++                              reinterpret_cast<intptr_t>(&table))));
++    __ Load(want, base.gp(), no_reg,
++            kShared + offsetof(v8::WasmDispatchSkips, window),
++            LoadType::kI64Load);
++    __ emit_i64_addi(want, want, int64_t{site});
++    __ Load(have, base.gp(), no_reg, Table::SiteOffset(site),
++            LoadType::kI64Load);
++    __ emit_cond_jump(kNotEqual, &call, kI64, have.gp(), want.gp(), frozen);
++    __ Load(have, base.gp(), no_reg, offsetof(Table, owner),
++            LoadType::kI64Load);
++    __ emit_cond_jump(kNotEqual, &call, kI64, have.gp(), kRootRegister, frozen);
++    __ Load(have, base.gp(), no_reg,
++            kShared + offsetof(v8::WasmDispatchSkips, skipped),
++            LoadType::kI64Load);
++    __ emit_i64_addi(have, have, int64_t{1});
++    __ Store(base.gp(), no_reg,
++             kShared + offsetof(v8::WasmDispatchSkips, skipped), have,
++             StoreType::kI64Store, pinned);
++    __ emit_jump(done);
++    __ bind(&call);
++    return site;
++  }
++
+   void TraceRebBrTable(FullDecoder* decoder, uint32_t table_count,
+                        bool is_entry = false) {
++    Label done;
++    // A guest adapter reads its state at every br_table, so none is skipped.
++    const uint32_t skip_site =
++        is_entry || v8_flags.reb_wasm_guest_capture
++            ? 0
++            : SkipRebDispatch(RebWasmBrTableSkips(), &done);
+     // Keep the original selector on the operand stack. BrTable reloads it
+     // after the call, preserving all i32 bits and the ordinary branch behavior.
+     __ SpillAllRegisters();
+@@ -4395,6 +4452,9 @@ class LiftoffCompiler {
+     __ LoadConstant(data, WasmValue(static_cast<uint32_t>(is_entry)));
+     __ Store(info.gp(), no_reg, offsetof(RebBrTableTracingInfo, is_entry), data,
+              StoreType::kI32Store, pinned);
++    __ LoadConstant(data, WasmValue(skip_site));
++    __ Store(info.gp(), no_reg, offsetof(RebBrTableTracingInfo, site), data,
++             StoreType::kI32Store, pinned);
+     WasmTraceMemoryDescriptor descriptor;
+     Register param_reg = descriptor.GetRegisterParameter(0);
+     if (info.gp() != param_reg) __ Move(param_reg, info.gp(), kIntPtrKind);
+@@ -4403,12 +4463,16 @@ class LiftoffCompiler {
+     __ CallBuiltin(Builtin::kWasmRebTraceBrTable);
+     DefineSafepoint();
+     __ DeallocateStackSlot(sizeof(RebBrTableTracingInfo));
++    __ bind(&done);
+   }
+ 
+   void TraceRebCallIndirect(FullDecoder* decoder,
+                             const CallIndirectImmediate& imm) {
+     // Only i32 table indexes fit the record; table64 sites are not observed.
+     if (imm.table_imm.table->is_table64()) return;
++    Label done;
++    const uint32_t skip_site =
++        SkipRebDispatch(RebWasmCallIndirectSkips(), &done);
+     // Keep the dynamic index on the operand stack. CallIndirectImpl reloads it
+     // after the call, so its bounds, null and signature checks are unchanged.
+     __ SpillAllRegisters();
+@@ -4428,6 +4492,9 @@ class LiftoffCompiler {
+     __ Store(info.gp(), no_reg,
+              offsetof(RebCallIndirectTracingInfo, table_index), data,
+              StoreType::kI32Store, pinned);
++    __ LoadConstant(data, WasmValue(skip_site));
++    __ Store(info.gp(), no_reg, offsetof(RebCallIndirectTracingInfo, site),
++             data, StoreType::kI32Store, pinned);
+     WasmTraceMemoryDescriptor descriptor;
+     Register param_reg = descriptor.GetRegisterParameter(0);
+     if (info.gp() != param_reg) __ Move(param_reg, info.gp(), kIntPtrKind);
+@@ -4436,6 +4503,7 @@ class LiftoffCompiler {
+     __ CallBuiltin(Builtin::kWasmRebTraceCallIndirect);
+     DefineSafepoint();
+     __ DeallocateStackSlot(sizeof(RebCallIndirectTracingInfo));
++    __ bind(&done);
+   }
+ 
+   // Dummy Smi. The runtime reads the frame, not this value.
+diff --git a/src/wasm/reb-wasm-dispatch-skip.cc b/src/wasm/reb-wasm-dispatch-skip.cc
+new file mode 100644
+index 0000000..0c0990c
+--- /dev/null
++++ b/src/wasm/reb-wasm-dispatch-skip.cc
+@@ -0,0 +1,82 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/wasm/reb-wasm-dispatch-skip.h"
++
++namespace v8 {
++
++WasmDispatchSkips* GetWasmBrTableDispatchSkips() {
++  return &internal::wasm::RebWasmBrTableSkips().shared;
++}
++
++WasmDispatchSkips* GetWasmCallIndirectDispatchSkips() {
++  return &internal::wasm::RebWasmCallIndirectSkips().shared;
++}
++
++void SkipWasmDispatchSite() {
++  internal::wasm::RebWasmDispatchSkipScope::SkipCurrent();
++}
++
++namespace internal::wasm {
++
++namespace {
++constinit RebWasmDispatchSkipTable br_table_skips;
++constinit RebWasmDispatchSkipTable call_indirect_skips;
++constinit thread_local RebWasmDispatchSkipScope* current_scope = nullptr;
++}  // namespace
++
++RebWasmDispatchSkipTable& RebWasmBrTableSkips() { return br_table_skips; }
++RebWasmDispatchSkipTable& RebWasmCallIndirectSkips() {
++  return call_indirect_skips;
++}
++
++uint32_t AllocateRebWasmDispatchSite() {
++  static constinit std::atomic<uint64_t> next{1};
++  const uint64_t site = next.fetch_add(1, std::memory_order_relaxed);
++  return site <= UINT32_MAX ? static_cast<uint32_t>(site) : 0;
++}
++
++RebWasmDispatchSkipScope::RebWasmDispatchSkipScope(
++    RebWasmDispatchSkipTable& table, uint32_t site, Address isolate_root)
++    : table_(table),
++      site_(site),
++      isolate_root_(isolate_root),
++      outer_(current_scope) {
++  current_scope = this;
++}
++
++RebWasmDispatchSkipScope::~RebWasmDispatchSkipScope() {
++  current_scope = outer_;
++}
++
++// static
++void RebWasmDispatchSkipScope::SkipCurrent() {
++  const RebWasmDispatchSkipScope* scope = current_scope;
++  if (scope == nullptr || scope->site_ == 0) return;
++  RebWasmDispatchSkipTable& table = scope->table_;
++  const uint64_t window = table.shared.window.load(std::memory_order_acquire);
++  if (window == 0 || static_cast<uint32_t>(window) != 0) return;
++  // The first isolate to skip in a window owns it. The sites of an earlier
++  // owner carry an earlier window, so they cannot match for the new one. The
++  // low bit marks a claim whose owner is not stored yet; that takes no skips.
++  uint64_t claimed = table.owner_window.load(std::memory_order_acquire);
++  if (claimed == window + 1) return;
++  if (claimed != window) {
++    if (!table.owner_window.compare_exchange_strong(
++            claimed, window + 1, std::memory_order_acq_rel)) {
++      return;
++    }
++    table.owner.store(scope->isolate_root_, std::memory_order_release);
++    table.owner_window.store(window, std::memory_order_release);
++  } else if (table.owner.load(std::memory_order_acquire) !=
++             scope->isolate_root_) {
++    return;
++  }
++  table.sites[scope->site_ % RebWasmDispatchSkipTable::kSites].store(
++      window + scope->site_, std::memory_order_release);
++}
++
++}  // namespace internal::wasm
++}  // namespace v8
+diff --git a/src/wasm/reb-wasm-dispatch-skip.h b/src/wasm/reb-wasm-dispatch-skip.h
+new file mode 100644
+index 0000000..dbee020
+--- /dev/null
++++ b/src/wasm/reb-wasm-dispatch-skip.h
+@@ -0,0 +1,76 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_WASM_REB_WASM_DISPATCH_SKIP_H_
++#define V8_WASM_REB_WASM_DISPATCH_SKIP_H_
++
++#include <array>
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <type_traits>
++
++#include "include/v8-native-wasm-dispatch.h"
++#include "src/common/globals.h"
++
++namespace v8::internal::wasm {
++
++// The memory behind v8::WasmDispatchSkips. Liftoff reads it with plain 64-bit
++// loads at fixed offsets, in this order:
++//
++//   sites[site % kSites] == window + site  &&  owner == isolate root
++//
++// and then adds 1 to `skipped`. A site number is never 0 and fits below the
++// window, so the first comparison holds only for the instruction that was
++// skipped, in the window it was skipped in: a new window clears every site
++// without a write. Two sites that share a slot replace each other, which costs
++// calls and never a count.
++struct alignas(64) RebWasmDispatchSkipTable {
++  static constexpr uint32_t kSites = 4096;
++
++  static constexpr int SiteOffset(uint32_t site) {
++    return static_cast<int>(offsetof(RebWasmDispatchSkipTable, sites) +
++                            (site % kSites) * sizeof(uint64_t));
++  }
++
++  v8::WasmDispatchSkips shared;
++  // The isolate whose skips these are, and the window it claimed. One owner
++  // for each window keeps `skipped` a counter with a single writer.
++  std::atomic<Address> owner{kNullAddress};
++  std::atomic<uint64_t> owner_window{0};
++  std::array<std::atomic<uint64_t>, kSites> sites{};
++};
++static_assert(std::is_standard_layout_v<RebWasmDispatchSkipTable>);
++static_assert(sizeof(std::atomic<uint64_t>) == sizeof(uint64_t) &&
++              std::atomic<uint64_t>::is_always_lock_free);
++
++RebWasmDispatchSkipTable& RebWasmBrTableSkips();
++RebWasmDispatchSkipTable& RebWasmCallIndirectSkips();
++
++// A number for one compiled instruction that no other code of this process
++// carries, or 0 when they have run out: that instruction always calls.
++uint32_t AllocateRebWasmDispatchSite();
++
++// Around the embedder's callback. SkipWasmDispatchSite names this instruction.
++class V8_NODISCARD RebWasmDispatchSkipScope final {
++ public:
++  RebWasmDispatchSkipScope(RebWasmDispatchSkipTable& table, uint32_t site,
++                           Address isolate_root);
++  ~RebWasmDispatchSkipScope();
++  RebWasmDispatchSkipScope(const RebWasmDispatchSkipScope&) = delete;
++  RebWasmDispatchSkipScope& operator=(const RebWasmDispatchSkipScope&) = delete;
++
++  static void SkipCurrent();
++
++ private:
++  RebWasmDispatchSkipTable& table_;
++  const uint32_t site_;
++  const Address isolate_root_;
++  RebWasmDispatchSkipScope* const outer_;
++};
++
++}  // namespace v8::internal::wasm
++
++#endif  // V8_WASM_REB_WASM_DISPATCH_SKIP_H_
+diff --git a/src/wasm/wasm-tracing.h b/src/wasm/wasm-tracing.h
+index 48fe275..df26c0f 100644
+--- a/src/wasm/wasm-tracing.h
++++ b/src/wasm/wasm-tracing.h
+@@ -37,6 +37,7 @@ struct alignas(uintptr_t) RebCallIndirectTracingInfo {
+   uint32_t function_byte_offset;
+   uint32_t table_index;
+   uint32_t slot;
++  uint32_t site;  // reb-wasm-dispatch-skip.h; 0 always calls.
+ };
+ static_assert(alignof(RebCallIndirectTracingInfo) >= alignof(uintptr_t));
+ static_assert(sizeof(RebCallIndirectTracingInfo) % sizeof(uintptr_t) == 0);
+@@ -51,6 +52,7 @@ struct alignas(uintptr_t) RebBrTableTracingInfo {
+   uint32_t table_count;
+   uint32_t descriptor_index;
+   uint32_t is_entry;
++  uint32_t site;  // reb-wasm-dispatch-skip.h; 0 always calls.
+ };
+ static_assert(alignof(RebBrTableTracingInfo) >= alignof(uintptr_t));
+ static_assert(sizeof(RebBrTableTracingInfo) % sizeof(uintptr_t) == 0);
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index 2728ed1..7ee94cc 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -291,6 +291,7 @@ v8_cluster_source_set("cctest_sources") {
+       "wasm/test-jump-table-assembler.cc",
+       "wasm/test-liftoff-for-fuzzing.cc",
+       "wasm/test-liftoff-inspection.cc",
++      "wasm/test-reb-wasm-dispatch-skip.cc",
+       "wasm/test-reb-wasm-flow-data.h",
+       "wasm/test-reb-wasm-flow.cc",
+       "wasm/test-run-wasm-64.cc",
+diff --git a/test/cctest/wasm/test-reb-wasm-dispatch-skip.cc b/test/cctest/wasm/test-reb-wasm-dispatch-skip.cc
+new file mode 100644
+index 0000000..9e5b653
+--- /dev/null
++++ b/test/cctest/wasm/test-reb-wasm-dispatch-skip.cc
+@@ -0,0 +1,606 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// include/v8-native-wasm-dispatch.h: an instruction the embedder skips adds one
++// to a counter in generated code, reports nothing, and does what it did before.
++
++#include <algorithm>
++#include <array>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <tuple>
++#include <vector>
++
++#include "include/v8-context.h"
++#include "include/v8-function.h"
++#include "include/v8-isolate.h"
++#include "include/v8-local-handle.h"
++#include "include/v8-native-wasm-dispatch.h"
++#include "include/v8-object.h"
++#include "include/v8-script.h"
++#include "include/v8-wasm.h"
++#include "src/execution/isolate.h"
++#include "src/flags/flags.h"
++#include "src/wasm/reb-wasm-dispatch-skip.h"
++#include "test/cctest/cctest.h"
++#include "test/cctest/wasm/wasm-runner.h"
++#include "test/common/flag-utils.h"
++#include "test/common/wasm/test-signatures.h"
++#include "test/common/wasm/wasm-macro-gen.h"
++
++namespace v8::internal::wasm {
++namespace {
++
++// What a callback saw. (stream, function, offset, selector or slot)
++using Record = std::tuple<int, uint32_t, uint32_t, uint32_t>;
++
++// An embedder that keeps the first |budget| executions of each instruction in a
++// window and counts the rest, as the browser's sink does.
++struct Embedder {
++  uint32_t budget = 0;
++  bool skips = false;
++  // Only instructions with an offset in this list are ever refused; empty
++  // means every one.
++  std::vector<uint32_t> refusable;
++  uint64_t window = 0;
++  std::vector<Record> kept;
++  std::vector<std::pair<uint32_t, uint32_t>> counts;  // offset, executions
++  uint64_t calls = 0;
++  uint64_t refused = 0;
++
++  void Observe(int stream, uint32_t function, uint32_t offset, uint32_t value) {
++    ++calls;
++    auto site =
++        std::find_if(counts.begin(), counts.end(),
++                     [&](const auto& entry) { return entry.first == offset; });
++    if (site == counts.end()) {
++      counts.emplace_back(offset, 0);
++      site = counts.end() - 1;
++    }
++    const bool may_refuse =
++        refusable.empty() || std::find(refusable.begin(), refusable.end(),
++                                       offset) != refusable.end();
++    if (!may_refuse || site->second < budget) {
++      ++site->second;
++      kept.emplace_back(stream, function, offset, value);
++      return;
++    }
++    ++refused;
++    if (skips) v8::SkipWasmDispatchSite();
++  }
++};
++Embedder* embedder = nullptr;
++
++void ObserveBrTable(v8::Local<v8::Context>, const uint8_t*, size_t,
++                    uint32_t function, uint32_t offset, uint32_t selector,
++                    uint32_t, v8::WasmDirectCaller, uint32_t) {
++  embedder->Observe(0, function, offset, selector);
++}
++void ObserveCallIndirect(v8::Local<v8::Context>, const uint8_t*, size_t,
++                         uint32_t function, uint32_t offset, uint32_t,
++                         uint32_t slot, v8::WasmCallIndirectResolution,
++                         uint32_t) {
++  embedder->Observe(1, function, offset, slot);
++}
++
++uint64_t NextWindow() {
++  static uint64_t window = 0;
++  window += uint64_t{1} << 32;
++  return window;
++}
++
++// Installs an embedder and opens a window; takes both away again at the end.
++class Session {
++ public:
++  Session(Isolate* isolate, uint32_t budget, bool skips)
++      : isolate_(reinterpret_cast<v8::Isolate*>(isolate)) {
++    embedder_.budget = budget;
++    embedder_.skips = skips;
++    embedder = &embedder_;
++    isolate_->SetWasmBrTableDispatchCallback(&ObserveBrTable);
++    isolate_->SetWasmCallIndirectDispatchCallback(&ObserveCallIndirect);
++    br_table_before_ = br_table()->skipped.load();
++    call_indirect_before_ = call_indirect()->skipped.load();
++    Open();
++  }
++  ~Session() {
++    Close();
++    isolate_->SetWasmBrTableDispatchCallback(nullptr);
++    isolate_->SetWasmCallIndirectDispatchCallback(nullptr);
++    embedder = nullptr;
++  }
++  static v8::WasmDispatchSkips* br_table() {
++    return v8::GetWasmBrTableDispatchSkips();
++  }
++  static v8::WasmDispatchSkips* call_indirect() {
++    return v8::GetWasmCallIndirectDispatchSkips();
++  }
++  void Open() {
++    const uint64_t window = NextWindow();
++    br_table()->window.store(window);
++    call_indirect()->window.store(window);
++    embedder_.counts.clear();
++  }
++  void Close() {
++    br_table()->window.store(0);
++    call_indirect()->window.store(0);
++  }
++  uint64_t skipped_br_table() const {
++    return br_table()->skipped.load() - br_table_before_;
++  }
++  uint64_t skipped_call_indirect() const {
++    return call_indirect()->skipped.load() - call_indirect_before_;
++  }
++  uint64_t omitted() const {
++    return embedder_.refused + skipped_br_table() + skipped_call_indirect();
++  }
++  Embedder& seen() { return embedder_; }
++
++ private:
++  v8::Isolate* const isolate_;
++  Embedder embedder_;
++  uint64_t br_table_before_ = 0;
++  uint64_t call_indirect_before_ = 0;
++};
++
++// acc += 1 for an even counter and 2 for an odd one, once for each of n.
++int32_t LoopResult(int32_t n) { return n + (n + 1) / 2; }
++
++// One br_table with arms for 0 and 1, on the key that follows {acc}, inside a
++// loop body.
++#define REB_BR_TABLE_STEP(acc, ...)                                           \
++  WASM_BLOCK(                                                                 \
++      WASM_BLOCK(WASM_BLOCK(__VA_ARGS__, kExprBrTable, 2, 0, 1, 2),           \
++                 WASM_LOCAL_SET(                                              \
++                     acc, WASM_I32_ADD(WASM_LOCAL_GET(acc), WASM_I32V_1(1))), \
++                 WASM_BR(1)),                                                 \
++      WASM_LOCAL_SET(acc, WASM_I32_ADD(WASM_LOCAL_GET(acc), WASM_I32V_1(2))))
++#define REB_ODD WASM_I32_AND(WASM_LOCAL_GET(0), WASM_I32V_1(1))
++#define REB_NEXT \
++  WASM_BR_IF(    \
++      0, WASM_LOCAL_TEE(0, WASM_I32_SUB(WASM_LOCAL_GET(0), WASM_I32V_1(1))))
++
++void BuildBrTableLoop(WasmRunner<int32_t, int32_t>& r) {
++  const uint8_t acc = static_cast<uint8_t>(r.AllocateLocal(kWasmI32));
++  r.Build({WASM_LOOP(REB_BR_TABLE_STEP(acc, REB_ODD), REB_NEXT),
++           WASM_LOCAL_GET(acc)});
++}
++
++// acc = table[n & 1](acc): the entries add 1 and 2.
++void BuildCallIndirectLoop(WasmRunner<int32_t, int32_t>& r) {
++  TestSignatures sigs;
++  const ModuleTypeIndex sig = r.builder().AddSignature(sigs.i_i());
++  WasmFunctionCompiler& one = r.NewFunction(sigs.i_i());
++  one.Build({WASM_I32_ADD(WASM_LOCAL_GET(0), WASM_I32V_1(1))});
++  one.SetSigIndex(sig);
++  WasmFunctionCompiler& two = r.NewFunction(sigs.i_i());
++  two.Build({WASM_I32_ADD(WASM_LOCAL_GET(0), WASM_I32V_1(2))});
++  two.SetSigIndex(sig);
++  uint16_t entries[] = {static_cast<uint16_t>(one.function_index()),
++                        static_cast<uint16_t>(two.function_index())};
++  r.builder().AddIndirectFunctionTable(entries, arraysize(entries));
++  const uint8_t acc = static_cast<uint8_t>(r.AllocateLocal(kWasmI32));
++  r.Build(
++      {WASM_LOOP(WASM_LOCAL_SET(acc, WASM_CALL_INDIRECT(
++                                         sig, WASM_LOCAL_GET(acc), REB_ODD)),
++                 REB_NEXT),
++       WASM_LOCAL_GET(acc)});
++}
++
++struct DispatchFlags {
++  FlagScope<bool> br_table{&v8_flags.reb_wasm_br_table_dispatch, true};
++  FlagScope<bool> call_indirect{&v8_flags.reb_wasm_call_indirect_dispatch,
++                                true};
++};
++
++}  // namespace
++
++TEST(RebWasmSkipCountsInsteadOfCalling) {
++  DispatchFlags flags;
++  {
++    WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++    BuildBrTableLoop(r);
++    Session session(r.isolate(), 3, true);
++    CHECK_EQ(LoopResult(100), r.Call(100));
++    CHECK_EQ(3u, session.seen().kept.size());
++    CHECK_EQ(4u, session.seen().calls);  // The fourth asked for the skip.
++    CHECK_EQ(96u, session.skipped_br_table());
++    CHECK_EQ(0u, session.skipped_call_indirect());
++    // Another activation in the same window is skipped from its first step.
++    CHECK_EQ(LoopResult(7), r.Call(7));
++    CHECK_EQ(4u, session.seen().calls);
++    CHECK_EQ(103u, session.skipped_br_table());
++    // No window: every execution calls, and none is skipped.
++    session.Close();
++    CHECK_EQ(LoopResult(10), r.Call(10));
++    CHECK_EQ(14u, session.seen().calls);
++    CHECK_EQ(103u, session.skipped_br_table());
++    // A new window: what the last one skipped is reported again.
++    session.Open();
++    CHECK_EQ(LoopResult(50), r.Call(50));
++    CHECK_EQ(6u, session.seen().kept.size());
++    CHECK_EQ(18u, session.seen().calls);
++    CHECK_EQ(103u + 46u, session.skipped_br_table());
++  }
++  {
++    WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++    BuildCallIndirectLoop(r);
++    Session session(r.isolate(), 3, true);
++    CHECK_EQ(LoopResult(100), r.Call(100));
++    CHECK_EQ(3u, session.seen().kept.size());
++    CHECK_EQ(4u, session.seen().calls);
++    CHECK_EQ(96u, session.skipped_call_indirect());
++    CHECK_EQ(0u, session.skipped_br_table());
++    session.Open();
++    CHECK_EQ(LoopResult(50), r.Call(50));
++    CHECK_EQ(8u, session.seen().calls);
++    CHECK_EQ(96u + 46u, session.skipped_call_indirect());
++  }
++}
++
++// An embedder that never skips is called for every execution, as before.
++TEST(RebWasmNoSkipCallsEveryTime) {
++  DispatchFlags flags;
++  WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++  BuildBrTableLoop(r);
++  Session session(r.isolate(), 3, false);
++  CHECK_EQ(LoopResult(100), r.Call(100));
++  CHECK_EQ(100u, session.seen().calls);
++  CHECK_EQ(97u, session.seen().refused);
++  CHECK_EQ(0u, session.skipped_br_table());
++}
++
++// The skip names one instruction, not its function and not its module.
++TEST(RebWasmSkipIsOneInstruction) {
++  DispatchFlags flags;
++  WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++  const uint8_t acc = static_cast<uint8_t>(r.AllocateLocal(kWasmI32));
++  r.Build({WASM_LOOP(REB_BR_TABLE_STEP(acc, REB_ODD),
++                     REB_BR_TABLE_STEP(acc, REB_ODD), REB_NEXT),
++           WASM_LOCAL_GET(acc)});
++  uint32_t first = 0;
++  {
++    Session session(r.isolate(), 1, false);
++    CHECK_EQ(2 * LoopResult(4), r.Call(4));
++    CHECK_EQ(2u, session.seen().counts.size());
++    first = session.seen().counts[0].first;
++  }
++  Session session(r.isolate(), 2, true);
++  session.seen().refusable = {first};
++  CHECK_EQ(2 * LoopResult(40), r.Call(40));
++  CHECK_EQ(37u, session.skipped_br_table());
++  CHECK_EQ(3u + 40u, session.seen().calls);
++  CHECK_EQ(size_t{42}, session.seen().kept.size());
++}
++
++// Keeping and counting are the same with the skip as without it, across
++// windows, over both instructions: the same records in the same order, and the
++// same number left out.
++TEST(RebWasmSkipKeepsTheSameRecords) {
++  DispatchFlags flags;
++  TestSignatures sigs;
++  WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++  const ModuleTypeIndex sig = r.builder().AddSignature(sigs.i_i());
++  WasmFunctionCompiler& inner = r.NewFunction(sigs.i_i());
++  inner.Build({WASM_BLOCK(WASM_BR_TABLE(WASM_LOCAL_GET(0), 1, BR_TARGET(0),
++                                        BR_TARGET(0))),
++               WASM_I32_ADD(WASM_LOCAL_GET(0), WASM_I32V_1(3))});
++  inner.SetSigIndex(sig);
++  uint16_t entries[] = {static_cast<uint16_t>(inner.function_index())};
++  r.builder().AddIndirectFunctionTable(entries, arraysize(entries));
++  const uint8_t acc = static_cast<uint8_t>(r.AllocateLocal(kWasmI32));
++  r.Build({WASM_LOOP(
++               REB_BR_TABLE_STEP(acc, REB_ODD),
++               WASM_LOCAL_SET(acc, WASM_CALL_INDIRECT(sig, WASM_LOCAL_GET(acc),
++                                                      WASM_I32V_1(0))),
++               REB_BR_TABLE_STEP(acc, WASM_I32V_1(1)), REB_NEXT),
++           WASM_LOCAL_GET(acc)});
++  std::array<std::vector<Record>, 2> kept;
++  std::array<std::vector<uint64_t>, 2> omitted;
++  std::array<std::vector<int32_t>, 2> results;
++  std::array<uint64_t, 2> calls{};
++  for (int skips = 0; skips < 2; ++skips) {
++    Session session(r.isolate(), 5, skips == 1);
++    for (int turn = 0; turn < 60; ++turn) {
++      results[skips].push_back(r.Call(1 + (turn * 7) % 23));
++      omitted[skips].push_back(session.omitted());
++      if (turn % 9 == 7) session.Close();
++      if (turn % 9 == 0) session.Open();
++    }
++    kept[skips] = session.seen().kept;
++    calls[skips] = session.seen().calls;
++  }
++  CHECK(results[0] == results[1]);
++  CHECK(omitted[0] == omitted[1]);
++  CHECK(kept[0] == kept[1]);
++  CHECK_LT(100u, kept[0].size());
++  CHECK_LT(calls[1], calls[0]);
++}
++
++TEST(RebWasmSkipReturnCallIndirect) {
++  DispatchFlags flags;
++  TestSignatures sigs;
++  WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++  const ModuleTypeIndex sig = r.builder().AddSignature(sigs.i_i());
++  WasmFunctionCompiler& add = r.NewFunction(sigs.i_i());
++  add.Build({WASM_I32_ADD(WASM_LOCAL_GET(0), WASM_I32V_1(9))});
++  add.SetSigIndex(sig);
++  uint16_t entries[] = {static_cast<uint16_t>(add.function_index())};
++  r.builder().AddIndirectFunctionTable(entries, arraysize(entries));
++  r.Build({WASM_RETURN_CALL_INDIRECT(sig, WASM_LOCAL_GET(0), WASM_I32V_1(0))});
++  Session session(r.isolate(), 1, true);
++  for (int i = 0; i < 10; ++i) CHECK_EQ(i + 9, r.Call(i));
++  CHECK_EQ(2u, session.seen().calls);
++  CHECK_EQ(8u, session.skipped_call_indirect());
++}
++
++// The check runs between the operands and the instruction. A constant selector
++// is the case where the hook changes how Liftoff keeps the operand.
++TEST(RebWasmSkipPreservesLiveValues) {
++  DispatchFlags flags;
++  constexpr int64_t value = 0x123456789abcdef;
++  {
++    WasmRunner<int64_t, int32_t, int64_t> r(TestExecutionTier::kLiftoff);
++    r.Build({WASM_LOCAL_GET(1),
++             WASM_BLOCK(WASM_BR_TABLE(WASM_LOCAL_GET(0), 1, BR_TARGET(0),
++                                      BR_TARGET(0))),
++             WASM_LOCAL_GET(1), kExprI64Add});
++    Session session(r.isolate(), 0, true);
++    for (int i = -3; i < 3; ++i) CHECK_EQ(value * 2, r.Call(i, value));
++    CHECK_EQ(5u, session.skipped_br_table());
++  }
++  for (int constant = 0; constant < 4; ++constant) {
++    WasmRunner<int64_t, int64_t> r(TestExecutionTier::kLiftoff);
++    r.Build({WASM_LOCAL_GET(0),
++             WASM_BLOCK(WASM_BLOCK(WASM_BLOCK(WASM_BR_TABLE(
++                                       WASM_I32V_1(constant), 2, BR_TARGET(0),
++                                       BR_TARGET(1), BR_TARGET(2))),
++                                   WASM_RETURN(WASM_I64V_1(10))),
++                        WASM_RETURN(WASM_I64V_1(11))),
++             WASM_I64V_1(1), kExprI64Add});
++    Session session(r.isolate(), 0, true);
++    const int64_t expected = constant == 0   ? 10
++                             : constant == 1 ? 11
++                                             : value + 1;
++    for (int i = 0; i < 4; ++i) CHECK_EQ(expected, r.Call(value));
++    CHECK_EQ(3u, session.skipped_br_table());
++  }
++  {
++    TestSignatures sigs;
++    WasmRunner<int64_t, int32_t, int64_t> r(TestExecutionTier::kLiftoff);
++    const ModuleTypeIndex sig = r.builder().AddSignature(sigs.i_ii());
++    WasmFunctionCompiler& add = r.NewFunction(sigs.i_ii());
++    add.Build({WASM_I32_ADD(WASM_LOCAL_GET(0), WASM_LOCAL_GET(1))});
++    add.SetSigIndex(sig);
++    uint16_t entries[] = {static_cast<uint16_t>(add.function_index())};
++    r.builder().AddIndirectFunctionTable(entries, arraysize(entries));
++    r.Build({WASM_I64_ADD(
++        WASM_LOCAL_GET(1),
++        WASM_I64_SCONVERT_I32(WASM_CALL_INDIRECT(
++            sig, WASM_LOCAL_GET(0), WASM_I32V_1(7), WASM_LOCAL_GET(0))))});
++    Session session(r.isolate(), 0, true);
++    for (int i = 0; i < 4; ++i) CHECK_EQ(value + 7, r.Call(0, value));
++    CHECK_EQ(3u, session.skipped_call_indirect());
++    // The instruction's own checks still run when it is skipped.
++    CHECK_TRAP64(r.Call(1, value));
++    CHECK_EQ(4u, session.skipped_call_indirect());
++  }
++}
++
++// A guest adapter reads the interpreter's state at every br_table.
++TEST(RebWasmGuestCaptureIsNeverSkipped) {
++  DispatchFlags flags;
++  FlagScope<bool> guest(&v8_flags.reb_wasm_guest_capture, true);
++  WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++  BuildBrTableLoop(r);
++  Session session(r.isolate(), 1, true);
++  CHECK_EQ(LoopResult(20), r.Call(20));
++  CHECK_EQ(20u, session.seen().calls);
++  CHECK_EQ(0u, session.skipped_br_table());
++}
++
++TEST(RebWasmSkipRefusesWrongUse) {
++  DispatchFlags flags;
++  v8::SkipWasmDispatchSite();  // No callback is running.
++  WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++  BuildBrTableLoop(r);
++  Session session(r.isolate(), 0, true);
++  // A window with low bits set could name another instruction.
++  Session::br_table()->window.store(NextWindow() + 5);
++  CHECK_EQ(LoopResult(20), r.Call(20));
++  CHECK_EQ(20u, session.seen().calls);
++  CHECK_EQ(0u, session.skipped_br_table());
++}
++
++// One compiled module, two isolates: the skip of one says nothing about the
++// other, whose executions the embedder may treat in another way (a worker).
++UNINITIALIZED_TEST(RebWasmSkipIsOneIsolate) {
++  DispatchFlags flags;
++  FlagScope<bool> liftoff_only(&v8_flags.liftoff_only, true);
++  FlagScope<bool> tier_up(&v8_flags.wasm_tier_up, false);
++  const std::string source =
++      "new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0,"
++      "1,6,1,96,1,127,1,127, 3,2,1,0, 7,5,1,1,102,0,0, 10,55,1,53,1,1,127,"
++      "3,64,2,64,2,64,2,64,32,0,65,1,113,14,2,0,1,2,11,32,1,65,1,106,33,1,"
++      "12,1,11,32,1,65,2,106,33,1,11,32,0,65,1,107,34,0,13,0,11,32,1,11]))";
++  struct Realm {
++    v8::Isolate* isolate;
++    v8::Global<v8::Context> context;
++    v8::Global<v8::Function> run;
++  };
++  std::array<Realm, 2> realms;
++  v8::CompiledWasmModule* compiled = nullptr;
++  for (Realm& realm : realms) {
++    v8::Isolate::CreateParams params;
++    params.array_buffer_allocator = CcTest::array_buffer_allocator();
++    realm.isolate = v8::Isolate::New(params);
++    v8::Isolate::Scope isolate_scope(realm.isolate);
++    v8::HandleScope handles(realm.isolate);
++    v8::Local<v8::Context> context = v8::Context::New(realm.isolate);
++    v8::Context::Scope context_scope(context);
++    v8::Local<v8::WasmModuleObject> module;
++    if (compiled == nullptr) {
++      v8::Local<v8::Value> made = CompileRun(source.c_str());
++      CHECK(!made.IsEmpty() && made->IsWasmModuleObject());
++      module = made.As<v8::WasmModuleObject>();
++      compiled = new v8::CompiledWasmModule(module->GetCompiledModule());
++    } else {
++      CHECK(v8::WasmModuleObject::FromCompiledModule(realm.isolate, *compiled)
++                .ToLocal(&module));
++    }
++    CHECK(context->Global()
++              ->Set(context, v8_str(realm.isolate, "m"), module)
++              .FromJust());
++    v8::Local<v8::Value> run =
++        CompileRun("new WebAssembly.Instance(m).exports.f");
++    CHECK(!run.IsEmpty() && run->IsFunction());
++    realm.context.Reset(realm.isolate, context);
++    realm.run.Reset(realm.isolate, run.As<v8::Function>());
++  }
++  auto call = [](Realm& realm, int32_t n) {
++    v8::Isolate::Scope isolate_scope(realm.isolate);
++    v8::HandleScope handles(realm.isolate);
++    v8::Local<v8::Context> context = realm.context.Get(realm.isolate);
++    v8::Context::Scope context_scope(context);
++    v8::Local<v8::Value> argument = v8::Integer::New(realm.isolate, n);
++    CHECK_EQ(LoopResult(n), realm.run.Get(realm.isolate)
++                                ->Call(context, context->Global(), 1, &argument)
++                                .ToLocalChecked()
++                                ->Int32Value(context)
++                                .FromJust());
++  };
++  {
++    Session session(reinterpret_cast<Isolate*>(realms[0].isolate), 1, true);
++    realms[1].isolate->SetWasmBrTableDispatchCallback(&ObserveBrTable);
++    call(realms[0], 30);
++    CHECK_EQ(2u, session.seen().calls);
++    CHECK_EQ(28u, session.skipped_br_table());
++    // The other isolate calls each time, and its own requests do nothing.
++    call(realms[1], 10);
++    CHECK_EQ(12u, session.seen().calls);
++    CHECK_EQ(28u, session.skipped_br_table());
++    call(realms[0], 5);
++    CHECK_EQ(12u, session.seen().calls);
++    CHECK_EQ(33u, session.skipped_br_table());
++    // In the next window the other isolate may be the one.
++    session.Open();
++    call(realms[1], 10);
++    CHECK_EQ(14u, session.seen().calls);
++    CHECK_EQ(41u, session.skipped_br_table());
++    call(realms[0], 5);
++    CHECK_EQ(19u, session.seen().calls);
++    CHECK_EQ(41u, session.skipped_br_table());
++    realms[1].isolate->SetWasmBrTableDispatchCallback(nullptr);
++  }
++  delete compiled;
++  for (Realm& realm : realms) {
++    realm.run.Reset();
++    realm.context.Reset();
++    realm.isolate->Dispose();
++  }
++}
++
++namespace {
++
++// Nanoseconds of one step of the loop, the least of several runs.
++double StepCost(WasmRunner<int32_t, int32_t>& r, int32_t steps) {
++  using Clock = std::chrono::steady_clock;
++  double least = 1e30;
++  for (int run = 0; run < 9; ++run) {
++    const Clock::time_point start = Clock::now();
++    CHECK_EQ(LoopResult(steps), r.Call(steps));
++    least = std::min(
++        least,
++        std::chrono::duration<double, std::nano>(Clock::now() - start).count() /
++            steps);
++  }
++  return least;
++}
++
++struct Costs {
++  double off = 0;      // Compiled without the hook.
++  double idle = 0;     // The hook without an embedder.
++  double kept = 0;     // Every execution kept.
++  double refused = 0;  // Every execution refused by a call: what a refused one
++                       // cost before the skip.
++  double skipped = 0;  // Every execution refused and skipped.
++};
++
++Costs Measure(void (*build)(WasmRunner<int32_t, int32_t>&),
++              bool br_table_when_off, int32_t steps) {
++  Costs costs;
++  {
++    FlagScope<bool> br_table(&v8_flags.reb_wasm_br_table_dispatch,
++                             br_table_when_off);
++    FlagScope<bool> call_indirect(&v8_flags.reb_wasm_call_indirect_dispatch,
++                                  false);
++    WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++    build(r);
++    costs.off = StepCost(r, steps);
++  }
++  DispatchFlags flags;
++  WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++  build(r);
++  costs.idle = StepCost(r, steps);
++  {
++    Session session(r.isolate(), UINT32_MAX, false);
++    costs.kept = StepCost(r, steps);
++  }
++  {
++    Session session(r.isolate(), 0, false);
++    costs.refused = StepCost(r, steps);
++  }
++  Session session(r.isolate(), 0, true);
++  costs.skipped = StepCost(r, steps);
++  CHECK_EQ(1u, session.seen().calls);
++  return costs;
++}
++
++void Print(const char* name, const Costs& costs) {
++  std::printf(
++      "REB_WASM_DISPATCH_COST loop=%s off_ns=%.2f idle_ns=%.1f kept_ns=%.1f "
++      "refused_by_call_ns=%.1f skipped_ns=%.2f idle=%.1fx kept=%.1fx "
++      "refused_by_call=%.1fx skipped=%.2fx\n",
++      name, costs.off, costs.idle, costs.kept, costs.refused, costs.skipped,
++      costs.idle / costs.off, costs.kept / costs.off, costs.refused / costs.off,
++      costs.skipped / costs.off);
++  std::fflush(stdout);
++}
++
++}  // namespace
++
++// The price of an execution the embedder does not keep. The ceilings are loose,
++// and an execution refused by a call, as every one was before the skip, is
++// above them. In a simulator only the counts mean something: generated code is
++// interpreted there and the runtime is not.
++TEST(RebWasmSkippedDispatchCostIsPrinted) {
++#ifdef USE_SIMULATOR
++  constexpr int32_t kSteps = 2000;
++#else
++  constexpr int32_t kSteps = 50000;
++#endif
++  const Costs br_table = Measure(&BuildBrTableLoop, false, kSteps);
++  Print("br_table", br_table);
++  // Every function entry and return calls the runtime under either flag, for
++  // the execution outcomes. "Off" keeps that, so the ratio is of the hook.
++  const Costs call_indirect = Measure(&BuildCallIndirectLoop, true, kSteps);
++  Print("call_indirect", call_indirect);
++#ifndef USE_SIMULATOR
++  constexpr double kBrTableCeiling = 15;
++  CHECK_LT(br_table.skipped, kBrTableCeiling * br_table.off);
++  CHECK_LT(kBrTableCeiling * br_table.off, br_table.refused);
++  constexpr double kCallIndirectCeiling = 1.5;
++  CHECK_LT(call_indirect.skipped, kCallIndirectCeiling * call_indirect.off);
++  CHECK_LT(kCallIndirectCeiling * call_indirect.off, call_indirect.refused);
++#endif
++}
++
++#undef REB_BR_TABLE_STEP
++#undef REB_ODD
++#undef REB_NEXT
++
++}  // namespace v8::internal::wasm

@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn handler_recovery_requirement_has_distinct_profile_and_accepts_older_profiles() {
     let current = current_profile();
-    assert_eq!(current_producer()["version"], "1.15.0");
+    assert_eq!(current_producer()["version"], "1.17.0");
     assert_eq!(current["javascript_likely_vm_requires_handlers"], true);
     let mut historical = current.clone();
     historical

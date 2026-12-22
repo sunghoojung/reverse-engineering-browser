@@ -10,7 +10,6 @@
 brave_arguments=(
   --user-data-dir="${profile_path}" \
   --disable-background-networking \
-  --disable-component-update \
   --disable-sync \
   --no-default-browser-check \
   --no-first-run \
@@ -21,6 +20,14 @@ brave_arguments=(
   --reb-category-mask="${category_mask}" \
   --reb-duration-seconds="${duration_seconds}"
 )
+# --disable-component-update also keeps Brave from reading the lists its profile
+# holds. With lists it is left out, and the updater is pointed at an unused local
+# port, since Brave's server would refuse it anyway.
+if [[ "${shields_lists_state:-off}" == loading ]]; then
+  brave_arguments+=(--component-updater=url-source=http://127.0.0.1:9/)
+else
+  brave_arguments+=(--disable-component-update)
+fi
 if [[ ${#native_js_flags[@]} -gt 0 ]]; then
   brave_arguments+=("--js-flags=${native_js_flags[*]}")
 fi
@@ -68,11 +75,12 @@ fi
 if [[ "${capture_request_content}" == 1 ]]; then
   brave_arguments+=(--reb-capture-request-content)
 fi
-# The complete recording: the page may wait for room in its stream, and the
+# A complete or a light recording: the page may wait for room in its stream, and the
 # browser process asks the recorder over this socket, with the session's token,
 # for the rings its page processes write to. Only a Brave that preflight found
-# to define the recorder's switch is given either.
-if [[ "${complete_recording_state:-off}" == on ]]; then
+# to define the recorder's switch is given either. The switch is the same for
+# both: which of the two V8 writes is the JavaScript flag's to say.
+if [[ "${complete_recording_state:-off}" == on || "${light_recording_state:-off}" == on ]]; then
   brave_arguments+=(--reb-complete-recording "--reb-recorder-socket=${recorder_socket_path}")
 fi
 if [[ "${capture_browser_internal}" == 1 ]]; then
@@ -125,6 +133,23 @@ sleep 0.25
 if ! kill -0 "${brave_pid}" 2>/dev/null; then
   fail_live_session 1 "Brave stopped during native startup. See: ${brave_log}"
 fi
+
+# The launcher removed the compiled lists of earlier sessions, so this file
+# appears only when Brave has compiled the ones it was given. A page opened before
+# that is not blocked, so the session is not shown as ready until then.
+if [[ "${shields_lists_state:-off}" == loading ]]; then
+  shields_lists_state=not_confirmed
+  shields_lists_deadline=$((SECONDS + 30))
+  while ((SECONDS < shields_lists_deadline)) && kill -0 "${brave_pid}" 2>/dev/null; do
+    if [[ -s "${profile_path}/Default/adblock_cache/engine0.dat" ]]; then
+      shields_lists_state=loaded
+      break
+    fi
+    sleep 0.1
+  done
+  record_shields_lists_state "${shields_lists_state}"
+fi
+readonly shields_lists_state
 
 # This launch never opens a DevTools transport. Preserve the existing native
 # provenance value; it is not a promise that instrumentation is undetectable.

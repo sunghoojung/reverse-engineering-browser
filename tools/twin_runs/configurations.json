@@ -1,0 +1,43 @@
+[
+  {
+    "name": "none",
+    "means": "the same Brave with no capture session at all; judged only from the server",
+    "session": false
+  },
+  {
+    "name": "floor",
+    "means": "the lowest a session allows: category mask 1 (Canvas) and every switch off; it keeps no request or script, so it is judged only from the server",
+    "arguments": ["--category-mask", "1", "--quiet=false", "--document-start=false"]
+  },
+  {
+    "name": "metadata",
+    "means": "the lowest whose store holds requests and scripts: category mask 1280 (Network and Artifact) and every switch off",
+    "arguments": ["--category-mask", "1280", "--quiet=false", "--document-start=false", "--request-stacks=false"]
+  },
+  {
+    "name": "content",
+    "means": "metadata with request content kept, so what the page sent can be compared field by field; the low run every other one is judged against",
+    "low": true,
+    "arguments": ["--category-mask", "1280", "--confirm-sensitive-capture", "--quiet=false", "--document-start=false", "--request-stacks=false"]
+  },
+  {
+    "name": "default",
+    "means": "the app's default capture: mask 4095, request content, Canvas images, request stacks and paced Wasm samples",
+    "arguments": ["--confirm-sensitive-capture"]
+  },
+  {
+    "name": "no-wasm",
+    "means": "the default without Wasm dispatch sampling",
+    "arguments": ["--confirm-sensitive-capture", "--wasm-dispatch=false", "--wasm-call-indirect=false"]
+  },
+  {
+    "name": "dispatch",
+    "means": "the default with the page's own switch armed and every Wasm record kept",
+    "arguments": ["--confirm-sensitive-capture", "--js-dispatch-sites", "{dispatch_sites}", "--wasm-every-record"]
+  },
+  {
+    "name": "complete",
+    "means": "complete recording; needs a Brave that has the recorder (--reb-recorder-socket)",
+    "arguments": ["--confirm-sensitive-capture", "--complete-recording"]
+  }
+]

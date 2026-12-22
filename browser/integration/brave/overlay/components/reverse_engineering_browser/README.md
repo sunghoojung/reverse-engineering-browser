@@ -394,9 +394,12 @@ bounded artifact transfer queue.
 Native JavaScript dispatch observations (`js_dispatch_observation`, event 21)
 use `common/native_js_dispatch.h` for the 128-byte payload and the fixed 44-byte
 site records, and `common/native_js_dispatch_sites.h` for the browser-side
-canonical site file. The renderer sink exposes a pulled epoch and an
+canonical site file. The shapes that file may name are spelled in the
+`LOG(ERROR)` of `browser/native_probe_session.cc`, which the launcher searches
+the browser for before it passes a file with the newer ones; keep the two
+together. The renderer sink exposes a pulled epoch and an
 allocation-free admission predicate to V8, never calls the frame-id provider on
-that path, and gives every dispatch of up to 256 sites its site's next ordinal
+that path, and gives every dispatch of up to 256 sites its site's next ordinal on that thread
 before emitting through the ordinary ring. A full ring keeps its drop count and
 leaves the ordinal missing; emitter, invalid-input, compiled-before-arming and
 activation-ID refusals are coalesced gaps. See the

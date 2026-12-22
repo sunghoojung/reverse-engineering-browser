@@ -25,7 +25,9 @@ Authorization, capture, and privacy rules are defined in
   its app run, then the start panel's choice for its session, then the saved
   setting, then the default. Data sharing is off by default and is the only
   way captured evidence reaches the in-app agent's model provider; `reb-api
-  mcp` clients keep their own per-connection flags.
+  mcp` clients keep their own per-connection flags. Shields' filter lists follow
+  none of these: only `REB_BRAVE_COMPONENTS` turns them on, for one `make live`
+  session, and the session [records which ones Brave loaded](../development/brave-filter-lists.md).
 
 ## Artifact explorer
 
@@ -107,5 +109,5 @@ Authorization, capture, and privacy rules are defined in
 - Authorization, local-only operation, capture, and privacy rules are defined
   in [`SAFETY.md`](../../SAFETY.md).
 - Never block the renderer for UI, storage, network delivery, or an agent.
-- Measure compatibility, performance, event drops, and resource usage against the matching official Brave release.
+- Measure compatibility, performance, event drops, and resource usage against the matching official Brave release. What a page can read is measured by the [parity check](../development/brave-parity.md).
 - Treat observational equivalence as a measured engineering target, not an absolute guarantee.

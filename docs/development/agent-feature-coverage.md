@@ -33,6 +33,7 @@ Recipes for the calls are in the [agent cookbook](agent-cookbook.md).
 | Backend health and local store paths | `get_health` | F | Covered; in the dock only at Full access, because it names local paths |
 | Capture state in the sidebar | `get_session_context`, `get_session_summary` | R | Covered |
 | Stop probes, Clear events (Fingerprinting buttons) | `capture_action` `stop`, `clear` | A | Covered |
+| Whether capture changed what a page did | `start_live_session` for each run, then `tools/twin-runs.py` over their `session_dir`s | F | Partial ([recipe 35](agent-cookbook.md#35-check-that-capture-did-not-change-what-the-page-did)): the comparison is a shell tool, because an operation reads the one session its backend serves |
 | Wait for new activity after an action | `wait_for_events` | R | Covered |
 | Start a live capture session with named options | `start_live_session` (MCP) or `reb-api session start` | F | Covered for outside clients; Added for the in-app agent |
 | Open a URL, click, type, press, scroll, list inputs in that session | `session_action` | F | Covered for outside clients; Added for the in-app agent |
@@ -61,7 +62,8 @@ Every option is off unless the start names it, and none is inherited.
 | JavaScript dispatch sites | `js_dispatch_sites` | F | Covered |
 | Ignore page `debugger;` statements | `quiet` | F | Covered |
 | Pausing debugger experiment | `native_debugger` | F | Covered |
-| Complete recording experiment (request content, request stacks, Wasm dispatch and every Wasm record, with the page allowed to wait for room) | `complete_recording` | F | Covered ([recipe 34](agent-cookbook.md#34-record-a-page-completely-experiment)); off unless named, refused beside a contradicting option or on a Brave without `--reb-complete-recording` |
+| Complete recording experiment (request content, request stacks and every step, with the page allowed to wait for room) | `complete_recording` | F | Covered ([recipe 34](agent-cookbook.md#34-record-a-page-completely-experiment)); off unless named, refused beside a contradicting option or on a Brave without `--reb-complete-recording` |
+| Light recording experiment (the page's outside inputs, no steps, compilers on) | `light_recording` | F | Covered ([recipe 34](agent-cookbook.md#34-record-a-page-completely-experiment)); off unless named, refused beside `complete_recording`, Wasm sampling or a Brave whose V8 lacks `--reb-recording-inputs` |
 | Capture category mask, an optional time limit, loopback-only fixtures | `category_mask`, `duration_seconds`, `localhost_only` | F | Covered; unset, a session runs until it is ended |
 | Request call stacks | `request_stacks` | F | Covered |
 | Document-start Console permission | `document_start` | F | Covered |
@@ -91,7 +93,7 @@ Every option is off unless the start names it, and none is inherited.
 | Signals tab | `get_request_signal_profile` | R | Covered |
 | Backend (Stack, Hosts & routes) | `get_backend_map` with the Traffic filters or `rows` | R | Added; derived names, counts, templates and short tokens only, so it is listed at every level |
 | Export… → HAR (selected request or filtered list), Copy as cURL and Copy as fetch | `export_requests_har` (`rows`, or the list's filters and `through`) | F | Added; Full access only, because the archive holds headers, credential values and bodies. A large archive returns a structural summary, so narrow it with `rows` |
-| Recording streams (complete recording): verdicts, per-function counts, executed steps, every run of a site, where an event stands | `list_recording_streams`, `get_recording_functions`, `get_recording_steps`, `get_recording_site_executions`, `locate_recording_event` | R | Added; names functions by module hash and offsets or by source range and never returns source, bytecode or values, so it is listed at every level |
+| Recording streams (complete recording): verdicts, per-function counts, executed steps, every run of a site, which place dispatches an interpreter and the order of its handlers, where an event stands | `list_recording_streams`, `get_recording_functions`, `get_recording_steps`, `get_recording_site_executions`, `get_recording_dispatchers`, `locate_recording_event` | R | Added; names functions by module hash and offsets or by source range and never returns source, bytecode or values, so it is listed at every level |
 | Evidence tab and Inspect observations & artifacts | `get_events`, `get_artifacts` with filters | R | Covered |
 | Trace origin | `get_origin_trace` | R | Covered |
 | Decode value | `decoder_action` `transform` with the value | A, or F to read the value | Partial: below Full access captured values are omitted, so the agent can decode only values it can see or the researcher pinned |
@@ -114,7 +116,9 @@ Every option is off unless the start names it, and none is inherited.
 | Inspect (Wasm disassembly) | `inspect_wasm` with `row_offset` or `byte_offset`, `row_limit`, `sections` | R (structure), F (instruction text) | Added row windows over every row of any module; below Full access row text is omitted |
 | Find in Inspect | `search_wasm_inspection` (`q`, `match_offset`, `match_limit`) | F | Added; counts and pages every match in every row |
 | Graph (basic-block graph) | `get_wasm_functions`, `get_wasm_function_graph` | R | Covered |
-| Wasm function names (Inspect, Graph, Flow) | Read: `analyst_name` and `analyst_names` in `inspect_wasm`, `get_wasm_functions`, `get_wasm_function_graph`, `get_wasm_pseudocode`, `get_xrefs`, `get_flow_graph`, `get_request_stack`. Write: `analyst_action` `set_wasm_function_name` | R to read, A to write | Added; names are joined at every level and the write needs no other Analyst file |
+| Wasm function names (Inspect, Graph, Flow) | Read: `analyst_name` and `analyst_names` in `inspect_wasm`, `get_wasm_functions`, `get_wasm_function_graph`, `get_wasm_pseudocode`, `get_xrefs`, `get_flow_graph`, `get_request_stack`. Write: `analyst_action` `set_wasm_function_name`, or many at once with `wasm_annotation_action` `set_wasm_annotations` | R to read, A to write | Added; names are joined at every level, and writers of different functions never conflict |
+| Wasm comments (shown in Readable) and the list of what is named, unnamed or commented | `get_wasm_annotations`; `analyst_comment` in `inspect_wasm`, `analyst_comments` in `get_wasm_function_graph` and `get_wasm_pseudocode`. Write: `wasm_annotation_action` `set_wasm_annotations` | R to read, A to write | Added; agents write comments, the UI only shows them |
+| Names and comments carried to another build of a module | `wasm_annotation_action` `carry_wasm_annotations` with `dry_run` | A | Added for agents; no UI control yet |
 | Run offline… (one function in the stubbed local interpreter) | `run_wasm_function` | F | Added; Full access only, because a run's outcome, fuel, import calls, timing and expectations all disclose computed values |
 | Stored offline runs | `get_wasm_runs` | F | Added; Full access only, for the same reason |
 | Memory a stored run read | `get_wasm_run_memory` with `start`, `length` | F | Added; reads of any size in pages, Full access only for the same reason |

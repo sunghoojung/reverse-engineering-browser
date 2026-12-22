@@ -62,7 +62,9 @@ reb::NativeJsDispatchObservationPayload ToOverlay(const reb::JsDispatchObservati
   for (std::size_t i = 0; i < 32; ++i)
     o.source_sha256[i] =
         static_cast<std::remove_cvref_t<decltype(o.source_sha256[i])>>(v.source_sha256[i]);
-  for (std::size_t i = 0; i < 48; ++i)
+  o.owner_context_id = v.owner_context_id;
+  o.realm = v.realm;
+  for (std::size_t i = 0; i < o.reserved.size(); ++i)
     o.reserved[i] = static_cast<std::remove_cvref_t<decltype(o.reserved[i])>>(v.reserved[i]);
   return o;
 }
@@ -159,12 +161,47 @@ int main(int argc, char** argv) {
     native.header.sequence_number = 205;
     native.header.monotonic_time_ns = 59;
   } else if (mode == "last-slot") {
-    // Every one-byte slot and u32 ordinal is a version 2 value.
+    // Every one-byte slot and u32 ordinal is valid since version 2.
     payload.site_slot = static_cast<std::uint8_t>(reb::kJsDispatchSiteLimit - 1);
     payload.site_ordinal = std::numeric_limits<std::uint32_t>::max();
+  } else if (mode == "version-2") {
+    // Evidence from the build before the read and ladder shapes.
+    payload.protocol_version = 2;
+    payload.realm = 0;
+  } else if (mode == "version-3") {
+    // Evidence from the build before workers were observed.
+    payload.protocol_version = 3;
+    payload.realm = 0;
+  } else if (mode == "dedicated-worker") {
+    // The worker's own context, created by the default case's document.
+    native.header.frame_id = 0xF1E2D3C4B5A69788U;
+    native.header.thread_id = 7;
+    payload.realm = static_cast<std::uint8_t>(reb::JsDispatchRealm::kDedicatedWorker);
+    payload.owner_context_id = 103;
+    native.header.sequence_number = 206;
+    native.header.monotonic_time_ns = 60;
+  } else if (mode == "service-worker") {
+    native.header.frame_id = 0xF1E2D3C4B5A69789U;
+    native.header.thread_id = 8;
+    payload.realm = static_cast<std::uint8_t>(reb::JsDispatchRealm::kServiceWorker);
+    native.header.sequence_number = 207;
+    native.header.monotonic_time_ns = 61;
+  } else if (mode == "worklet-without-owner") {
+    native.header.frame_id = 0xF1E2D3C4B5A6978AU;
+    native.header.thread_id = 9;
+    payload.realm = static_cast<std::uint8_t>(reb::JsDispatchRealm::kWorklet);
+    native.header.sequence_number = 208;
+    native.header.monotonic_time_ns = 62;
+  } else if (mode == "indexed-read") {
+    // The fixture has no such site: these two prove the wire, not a claim.
+    payload = indexed();
+    payload.shape = static_cast<std::uint8_t>(Shape::kIndexedRead);
+  } else if (mode == "compare-chain") {
+    payload.shape = static_cast<std::uint8_t>(Shape::kCompareChain);
   } else if (mode == "version-1") {
     // Evidence from an earlier build: slot 0, site index 1, index 5.
     payload.protocol_version = 1;
+    payload.realm = 0;
     payload.site_ordinal = 1U | (5U << 16U);
   } else if (mode == "wide-identities") {
     native.header.session_id = native.header.sequence_number = native.header.monotonic_time_ns =
@@ -177,17 +214,43 @@ int main(int argc, char** argv) {
     if (mode == "reserved")
       payload.reserved[0] = std::byte{1};
     else if (mode == "version")
-      payload.protocol_version = 3;
+      payload.protocol_version = 5;
     else if (mode == "size")
       payload.payload_size = 127;
     else if (mode == "truncated")
       native.header.payload_size = 127;
     else if (mode == "shape")
-      payload.shape = 3;
-    else if (mode == "kind")
+      payload.shape = 5;
+    else if (mode == "version-2-shape") {
+      payload = indexed();
+      payload.protocol_version = 2;
+      payload.realm = 0;
+      payload.shape = static_cast<std::uint8_t>(Shape::kIndexedRead);
+    } else if (mode == "compare-chain-handler") {
+      payload = indexed();
+      payload.shape = static_cast<std::uint8_t>(Shape::kCompareChain);
+    } else if (mode == "worker-without-owner")
+      payload.realm = static_cast<std::uint8_t>(reb::JsDispatchRealm::kDedicatedWorker);
+    else if (mode == "document-owner")
+      payload.owner_context_id = 9;
+    else if (mode == "shared-worker-owner") {
+      payload.realm = static_cast<std::uint8_t>(reb::JsDispatchRealm::kSharedWorker);
+      payload.owner_context_id = 9;
+    } else if (mode == "realm-zero")
+      payload.realm = 0;
+    else if (mode == "realm")
+      payload.realm = 7;
+    else if (mode == "version-3-realm")
+      payload.protocol_version = 3;
+    else if (mode == "version-3-owner") {
+      payload.protocol_version = 3;
+      payload.realm = 0;
+      payload.owner_context_id = 9;
+    } else if (mode == "kind")
       payload.selector_kind = 10;
     else if (mode == "version-1-slot") {
       payload.protocol_version = 1;
+      payload.realm = 0;
       payload.site_slot = reb::kJsDispatchV1SiteLimit;
     } else if (mode == "flags")
       payload.flags |= 1U << 4U;
@@ -207,9 +270,11 @@ int main(int argc, char** argv) {
       payload.selector_low32 = 1;
     } else if (mode == "version-1-sample-index") {
       payload.protocol_version = 1;
+      payload.realm = 0;
       payload.site_ordinal = static_cast<std::uint32_t>(reb::kJsDispatchV1SampleBudget) << 16U;
     } else if (mode == "version-1-site-sample-index") {
       payload.protocol_version = 1;
+      payload.realm = 0;
       payload.site_ordinal = static_cast<std::uint32_t>(reb::kJsDispatchV1SiteSampleBudget);
     } else if (mode == "anchor")
       payload.anchor_offset = payload.source_length;

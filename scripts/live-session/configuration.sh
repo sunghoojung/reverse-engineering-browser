@@ -57,6 +57,15 @@ configuration_digest() {
   fi
 }
 
+# A version, a digest, or null. Nothing else is copied into the record.
+configuration_word() {
+  if [[ "${1:-}" =~ ^[0-9a-f.]{1,64}$ ]]; then
+    printf '"%s"' "${1}"
+  else
+    printf 'null'
+  fi
+}
+
 # Another part adds the complete recording option; until it does, the
 # environment names it and an unset one is off.
 configuration_complete_recording="${complete_recording:-${REB_COMPLETE_RECORDING:-0}}"
@@ -69,11 +78,21 @@ capture_configuration_temporary="${capture_configuration_path}.tmp.$$"
   printf '{\n'
   printf '  "schema": "reb-capture-configuration-v1",\n'
   printf '  "complete_recording": %s,\n' "$(configuration_flag "${configuration_complete_recording}")"
+  printf '  "light_recording": %s,\n' "$(configuration_flag "${light_recording:-0}")"
   printf '  "artifact_receiver": true,\n'
   printf '  "category_mask": %s,\n' "${category_mask}"
   printf '  "category_mask_complete": %s,\n' "${configuration_mask_complete}"
   printf '  "duration_limited": %s,\n' "$(configuration_flag "${duration_limited}")"
   printf '  "duration_seconds": %s,\n' "$(if [[ "${duration_limited}" == 1 ]]; then configuration_number "${duration_seconds}"; else printf 'null'; fi)"
+  # Whether Shields blocks by filter lists, and by which: the one version of the
+  # default list the profile holds, and its digest (shields-lists.sh). "loading"
+  # becomes the browser's answer once it has started.
+  printf '  "shields_lists": {\n'
+  printf '    "state": "%s",\n' "${shields_lists_state}"
+  printf '    "default_list_version": %s,\n' "$(configuration_word "${shields_lists_version}")"
+  printf '    "default_list_sha256": %s,\n' "$(configuration_word "${shields_lists_sha256}")"
+  printf '    "components": %s\n' "${shields_lists_count}"
+  printf '  },\n'
   # What is switched off here is a named exclusion in the completeness verdict.
   printf '  "captures": {\n'
   printf '    "request_content": %s,\n' "$(configuration_flag "${capture_request_content}")"
@@ -111,3 +130,9 @@ capture_configuration_temporary="${capture_configuration_path}.tmp.$$"
   printf '}\n'
 } > "${capture_configuration_temporary}"
 mv -f -- "${capture_configuration_temporary}" "${capture_configuration_path}"
+
+# Record whether Brave loaded the lists, whole or not at all like the rest.
+record_shields_lists_state() {
+  sed "s/\"state\": \"loading\"/\"state\": \"$1\"/" "${capture_configuration_path}" > "${capture_configuration_temporary}" &&
+    mv -f -- "${capture_configuration_temporary}" "${capture_configuration_path}"
+}

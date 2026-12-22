@@ -96,6 +96,10 @@ pub struct Inputs {
     pub group: Option<Group>,
     /// The last record, which a `host_more` may continue.
     pub more: Option<More>,
+    /// Places a light stream defined so far; the next is `places + 1`.
+    pub places: u64,
+    /// The place of the calls that follow, 0 for no code of the page.
+    pub place: u64,
     /// Crossings opened and not closed yet, the innermost last.
     pub open: Vec<Open>,
 }
@@ -619,7 +623,7 @@ impl Inputs {
         Ok(())
     }
 
-    /// Reads one record of kind `0x30` to `0x3d`.
+    /// Reads one record of kind `0x30` to `0x3e`.
     pub fn apply(&mut self, rec: &Record, reg: &Registry, skipped: &mut Skipped) -> Result<()> {
         let k = rec.header.kind;
         if k == kind::HOST_MORE {
@@ -633,7 +637,7 @@ impl Inputs {
         self.records += 1;
         let mut r = Reader::new(rec, reg);
         let unknown = match k {
-            kind::HOST_ENTITY => self.entity(&mut r)?,
+            kind::HOST_ENTITY => self.entity(&mut r, reg)?,
             kind::HOST_SLOTS => self.slots(&mut r)?,
             kind::HOST_CALL => self.call(&mut r)?,
             kind::HOST_RETURN => self.ret(&mut r)?,
@@ -646,7 +650,8 @@ impl Inputs {
             kind::HOST_LABEL => label(&mut r)?,
             kind::HOST_WRITE => write(&mut r)?,
             kind::HOST_GET => get(&mut r)?,
-            _ => unreachable!("only kinds 0x30 to 0x3c are read here"),
+            kind::HOST_PLACE => self.set_place(&mut r)?,
+            _ => unreachable!("only kinds 0x30 to 0x3c and 0x3e are read here"),
         };
         if let Some(sub) = unknown {
             // Its words are not read, whatever their number, and a
@@ -695,7 +700,7 @@ impl Inputs {
         Ok(())
     }
 
-    fn entity(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+    fn entity(&mut self, r: &mut Reader, reg: &Registry) -> Result<Option<u32>> {
         let rec = r.rec;
         let number = rec.header.payload;
         if number != self.entities + 1 {
@@ -739,6 +744,28 @@ impl Inputs {
             // (flag bit 6) say so in their size.
             ENTITY_OTHER if flags & NO_CONTENT == 0 && flags & UNDESCRIBED == 0 => {
                 r.expect("a double", |c| c == Cell::Double)?;
+            }
+            // A Wasm module or instance has no content: the two cells say
+            // which (1 a module, 2 an instance) and the number of the record
+            // of the stream that holds it.
+            ENTITY_OTHER
+                if flags & NO_CONTENT != 0 && flags & UNDESCRIBED == 0 && r.at < rec.count =>
+            {
+                // An `int` cell holds its value in the low 56 bits.
+                let mut int = || -> Result<u64> {
+                    r.int()?;
+                    Ok(r.rec.words[r.at - 1] & ((1 << 56) - 1))
+                };
+                let (which, number) = (int()?, int()?);
+                let number = u32::try_from(number).unwrap_or(0);
+                let held = match which {
+                    1 => reg.module(number).is_some(),
+                    2 => reg.instance(number).is_some(),
+                    _ => false,
+                };
+                if !held {
+                    return Err(r.bad("a Wasm object names no record of the stream"));
+                }
             }
             // A regular expression: its source, its flags and `lastIndex`.
             ENTITY_REGEXP if flags & NO_CONTENT == 0 => {
@@ -838,6 +865,41 @@ impl Inputs {
                 r.note_mark(reason as u8);
             }
         }
+        Ok(None)
+    }
+
+    /// Where the page's code stands for the calls that follow. A place is
+    /// numbered and described by the first record that names it, and a record
+    /// stands only where the place changes.
+    fn set_place(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+        let number = r.rec.header.payload;
+        let wrong = |message: String| StreamError::at_word(Reason::BadWord, r.rec.index, message);
+        if number == self.place || number > self.places + 1 {
+            return Err(wrong(format!(
+                "host_place names place {number} after place {}, and the stream defines {}",
+                self.place, self.places
+            )));
+        }
+        if number == self.places + 1 {
+            let script_and_kind = r.raw()?;
+            let _function_and_offset = r.raw()?;
+            let start = r.raw()?;
+            let (script, language) = (script_and_kind as u32, script_and_kind >> 32);
+            match language {
+                1 if r.reg.script(script).is_none() => {
+                    return Err(StreamError::at_word(
+                        Reason::Undefined,
+                        r.rec.index,
+                        format!("host_place names script {script}, whose text the stream lacks"),
+                    ));
+                }
+                1 if start >> 32 == 0 => {}
+                2 if start == 0 => {}
+                _ => return Err(r.bad("host_place names no kind of code or a wrong start")),
+            }
+            self.places = number;
+        }
+        self.place = number;
         Ok(None)
     }
 
@@ -1087,6 +1149,10 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
             no_flags(r)?;
             r.raw()?;
             r.raw()?;
+            // A light stream says how many functions were on the stack.
+            if r.reg.begin.is_some_and(|b| b.light) {
+                r.raw()?;
+            }
         }
         5 => {
             no_flags(r)?;

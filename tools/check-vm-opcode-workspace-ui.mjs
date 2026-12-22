@@ -851,9 +851,11 @@ if (process.env.REB_NATIVE_WASM_GOLDEN) {
   }
   console.log('PASS actual C++ → viewer typed payload, unsigned fields, envelope and reserved-byte cases');
 }
-const jsValid = ['default', 'indexed', 'nested', 'string-selector', 'parent-unknown', 'wide-identities', 'last-slot', 'version-1'];
+const jsValid = ['default', 'indexed', 'nested', 'string-selector', 'parent-unknown', 'wide-identities', 'last-slot', 'version-1',
+  'version-2', 'indexed-read', 'compare-chain', 'version-3', 'dedicated-worker', 'service-worker', 'worklet-without-owner'];
 if (process.env.REB_NATIVE_JS_GOLDEN) {
-  for (const mode of [...jsValid, 'reserved', 'version', 'size', 'truncated', 'shape', 'kind', 'version-1-slot', 'flags', 'parent-order',
+  for (const mode of [...jsValid, 'reserved', 'version', 'size', 'truncated', 'shape', 'version-2-shape', 'worker-without-owner', 'document-owner',
+    'shared-worker-owner', 'realm-zero', 'realm', 'version-3-realm', 'version-3-owner', 'compare-chain-handler', 'kind', 'version-1-slot', 'flags', 'parent-order',
     'handler-without-flag', 'switch-handler', 'non-integer-bits', 'version-1-sample-index', 'version-1-site-sample-index', 'anchor', 'boolean-bits',
     'activation', 'script', 'source-length', 'parent-flags', 'handler-order', 'handler-script', 'envelope-version',
     'envelope-flags', 'identity', 'artifact', 'parent-event', 'navigation', 'request', 'big-endian']) {
@@ -873,12 +875,41 @@ if (process.env.REB_NATIVE_JS_WORKSPACE_INPUT) {
   assert(javascript && javascript.observed_claims.every(claim=>claim.stream==='native-js'));
   const claimsApi = runInNewContext(`${model}\n${helper}\n${renders}\n({renderVmRuntimeClaims})`, {document: testDocument, window: {matchMedia: () => ({matches: true})}, state: renderApiState, TextEncoder, Event});
   const panel=claimsApi.renderVmRuntimeClaims(javascript);
-  for (const text of ['Native JS dispatch · line', 'Driven by outer line', 'Native probe sites', '"version":1}'])
+  for (const text of ['Native JS dispatch · line', 'Driven by outer line', 'Native probe sites', '"version":1}',
+    'Of 6 dispatch records, 5 ran in documents, 1 in dedicated worker 17429726349691885448 created by 103.'])
     assert(panel.textContent.includes(text), `runtime claims panel shows ${text}`);
   const forged=structuredClone(actual);forged.workspaces.find(row=>row.native_js_observation_count>0).nested_guests[0].outer.activation_id=7;
   assert(!validateModule(forged),'a nested guest must name the retained parent activation');
   const moved=structuredClone(actual);moved.workspaces.find(row=>row.native_js_observation_count>0).observed_claims[0].site.anchor_offset+=1;
   assert(!validateModule(moved),'a native JavaScript claim must name a classified site anchor');
+  const row=(document,index)=>document.workspaces.find(entry=>entry.native_js_observation_count>0).native_js_observations[index];
+  const workerIndex=javascript.native_js_observations.findIndex(entry=>entry.realm==='dedicated-worker');
+  for (const [what,change] of [['an unknown realm',entry=>{entry.realm='window';}],
+    ['a dedicated worker without an owner',entry=>{entry.owner_context_id=null;}],
+    ['an owned shared worker',entry=>{entry.realm='shared-worker';}],
+    ['a realm without its context',entry=>{delete entry.context_id;}]]) {
+    const broken=structuredClone(actual);change(row(broken,workerIndex));
+    assert(!validateModule(broken),`the viewer refuses ${what}`);
+  }
+  // A busy page keeps its rows, and its worker is still counted and named.
+  const crowded=structuredClone(javascript);
+  crowded.native_js_observation_count+=5000;crowded.native_js_contexts.find(entry=>entry.realm==='document').accepted_count+=5000;
+  assert(claimsApi.renderVmRuntimeClaims(crowded).textContent.includes('Of 5006 dispatch records, 5005 (5 kept) ran in documents, 1 in dedicated worker'),
+    'the panel counts accepted records, not only kept rows');
+  for (const [what,change] of [['a context count that is not the rows\' own',entry=>{entry.native_js_contexts[0].retained_count-=1;}],
+    ['context counts that do not add up',entry=>{entry.native_js_contexts[0].accepted_count+=1;}],
+    ['rows of a context that is not listed',entry=>{entry.native_js_contexts.pop();}]]) {
+    const broken=structuredClone(actual);change(broken.workspaces.find(entry=>entry.native_js_observation_count>0));
+    assert(!validateModule(broken),`the viewer refuses ${what}`);
+  }
+  // A document of an earlier producer has none of the three fields.
+  const earlier=structuredClone(actual);
+  for (const entry of earlier.workspaces) delete entry.native_js_contexts;
+  for (const entry of earlier.workspaces) for (const old of entry.native_js_observations??[])
+    for (const key of ['realm','context_id','owner_context_id']) delete old[key];
+  assert(validateModule(earlier),'rows of an earlier producer stay valid');
+  assert(!claimsApi.renderVmRuntimeClaims(earlier.workspaces.find(entry=>entry.native_js_observation_count>0)).textContent.includes('ran in documents'),
+    'the panel names realms only when a worker dispatched');
   const armed=structuredClone(actual);const arming=armed.workspaces.find(row=>row.native_js_observation_count>0).js_dispatch_arming;
   arming.file=arming.file.replace('"version":1','"version":2');
   assert(!validateModule(armed),'the arming file must be the canonical rendering of its sites');

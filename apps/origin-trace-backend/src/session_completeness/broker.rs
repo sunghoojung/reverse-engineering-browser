@@ -733,6 +733,14 @@ fn configuration_problems(configuration: &Value) -> Vec<String> {
             problems.push(format!("{name} is not true or false"));
         }
     }
+    // Configurations written before light recording lack the key: they say no.
+    let light = &configuration["light_recording"];
+    if !(light.is_null() || light.is_boolean()) {
+        problems.push("light_recording is not true or false".to_owned());
+    }
+    if light == true && configuration["complete_recording"] == true {
+        problems.push("complete_recording and light_recording are both true".to_owned());
+    }
     if !configuration["category_mask"].is_u64() {
         problems.push("category_mask is not a whole number".to_owned());
     } else if let Some(complete) = configuration["category_mask_complete"].as_bool()
@@ -827,7 +835,13 @@ fn disabled(configuration: &Value, causes: &mut Vec<Cause>) {
             if known && support(name) == Some("browser_unsupported") {
                 unsupported.push(json!(name));
             } else if *state == false {
-                off.push(json!(name));
+                // A complete recording holds every Wasm branch itself, so
+                // the samples it did not take leave nothing out.
+                let recorded =
+                    configuration["complete_recording"] == true && name.starts_with("wasm_");
+                if !recorded {
+                    off.push(json!(name));
+                }
             } else if known && *state == true && !matches!(support(name), Some("on" | "armed")) {
                 unconfirmed.push(json!(name));
             }

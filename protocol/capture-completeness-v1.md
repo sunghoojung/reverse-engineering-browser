@@ -418,8 +418,9 @@ would have written.
 `receiver-stop-v1.json` inside the artifact store, the same fixed 4096-byte
 in-place record, schema `reb-receiver-stop-v1`. It carries `state`, `clean`,
 `reason` (`end_of_input`, `stop_signal`, `accept_error`, `invalid_input`),
-`connections`, `streams` (`opened`, `finished`, `aborted`, `abandoned`,
-`open_at_stop`, `dropped_after_refusal`), `artifacts` (`accepted` in this run,
+`connections`, `streams` (`opened`, `finished`, `aborted`, `aborted_empty`,
+`aborted_stored`, `abandoned`, `open_at_stop`, `dropped_after_refusal`),
+`aborted_streams` (see [Aborted streams](#aborted-streams)), `artifacts` (`accepted` in this run,
 `manifest_bytes` the whole manifest's size at the stop, which the reader holds
 the store to), `refusals` (`invalid`,
 `sensitive_rejected`, `conflicts`, `io_errors`, `disk_reserve`), `recovery`
@@ -437,6 +438,24 @@ lost, and `earlier_receiver_killed` (unproven) and
 leaves its half-written streams as `artifact-<id>.part` files in the store
 folder itself (not in `blobs/`), and the next receiver removes and counts them;
 until then the reader counts them on disk.
+
+### Aborted streams
+
+The browser opens a stream before it knows what will come, so it aborts some
+that hold nothing to lose: a response or request body that turned out empty, and
+a response body whose bytes an earlier artifact already holds (its event names
+that artifact and says it is shared). An abort frame's `value` says which:
+`0` no reason, `1` nothing to store, `2` already stored.
+
+The receiver believes a reason only when the stream's own bytes show it. `1`
+counts as `aborted_empty` when the stream holds no byte; `2` counts as
+`aborted_stored` when the SHA-256 of its bytes names a blob in the store. Both
+are the named exclusion `artifact_streams_not_needed`. Every other aborted
+stream, with no reason or a false one, stays `artifact_streams_aborted` (loss),
+and `aborted_streams` names the first 16: `artifact_id`, `creator_event_id`
+(`0` when the sender had not named it), `kind` and `bytes` received. A record
+without the two counts is from before the receiver checked, and all of its
+aborts are losses.
 
 ## The artifact store is compared with the receiver's record
 
@@ -510,7 +529,8 @@ event that names it (the browser's own account, which is the cause
 `artifact_capture_failed`); the receiver's counts of what it refused or did not
 finish (`invalid`, `conflicts`, `io_errors`, `disk_reserve`,
 `sensitive_rejected`, `streams.abandoned`, `open_at_stop`,
-`dropped_after_refusal` and `aborted`, and the stream files an earlier killed
+`dropped_after_refusal`, and `aborted` less `aborted_empty` and
+`aborted_stored` (no event names an artifact for those), and the stream files an earlier killed
 receiver left), each of which is a cause of its own and is taken off the count;
 and a named `artifact_channel_lost` gap, which says the browser lost the
 channel and stopped reporting each capture (the answer's
@@ -535,8 +555,10 @@ socket, token or secret:
 
 ```json
 {"schema":"reb-capture-configuration-v1","complete_recording":false,
- "artifact_receiver":true,"category_mask":4095,"category_mask_complete":true,
+ "light_recording":false,"artifact_receiver":true,"category_mask":4095,"category_mask_complete":true,
  "duration_limited":false,"duration_seconds":null,
+ "shields_lists":{"state":"off","default_list_version":null,
+  "default_list_sha256":null,"components":0},
  "captures":{"request_content":true,"canvas_images":true,"wasm_dispatch":true,
   "wasm_call_indirect":true,"wasm_every_record":false,"request_stacks":true,
   "promise_stacks":false,"js_invocation_sites":false,"browser_internal":false,
@@ -549,6 +571,14 @@ socket, token or secret:
   "wasm_module_allowlist_sha256":null,"js_invocation_sites_sha256":null,
   "artifact_disk_reserve_mib":null}}
 ```
+
+`shields_lists` says whether Shields blocked by filter lists. The launcher writes
+it as `off` or `loading`, and replaces the file once with `loaded` or
+`not_confirmed` when Brave has started. It does not change the verdict: a script
+that Shields blocked did not run, so nothing of it was captured or lost, and
+`complete` never says that a page behaved as it would in another browser. A
+configuration from before it has none and stays readable
+([filter lists](../docs/development/brave-filter-lists.md)).
 
 A capture that needs the browser's help is only recorded if the browser has it,
 and asking for it from a browser without it records nothing: Chromium ignores
@@ -574,7 +604,10 @@ the receiver and not a limit on what is recorded. A configuration whose schema,
 `captures`, `limits`, `category_mask_complete` or `duration_limited` is missing
 or of the wrong type is `configuration_unreadable`. `complete_recording` set
 makes the recording part of the verdict
-([the complete recording](#the-complete-recording)).
+([the complete recording](#the-complete-recording)), and so does
+`light_recording` ([the light recording](#the-light-recording)). A configuration
+from before light recording has no such key and reads as false; one that sets both
+is `configuration_unreadable`.
 `artifact_receiver: false` tells the reader not to expect a receiver record,
 unless the session folder holds a receiver's stop record or manifest, which
 contradicts it (`configuration_contradicts_store`, unproven) and keeps the
@@ -603,8 +636,11 @@ clean one.
 ## The complete recording
 
 A session started with `complete_recording` (`REB_COMPLETE_RECORDING=1`) stores
-every step its pages' scripts took in `recording/`
-([native-recording-stream-v1.md](native-recording-stream-v1.md)). The verdict
+every step its pages' scripts took, Wasm branches included, in `recording/`
+([native-recording-stream-v1.md](native-recording-stream-v1.md)). It takes no
+Wasm dispatch samples unless asked, so its `wasm_dispatch`,
+`wasm_call_indirect` and `wasm_every_record` captures are `false` without being
+named in `captures_disabled`: what they sample is in the streams. The verdict
 never reads those streams. When the session ends, the launcher stops the
 recorder and runs `reb-recording-verify`, which checks conditions 1 to 4 of
 "Complete" in that contract from the recording's files alone, and stores its
@@ -686,6 +722,31 @@ conditions it checked, the gap events and the excluded renderers, and
 `sources.recording_report` says whether the report is present, absent or
 unreadable.
 
+### The light recording
+
+A session started with `light_recording` (`REB_LIGHT_RECORDING=1`) stores what
+came into its pages from outside and no step
+([the light stream](native-recording-stream-v1.md#the-light-stream)). Every row of
+the table above holds for it: a stream that is cut, a renderer with no ring or a
+report of another recording costs the same verdict, because one lost input makes a
+replay impossible. Three things differ.
+
+- The verifier never calls a light recording complete. When every stream is sound
+  and at least one is light its report says `inputs_only: true`, `complete: false`
+  and gives no reason, and the verdict adds `recording_steps_not_recorded`, an
+  exclusion. The best verdict of such a session is therefore
+  `complete_with_named_exclusions`, never `complete`. The cause says that the steps
+  were not recorded; the qualifier says that conditions 1 to 4 were checked.
+- The verdict does not say that every input value is held, and the cause and the
+  qualifier both say that it does not. The verifier does not decode the stream;
+  `list_recording_streams` does, and only its `inputs_complete` says so. A light
+  recording with a value marked as not kept reads here like one without.
+- A light session whose recording holds steps was recorded by a browser that did
+  something else than it was asked. Its state is `of_another_mode` and the cause
+  `configuration_contradicts_store` (unproven), and `recording_steps_not_recorded`
+  is not named, because that recording does hold steps. A complete recording whose
+  streams are light is `recording_incomplete` (loss): its steps are missing.
+
 ## The clear journal
 
 `<events store>.cleared-v1.jsonl`, beside the event store. The clear appends
@@ -758,7 +819,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `receiver_stop_missing`, `receiver_stop_unreadable` | unproven | No usable receiver stop record, and the configuration does not say there was no receiver. |
 | `receiver_running`, `receiver_not_stopped`, `receiver_stopped_unclean`, `receiver_sync_failed` | unproven | The receiver is running, was killed, stopped abnormally or could not confirm its sync. |
 | `earlier_receiver_killed` | unproven | A receiver of this session was killed before the one that stopped. |
-| `artifact_streams_lost`, `earlier_receiver_streams_lost`, `artifact_streams_aborted` | loss | Streams the receiver held open, dropped, or was told to abort, or left by an earlier killed receiver. |
+| `artifact_streams_lost`, `earlier_receiver_streams_lost`, `artifact_streams_aborted` | loss | Streams the receiver held open, dropped, or was told to abort without a reason that holds, or left by an earlier killed receiver. |
 | `artifacts_refused` | loss | The receiver refused artifacts (invalid, conflict, write error or disk reserve). |
 | `artifact_manifest_short`, `artifact_blobs_missing`, `artifact_blobs_changed`, `artifact_blobs_corrupt` | loss | The manifest has fewer lines or bytes than the receiver's record, or a blob it names is gone, another size or (with `verify=contents`) not its digest. |
 | `artifact_ids_unaccounted` | loss | Events name artifact ids that no manifest entry holds and no failure event, receiver count or lost channel explains. |
@@ -766,13 +827,14 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records, cannot be opened, or could not be read to its end in the time given. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |
-| `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or does not say there was a complete recording and the folder holds a `recording/` folder or its report. |
+| `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or does not say there was a recording and the folder holds a `recording/` folder or its report, or a light session's recording holds steps. |
 | `recording_incomplete` | loss | A complete recording whose verification report says it is not complete, holds no stream, or whose browser wrote a recording gap event. |
 | `recording_not_judged_yet` | unproven | A complete recording while the session or its recorder runs. |
 | `recording_report_missing` | unproven | A complete recording of an ended session with no verification report. |
 | `recording_report_unreadable` | unproven | The report is not valid, not what the verifier writes, or contradicts itself. |
 | `recording_of_another_session` | unproven | The report, the manifest and the broker's record do not name one session. |
 | `recording_report_stale` | unproven | The report is older than the manifest or counts another number of streams. |
+| `recording_steps_not_recorded` | exclusion | A light recording: the outside inputs are stored and the steps are not, by choice. |
 | `recording_renderers_excluded` | exclusion | Renderer processes of the browser's own pages, which get no ring. |
 | `no_event_store` | unproven | There is no event store. |
 | `captures_disabled` | exclusion | Captures the configuration switched off. |
@@ -783,6 +845,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `buffers_left_out` | exclusion | Buffers the capture leaves out on purpose. |
 | `category_mask` | exclusion | Records of categories the session's mask leaves out. |
 | `sensitive_artifacts_withheld` | exclusion | Artifacts withheld because they hold credentials. |
+| `artifact_streams_not_needed` | exclusion | Aborted streams the receiver checked held nothing, or bytes already stored. |
 
 ## Numbers two parts both know, and which are not compared
 

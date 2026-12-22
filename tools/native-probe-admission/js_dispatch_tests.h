@@ -28,8 +28,8 @@ JsSiteTable MakeJsSites() {
       JsSite(1, 10, NativeJsDispatchShape::kSwitch),
       JsSite(1, 20, NativeJsDispatchShape::kIndexedCall),
       JsSite(2, 10, NativeJsDispatchShape::kSwitch),
-      JsSite(3, 30, NativeJsDispatchShape::kIndexedCall),
-      JsSite(4, 40, NativeJsDispatchShape::kSwitch),
+      JsSite(3, 30, NativeJsDispatchShape::kIndexedRead),
+      JsSite(4, 40, NativeJsDispatchShape::kCompareChain),
       JsSite(5, 50, NativeJsDispatchShape::kSwitch),
       JsSite(6, 60, NativeJsDispatchShape::kIndexedCall),
       JsSite(7, 70, NativeJsDispatchShape::kSwitch),
@@ -61,7 +61,8 @@ NativeJsDispatchObservationPayload JsPayload(std::size_t slot, std::uint32_t act
   payload.selector_low32 = 0xFFFFFFFEU;
   payload.activation_id = activation;
   payload.source_sha256 = site.source_sha256;
-  if (site.shape == NativeJsDispatchShape::kIndexedCall) {
+  if (site.shape == NativeJsDispatchShape::kIndexedCall ||
+      site.shape == NativeJsDispatchShape::kIndexedRead) {
     payload.flags = reb::kNativeJsDispatchHandlerSpan;
     payload.handler_script_id = 12;
     payload.handler_start = 100;
@@ -94,7 +95,7 @@ void ConfigureJs(NativeProbeQueue& queue,
 // Not inlined: main's frame must not also hold this test's 2.6 MB ring.
 [[gnu::noinline]] void NativeJsDispatchWire() {
   NativeJsDispatchObservationPayload value;
-  value.shape = 2;
+  value.shape = 3;
   value.selector_kind = 1;
   value.site_slot = 255;
   value.flags = reb::kNativeJsDispatchNewActivation | reb::kNativeJsDispatchHandlerSpan;
@@ -108,12 +109,14 @@ void ConfigureJs(NativeProbeQueue& queue,
   value.activation_id = 0x21222324U;
   value.parent_activation_id = 0x1D1E1F20U;
   value.site_ordinal = 0x25262728U;
+  value.owner_context_id = 0x292A2B2C2D2E2F30U;
+  value.realm = 2;
   for (std::size_t i = 0; i < 32; ++i)
     value.source_sha256[i] = static_cast<std::uint8_t>(0xA0U + i);
   assert(reb::IsValidNativeJsDispatchObservationPayload(value));
   const auto bytes = reb::EncodeNativeJsDispatchObservationPayload(value);
   constexpr std::array<std::uint8_t, 48> head{
-      2,    0,    128,  0,    2,    1,    255,  9,    4,    3,    2,    1,
+      4,    0,    128,  0,    3,    1,    255,  9,    4,    3,    2,    1,
       8,    7,    6,    5,    0x0C, 0x0B, 0x0A, 9,    0x10, 0x0F, 0x0E, 0x0D,
       0x14, 0x13, 0x12, 0x11, 0x18, 0x17, 0x16, 0x15, 0x1C, 0x1B, 0x1A, 0x19,
       0x24, 0x23, 0x22, 0x21, 0x20, 0x1F, 0x1E, 0x1D, 0x28, 0x27, 0x26, 0x25};
@@ -121,7 +124,10 @@ void ConfigureJs(NativeProbeQueue& queue,
     assert(std::to_integer<std::uint8_t>(bytes[i]) == head[i]);
   for (std::size_t i = 0; i < 32; ++i)
     assert(std::to_integer<std::uint8_t>(bytes[48 + i]) == 0xA0U + i);
-  for (std::size_t i = 80; i < 128; ++i)
+  constexpr std::array<std::uint8_t, 9> context{0x30, 0x2F, 0x2E, 0x2D, 0x2C, 0x2B, 0x2A, 0x29, 2};
+  for (std::size_t i = 0; i < context.size(); ++i)
+    assert(std::to_integer<std::uint8_t>(bytes[80 + i]) == context[i]);
+  for (std::size_t i = 89; i < 128; ++i)
     assert(bytes[i] == std::byte{0});
   NativeJsDispatchObservationPayload decoded;
   assert(reb::DecodeNativeJsDispatchObservationPayload(bytes, decoded));
@@ -134,12 +140,24 @@ void ConfigureJs(NativeProbeQueue& queue,
     return !reb::IsValidNativeJsDispatchObservationPayload(copy);
   };
   using P = NativeJsDispatchObservationPayload;
-  // The renderer writes only version 2; consumers also read version 1.
+  // The renderer writes only version 4; consumers also read 1 to 3.
   assert(rejected([](P& p) { p.protocol_version = 1; }));
+  assert(rejected([](P& p) { p.protocol_version = 2; }));
   assert(rejected([](P& p) { p.protocol_version = 3; }));
+  assert(rejected([](P& p) { p.protocol_version = 5; }));
+  // A dedicated worker names its creator; a document, a shared worker and a
+  // service worker never do; a worklet may.
+  for (unsigned realm = 0; realm <= 7; ++realm)
+    for (const std::uint64_t owner : {std::uint64_t{0}, std::uint64_t{1} << 40U})
+      assert(rejected([&](P& p) {
+               p.realm = static_cast<std::uint8_t>(realm), p.owner_context_id = owner;
+             }) == !(owner ? realm == 2 || realm == 5 || realm == 6
+                           : realm == 1 || (realm >= 3 && realm <= 6)));
   assert(rejected([](P& p) { p.payload_size = 127; }));
   assert(rejected([](P& p) { p.shape = 0; }));
-  assert(rejected([](P& p) { p.shape = 3; }));
+  assert(rejected([](P& p) { p.shape = 5; }));
+  assert(!rejected([](P& p) { p.shape = 2; }));
+  assert(rejected([](P& p) { p.shape = 4; }));  // an if ladder with a handler span
   assert(rejected([](P& p) { p.selector_kind = 0; }));
   assert(rejected([](P& p) { p.selector_kind = 10; }));
   assert(!rejected([](P& p) { p.site_slot = 0; }));
@@ -168,7 +186,7 @@ void ConfigureJs(NativeProbeQueue& queue,
     p.parent_activation_id = 0;
     p.flags |= reb::kNativeJsDispatchParentUnknown | reb::kNativeJsDispatchParentSearchTruncated;
   }));
-  assert(rejected([](P& p) { p.reserved[47] = std::byte{1}; }));
+  assert(rejected([](P& p) { p.reserved[38] = std::byte{1}; }));
 
   reb::NativeProbeHeader header;
   header.category = reb::NativeProbeCategory::kVm;
@@ -207,7 +225,8 @@ void ConfigureJs(NativeProbeQueue& queue,
     copy[offset] = value_byte;
     return reb::DecodeNativeJsDispatchSites(copy, out);
   };
-  assert(mutated(40, 3) == 0 && mutated(40, 0) == 0 && mutated(41, 1) == 0 && mutated(43, 1) == 0);
+  assert(mutated(40, 3) == 1 && mutated(40, 4) == 1 && mutated(40, 5) == 0 && mutated(40, 0) == 0 &&
+         mutated(41, 1) == 0 && mutated(43, 1) == 0);
   auto anchor_at_end = std::vector<std::uint8_t>(record.begin(), record.end());
   anchor_at_end[32] = 20, anchor_at_end[33] = 0;  // source length 20 == anchor 20
   assert(reb::DecodeNativeJsDispatchSites(anchor_at_end, out) == 0);
@@ -219,7 +238,7 @@ void ConfigureJs(NativeProbeQueue& queue,
   assert(reb::DecodeNativeJsDispatchSites(duplicate, out) == 0);
   // Same anchor in different text is a different site.
   assert(reb::DecodeNativeJsDispatchSites(std::span(records).first(3 * 44), out) == 3);
-  std::cout << "PASS native JS dispatch wire: byte-exact version 2 payload, every validation "
+  std::cout << "PASS native JS dispatch wire: byte-exact version 4 payload, every validation "
                "rule, envelope and 44-byte site records for all 256 slots\n";
 }
 
@@ -319,7 +338,7 @@ std::uint64_t CountJsFrameLookup() noexcept {
   payload = JsDecoded(One(queue));
   assert(payload.site_ordinal == 1);
 
-  // Invalid records and non-document contexts are one coalesced input gap.
+  // Invalid records and contexts without an identity are one coalesced input gap.
   auto wrong_key = JsPayload(3);
   wrong_key.source_sha256[0] ^= 1;
   sink.RecordNativeJsDispatch(second, 8, wrong_key);
@@ -334,7 +353,7 @@ std::uint64_t CountJsFrameLookup() noexcept {
   payload = JsDecoded(One(queue));
   assert(payload.site_ordinal == 0);  // refused records take no ordinal
 
-  // Compiled before arming: one gap per configuration and slot.
+  // Compiled before arming: one gap per thread, configuration and slot.
   sink.NoteNativeJsDispatchStatus(second, 3,
                                   reb::NativeJsDispatchSiteStatus::kCompiledBeforeArming);
   assert(JsGapReason(One(queue)) == "native_js_dispatch_site_3_compiled_before_arming");
@@ -358,6 +377,74 @@ std::uint64_t CountJsFrameLookup() noexcept {
   assert(JsGapReason(One(queue)) == "native_js_dispatch_ids_exhausted");
   sink.NoteNativeJsDispatchStatus(second, 8, reb::NativeJsDispatchSiteStatus::kIdsExhausted);
   assert(Drain(queue) == 0);
+
+  // Another thread, like a worker's, has its own ordinals and gaps, and a
+  // record of a worker keeps its realm and owner. Nothing it does moves the
+  // counts of this thread.
+  const auto thread_events = [&](auto body) {
+    std::thread(body).join();
+    std::vector<NativeProbeEvent> events;
+    NativeProbeEvent event;
+    while (queue.TryPop(event))
+      events.push_back(event);
+    return events;
+  };
+  const auto worker_record = [&](std::size_t slot) {
+    auto worker = JsPayload(slot);
+    worker.realm = static_cast<std::uint8_t>(reb::NativeJsDispatchRealm::kDedicatedWorker);
+    worker.owner_context_id = 8;
+    sink.RecordNativeJsDispatch(second, 77, worker);
+  };
+  record(9, second);
+  record(9, second);
+  assert(Drain(queue) == 2);
+  for (int run = 0; run < 2; ++run) {  // a second thread starts again at zero
+    const auto events = thread_events([&] {
+      sink.NoteNativeJsDispatchStatus(second, 3,
+                                      reb::NativeJsDispatchSiteStatus::kCompiledBeforeArming);
+      sink.NoteNativeJsDispatchStatus(second, 3,
+                                      reb::NativeJsDispatchSiteStatus::kCompiledBeforeArming);
+      worker_record(9);
+      worker_record(9);
+    });
+    assert(events.size() == 3 &&
+           JsGapReason(events[0]) == "native_js_dispatch_site_3_compiled_before_arming");
+    for (std::uint32_t n = 0; n < 2; ++n) {
+      const auto worker = JsDecoded(events[1 + n]);
+      assert(worker.site_ordinal == n && worker.realm == 2 && worker.owner_context_id == 8 &&
+             events[1 + n].header.frame_id == 77 &&
+             events[1 + n].header.thread_id == events[0].header.thread_id &&
+             events[1 + n].header.sequence_number > events[n].header.sequence_number);
+    }
+  }
+  record(9, second);
+  payload = JsDecoded(One(queue));
+  assert(payload.site_ordinal == 2 && payload.realm == 1 && payload.owner_context_id == 0);
+  // A drop on one thread is missing from that thread's ordinals only.
+  Fill(queue);
+  const auto before_worker_drop = queue.DroppedCount();
+  std::vector<std::uint32_t> after_drop;
+  std::thread([&] {
+    worker_record(10);
+    assert(Drain(queue) == reb::kNativeProbeQueueCapacity);
+    worker_record(10);
+    after_drop.push_back(JsDecoded(One(queue)).site_ordinal);
+  }).join();
+  assert(queue.DroppedCount() == before_worker_drop + 1 && after_drop[0] == 1);
+  record(10, second);
+  payload = JsDecoded(One(queue));
+  assert(payload.site_ordinal == 0);
+  // A thread that finds no active configuration makes no state for one.
+  std::uint64_t made = 1;
+  std::thread([&] {
+    const auto start = allocations.load();
+    sink.NoteNativeJsDispatchInputUnavailable(epoch, 8);
+    sink.NoteNativeJsDispatchStatus(epoch, 0,
+                                    reb::NativeJsDispatchSiteStatus::kCompiledBeforeArming);
+    sink.RecordNativeJsDispatch(epoch, 8, JsPayload(0));
+    made = allocations.load() - start;
+  }).join();
+  assert(made == 0 && Drain(queue) == 0);
 
   // An emitter refusal is one coalesced transport gap, and its records'
   // ordinals stay missing. V8-facing calls never invoke the frame-id
@@ -396,7 +483,8 @@ std::uint64_t CountJsFrameLookup() noexcept {
   assert(JsGapReason(One(queue)) == "native_js_dispatch_input_unavailable");
   transport.Disable();
   std::cout << "PASS native JS dispatch admission: disabled, expiry and category refusal, 256 "
-               "sites, 6000 dispatches of one site with no count refusal, per-site ordinals that "
+               "sites, 6000 dispatches of one site with no count refusal, per-site ordinals of "
+               "each thread that "
                "restart per configuration and show ring drops, transport and input gaps, "
                "compiled-before-arming per slot, ID exhaustion, fixed site list\n";
 }

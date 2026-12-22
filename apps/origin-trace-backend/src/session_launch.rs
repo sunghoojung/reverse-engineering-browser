@@ -182,6 +182,9 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         // switch would apply silently; only the named option turns it on.
         "REB_NATIVE_PROMISE_STACKS",
         "REB_BRAVE_BINARY",
+        // Filter lists change what a page loads, and no start option names
+        // them yet, so an inherited folder must not turn them on unseen.
+        "REB_BRAVE_COMPONENTS",
         "REB_CAPTURE_DURATION_SECONDS",
     ] {
         command.env_remove(name);
@@ -241,6 +244,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         // Complete recording slows the page and keeps content, so it is on
         // only when the start names it, never from an inherited switch.
         .env("REB_COMPLETE_RECORDING", switch(options.complete_recording))
+        .env("REB_LIGHT_RECORDING", switch(options.light_recording))
         // Settled-value digests are sensitive capture and need named sites.
         .env(
             "REB_NATIVE_JS_INVOCATION_DIGESTS",

@@ -110,6 +110,18 @@ TEST_NAMES = [
     "test-api/RebNativeJsDispatchParentActivation",
     "test-api/RebNativeJsDispatchParentsAcrossManyFunctionsAndActivations",
     "test-api/RebNativeJsDispatchAdmissionAndSiteCap",
+    "test-reb-js-dispatch-reads/RebJsDispatchReadsAliasedCall",
+    "test-reb-js-dispatch-reads/RebJsDispatchReadsSelfCall",
+    "test-reb-js-dispatch-reads/RebJsDispatchReadsCompareChain",
+    "test-reb-js-dispatch-reads/RebJsDispatchReadsRefusedAndUncalled",
+    "test-reb-js-dispatch-reads/RebJsDispatchReadsAreInvisibleToThePage",
+    "test-reb-js-dispatch-reads/RebJsDispatchReadsBytecodeLifetime",
+    "test-reb-js-dispatch-reads/RebJsDispatchReadsAnchorOperand",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersKeepTheirOwnSitesAndRecords",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersFollowTheConfigurationAndEndWhole",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersTerminatedInsideADispatch",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersArmedLateReportAtTheNextCompile",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersRefuseAnotherIsolatesCodeCache",
     "test-api/RebNativeJsInvocationDisabledAndUnarmedBytecodeIdentity",
     "test-api/RebNativeJsInvocationCompilePathOnlyForArmedScripts",
     "test-api/RebNativeJsInvocationArgumentsAndSynchronousSettlement",
@@ -170,6 +182,10 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsScriptOriginMakesTheStackLines",
     "test-reb-js-recording/RebJsSourceUrlNameFollowsFromTheStream",
     "test-reb-js-recording/RebJsOutsideInputsDoNotDisturbTheControlFlow",
+    "test-reb-dispatch/RebDispatchShapesAreRecorded",
+    "test-reb-dispatch/RebDispatchWasmBrTableIsRecorded",
+    "test-reb-dispatch/RebDispatchWasmCallIndirectIsRecorded",
+    "test-reb-dispatch/RebDispatchWasmTailCallIsRecorded",
     "test-reb-host-inputs/RebHostInputsAreOffByDefault",
     "test-reb-host-inputs/RebHostCoverageNeedsTheFlagsThatKeepTheStreamWhole",
     "test-reb-host-inputs/RebHostCallRecordsArgumentsAndResult",
@@ -189,6 +205,9 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostWritesOfTheEmbedderThroughTheApi",
     "test-reb-host-inputs/RebHostReadsThatBringBackAnObjectMakeItAnEntity",
     "test-reb-host-inputs/RebHostTemplateObjectsAndTheirAccessors",
+    "test-reb-host-inputs/RebHostEmbedderObjectsWithoutEmbedderFieldsAreHostObjects",
+    "test-reb-host-inputs/RebHostTheTextOfAnObjectIsAskedOfItsOwnFunctions",
+    "test-reb-host-inputs/RebHostAnUndetectableObjectCrossesByItsClass",
     "test-reb-host-inputs/RebHostCodeGenerationFromStringsIsAskedAndAnswered",
     "test-reb-host-inputs/RebHostRefusedCodeGenerationIsReportedAfterItsQuestion",
     "test-reb-host-inputs/RebHostDynamicImportAndStackTraceFormattingAreAsked",
@@ -217,7 +236,38 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder",
     "test-reb-host-inputs/RebHostReplayOfHandwrittenScenarios",
     "test-reb-host-inputs/RebHostReplayOfRandomPrograms",
-    "test-reb-host-inputs/RebHostReplayOfAnAlteredStreamDiffers",
+    "test-reb-light-recording/RebLightInputsOfAHotLoopAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfOtherPathsAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfHandwrittenProgramsAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfRandomProgramsAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfWasmImportsAtEachTier",
+    "test-reb-light-recording/RebLightStackOverflowDepthDependsOnTheTier",
+    "test-reb-light-recording/RebLightReplayNeedsMoreThanEqualInputs",
+    "test-reb-light-recording/RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords",
+    "test-reb-light-recording/RebLightRecordingCostIsPrinted",
+    "test-reb-light-recording/RebLightFlagKeepsTheCompilersAndDropsTheFastCalls",
+    "test-reb-light-recording/RebLightEachFastCallFlagBreaksTheCoverageClaim",
+    "test-reb-light-recording/RebLightLeavesTheFullStreamAsItWas",
+    "test-reb-light-recording/RebLightStreamHoldsTheTextsAReplayNeeds",
+    "test-reb-light-recording/RebLightPlacesAreThoseOfAFrameWalk",
+    "test-reb-light-recording/RebLightCostOfAPlaceIsPrinted",
+    "test-reb-light-recording/RebLightAWasmModuleTheEmbedderHandsInIsNotHeld",
+    "test-reb-replay-globals/RebReplayFollowsAPageOnAGlobalBuiltFromADump",
+    "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",
+    "test-reb-replay-values/RebReplayReadsAHandlerTableMachineAtEveryDispatch",
+    "test-reb-replay-values/RebReplayReadsAWasmMachineAtEveryDispatch",
+    "test-reb-replay-values/RebReplayJoinsBranchWordsOnlyAcrossBrowserRecords",
+    "test-reb-replay-values/RebReplayCostOfReadingADispatch",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipCountsInsteadOfCalling",
+    "test-reb-wasm-dispatch-skip/RebWasmNoSkipCallsEveryTime",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipIsOneInstruction",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipKeepsTheSameRecords",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipReturnCallIndirect",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipPreservesLiveValues",
+    "test-reb-wasm-dispatch-skip/RebWasmGuestCaptureIsNeverSkipped",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipRefusesWrongUse",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipIsOneIsolate",
+    "test-reb-wasm-dispatch-skip/RebWasmSkippedDispatchCostIsPrinted",
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
     "test-reb-wasm-flow/RebWasmSiteBrLoop",
@@ -326,7 +376,7 @@ def gn_arguments(v8_target_cpu, clang_base):
 # This profile builds without ICU, so the branches under V8_INTL_SUPPORT would
 # never compile. These objects have one, and are compiled again with ICU on
 # (the headers come with the V8 checkout; no ICU library is linked).
-INTL_OBJECTS = ("obj/v8_base_without_compiler/reb-host-inputs.o",)
+INTL_OBJECTS = ("obj/v8_base_without_compiler/reb-host-inputs.o", "obj/reb_replay/session.o")
 
 
 def intl_gn_arguments(gn_args):
@@ -470,16 +520,49 @@ def check_run_tests():
     assert outcomes == {"good": "passed", "bad-1": "failed", "bad-2": "failed"}
 
 
-def check_every_host_input_test_runs():
-    """A cctest of the outside input records that is in no list never runs in CI."""
-    patch = (ROOT / "browser/integration/brave/patches/v8/0031-record-outside-inputs.patch").read_text()
-    start = patch.index("diff --git a/test/cctest/test-reb-host-inputs.cc")
-    end = patch.find("\ndiff --git ", start + 1)
-    section = patch[start:end if end >= 0 else len(patch)]
-    written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
-    assert len(written) > 40, written
-    listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith("test-reb-host-inputs/")}
-    assert written == listed, (sorted(written - listed), sorted(listed - written))
+REPLAY_PATCH = ROOT / "browser/integration/brave/patches/v8/0039-replay-a-recording-offline.patch"
+
+
+def check_every_listed_test_file_runs():
+    """A cctest that a patch adds and no list names never runs in CI."""
+    # A later patch may add tests to a file an earlier one made.
+    for patch_names, test_file, least in (
+        (("0031-record-outside-inputs.patch", "0042-name-wrappers-as-host-objects.patch"),
+         "test-reb-host-inputs", 41),
+        (("0032-record-interpreter-shapes.patch",), "test-reb-dispatch", 3),
+        (("0033-read-values-during-a-replay.patch",), "test-reb-replay-values", 5),
+        (("0034-observe-the-read-that-picks-a-handler.patch",), "test-reb-js-dispatch-reads", 6),
+        (("0035-measure-recording-inputs-alone.patch", "0038-record-inputs-alone-by-flag.patch",
+          "0042-name-wrappers-as-host-objects.patch"), "test-reb-light-recording", 14),
+        (("0036-replay-a-page-on-a-global-from-a-dump.patch",), "test-reb-replay-globals", 1),
+        (("0037-skip-refused-wasm-dispatch.patch",), "wasm/test-reb-wasm-dispatch-skip", 8),
+        (("0040-observe-dispatch-in-worker-isolates.patch",), "test-reb-js-dispatch-workers", 4),
+    ):
+        written = set()
+        for patch_name in patch_names:
+            patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
+            start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")
+            end = patch.find("\ndiff --git ", start + 1)
+            section = patch[start:end if end >= 0 else len(patch)]
+            named = {
+                sign: set(re.findall(
+                    rf"^\{sign}(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
+                for sign in "+-"
+            }
+            written = (written - named["-"]) | named["+"]
+        assert len(written) > least, written
+        # The replay patch takes tests of these files away, which the replay
+        # program's own check has, and adds some.
+        later = REPLAY_PATCH.read_text()
+        start = later.find(f"diff --git a/test/cctest/{test_file}.cc")
+        if start >= 0:
+            end = later.find("\ndiff --git ", start + 1)
+            later = later[start:end if end >= 0 else len(later)]
+            for sign, change in (("-", written.discard), ("+", written.add)):
+                for name in re.findall(rf"^\{sign}(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", later, flags=re.M):
+                    change(name)
+        listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith(Path(test_file).name + "/")}
+        assert written == listed, (sorted(written - listed), sorted(listed - written))
 
 
 def check_gn_arguments():
@@ -500,7 +583,7 @@ def check_gn_arguments():
 
 def self_test():
     check_run_tests()
-    check_every_host_input_test_runs()
+    check_every_listed_test_file_runs()
     check_gn_arguments()
     patches = sorted((ROOT / "browser/integration/brave/patches/v8").glob("*.patch"))
     assert patches
@@ -975,7 +1058,7 @@ def main():
              "--script-executable=" + receipt["gn_script_executable"], "--args=" + gn_args], v8)
         # -k 0 keeps compiling past a failed object, so one run reports every
         # patch that no longer builds instead of only the first.
-        run(["ninja", "-C", "out/native-runtime", "-k", "0", "-j", str(args.jobs), "d8", "cctest"], v8)
+        run(["ninja", "-C", "out/native-runtime", "-k", "0", "-j", str(args.jobs), "d8", "cctest", "reb-replay"], v8)
         binary = v8 / "out/native-runtime/cctest"
         listed = run([str(binary), "--list"], v8, True)
         tests = [cctest_name(name) for name in TEST_NAMES]
@@ -987,7 +1070,24 @@ def main():
             receipt["tests"][test] = outcome
             save_receipt()
 
-        run_tests(tests, lambda test: run([str(binary), test], v8), record)
+        # What a replay outside the test needs of each test's page (its global) is
+        # described by the walker that describes a browser's.
+        env["REB_GLOBAL_WALKER"] = str(ROOT / "tools/global-shape/walk.js")
+        failed = None
+        try:
+            run_tests(tests, lambda test: run([str(binary), test], v8), record)
+        except RuntimeError as error:
+            failed = error
+        # The program a researcher runs, on the recordings the tests above left.
+        if env.get("REB_JS_STREAM_DIR"):
+            run(["python3", str(ROOT / "tools/check-native-replays.py"),
+                 "--program", str(v8 / "out/native-runtime/reb-replay"),
+                 "--recordings", str(Path(env["REB_JS_STREAM_DIR"]).parent),
+                 "--jobs", str(args.jobs), "--report", str(args.receipt.absolute().parent / "native-replays.json")],
+                ROOT)
+            receipt["replays"] = "passed"
+        if failed is not None:
+            raise failed
         if PUBLIC_TEST not in listed.split():
             raise RuntimeError("Expected public native test missing: " + PUBLIC_TEST)
         env["REB_PUBLIC_QUICKJS_WASM"] = str(public_inputs / "quickjs.wasm")

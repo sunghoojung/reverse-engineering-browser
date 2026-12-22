@@ -217,14 +217,23 @@ pub(crate) struct Site {
     pub arm_count: Option<u64>,
     pub loop_range: Option<(usize, usize)>,
     pub buffer_kind: Option<std::borrow::Cow<'static, str>>,
-    /// JavaScript only: UTF-8 byte offset of the `switch` keyword or of the
-    /// `[` opening the callee's computed member, where the native dispatch
-    /// probe anchors this site. None when the probe cannot observe it.
+    /// JavaScript only: UTF-8 byte offset where the native dispatch probe
+    /// anchors this site: the `switch` keyword, the `[` of the member that
+    /// supplies the callee, or the variable in an if ladder's first test. None
+    /// when the probe cannot observe it, and for a self call.
     #[serde(default)]
     pub anchor_offset: Option<usize>,
+    /// A self call only: the `[` of every read that supplies its handler, in
+    /// source order. The probe anchors all of them.
+    #[serde(default)]
+    pub read_anchors: Vec<usize>,
     /// Why a JavaScript site has no probe anchor. Not part of the document.
     #[serde(default)]
     pub anchor_refusal: Option<std::borrow::Cow<'static, str>>,
+    /// JavaScript if ladders only: why a ladder over a buffer is not an
+    /// interpreter candidate.
+    #[serde(default)]
+    pub ladder_left_out: Option<std::borrow::Cow<'static, str>>,
     #[serde(skip)]
     pub table: Option<SiteTable>,
 }
@@ -270,10 +279,15 @@ impl Site {
     /// Bytes this record keeps until the document is written, charged to
     /// the artifact meter so a module of millions of sites stays bounded.
     pub fn retained_bytes(&self) -> u64 {
-        (std::mem::size_of::<Self>() * 2 + self.selector_expression.capacity()) as u64
+        (std::mem::size_of::<Self>() * 2
+            + self.selector_expression.capacity()
+            + self.read_anchors.capacity() * std::mem::size_of::<usize>()) as u64
     }
 
     pub fn role(&self) -> Role {
+        if self.ladder_left_out.is_some() {
+            return Role::Other;
+        }
         role(
             self.kind,
             self.source,
@@ -323,7 +337,7 @@ pub(crate) fn document(artifact_id: &Value, mut sites: Vec<Site>, omissions: Vec
     let listed = sites
         .iter()
         .map(|site| {
-            json!({
+            let mut row = json!({
                 "artifact_id": artifact_id,
                 "dispatch_kind": site.kind.label(),
                 "selector_source": site.source.label(),
@@ -353,7 +367,15 @@ pub(crate) fn document(artifact_id: &Value, mut sites: Vec<Site>, omissions: Vec
                 })),
                 "buffer_kind": site.buffer_kind,
                 "table": site.table.as_ref().map(SiteTable::json),
-            })
+            });
+            if let Some(reason) = &site.ladder_left_out {
+                row["selector"]["ladder_left_out"] = json!(reason);
+            }
+            // Only a self call the probe can observe has this list.
+            if !site.read_anchors.is_empty() {
+                row["location"]["read_anchor_offsets"] = json!(site.read_anchors);
+            }
+            row
         })
         .collect::<Vec<_>>();
     let mut tables = BTreeMap::new();
@@ -395,19 +417,24 @@ pub(crate) struct JsSite {
     pub byte_size: usize,
     pub line: Option<usize>,
     pub column: Option<usize>,
-    pub anchor: Option<usize>,
+    /// Where the probe observes the site: one anchor, or every read that
+    /// feeds a self call. Empty when it cannot.
+    pub anchors: Vec<usize>,
     pub refusal: Option<std::borrow::Cow<'static, str>>,
     pub role: Role,
     pub kind: Kind,
     pub instruction: std::borrow::Cow<'static, str>,
+    pub ladder_left_out: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl JsSite {
-    /// `switch` or `indexed-call`, the probe's two shapes.
+    /// The probe's shape for this site, as the site file and records name it.
     pub fn shape(&self) -> Option<&'static str> {
         match self.instruction.as_ref() {
             "switch" => Some("switch"),
             "indexed call" => Some("indexed-call"),
+            "aliased call" | "self call" => Some("indexed-read"),
+            "if ladder" => Some("compare-chain"),
             _ => None,
         }
     }
@@ -429,14 +456,19 @@ impl Roles {
                     byte_size: site.byte_size.max(1),
                     line: site.line,
                     column: site.column,
-                    anchor: site.anchor_offset,
+                    anchors: site
+                        .anchor_offset
+                        .into_iter()
+                        .chain(site.read_anchors.iter().copied())
+                        .collect(),
                     refusal: site.anchor_refusal.clone(),
                     role: site.role(),
                     kind: site.kind,
                     instruction: site.instruction.clone(),
+                    ladder_left_out: site.ladder_left_out.clone(),
                 })
                 .collect();
-            js_sites.sort_by_key(|site| (site.byte_offset, site.anchor));
+            js_sites.sort_by_key(|site| (site.byte_offset, site.anchors.first().copied()));
         }
         Self {
             meter: meter.clone(),
@@ -470,7 +502,7 @@ impl Roles {
     pub fn js_anchor(&self, anchor: usize) -> Option<&JsSite> {
         self.js_sites
             .iter()
-            .find(|site| site.anchor == Some(anchor))
+            .find(|site| site.anchors.contains(&anchor))
     }
 
     /// Every classified JavaScript site in source order.

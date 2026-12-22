@@ -245,6 +245,60 @@ fn wasm_selectors_are_scoped_to_each_dispatch_site() {
     assert_schema(&document);
 }
 
+/// A complete recording takes no samples, so a workspace with none says the
+/// recording has the branches, and never that the browser lacks a sampler.
+#[test]
+fn a_complete_recording_workspace_says_its_samples_were_left_to_the_recording() {
+    let selected = [
+        0x01, 0x01, 0x7f, 0x03, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6a, 0x21, 0x00, 0x41, 0x00, 0x2d,
+        0x00, 0x00, 0x1a, 0x10, 0x00, 0x41, 0x00,
+    ]
+    .into_iter()
+    .chain(br_table(2))
+    .chain([0x0b, 0x0b])
+    .collect::<Vec<_>>();
+    let bytes = wasm_module(&[&selected], None);
+    let (root, _, sampled) = analyze_artifact(&bytes, "wasm", &[]);
+    let detail = |document: &Value| {
+        document["workspaces"][0]["coverage"]["omissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|omission| omission["reason"] == "sampler-unavailable")
+            .unwrap()["detail"]
+            .clone()
+    };
+    assert!(
+        detail(&sampled)
+            .as_str()
+            .unwrap()
+            .starts_with("No native dispatch samples")
+    );
+    for (complete, dispatch, left) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        fs::write(
+            root.path().join("capture-configuration-v1.json"),
+            json!({"complete_recording": complete,
+                "captures": {"wasm_dispatch": dispatch, "wasm_call_indirect": false}})
+            .to_string(),
+        )
+        .unwrap();
+        crate::vm::store(root.path(), &root.path().join("events.jsonl")).unwrap();
+        let document: Value = serde_json::from_slice(
+            &fs::read(root.path().join("analysis/vm-opcode-workspace-v2.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            detail(&document) == crate::session_completeness::files::SAMPLES_LEFT_TO_RECORDING,
+            left,
+            "complete {complete}, dispatch {dispatch}"
+        );
+    }
+}
+
 #[test]
 fn wasm_related_br_tables_join_the_workspace_and_unrelated_ones_stay_out() {
     // f0 is the ranked interpreter: loop, advancing local, memory read, call.

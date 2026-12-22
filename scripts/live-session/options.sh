@@ -38,6 +38,15 @@ readonly token_path="${session_directory}/broker.token"
 # profile and wins over both.
 readonly fresh_profile="${REB_FRESH_PROFILE:-0}"
 readonly research_profile_root="${REB_RESEARCH_PROFILE_ROOT:-${live_session_root%/*}/research-profiles}"
+# A folder with the filter lists of Shields for this one session, prepared from
+# an official Brave (docs/development/brave-filter-lists.md). Unset, the session
+# has none. There is no default folder: whether lists are on must follow from how
+# the session was started, not from what a Mac happens to hold.
+brave_components="${REB_BRAVE_COMPONENTS:-}"
+readonly brave_components="${brave_components%/}"
+# Origin Trace is opened with this environment and starts later sessions with
+# its own, so the setting ends here, with the session it was given for.
+unset REB_BRAVE_COMPONENTS
 readonly native_console_directory="${session_directory}/native-console"
 readonly brave_cache_root="${REB_BRAVE_CACHE_ROOT:-}"
 readonly category_mask_setting="${REB_CAPTURE_CATEGORY_MASK:-4095}"
@@ -97,6 +106,12 @@ readonly native_debugger="${REB_NATIVE_DEBUGGER:-0}"
 # storing more would leave less free than the artifact receiver's reserve
 # (artifact_disk_reserve_mib above), so one reserve covers both.
 readonly complete_recording="${REB_COMPLETE_RECORDING:-0}"
+# Light recording (protocol/native-recording-stream-v1.md, "The light stream"):
+# the same recorder and the same waiting, but V8 stores only what comes in from
+# outside the page's code and none of its steps, so it keeps its optimizing
+# compilers. A replay adds the steps later. Off unless a session names it, never
+# together with a complete recording, and for the same targets only.
+readonly light_recording="${REB_LIGHT_RECORDING:-0}"
 capture_canvas_images="${REB_CAPTURE_CANVAS_IMAGES:-}"
 # Raw request paths, queries and bounded request bodies (native-network-v2.md).
 # Body length, type and digest are recorded whenever Network capture is on.
@@ -154,10 +169,24 @@ mask_default() {
 implied_default() {
   if [[ "${complete_recording}" == 1 ]]; then echo 1; else mask_default "$1"; fi
 }
-# Wasm dispatch needs VM (512) and Artifact (1024).
-native_wasm_dispatch="${native_wasm_dispatch:-$(implied_default 1536)}"
-native_wasm_call_indirect="${native_wasm_call_indirect:-$(implied_default 1536)}"
-native_wasm_every_record="${native_wasm_every_record:-$([[ "${complete_recording}" == 1 ]] && echo 1 || echo 0)}"
+# Wasm dispatch samples slow the code they watch many times over, so a light
+# recording, which exists to leave the page near its own speed, has none.
+wasm_default() {
+  if [[ "${light_recording}" == 1 ]]; then echo 0; else mask_default 1536; fi
+}
+# Wasm dispatch needs VM (512) and Artifact (1024). A complete recording holds
+# every branch, so it arms a probe only when one is asked for: by its own
+# switch, by every record, or by a guest adapter, which needs br_table's.
+if [[ "${complete_recording}" == 1 ]]; then
+  complete_probe="$([[ "${native_wasm_every_record}" == 1 ]] && echo 1 || echo 0)"
+  native_wasm_dispatch="${native_wasm_dispatch:-$([[ -n "${native_guest_adapter}" ]] && echo 1 || echo "${complete_probe}")}"
+  native_wasm_call_indirect="${native_wasm_call_indirect:-${complete_probe}}"
+  native_wasm_every_record="${native_wasm_every_record:-$([[ "${native_wasm_dispatch}${native_wasm_call_indirect}" == *1* ]] && echo 1 || echo 0)}"
+else
+  native_wasm_dispatch="${native_wasm_dispatch:-$(wasm_default)}"
+  native_wasm_call_indirect="${native_wasm_call_indirect:-$(wasm_default)}"
+  native_wasm_every_record="${native_wasm_every_record:-0}"
+fi
 # Request stacks need Network (256) and Artifact (1024). The default is dropped,
 # with a launch log line, by a Brave that predates the flag; an explicit 1
 # keeps the strict check, and so does a complete recording, which never starts
@@ -295,8 +324,9 @@ if [[ "${native_wasm_every_record}" == 1 ]] &&
    [[ -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}" ]]; then
   fail_live_session 2 "REB_NATIVE_WASM_EVERY_RECORD keeps every record, so it takes no REB_NATIVE_WASM_SAMPLES_PER_FUNCTION or REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE."
 fi
+# A complete recording arms no probe unasked and refuses these below by name.
 if [[ -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}${native_wasm_function_allow}${native_wasm_function_deny}${native_wasm_module_allowlist}" || "${native_wasm_every_record}" == 1 ]] &&
-   [[ "${native_wasm_dispatch}" != 1 && "${native_wasm_call_indirect}" != 1 ]]; then
+   [[ "${native_wasm_dispatch}" != 1 && "${native_wasm_call_indirect}" != 1 && "${complete_recording}" != 1 ]]; then
   fail_live_session 2 "Wasm sample budget options require REB_NATIVE_WASM_DISPATCH=1 or REB_NATIVE_WASM_CALL_INDIRECT=1."
 fi
 if [[ -n "${native_guest_adapter}" ]]; then
@@ -396,6 +426,13 @@ readonly profile_path profile_kind
 if [[ "${localhost_only}" != 0 && "${localhost_only}" != 1 ]]; then
   fail_live_session 2 "REB_LOCALHOST_ONLY must be 0 or 1."
 fi
+if [[ -n "${brave_components}" && ( "${brave_components}" != /* || ! -d "${brave_components}" ) ]]; then
+  fail_live_session 2 "REB_BRAVE_COMPONENTS must name an absolute folder of Brave's filter lists."
+fi
+# A localhost-only session answers for its own fixtures, not for a visitor.
+if [[ -n "${brave_components}" && "${localhost_only}" == 1 ]]; then
+  fail_live_session 2 "REB_LOCALHOST_ONLY=1 takes no filter lists. Leave out REB_BRAVE_COMPONENTS."
+fi
 if [[ "${embedded_session}" != 0 && "${embedded_session}" != 1 ]]; then
   fail_live_session 2 "REB_EMBEDDED_SESSION must be 0 or 1."
 fi
@@ -418,16 +455,40 @@ fi
 if [[ "${complete_recording}" != 0 && "${complete_recording}" != 1 ]]; then
   fail_live_session 2 "REB_COMPLETE_RECORDING must be 0 or 1."
 fi
+if [[ "${light_recording}" != 0 && "${light_recording}" != 1 ]]; then
+  fail_live_session 2 "REB_LIGHT_RECORDING must be 0 or 1."
+fi
+# What the session's recorder stores: off, complete (every step) or light (the
+# outside inputs alone). Everything that only needs to know whether there is a
+# recorder reads this.
+recording_mode=off
+if [[ "${light_recording}" == 1 ]]; then
+  recording_mode=light
+  if [[ "${complete_recording}" == 1 ]]; then
+    fail_live_session 2 "REB_COMPLETE_RECORDING and REB_LIGHT_RECORDING name two different recordings of one session. Set one of them."
+  fi
+  if [[ "${capture_request_content}" != 1 ]]; then
+    fail_live_session 2 "REB_LIGHT_RECORDING keeps request content, so it cannot start with REB_CAPTURE_REQUEST_CONTENT=0 or a category mask without Network and Artifact (1280)."
+  fi
+  if [[ "${native_wasm_dispatch}${native_wasm_call_indirect}${native_wasm_every_record}" != 000 ||
+        -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}${native_wasm_function_allow}${native_wasm_function_deny}${native_wasm_module_allowlist}" ]]; then
+    fail_live_session 2 "REB_LIGHT_RECORDING takes no Wasm samples, which would slow the page it is to leave near its own speed: leave the REB_NATIVE_WASM switches unset. A replay of the recording has every step."
+  fi
+  if (( category_mask != 4095 )); then
+    fail_live_session 2 "REB_LIGHT_RECORDING records every category, so REB_CAPTURE_CATEGORY_MASK must be 4095 or unset."
+  fi
+fi
 if [[ "${complete_recording}" == 1 ]]; then
+  recording_mode=complete
   for complete_implied in REB_CAPTURE_REQUEST_CONTENT:"${capture_request_content}" \
-      REB_NATIVE_REQUEST_STACKS:"${native_request_stacks}" \
-      REB_NATIVE_WASM_DISPATCH:"${native_wasm_dispatch}" \
-      REB_NATIVE_WASM_CALL_INDIRECT:"${native_wasm_call_indirect}" \
-      REB_NATIVE_WASM_EVERY_RECORD:"${native_wasm_every_record}"; do
+      REB_NATIVE_REQUEST_STACKS:"${native_request_stacks}"; do
     if [[ "${complete_implied#*:}" != 1 ]]; then
-      fail_live_session 2 "REB_COMPLETE_RECORDING keeps request content, request stacks, Wasm dispatch and every Wasm record, so it cannot start with ${complete_implied%%:*}=0. Leave it unset."
+      fail_live_session 2 "REB_COMPLETE_RECORDING keeps request content and request stacks, so it cannot start with ${complete_implied%%:*}=0. Leave it unset."
     fi
   done
+  if [[ "${native_wasm_dispatch}${native_wasm_call_indirect}" == *1* && "${native_wasm_every_record}" != 1 ]]; then
+    fail_live_session 2 "Wasm samples beside a complete recording keep every record, so it cannot start with REB_NATIVE_WASM_EVERY_RECORD=0. Leave it unset."
+  fi
   if [[ -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}${native_wasm_function_allow}${native_wasm_function_deny}${native_wasm_module_allowlist}" ]]; then
     fail_live_session 2 "REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist."
   fi
@@ -435,3 +496,4 @@ if [[ "${complete_recording}" == 1 ]]; then
     fail_live_session 2 "REB_COMPLETE_RECORDING records every category, so REB_CAPTURE_CATEGORY_MASK must be 4095 or unset."
   fi
 fi
+readonly recording_mode

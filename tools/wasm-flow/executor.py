@@ -188,6 +188,10 @@ class World:
         s.st.record(kind, payload, words)
 
 
+def signed(v):
+    return v - (1 << 32) if v >= 1 << 31 else v
+
+
 def frames(w):
     return 0 if 'depth' in ABL else w.depth
 
@@ -512,6 +516,8 @@ def exec_body(w, inst, fi, f):
                     r = int(a2 == b2)
                 elif c == 0x47:
                     r = int(a2 != b2)
+                elif c == 0x48:
+                    r = int(signed(a2) < signed(b2))
                 elif c == 0x49:
                     r = int(a2 < b2)
                 elif c == 0x4B:
@@ -522,6 +528,13 @@ def exec_body(w, inst, fi, f):
                     r = (a2 - b2) & 0xFFFFFFFF
                 elif c == 0x6C:
                     r = (a2 * b2) & 0xFFFFFFFF
+                elif c == 0x6D:
+                    if b2 == 0:
+                        raise trap(TRAP_DIV0, pc)
+                    if a2 == 0x80000000 and b2 == 0xFFFFFFFF:
+                        raise ValueError('the model has no trap for a quotient that does not fit')
+                    r = abs(signed(a2)) // abs(signed(b2))
+                    r = (r if (a2 ^ b2) < 0x80000000 else -r) & 0xFFFFFFFF
                 elif c in (0x6E, 0x70):
                     if b2 == 0:
                         raise trap(TRAP_DIV0 if c == 0x6E else TRAP_REM0, pc)
@@ -530,6 +543,8 @@ def exec_body(w, inst, fi, f):
                     r = a2 & b2
                 elif c == 0x73:
                     r = a2 ^ b2
+                elif c == 0x75:
+                    r = signed(a2) >> (b2 & 31) & 0xFFFFFFFF
                 elif c == 0x76:
                     r = a2 >> (b2 & 31)
                 else:

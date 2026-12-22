@@ -35,7 +35,8 @@
       function isVmJavaScriptNestedGuests(workspace, nested) {
         const rows = workspace.native_js_observations ?? [];
         const byEvent = new Map(rows.map(row => [vmSampleEventKey(row.event), row]));
-        const scope = row => `${row.event.session_id}:${row.event.process_id}:${row.thread_id}`;
+        // The context keeps apart two workers that had one thread ID in turn.
+        const scope = row => `${row.event.session_id}:${row.event.process_id}:${row.thread_id}:${row.context_id ?? ''}`;
         const grouped = vmGroupByKey(rows, row => `${scope(row)}:${row.activation_id}`);
         const activations = new Map();
         const activation = (sample, id) => {
@@ -48,8 +49,16 @@
           return site && site.role === 'interpreter-candidate' && site.dispatch_kind !== 'threaded' &&
             vmWorkspaceExact(value, ['function_index', 'byte_offset', 'line', 'column', 'anchor_offset']) &&
             value.function_index === null && value.byte_offset === site.location.byte_offset && value.line === site.location.line &&
-            value.column === site.location.column && value.anchor_offset === site.location.anchor_offset;
+            value.column === site.location.column && value.anchor_offset === row.anchor_offset;
         };
+        // A read picks a handler before its call, so a parent with one before
+        // the child began cannot name the handler that drove it.
+        const firstReads = new Map();
+        for (const row of rows) {
+          if (row.shape !== 'indexed-read') continue;
+          const key = `${scope(row)}:${row.activation_id}`, sequence = BigInt(row.event.sequence_number);
+          if (!firstReads.has(key) || sequence < firstReads.get(key)) firstReads.set(key, sequence);
+        }
         const inners = new Set();
         for (const row of nested) {
           if (!vmWorkspaceExact(row, ['confidence', 'runtime', 'outer', 'inner']) || row.confidence !== 'observed' || row.runtime !== 'javascript') return false;
@@ -72,6 +81,7 @@
           // The parent dispatched before the child began, and the driver is
           // its last dispatch before then.
           if (children[0] !== first || driverSequence >= firstSequence ||
+            firstReads.get(`${scope(first)}:${outer.activation_id}`) < firstSequence ||
             vmSequencesBelow(parent, firstSequence) === 0 ||
             vmSequencesBelow(parent, firstSequence) !== vmSequencesBelow(parent, driverSequence + 1n) ||
             inner.sample_count !== children.length || !Array.isArray(inner.events) || inner.events.length !== Math.min(children.length, 8) ||
@@ -145,7 +155,7 @@
           'unknowns', 'runtime', 'source_artifact_sha256', 'capture_mode', 'samples', 'sample_count', 'traversal', 'captured_module_preview', 'dispatch_inventory',
           'dispatch_classification', 'evidence_class', 'machine_state', 'handler_tables', 'native_wasm_observations', 'native_wasm_observation_count', 'native_guest_samples', 'native_guest_sample_count',
           'native_wasm_indirect_observations', 'native_wasm_indirect_observation_count',
-          'observed_claims', 'nested_guests', 'native_js_observations', 'native_js_observation_count', 'js_dispatch_arming'
+          'observed_claims', 'nested_guests', 'native_js_observations', 'native_js_observation_count', 'native_js_contexts', 'js_dispatch_arming'
         ])) || !isCanonicalInteger(workspace.interpreter_artifact_id, 0n, uint64Max) ||
           (workspace.bytecode_artifact_id !== undefined && !isCanonicalInteger(workspace.bytecode_artifact_id, 0n, uint64Max)) ||
           typeof workspace.finding_id !== 'string' || !/^[0-9a-f]{24}$/.test(workspace.finding_id) ||
@@ -189,6 +199,8 @@
           !isSafeIntegerInRange(jsCount, jsRows.length, Number.MAX_SAFE_INTEGER) ||
           (jsCount > jsRows.length) !== workspace.coverage.omissions.some(row => row.reason === 'native-js-observation-limit') ||
           (jsCount > jsRows.length && jsRows.length !== 4096) ||
+          (workspace.native_js_contexts !== undefined && (workspace.native_js_observations === undefined ||
+            !vmNativeJsContextsValid(workspace.native_js_contexts, jsRows, jsCount))) ||
           (workspace.js_dispatch_arming !== undefined && (workspace.runtime !== 'javascript' ||
             !isVmJsDispatchArming(workspace.js_dispatch_arming, workspace)))) return false;
         const nativeRows = workspace.native_wasm_observations ?? [];

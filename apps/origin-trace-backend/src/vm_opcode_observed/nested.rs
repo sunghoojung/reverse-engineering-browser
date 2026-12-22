@@ -254,14 +254,17 @@ pub(super) fn nested(inputs: &Inputs<'_>, derived: &mut Derived) {
     }
 }
 
-/// (session, process, thread, activation) of a native JavaScript row.
-type Activation = (String, u64, u64, u64);
+/// (session, process, thread, context, activation) of a native JavaScript row.
+/// Activation IDs restart in each isolate, and a thread ID is used again after
+/// a worker ends, so the context keeps two workers apart.
+type Activation = (String, u64, u64, String, u64);
 
 fn activation(row: &Value, id: u64) -> Option<Activation> {
     Some((
         row["event"]["session_id"].as_str()?.to_owned(),
         row["event"]["process_id"].as_u64()?,
         row["thread_id"].as_u64()?,
+        row["context_id"].as_str()?.to_owned(),
         id,
     ))
 }
@@ -271,6 +274,11 @@ fn activation(row: &Value, id: u64) -> Option<Activation> {
 /// another interpreter-candidate site and neither site is a threaded cycle,
 /// whose handler-to-handler calls are the same guest rather than a nested one.
 /// The parent is a call-stack relation at the child's first dispatch.
+///
+/// A dispatch recorded where the handler is called is the one running when the
+/// child began. A read that picks a handler is not: the call comes later, after
+/// other calls, or never. Once a parent has such a record, which of its
+/// handlers drove the child is unknown, and the child stays unproven.
 pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
     if !inputs
         .javascript
@@ -299,6 +307,13 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
     for rows in groups.values_mut() {
         rows.sort_by_key(|row| sequence(&row["event"]));
     }
+    let first_reads = groups
+        .iter()
+        .filter_map(|(key, rows)| {
+            let read = rows.iter().find(|row| row["shape"] == "indexed-read")?;
+            Some((key, sequence(&read["event"])?))
+        })
+        .collect::<HashMap<_, _>>();
     let index = inputs
         .events
         .iter()
@@ -308,6 +323,7 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
         })
         .collect::<HashMap<_, _>>();
     let sequences = Sequences::new(&index, &["gap", "js_dispatch_observation"]);
+    let mut picked = 0u64;
     let mut unproven = 0u64;
     for key in &order {
         let rows = &groups[key];
@@ -316,14 +332,17 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
             continue;
         };
         let linked = (|| {
-            let parents = groups.get(&activation(first, parent)?)?;
+            let parent_key = activation(first, parent)?;
+            let parents = groups.get(&parent_key)?;
             let child_key = identity(&first["event"])?;
             let child_site = native_js_site(inputs.roles, first)?;
             // The parent's dispatch running when the child activation began.
             let outer = last_before(parents, child_key.2)?;
             let outer_site = native_js_site(inputs.roles, outer)?;
-            if outer_site.anchor == child_site.anchor {
+            if std::ptr::eq(outer_site, child_site) {
                 // A reentrant activation of one dispatcher, not a nested guest.
+                // In a self call every handler that returns the next one is an
+                // activation of the same site.
                 return Some(None);
             }
             if [outer_site, child_site].iter().any(|site| {
@@ -331,6 +350,13 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
                     || site.kind == crate::vm::dispatch_shape::Kind::Threaded
             }) {
                 return None;
+            }
+            if first_reads
+                .get(&parent_key)
+                .is_some_and(|read| *read < child_key.2)
+            {
+                picked += 1;
+                return Some(None);
             }
             let start = sequence(&outer["event"])?;
             let contiguous = sequences.contiguous(&child_key.0, child_key.1, start, child_key.2);
@@ -350,7 +376,7 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
                 "runtime": "javascript",
                 "outer": {
                     "activation_id": parent,
-                    "site": javascript_site_json(outer_site),
+                    "site": javascript_site_json(outer_site, outer),
                     "dispatch_event": outer["event"],
                     "selector": outer["selector"],
                     "selector_kind": outer["selector_kind"],
@@ -359,7 +385,7 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
                 },
                 "inner": {
                     "activation_id": first["activation_id"],
-                    "site": javascript_site_json(child_site),
+                    "site": javascript_site_json(child_site, first),
                     "first_event": first["event"],
                     "sample_count": rows.len(),
                     "events": rows.iter().take(MAX_LISTED_EVENTS).map(|row| row["event"].clone()).collect::<Vec<_>>(),
@@ -379,6 +405,12 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
         derived.omissions.push(json!({"reason":"nested-guest-unproven","detail":format!(
             "{} a parent activation but cannot be linked as a nested guest: a retained parent dispatch before it, interpreter-candidate sites or a site outside a threaded cycle is missing.",
             plural(unproven, "native JavaScript activation names", "native JavaScript activations name")
+        )}));
+    }
+    if picked > 0 {
+        derived.omissions.push(json!({"reason":"nested-guest-unproven","detail":format!(
+            "{} a parent that picks its handlers before it calls them, so which one was running is unknown.",
+            plural(picked, "native JavaScript activation names", "native JavaScript activations name")
         )}));
     }
 }

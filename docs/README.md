@@ -37,6 +37,13 @@ skills under `.agents/skills/`.
 - [Agent feature coverage](development/agent-feature-coverage.md): every
   Origin Trace feature, the operations behind it and the permission level it
   needs, with what is not exposed and why.
+- [Agent swarm playbook](development/agent-swarm-playbook.md): how several
+  agents split, test and merge the work on one captured virtual machine.
+- [vmre](../tools/vmre_kit/README.md): a few commands for the first questions
+  about an interpreter in a captured page.
+- [Twin runs](../tools/twin_runs/README.md): comparing two stored sessions of
+  one page to see whether capture changed what it did, and what each capture
+  costs a page that times itself
 - [Document-start Console scripts](development/console-document-start-scripts.md):
   enabling the separately armed experiment, writing a rule that cannot widen,
   and the example snippet for the local synthetic page
@@ -45,6 +52,11 @@ skills under `.agents/skills/`.
   the v0.6.1 build runbook, browser build, provenance, pinned hosting,
   pairing pin and publication
 - [Brave distribution builds](development/brave-distribution.md)
+- [Filter lists for one session](development/brave-filter-lists.md): Shields'
+  lists in a `make live` session, what they change, and how a session records them
+- [Parity with the official Brave](development/brave-parity.md): what a page
+  can tell apart, how to measure it again, and how to keep
+  the pin current
 - [v0.3.2 companion-only release](development/companion-release.md) (historical)
 - [October 21, 2026 integrated development build](development/dev-build-2026-10-21.md):
   source revisions, available companion preview, validation results, and remaining
@@ -80,6 +92,8 @@ current product path.
 
 - [WASM captured module inspection v1](./product/wasm-inspection-v1.md)
 - [WASM offline function runs v1](./product/wasm-offline-runner-v1.md)
+- [Reading values from a replay v1](./product/value-replay-v1.md)
+- [The replay tool v1](./product/replay-tool-v1.md)
 
 - [Action Scope Policy v1](./product/action-scope-policy-v1.md)
 - [Analysis catalog v1](./product/analysis-catalog-v1.md)

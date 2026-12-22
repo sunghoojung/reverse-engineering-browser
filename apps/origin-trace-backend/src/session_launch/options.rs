@@ -37,6 +37,12 @@ pub struct StartOptions {
     /// fill the disk. Off unless named, never inherited and never for passive
     /// observation; it needs a browser that has the recorder.
     pub complete_recording: bool,
+    /// Light recording: the same recorder, but V8 stores only what comes in
+    /// from outside the pages' code and none of the steps, so it keeps its
+    /// optimizing compilers. Keeps request content and takes no Wasm samples.
+    /// Off unless named, never inherited, never for passive observation and
+    /// never together with complete_recording.
+    pub light_recording: bool,
     /// Set when a budget field was present but not the documented shape.
     pub wasm_budget_malformed: bool,
     pub guest_adapter: Option<PathBuf>,
@@ -109,26 +115,37 @@ impl StartOptions {
     /// launcher, a default whose categories category_mask lacks is off, while
     /// an explicit true still needs them and is refused. Content capture
     /// defaults on only for a start confirmed with confirm_sensitive_capture.
-    /// Complete recording turns on what it implies (request content, request
-    /// stacks, Wasm dispatch and every Wasm record) whatever the mask or the
+    /// Complete recording turns on what it implies (request content and request
+    /// stacks; Wasm samples only when asked for) whatever the mask or the
     /// confirmation, so a start that lacks either is refused by `validate`
     /// instead of recording less; a switch named false stays false and is
     /// refused there as a contradiction. Its request stacks are strict, so a
-    /// Brave without them refuses the start. Call it after category_mask, the
-    /// invocation sites, complete_recording and the confirmation are set.
+    /// Brave without them refuses the start. Light recording turns request
+    /// content on the same way and leaves Wasm dispatch off. Call it after category_mask, the
+    /// invocation sites, the two recordings and the confirmation are set.
     pub fn resolve(&mut self, switches: Switches) {
         let mask = self.category_mask.unwrap_or(4095);
         let holds = |bits: u32| mask & bits == bits;
         let confirmed = self.confirm_sensitive_capture;
         let complete = self.complete_recording;
         let invocation = self.js_invocation_sites.is_some() || self.js_invocation_saved_sites;
-        self.wasm_dispatch = switches.wasm_dispatch.unwrap_or(complete || holds(1536));
-        self.wasm_call_indirect = switches
-            .wasm_call_indirect
-            .unwrap_or(complete || holds(1536));
-        self.wasm_every_record = switches
-            .wasm_every_record
-            .unwrap_or(self.wasm_every_record || complete);
+        let light = self.light_recording;
+        // A complete recording holds every branch, so it arms a probe only
+        // when one is asked for: by its switch, by every record, or by a guest
+        // adapter, which needs br_table's.
+        let every = self.wasm_every_record || switches.wasm_every_record == Some(true);
+        let sampled = if complete {
+            every
+        } else {
+            !light && holds(1536)
+        };
+        self.wasm_dispatch = switches
+            .wasm_dispatch
+            .unwrap_or(sampled || (complete && self.guest_adapter.is_some()));
+        self.wasm_call_indirect = switches.wasm_call_indirect.unwrap_or(sampled);
+        self.wasm_every_record = switches.wasm_every_record.unwrap_or(
+            self.wasm_every_record || (complete && (self.wasm_dispatch || self.wasm_call_indirect)),
+        );
         self.quiet = switches.quiet.unwrap_or(true);
         self.request_stacks = switches.request_stacks.unwrap_or(complete || holds(1280));
         self.request_stacks_if_supported = switches.request_stacks.is_none() && !complete;
@@ -136,7 +153,7 @@ impl StartOptions {
         self.canvas_images = switches.canvas_images.unwrap_or(confirmed && holds(1025));
         self.request_content = switches
             .request_content
-            .unwrap_or(complete || (confirmed && holds(1280)));
+            .unwrap_or(complete || light || (confirmed && holds(1280)));
         self.js_invocation_digests = switches
             .js_invocation_digests
             .unwrap_or(confirmed && invocation && self.request_content);
@@ -212,6 +229,7 @@ impl StartOptions {
             wasm_function_deny: indexes("wasm_function_deny", &mut wasm_budget_malformed),
             wasm_module_allowlist: digests("wasm_module_allowlist", &mut wasm_budget_malformed),
             complete_recording: flag("complete_recording"),
+            light_recording: flag("light_recording"),
             wasm_budget_malformed,
             guest_adapter: path("guest_adapter"),
             js_dispatch_sites: path("js_dispatch_sites"),
@@ -280,6 +298,9 @@ impl StartOptions {
         }
         if self.complete_recording {
             self.validate_complete_recording()?;
+        }
+        if self.light_recording {
+            self.validate_light_recording()?;
         }
         if self.wasm_every_record
             && (self.wasm_samples_per_function.is_some()
@@ -425,15 +446,15 @@ impl StartOptions {
         for (name, on) in [
             ("request_content", self.request_content),
             ("request_stacks", self.request_stacks),
-            ("wasm_dispatch", self.wasm_dispatch),
-            ("wasm_call_indirect", self.wasm_call_indirect),
-            ("wasm_every_record", self.wasm_every_record),
         ] {
             if !on {
                 return Err(format!(
-                    "complete_recording keeps request content, request stacks, Wasm dispatch and every Wasm record, so it cannot start with {name} false. Leave {name} unset."
+                    "complete_recording keeps request content and request stacks, so it cannot start with {name} false. Leave {name} unset."
                 ));
             }
+        }
+        if (self.wasm_dispatch || self.wasm_call_indirect) && !self.wasm_every_record {
+            return Err("Wasm samples beside a complete recording keep every record, so it cannot start with wasm_every_record false. Leave wasm_every_record unset.".into());
         }
         if self.wasm_samples_per_function.is_some()
             || self.wasm_samples_per_indirect_site.is_some()
@@ -452,6 +473,34 @@ impl StartOptions {
         Ok(())
     }
 
+    /// What light recording needs, refused the same way and for the same reason.
+    fn validate_light_recording(&self) -> Result<(), String> {
+        if self.complete_recording {
+            return Err("complete_recording and light_recording name two different recordings of one session. Name one of them".into());
+        }
+        if !self.request_content {
+            return Err("light_recording keeps request content, so it cannot start with request_content false. Leave request_content unset.".into());
+        }
+        if self.wasm_dispatch
+            || self.wasm_call_indirect
+            || self.wasm_every_record
+            || self.wasm_samples_per_function.is_some()
+            || self.wasm_samples_per_indirect_site.is_some()
+            || !self.wasm_function_allow.is_empty()
+            || !self.wasm_function_deny.is_empty()
+            || !self.wasm_module_allowlist.is_empty()
+        {
+            return Err("light_recording takes no Wasm samples, which would slow the page it is to leave near its own speed, so leave wasm_dispatch, wasm_call_indirect and every Wasm sample option unset. A replay of the recording has every step".into());
+        }
+        if self.category_mask.is_some_and(|mask| mask != 4095) {
+            return Err("light_recording records every category, so category_mask must be 4095 or left unset".into());
+        }
+        if !self.confirm_sensitive_capture {
+            return Err("light_recording keeps every value the pages receive, request paths, queries and bodies, headers including Cookie, Set-Cookie and Authorization, and every response body. It requires confirm_sensitive_capture and a target you own or are authorized to test; it is never for passive observation of public pages".into());
+        }
+        Ok(())
+    }
+
     /// The options the session actually ran with, defaults included.
     pub fn effective(&self) -> Value {
         let mut value = json!({
@@ -464,6 +513,7 @@ impl StartOptions {
             "wasm_module_allowlist": self.wasm_module_allowlist,
             "wasm_every_record": self.wasm_every_record,
             "complete_recording": self.complete_recording,
+            "light_recording": self.light_recording,
             "quiet": self.quiet,
             "category_mask": self.category_mask.unwrap_or(4095),
             "localhost_only": self.localhost_only,

@@ -56,6 +56,31 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
     summary
 }
 
+/// The aborted streams that lost nothing, as the receiver checked them: empty
+/// ones the sender called empty, and ones whose bytes it had already stored. A
+/// record from before the receiver checked holds neither count.
+fn proven_aborts(record: &Value) -> (u64, u64) {
+    let empty = number(record, "streams", "aborted_empty");
+    let stored = number(record, "streams", "aborted_stored");
+    match empty.checked_add(stored) {
+        Some(sum) if sum <= number(record, "streams", "aborted") => (empty, stored),
+        _ => (0, 0),
+    }
+}
+
+fn unproven_aborts(record: &Value) -> u64 {
+    let (empty, stored) = proven_aborts(record);
+    number(record, "streams", "aborted") - empty - stored
+}
+
+/// The unproven aborts the receiver named, for the cause that reports them.
+fn named_aborts(record: &Value) -> Vec<Value> {
+    record["aborted_streams"]
+        .as_array()
+        .map(|streams| streams.iter().take(16).cloned().collect())
+        .unwrap_or_default()
+}
+
 /// The artifacts the events name against the manifest. An event that names an
 /// artifact in its header says the browser meant to store it, so an id that no
 /// manifest entry holds is an artifact that is not stored, and one thing
@@ -103,7 +128,7 @@ fn names(inputs: &Inputs<'_>, stop: Option<&Value>, summary: &mut Value, causes:
         streams("abandoned"),
         streams("open_at_stop"),
         streams("dropped_after_refusal"),
-        streams("aborted"),
+        stop.map_or(0, unproven_aborts),
         stop.map_or(0, |record| {
             number(record, "recovery", "removed_stream_files")
         }),
@@ -222,7 +247,7 @@ fn stop_record<'a>(
     } else {
         json!({
             "state": record["state"], "clean": record["clean"], "reason": record["reason"],
-            "streams": record["streams"], "artifacts": record["artifacts"],
+            "streams": record["streams"], "aborted_streams": named_aborts(record), "artifacts": record["artifacts"],
             "refusals": record["refusals"], "recovery": record["recovery"],
             "durability": record["durability"],
         })
@@ -269,17 +294,43 @@ fn stop_record<'a>(
             .count(lost),
         );
     }
-    if streams("aborted") > 0 {
+    let unproven = unproven_aborts(record);
+    if unproven > 0 {
+        let named = named_aborts(record);
+        let mut message = format!(
+            "{} were aborted by the sender before they finished, and nothing shows they held nothing to store, so those artifacts are not stored.",
+            plural(unproven, "stream", "streams")
+        );
+        if let Some(first) = named.first() {
+            message.push_str(&format!(
+                " The first: a {} of {} bytes, artifact {}, created by event {}.",
+                first["kind"].as_str().unwrap_or("?"),
+                first["bytes"].as_u64().unwrap_or(0),
+                first["artifact_id"].as_str().unwrap_or("?"),
+                first["creator_event_id"].as_str().unwrap_or("?"),
+            ));
+        }
+        let mut cause =
+            Cause::new("artifact_streams_aborted", Certainty::Loss, message).count(unproven);
+        if !named.is_empty() {
+            cause = cause.with("streams", Value::Array(named));
+        }
+        causes.push(cause);
+    }
+    let (empty, stored) = proven_aborts(record);
+    if empty + stored > 0 {
         causes.push(
             Cause::new(
-                "artifact_streams_aborted",
-                Certainty::Loss,
+                "artifact_streams_not_needed",
+                Certainty::Exclusion,
                 format!(
-                    "{} were aborted by the sender before they finished, so those artifacts are not stored.",
-                    plural(streams("aborted"), "stream", "streams")
+                    "{} were closed without publishing on purpose: {} held no bytes and {} held bytes the store already has. The receiver checked each. This is a named exclusion, not a loss.",
+                    plural(empty + stored, "stream", "streams"),
+                    text(empty),
+                    text(stored),
                 ),
             )
-            .count(streams("aborted")),
+            .count(empty + stored),
         );
     }
     let refusal = |name| number(record, "refusals", name);

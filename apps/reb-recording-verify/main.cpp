@@ -16,6 +16,8 @@ namespace {
 constexpr int kExitComplete = 0;
 constexpr int kExitNotComplete = 1;
 constexpr int kExitUsage = 2;
+// A light recording with nothing missing: not a complete one, and no failure.
+constexpr int kExitInputsOnly = 3;
 
 void PrintUsage(const char* program) {
   std::cerr << "Usage: " << program
@@ -25,7 +27,8 @@ void PrintUsage(const char* program) {
                "--browser-status names the file the browser writes about its dealings with the\n"
                "recorder; one that says something went wrong makes the recording not complete.\n"
             << "Exit status: 0 every stream is whole and nothing is missing, 1 something\n"
-               "is not, 2 for a usage error. Condition 5 is not checked.\n";
+               "is not, 2 for a usage error, 3 nothing is missing from a light recording,\n"
+               "which holds the outside inputs and no step. Condition 5 is not checked.\n";
 }
 
 // The report's data for a program that reads it, written readable by the user
@@ -88,5 +91,7 @@ int main(const int argc, char* argv[]) {
   if (!json_out.empty() && !WriteJsonFile(json_out, reb::recording::ReportToJson(report))) {
     return kExitUsage;
   }
-  return report.complete() ? kExitComplete : kExitNotComplete;
+  return report.complete()      ? kExitComplete
+         : report.inputs_only() ? kExitInputsOnly
+                                : kExitNotComplete;
 }

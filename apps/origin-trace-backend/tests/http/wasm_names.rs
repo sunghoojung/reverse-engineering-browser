@@ -21,7 +21,7 @@ async fn wasm_function_names_join_every_wasm_read_and_never_replace_captured_nam
     );
     server.file(&format!("artifacts/blobs/{hash}.bin"), &bytes);
     server.file("events.jsonl", b"");
-    // Unnamed: every read says there is no names document and joins nothing.
+    // Unnamed: every read says nothing is saved and joins nothing.
     let body = assert_contract_response(
         server.get("/api/wasm?artifact_id=1").await,
         "get",
@@ -300,7 +300,7 @@ async fn wasm_function_names_join_every_wasm_read_and_never_replace_captured_nam
         .await
         .unwrap();
     assert_eq!(report["analyst_names"]["functions"], json!([]));
-    // Clearing the last name returns the document to version 1.
+    // Clearing the last names leaves none.
     for (function, name) in [(1, "encode_payload"), (0, "host_log")] {
         assert_contract_response(
             server
@@ -319,38 +319,74 @@ async fn wasm_function_names_join_every_wasm_read_and_never_replace_captured_nam
         .await
         .unwrap();
     assert_eq!(report["analyst_names"]["functions"], json!([]));
-    // A malformed names document joins nothing and is never overwritten.
-    let library: Value = server.get("/api/local-analyst").await.json().await.unwrap();
-    let mut files: Vec<Value> = library["files"].as_array().unwrap().iter().map(|file| json!({"id":file["id"],"folder_id":file["folder_id"],"name":file["name"],"kind":file["kind"],"language":file["language"],"content":file["content"]})).collect();
-    for file in &mut files {
-        if file["name"] == "Evidence names.reb-names.json" {
-            file["content"] =
-                json!("{\"document_kind\":\"reb-evidence-names\",\"contract_version\":9}");
+    // Names an older version saved in the Analyst library still join, and the
+    // next write moves them into the store.
+    let save = |library: &Value, content: String| {
+        json!({"action":"replace_local_analyst_workspace",
+        "expected_generation":library["generation"],"folders":library["folders"],
+        "files":[{"id":4,"folder_id":1,"name":"notes.md","kind":"scratchpad","language":"markdown","content":"keep"},
+            {"id":5,"folder_id":1,"name":"Evidence names.reb-names.json","kind":"scratchpad","language":"json","content":content}]})
+    };
+    let library = || async {
+        let library: Value = server.get("/api/local-analyst").await.json().await.unwrap();
+        library
+    };
+    let old = json!({"document_kind":"reb-evidence-names","contract_version":2,"scope":"local-analyst-library",
+        "requests":[],"artifacts":[],"vm_programs":[],
+        "wasm_modules":[{"sha256":hash,"functions":[{"function":2,"name":"from_before"}]}]});
+    let replace = save(&library().await, old.to_string());
+    let status = server.action("/api/local-analyst/actions", replace).await;
+    assert_eq!(status.status().as_u16(), 200);
+    let report = |status: &'static str| {
+        let server = &server;
+        async move {
+            let body = assert_contract_response(
+                server.get("/api/wasm?artifact_id=1").await,
+                "get",
+                "/api/wasm",
+                200,
+            )
+            .await;
+            let report: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(report["analyst_names"]["status"], status);
+            report["analyst_names"].clone()
         }
-    }
-    let replace = json!({"action":"replace_local_analyst_workspace","expected_generation":library["generation"],"folders":library["folders"],"files":files});
+    };
     assert_eq!(
-        server
-            .action("/api/local-analyst/actions", replace)
-            .await
-            .status()
-            .as_u16(),
-        200
+        report("ready").await["functions"],
+        json!([[2, "from_before"]])
     );
-    let report: Value = server
-        .get("/api/wasm?artifact_id=1")
-        .await
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(report["analyst_names"]["status"], "malformed");
     assert_contract_response(
         server
             .action("/api/local-analyst/actions", set(1, "x", Value::Null))
             .await,
         "post",
         "/api/local-analyst/actions",
-        409,
+        200,
+    )
+    .await;
+    let moved = library().await;
+    assert!(!moved.to_string().contains("from_before"));
+    assert!(moved.to_string().contains("keep"));
+    assert_eq!(
+        report("ready").await["functions"],
+        json!([[1, "x"], [2, "from_before"]])
+    );
+    // A names document that cannot be read stops no write, and reads say so.
+    let replace = save(
+        &moved,
+        "{\"document_kind\":\"reb-evidence-names\",\"contract_version\":9}".into(),
+    );
+    let status = server.action("/api/local-analyst/actions", replace).await;
+    assert_eq!(status.status().as_u16(), 200);
+    assert_eq!(report("ready").await["names_document"], "malformed");
+    assert_contract_response(
+        server
+            .action("/api/local-analyst/actions", set(1, "y", json!("x")))
+            .await,
+        "post",
+        "/api/local-analyst/actions",
+        200,
     )
     .await;
 }

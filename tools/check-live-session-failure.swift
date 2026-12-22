@@ -360,8 +360,6 @@ enum LiveSessionFailureChecks {
       ("text", every.merging(["wasm_dispatch": "true"]) { _, b in b }),
       // Complete recording keeps these, so a start that turns one off is refused.
       ("complete recording without request stacks", every.merging(["request_stacks": no]) { _, b in b }),
-      ("complete recording without Wasm dispatch", every.merging(["wasm_dispatch": no]) { _, b in b }),
-      ("complete recording without every Wasm record", every.merging(["wasm_every_record": no]) { _, b in b }),
     ]
     for (name, value) in optionRefusals {
       guard case .failure = LiveSessionOptions.parse(value) else { preconditionFailure("options refused: \(name)") }
@@ -418,6 +416,13 @@ enum LiveSessionFailureChecks {
     leftBehind.extensionTraffic = true
     precondition(completeStart.afterStart(previous: optionDefaults) == leftBehind,
       "a complete recording start saves nothing it turned on")
+    // The panel sends Wasm dispatch sampling off for a recording that asked for
+    // no samples, which is no choice to sample less later.
+    var unsampledStart = optionDefaults
+    unsampledStart.completeRecording = true
+    unsampledStart.wasmDispatch = false
+    precondition(unsampledStart.afterStart(previous: optionDefaults) == optionDefaults,
+      "a complete recording start saves no sampler it left off")
     var everyRecordStart = optionDefaults
     everyRecordStart.wasmEveryRecord = true
     precondition(everyRecordStart.afterStart(previous: optionDefaults) == everyRecordStart
@@ -436,15 +441,17 @@ enum LiveSessionFailureChecks {
       && everyOn.retried(afterStartup: false) == everyOn && everyOn.retried(afterStartup: true) == everyOnStartedAgain
       && optionDefaults.retried(afterStartup: true) == optionDefaults,
       "Start Again after a session that ran drops the pausing debugger and complete recording")
+    var completeOnly = optionDefaults
+    completeOnly.completeRecording = true
     let switchCases: [(UInt32, LiveSessionOptions, [String: String])] = [
       (4095, optionDefaults, ["REB_FRESH_PROFILE": "0", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "0",
         "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_CALL_INDIRECT": "1", "REB_NATIVE_WASM_EVERY_RECORD": "0",
         "REB_NATIVE_QUIET_MODE": "1", "REB_CONSOLE_DOCUMENT_START": "1", "REB_CAPTURE_BROWSER_INTERNAL": "0",
-        "REB_CAPTURE_EXTENSION_TRAFFIC": "0", "REB_NATIVE_DEBUGGER": "0", "REB_COMPLETE_RECORDING": "0"]),
+        "REB_CAPTURE_EXTENSION_TRAFFIC": "0", "REB_NATIVE_DEBUGGER": "0", "REB_COMPLETE_RECORDING": "0", "REB_LIGHT_RECORDING": "0"]),
       (4095, allOn, ["REB_FRESH_PROFILE": "1", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "1",
         "REB_NATIVE_WASM_EVERY_RECORD": "1", "REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "",
         "REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE": "", "REB_CAPTURE_BROWSER_INTERNAL": "1",
-        "REB_CAPTURE_EXTENSION_TRAFFIC": "1", "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "0"]),
+        "REB_CAPTURE_EXTENSION_TRAFFIC": "1", "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "0", "REB_LIGHT_RECORDING": "0"]),
       // Complete recording turns on what it keeps, strictly, and does the same
       // under a narrow mask so the launcher refuses the mask instead of the
       // session quietly recording less. It clears inherited counts.
@@ -453,6 +460,10 @@ enum LiveSessionFailureChecks {
         "REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "", "REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE": ""]),
       (0, everyOn, ["REB_COMPLETE_RECORDING": "1", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "0",
         "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_EVERY_RECORD": "1"]),
+      // Its stream holds every branch, so without Every Wasm record it arms
+      // no sampler, whatever Wasm dispatch sampling is saved as.
+      (4095, completeOnly, ["REB_COMPLETE_RECORDING": "1", "REB_NATIVE_WASM_DISPATCH": "0",
+        "REB_NATIVE_WASM_CALL_INDIRECT": "0", "REB_NATIVE_WASM_EVERY_RECORD": "0"]),
       (4095, optionDefaults, ["REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "1"]),
       // Every Wasm record needs Wasm dispatch.
       (4095, LiveSessionOptions(stored: ["wasm_every_record": yes, "wasm_dispatch": no]),
@@ -484,7 +495,7 @@ enum LiveSessionFailureChecks {
     // Every option replaces an inherited switch, and the profile and duration
     // never come from the environment.
     let panelEnvironment = ["REB_NATIVE_REQUEST_STACKS": "0", "REB_FRESH_PROFILE": "1", "REB_CAPTURE_BROWSER_INTERNAL": "1",
-      "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "1"]
+      "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "1", "REB_BRAVE_COMPONENTS": "/lists"]
     let chosenDefaults = LiveSessionCoordinator.captureDefaults(
       environment: panelEnvironment, content: LiveCaptureContent.resolve(environment: panelEnvironment, mode: .content, modeChosen: true),
       options: optionDefaults)
@@ -492,6 +503,7 @@ enum LiveSessionFailureChecks {
       && chosenDefaults["REB_CAPTURE_BROWSER_INTERNAL"] == "0" && chosenDefaults["REB_NATIVE_DEBUGGER"] == "0"
       && chosenDefaults["REB_COMPLETE_RECORDING"] == "0",
       "the panel's options replace inherited switches")
+    precondition(chosenDefaults["REB_BRAVE_COMPONENTS"] == nil, "a make live session's filter lists reach a session the app starts")
     // A complete recording start carries request content in Content mode and
     // the full set in the environment the launcher reads, whatever is inherited.
     let completeEnvironment = ["REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "8", "REB_NATIVE_REQUEST_STACKS": "0"]

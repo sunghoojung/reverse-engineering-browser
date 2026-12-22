@@ -7,13 +7,18 @@ use crate::vm::dispatch_shape::{JsSite, Role, Roles};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// A native JavaScript handler: the selected case of a `switch`, or the
-/// artifact byte span of the function an indexed call invoked, when that
-/// function belongs to this script.
+/// A native JavaScript handler: the value a `switch` or an if ladder selected
+/// on, or the artifact byte span of the function an indexed call invoked or an
+/// indexed read picked, when that function belongs to this script.
 pub(super) fn javascript_handler(row: &Value) -> (Value, u64) {
-    if row["shape"] == "switch" {
+    let compared = match row["shape"].as_str() {
+        Some("switch") => Some("switch-case"),
+        Some("compare-chain") => Some("compare-case"),
+        _ => None,
+    };
+    if let Some(kind) = compared {
         let value = row["selector"].as_u64().expect("integer selector");
-        return (json!({"kind":"switch-case","case_value":value}), value);
+        return (json!({"kind":kind,"case_value":value}), value);
     }
     match (
         row["handler"]["byte_offset"].as_u64(),
@@ -32,7 +37,8 @@ pub(super) fn javascript_handler(row: &Value) -> (Value, u64) {
 
 /// The site's own static claim for an observed opcode. A switch case counts
 /// only inside that switch and outside every switch nested in it; a table
-/// entry agrees only when it spans the function the call invoked.
+/// entry agrees only when it spans the function the call invoked or the read
+/// picked. Recovery names no handler for an if ladder, so it has no claim.
 fn javascript_static_claim(
     inputs: &Inputs<'_>,
     lookup: &Lookup<'_>,
@@ -58,6 +64,8 @@ fn javascript_static_claim(
                         })
                 })
         })
+    } else if handler["kind"] == "compare-case" {
+        None
     } else {
         lookup
             .of_opcode(opcode)
@@ -100,8 +108,10 @@ pub(super) fn native_js_site<'r>(roles: Option<&'r Roles>, row: &Value) -> Optio
     (site.shape() == row["shape"].as_str()).then_some(site)
 }
 
-pub(super) fn javascript_site_json(site: &JsSite) -> Value {
-    json!({"function_index":null,"byte_offset":site.byte_offset,"line":site.line,"column":site.column,"anchor_offset":site.anchor})
+/// The site of `row`, by the anchor the row was recorded at: a self call has
+/// one for every read that feeds it.
+pub(super) fn javascript_site_json(site: &JsSite, row: &Value) -> Value {
+    json!({"function_index":null,"byte_offset":site.byte_offset,"line":site.line,"column":site.column,"anchor_offset":row["anchor_offset"]})
 }
 
 /// Native JavaScript claims at exact interpreter-candidate sites. Returns
@@ -127,7 +137,7 @@ pub(super) fn javascript_rows(
             continue;
         };
         let (handler, handler_key) = javascript_handler(row);
-        let anchor = site.anchor.map(|at| at as u64);
+        let anchor = row["anchor_offset"].as_u64();
         add(
             claims,
             (
@@ -141,7 +151,7 @@ pub(super) fn javascript_rows(
             || {
                 let comparison = javascript_static_claim(inputs, lookup, site, selector, &handler);
                 Claim {
-                    site: javascript_site_json(site),
+                    site: javascript_site_json(site, row),
                     attribution: "exact",
                     is_default: false,
                     table: None,

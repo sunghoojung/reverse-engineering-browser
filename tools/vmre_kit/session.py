@@ -1,0 +1,163 @@
+"""Paged reads of one session, and a list of what this permission level did not return."""
+
+from __future__ import annotations
+
+import re
+from urllib.parse import urlsplit
+
+from .mcp import Client, Refused, omitted
+
+LOOPBACK = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
+
+
+class NotAuthorized(Exception):
+    """The session holds requests to a machine the caller did not name."""
+
+
+class Session:
+    """Reads through one connection. `missing` says what an answer lacks, and why."""
+
+    def __init__(self, client: Client, authorized: set[str] = frozenset()):
+        self.client, self.authorized = client, authorized
+        self.missing: list[str] = []
+        self.recorded = False       # the session has a recording, whole or not
+        self.streams = 0            # how many streams it lists
+        self.samples = 0            # dispatch samples read, usable or not
+
+    def miss(self, what: str, why: str) -> None:
+        line = f"{what}: {why}"
+        if line not in self.missing:
+            self.missing.append(line)
+
+    def read(self, what: str, tool: str, /, **arguments) -> dict | None:
+        """The tool's document, or None after noting what could not be read."""
+        try:
+            return self.client.call(tool, **arguments)
+        except Refused as error:
+            self.miss(what, f"this permission level does not list {tool}" if tool not in self.client.tools
+                      else error.message)
+            return None
+
+    def allowed(self, host: str) -> bool:
+        """This machine, or a host the caller named, with or without its port."""
+        return bool(LOOPBACK.match(host)) or host.rsplit(":", 1)[0] in self.authorized or host in self.authorized
+
+    def check_origin(self, origin: object) -> None:
+        """Refuses to act in a page of a machine nobody named, whatever the session recorded about it."""
+        parts = urlsplit(origin if isinstance(origin, str) else "")
+        if parts.scheme not in ("http", "https") or "@" in parts.netloc or not self.allowed(parts.netloc):
+            raise NotAuthorized(f"the open page is at {origin or 'no address'}. Running code in it needs the owner's "
+                                "authorization; name its host with --authorized")
+
+    def check_scope(self) -> None:
+        """Refuses a session that holds requests to machines nobody named."""
+        domains = self.client.call("get_requests", limit=1)["facets"]["domains"]
+        others = sorted(name for name in (row["domain"] for row in domains)
+                        if name != "unknown" and not self.allowed(name))
+        if others:
+            raise NotAuthorized("this session holds requests to " + ", ".join(others[:8])
+                                + ". Reading it needs the owner's authorization; name each host with --authorized")
+
+    def requests(self, query: str, most: int) -> tuple[list[dict], int]:
+        """The first `most` requests a Traffic query matches, and how many it matches in all."""
+        rows, matching, limit, more = [], 0, 200, {}
+        while len(rows) < most:
+            try:
+                page = self.client.call("get_requests", q=query, offset=str(len(rows)),
+                                        limit=min(limit, most - len(rows)), **more)
+            except Refused as error:
+                if error.kind == "oversized" and limit > 1:
+                    limit //= 2
+                    continue
+                self.miss(f"requests of {query}", error.message)
+                break
+            rows += page["requests"]
+            matching, more = page["matching"], {"through": str(page["through"])}
+            if not page["index"]["complete"]:
+                self.miss(f"some requests of {query}", "the request index is still being built; run this again")
+            if not page["requests"] or len(rows) >= matching:
+                break
+        if len(rows) < matching:
+            self.miss(f"{matching - len(rows)} of {matching} requests of {query}", "raise --requests")
+        return rows, max(matching, len(rows))
+
+    def pages(self, what: str, tool: str, key: str, /, **filters) -> list[dict]:
+        """Every record a filter admits, oldest first. A page too large to pass is asked for again smaller."""
+        after, limit, out = "0", 200, []
+        while True:
+            try:
+                page = self.client.call(tool, after=after, limit=limit, **filters)
+            except Refused as error:
+                if error.kind == "oversized" and limit > 1:
+                    limit //= 2
+                    continue
+                self.miss(what, error.message)
+                return out
+            out += page[key]
+            query = page["query"]
+            following = query.get("next_after")
+            if not (query["limited"] or query["budget_exhausted"]) or not following or following == after:
+                return out
+            after = following
+
+    def artifacts(self, kind: str) -> list[dict]:
+        return self.pages(f"{kind} artifacts", "get_artifacts", "artifacts", kind=kind)
+
+    def everything(self) -> list[dict]:
+        return self.pages("the artifacts", "get_artifacts", "artifacts")
+
+    def count(self, event_type: str) -> int:
+        """How many records of one type the session holds."""
+        summary = self.read("the event counts", "get_session_summary") or {}
+        return sum(int(row["count"]) for row in summary.get("events", {}).get("by_type", []) if row["type"] == event_type)
+
+    def modules(self) -> dict[str, dict]:
+        """Each captured Wasm module once, by digest, under its first artifact."""
+        found: dict[str, dict] = {}
+        for artifact in self.artifacts("wasm"):
+            found.setdefault(artifact["sha256"], artifact)
+        return found
+
+    def names(self, artifact: str) -> dict[int, str]:
+        """What researchers and agents named in this module."""
+        out, after = {}, {}
+        while True:
+            page = self.read("saved names", "get_wasm_annotations", artifact_id=artifact, filter="named",
+                             comments="0", limit=1000, **after)
+            if page is None:
+                return out
+            out.update({row["function"]: row["analyst_name"] for row in page["rows"]})
+            if page["next_after"] is None:
+                return out
+            after = {"after": page["next_after"]}
+
+    def content(self, what: str, artifact: str, encoding: str, size: int, limit: int | None = None) -> str | None:
+        """Captured text or bytes, whole or up to `limit` bytes. None below content access."""
+        out, offset, end = "", 0, min(size, limit) if limit else size
+        while offset < end:
+            page = self.read(what, "get_artifact_text", artifact_id=artifact, encoding=encoding, offset=offset,
+                             length=min(end - offset, 32_768))
+            if page is None:
+                return None
+            out += page["text"]
+            if page["next_offset"] is None:
+                break
+            offset = page["next_offset"]
+        return out
+
+    def readable(self, artifact: str, function: int) -> list[tuple[tuple[int, int], str]] | None:
+        """One function's readable lines as `((first byte, end byte), text)`."""
+        offset, out = 0, []
+        while offset is not None:
+            page = self.read(f"readable code of function {function}", "get_wasm_pseudocode", artifact_id=artifact,
+                             function=function, line_offset=offset)
+            if page is None:
+                return None
+            if omitted(page["text"]):
+                self.miss(f"readable code of function {function}", "this permission level omits captured content")
+                return None
+            texts = page["text"].split("\n")
+            out += [(tuple(line[3][0]) if line[3] else (0, 0), text.strip())
+                    for line, text in zip(page["lines"], texts)]
+            offset = page["window"]["next_line_offset"]
+        return out

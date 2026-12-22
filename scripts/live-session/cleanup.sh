@@ -10,7 +10,7 @@
 
 broker_pid=""
 artifact_receiver_pid=""
-# The recorder of a complete recording (REB_COMPLETE_RECORDING=1), its exit
+# The recorder of a complete or light recording (recording_mode), its exit
 # status once known, and the one-line verdict finish_recording leaves.
 recorder_pid=""
 recorder_exit_status=""
@@ -103,7 +103,7 @@ stop_artifact_receiver() {
 # It leaves the verdict in recording_summary, the report in
 # recording-verification.txt and its data in recording-verification.json.
 finish_recording() {
-  if [[ "${complete_recording}" != 1 || "${recording_finished}" == 1 || "${recording_started}" != 1 ]]; then
+  if [[ "${recording_mode}" == off || "${recording_finished}" == 1 || "${recording_started}" != 1 ]]; then
     return
   fi
   recording_finished=1
@@ -196,6 +196,10 @@ cleanup() {
   if [[ -n "${brave_pid}" ]]; then
     stop_processes "${browser_stop_grace}" "${brave_pid}"
     brave_pid=""
+  fi
+  # The next session may open the profile now (shields-lists.sh).
+  if declare -F release_profile >/dev/null; then
+    release_profile
   fi
   stop_processes 5 "${analyzer_pid}" "${broker_pid}" \
     "${artifact_receiver_pid}" "${ui_pid}" ${unrecorded[@]+"${unrecorded[@]}"}

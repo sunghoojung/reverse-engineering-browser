@@ -13,6 +13,10 @@ mod tests;
 use crate::{
     error::{Error, Result, check_cancelled},
     result_cache::{Cache, kept},
+    vm::{
+        dispatch_shape::Meter,
+        wasm_tables::{evaluate, place},
+    },
     wasm_graph,
 };
 use decode::{Entries, Unit, decode, row};
@@ -25,7 +29,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex, atomic::AtomicBool},
 };
-use wasmparser::{Encoding, Parser, Payload, TypeRef};
+use wasmparser::{ElementItems, Encoding, Parser, Payload, TypeRef};
 
 /// Every section name once, comma separated, is the longest honest request.
 const MAX_SECTION_REQUEST: usize = 128;
@@ -194,6 +198,9 @@ fn index(
     let mut types = 0u64;
     let mut ended = false;
     let mut function_types = Vec::new();
+    let meter = Meter::new();
+    let (mut imported_globals, mut constants, mut minimums) = (0u32, Vec::new(), Vec::new());
+    let mut trapped = false;
     for payload in Parser::new(0).parse_all(bytes) {
         check_cancelled(cancelled, WHAT)?;
         let payload = payload.map_err(bad)?;
@@ -255,10 +262,15 @@ fn index(
                     if (seen as u64).is_multiple_of(POLL_ROWS) {
                         check_cancelled(cancelled, WHAT)?;
                     }
-                    if matches!(entry.map_err(bad)?.ty, TypeRef::Func(_)) {
-                        imported_functions = imported_functions
-                            .checked_add(1)
-                            .ok_or_else(|| Error::protocol("WASM function index overflow"))?;
+                    match entry.map_err(bad)?.ty {
+                        TypeRef::Func(_) => {
+                            imported_functions = imported_functions
+                                .checked_add(1)
+                                .ok_or_else(|| Error::protocol("WASM function index overflow"))?;
+                        }
+                        TypeRef::Global(_) => imported_globals += 1,
+                        TypeRef::Table(table) => minimums.push(table.initial),
+                        _ => {}
                     }
                 }
                 selected(2).then_some(Unit::Imports {
@@ -282,13 +294,56 @@ fn index(
                     first_function: imported_functions,
                 })
             }
-            Payload::TableSection(reader) => entries(selected(4), Entries::Table, reader.range()),
+            Payload::TableSection(reader) => {
+                let range = reader.range();
+                for table in reader.clone() {
+                    minimums.push(table.map_err(bad)?.ty.initial);
+                }
+                entries(selected(4), Entries::Table, range)
+            }
             Payload::MemorySection(reader) => entries(selected(5), Entries::Memory, reader.range()),
-            Payload::GlobalSection(reader) => entries(selected(6), Entries::Global, reader.range()),
+            Payload::GlobalSection(reader) => {
+                // An element segment's offset may read a defined global.
+                let range = reader.range();
+                for global in reader {
+                    let global = global.map_err(bad)?;
+                    let value = (!global.ty.mutable)
+                        .then(|| evaluate(&global.init_expr, imported_globals, &constants, &meter))
+                        .flatten();
+                    constants.push(value);
+                }
+                entries(selected(6), Entries::Global, range)
+            }
             Payload::TagSection(reader) => entries(selected(13), Entries::Tag, reader.range()),
             Payload::ExportSection(reader) => entries(selected(7), Entries::Export, reader.range()),
             Payload::ElementSection(reader) => {
-                entries(selected(9), Entries::Element, reader.range())
+                if selected(9) {
+                    for (segment, element) in reader.into_iter().enumerate() {
+                        check_cancelled(cancelled, WHAT)?;
+                        let element = element.map_err(bad)?;
+                        let count = match &element.items {
+                            ElementItems::Functions(items) => items.count(),
+                            ElementItems::Expressions(_, items) => items.count(),
+                        };
+                        let (table, placement) = place(
+                            &element.kind,
+                            count as usize,
+                            imported_globals,
+                            &constants,
+                            &minimums,
+                            &mut trapped,
+                            &meter,
+                        );
+                        built.add(Unit::Element {
+                            start: element.range.start,
+                            end: element.range.end,
+                            segment: segment as u32,
+                            table,
+                            placement,
+                        })?;
+                    }
+                }
+                None
             }
             Payload::DataSection(reader) => entries(selected(11), Entries::Data, reader.range()),
             Payload::StartSection { func, range } => selected(8).then(|| Unit::Single {

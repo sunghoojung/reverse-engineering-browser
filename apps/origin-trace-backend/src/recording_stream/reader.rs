@@ -13,6 +13,7 @@ use super::{
     source::{Manifest, ManifestStream, Recording, StreamFiles, WordSource},
     verify::{self, CoverageBits, RecordingFacts, Verdict},
     walk::{Snapshot, Walker},
+    words::{VERSION_INPUTS, Word, classify, kind},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -38,8 +39,65 @@ pub struct Progress {
     pub indexed_words: u64,
     pub indexed_steps: u64,
     pub checkpoints: u64,
-    /// The index covers every word the stream holds now.
+    /// The index covers every word the stream holds now, or every one before
+    /// `error`: it will not grow.
     pub complete: bool,
+    /// Why the decoder stopped, when the stream cannot be read further.
+    pub error: Option<Damage>,
+}
+
+/// The first place a stream cannot be read, and the reason.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Damage {
+    pub reason: &'static str,
+    pub word: Option<u64>,
+    pub bits: Option<u32>,
+    pub message: String,
+}
+
+/// The index of a stream at one moment, with what goes with it. An answer that
+/// reads it more than once reads one of these, so that its parts agree.
+pub struct Indexed {
+    pub index: Index,
+    pub reg: Arc<Registry>,
+    pub progress: Progress,
+    /// Words could still come at that moment, so the code after the last one
+    /// may not have run.
+    pub growing: bool,
+}
+
+impl Indexed {
+    /// The checkpoint to start from for a place in the stream, or for a step
+    /// number.
+    pub fn start_for(&self, place: Place) -> Result<Checkpoint> {
+        start_in(&self.index, place)
+    }
+}
+
+fn start_in(index: &Index, place: Place) -> Result<Checkpoint> {
+    let found = match place {
+        Place::Word(word) => index.checkpoint_before_word(word)?,
+        Place::Step(step) => index.checkpoint_before_step(step)?,
+    };
+    found.ok_or_else(|| {
+        StreamError::new(
+            Reason::Index,
+            "the index holds no checkpoint yet; ask again when it has begun",
+        )
+    })
+}
+
+/// What tells one state of an index from another: its checkpoints and where
+/// the last one stands.
+type State = (u64, u64, u64);
+
+fn state_of(index: &Index) -> Result<State> {
+    let last = index.last_checkpoint()?;
+    Ok((
+        index.checkpoint_count()?,
+        last.as_ref().map_or(0, Checkpoint::word),
+        last.as_ref().map_or(0, Checkpoint::step),
+    ))
 }
 
 /// What a stream's reader last learned of its recording folder: the recorder
@@ -71,9 +129,10 @@ pub struct StreamReader {
     pub files: StreamFiles,
     pub codes: Arc<CodeCache>,
     index: Mutex<Index>,
+    index_file: PathBuf,
     session: PathBuf,
     facts: Mutex<Facts>,
-    registry: Mutex<Option<(u64, Arc<Registry>)>>,
+    registry: Mutex<Option<(State, Arc<Registry>)>>,
     /// Words between checkpoints; tests make it small.
     interval: std::sync::atomic::AtomicU64,
 }
@@ -100,6 +159,7 @@ impl StreamReader {
             files,
             codes,
             index: Mutex::new(Index::open(index)?),
+            index_file: index.to_path_buf(),
             session: recording
                 .dir
                 .parent()
@@ -293,12 +353,7 @@ impl StreamReader {
             StreamError::new(Reason::Container, "the session has no recording folder now")
         })?;
         let facts = Facts::of(&recording);
-        let gone = facts
-            .manifest
-            .as_ref()
-            .and_then(|m| m.stream(self.number))
-            .is_some_and(|entry| entry.state == "producer_gone");
-        self.files.set_producer_gone(gone);
+        self.files.set_state(facts.manifest.as_ref(), self.number);
         *self.facts.lock().unwrap() = facts;
         Ok(())
     }
@@ -348,23 +403,43 @@ impl StreamReader {
     /// The registry as the index holds it, loaded again when the index grew.
     pub fn registry(&self) -> Result<Arc<Registry>> {
         let index = self.index.lock().unwrap();
-        let version = index.checkpoint_count()?;
+        self.registry_in(&index)
+    }
+
+    fn registry_in(&self, index: &Index) -> Result<Arc<Registry>> {
+        let state = state_of(index)?;
         let mut cached = self.registry.lock().unwrap();
-        if let Some((v, reg)) = cached.as_ref()
-            && *v == version
+        if let Some((s, reg)) = cached.as_ref()
+            && *s == state
         {
             return Ok(reg.clone());
         }
         let reg = Arc::new(index.load_registry()?);
-        *cached = Some((version, reg.clone()));
+        *cached = Some((state, reg.clone()));
         Ok(reg)
     }
 
+    /// The index as it is now, without waiting for the builder.
+    pub fn indexed(&self) -> Result<Indexed> {
+        let growing = self.files.growing();
+        let index = Index::snapshot(&self.index_file)?;
+        Ok(Indexed {
+            growing,
+            reg: self.registry_in(&index)?,
+            progress: self.progress_in(&index)?,
+            index,
+        })
+    }
+
     pub fn progress(&self) -> Result<Progress> {
-        let words = self.files.len();
         let index = self.index.lock().unwrap();
+        self.progress_in(&index)
+    }
+
+    fn progress_in(&self, index: &Index) -> Result<Progress> {
+        let words = self.files.len();
         let last = index.last_checkpoint()?;
-        let report = build::report(&index)?;
+        let report = build::report(index)?;
         let indexed = last.as_ref().map_or(0, |c| c.snapshot.pos.word);
         Ok(Progress {
             words,
@@ -372,6 +447,12 @@ impl StreamReader {
             indexed_steps: last.as_ref().map_or(0, |c| c.snapshot.step),
             checkpoints: index.checkpoint_count()?,
             complete: report.error.is_some() || (report.reached_end && report.words_read >= words),
+            error: report.error.map(|e| Damage {
+                reason: e.reason.name(),
+                word: e.pos.map(|p| p.word),
+                bits: e.pos.map(|p| p.bits),
+                message: e.message,
+            }),
         })
     }
 
@@ -393,17 +474,7 @@ impl StreamReader {
     /// The checkpoint to start from for a place in the stream, or for a step
     /// number.
     pub fn start_for(&self, place: Place) -> Result<Checkpoint> {
-        let index = self.index.lock().unwrap();
-        let found = match place {
-            Place::Word(word) => index.checkpoint_before_word(word)?,
-            Place::Step(step) => index.checkpoint_before_step(step)?,
-        };
-        found.ok_or_else(|| {
-            StreamError::new(
-                Reason::Index,
-                "the index holds no checkpoint yet; ask again when it has begun",
-            )
-        })
+        start_in(&self.index.lock().unwrap(), place)
     }
 
     /// The verdict, built after indexing for up to `budget`.
@@ -434,7 +505,9 @@ impl StreamReader {
             unlisted: &facts.unlisted,
         };
         let (one, two) = verify::check_container(&recording, entry.as_ref(), &chunks, Some(&index));
-        let mut coverage = index.begin()?.map(|b| CoverageBits::new(b.coverage));
+        let begin = index.begin()?;
+        let light = begin.is_some_and(|b| b.light);
+        let mut coverage = begin.map(|b| CoverageBits::new(b.coverage));
         // From the first `js_uncovered` the stream does not describe all the
         // JavaScript that ran, whatever `stream_begin` claimed.
         // A script V8 had no text for is the same: its code ran, and the
@@ -449,16 +522,42 @@ impl StreamReader {
         // An index that has not seen every word the stream holds now says
         // nothing about the words after it.
         let fresh = report.len_at_end >= words;
-        let [three, four, five] = verify::check_walk(&report, coverage, &state, words, fresh);
+        let [three, four, five] =
+            verify::check_walk(&report, coverage, light, &state, words, fresh);
         Ok(verify::assemble(
             self.number,
             state,
             facts.manifest.as_ref().is_some_and(|m| m.closed),
             words,
             vec![one, two, three, four, five],
-            coverage,
+            coverage.map(|coverage| verify::Opening { coverage, light }),
             Some(&report),
         ))
+    }
+
+    /// Refuses a light stream, which holds the outside inputs and no step. An
+    /// answer with no steps in it would read as a thread that did nothing. The
+    /// first word decides, so this does not wait for an index; a stream that
+    /// has no word yet is not refused.
+    pub fn expect_steps(&self) -> Result<()> {
+        self.files.refresh()?;
+        let mut first = [0u64];
+        if self.files.read(0, &mut first)? == 0 {
+            return Ok(());
+        }
+        if let Word::Header(h) = classify(first[0])
+            && h.kind == kind::STREAM_BEGIN
+            && h.payload == VERSION_INPUTS
+        {
+            return Err(StreamError::new(
+                Reason::StepsNotRecorded,
+                format!(
+                    "stream {} is a light recording: it holds what came in from outside the page's code and none of the steps. To get the steps, replay it in the same browser build with full recording on, and read the recording that replay writes",
+                    self.number
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Number of words the stream holds that a reader can use.

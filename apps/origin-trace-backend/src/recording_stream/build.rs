@@ -13,7 +13,7 @@ use super::{
     registry::Registry,
     source::WordSource,
     stats::{Bloom, EventRow, Stats},
-    walk::{Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Snapshot, Walker},
+    walk::{CALLED, Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Snapshot, Walker},
     words::{Pos, kind},
 };
 use std::{
@@ -70,12 +70,16 @@ struct BuildSink<'i> {
     /// Where the stretch being counted started.
     segment: u64,
     deadline: Option<Instant>,
-    /// Where this call began: a call that has done no work does not stop.
-    began: (Pos, u64),
     interval: u64,
     failed: Option<StreamError>,
+    /// More words may come, so a place after guessed steps is none to go on
+    /// from.
+    growing: bool,
     committed: Pos,
     committed_step: u64,
+    /// The tail call whose target is about to be entered: it made the call,
+    /// and its frame is gone.
+    tail: Option<(FuncKey, u32)>,
     /// The last frame key, so a run of one function hashes once.
     last: Option<(u32, u32, bool, FuncKey)>,
 }
@@ -107,6 +111,10 @@ impl BuildSink<'_> {
         for ((key, ordinal, outcome), count) in self.stats.sites.drain() {
             let offset = site_offset(w, key, ordinal)?;
             *stats.sites.entry((key, offset, outcome)).or_default() += count;
+        }
+        for ((key, ordinal, callee), count) in self.stats.calls.drain() {
+            let offset = site_offset(w, key, ordinal)?;
+            *stats.calls.entry((key, offset, callee)).or_default() += count;
         }
         let batch = Batch {
             checkpoint: Checkpoint {
@@ -150,14 +158,25 @@ impl Sink for BuildSink<'_> {
             return Flow::Go;
         }
         let now = w.pos();
-        let due = now.word.saturating_sub(self.committed.word) >= self.interval
+        let late = self.deadline.is_some_and(|d| Instant::now() >= d);
+        // Straight code after the last word is walked without knowing whether
+        // it ran. The place before it is the last one the stream confirms, and
+        // the walk is at its end a few steps later.
+        if self.growing && w.guessed {
+            return if late { Flow::Stop } else { Flow::Go };
+        }
+        // The index holds one checkpoint per word: a second one in the same
+        // word would take the place of the first.
+        if now.word <= self.committed.word {
+            return Flow::Go;
+        }
+        let end = self.growing && w.cursor.at_known_end();
+        let due = end
+            || now.word.saturating_sub(self.committed.word) >= self.interval
             || w.step.saturating_sub(self.committed_step) >= CHECKPOINT_STEPS
             || self.stats.len() > MAX_COUNTERS
             || self.events.len() > MAX_EVENTS;
-        let late =
-            self.deadline.is_some_and(|d| Instant::now() >= d) && (now, w.step) != self.began;
         if (due || late)
-            && (now != self.committed || w.step != self.committed_step)
             && let Err(error) = self.flush(w)
         {
             self.failed = Some(error);
@@ -210,12 +229,25 @@ impl Sink for BuildSink<'_> {
             .edges
             .entry((caller_key, callee_key))
             .or_default() += 1;
+        // The instruction that made the call, and only its first entry: what
+        // the callee's own calls enter later is not what it chose.
+        let site = self.tail.take().or_else(|| {
+            let frame = caller.filter(|f| f.flags & CALLED == 0)?;
+            Some((caller_key?, frame.pc))
+        });
+        if let Some((key, at)) = site {
+            *self.stats.calls.entry((key, at, callee_key)).or_default() += 1;
+            // A checkpoint can stand between a call and the entry it makes:
+            // the caller then belongs to both stretches.
+            self.bloom.add(key);
+        }
         self.stats.funcs.entry(callee_key).or_default().entered += 1;
         self.bloom.add(callee_key);
         Flow::Go
     }
 
-    fn leave(&mut self, _w: &Walker, _f: &Frame, _how: Leave) -> Flow {
+    fn leave(&mut self, w: &Walker, f: &Frame, how: Leave) -> Flow {
+        self.tail = (how == Leave::Replaced).then(|| (w.func_key(f), f.pc));
         Flow::Go
     }
 }
@@ -248,6 +280,9 @@ pub fn build_every(
         Some(c) => (c.snapshot, false),
         None => (Snapshot::start(), true),
     };
+    // Asked before the first word is read: a stream that has ended by now has
+    // all its words, and one that ends during the walk is built on later.
+    let growing = src.growing();
     let mut walker = Walker::resume(src, codes, registry, &snapshot)?;
     let mut sink = BuildSink {
         index,
@@ -257,11 +292,12 @@ pub fn build_every(
         new_functions: Vec::new(),
         segment: snapshot.pos.word,
         deadline: budget.map(|b| Instant::now() + b),
-        began: (snapshot.pos, snapshot.step),
         interval: interval.max(1),
         failed: None,
+        growing,
         committed: snapshot.pos,
         committed_step: snapshot.step,
+        tail: None,
         last: None,
     };
     if fresh {
@@ -297,8 +333,10 @@ pub fn build_every(
             report.reached_end = true;
             // The words up to here are indexed: the walk goes on from this
             // place when the stream grows. Inside a blob there is nothing to
-            // resume from, so the last checkpoint stands.
-            if !walker.reg.blob_open() {
+            // resume from, so the last checkpoint stands. It stands too, and
+            // before them, when the last steps are a guess that words to come
+            // can take back.
+            if !walker.reg.blob_open() && !(growing && walker.guessed) {
                 sink.flush(&walker)?;
                 report.indexed = sink.committed;
                 report.step = sink.committed_step;
@@ -308,6 +346,9 @@ pub fn build_every(
         Err(error) if matches!(error.reason, Reason::Io | Reason::Index | Reason::Container) => {
             return Err(error);
         }
+        // Words came while the walk was past the end of those it knew, and they
+        // disagree with what it guessed: the next call reads them first.
+        Err(_) if growing && walker.guessed => {}
         Err(error) => {
             // The walker stopped in the middle of a unit of work, so it is no
             // place to resume from: the counts stand up to the last

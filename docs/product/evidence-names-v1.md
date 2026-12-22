@@ -16,8 +16,11 @@ Four kinds of retained item can be named:
 - a VM handler row of one finding's opcode workspace (handler listing, Symbol
   Tree and Selected handler);
 - a WebAssembly function, keyed by its module's SHA-256 and function index, so
-  the name follows identical module bytes across sessions (contract:
-  [Wasm function names v1](../../protocol/wasm-function-names-v1.md)).
+  the name follows identical module bytes across sessions. These have their own
+  store, which several agents can write at once (contracts:
+  [Wasm function names v1](../../protocol/wasm-function-names-v1.md),
+  [Wasm annotations v1](../../protocol/wasm-annotations-v1.md)); the document
+  below holds the other three kinds.
 
 ## Persistence
 
@@ -46,11 +49,12 @@ A names document contains exactly:
 - `requests`: request entries
 - `artifacts`: artifact entries
 - `vm_programs`: at most 64 program groups
-- `wasm_modules` (version 2 only): at most 64 module groups
+- `wasm_modules` (version 2 only): at most 64 module groups, saved by versions
+  before the annotation store
 
-Version 1 has exactly the first six members and stays readable. Writers keep
-writing version 1 while no Wasm function name exists and write version 2, with
-`wasm_modules`, once one does.
+Version 1 has exactly the first six members and is what is written. Version 2
+stays readable: its Wasm names show until the next Wasm annotation write moves
+them into the annotation store, and saving another kind of name keeps them.
 
 Every entry carries exactly its identity fields (below) and a `name`. Unknown
 members, duplicate object members (including escaped duplicates), duplicate
@@ -140,7 +144,7 @@ stores a URL, method, header, body, source text, byte range content, event
 payload, console output, cookie, credential, profile, capture setting or
 permission. Names themselves may contain private interpretation; they stay local
 and are never uploaded. Wasm function names are the one kind that reaches an
-agent: the Wasm reads join them as `analyst_name` at every `reb-api mcp`
+agent: the Wasm reads join them, and comments, at every `reb-api mcp`
 permission level, so an agent the researcher connects sends them to its model
 provider. Request, source and handler names are not joined into any read.
 
@@ -164,9 +168,9 @@ F2 on a call row renames its callee. The name follows the decoded listing, the
 Graph title, the function list (whose filter matches it), Flow cards and
 Details, Initiator frames and cross-reference rows. `wasm_function_names.js`
 owns these surfaces; Wasm names are not listed in the palette. The open UI
-polls the library on its 2 s tick with the last ETag, which the backend
-answers with 304 from one `stat` while nothing changed, so names an agent saves
-appear without a reload. A save from Flow Details returns focus to the redrawn
+polls the library and the annotation store on its 2 s tick with their last
+ETags, answered with 304 while nothing changed, so names an agent saves appear
+without a reload. A save from Flow Details returns focus to the redrawn
 Rename button or the canvas.
 
 When the command palette is present, the module registers a `Names` provider

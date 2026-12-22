@@ -3,13 +3,13 @@
 use super::admission::{Admission, CONTENT_REFUSED, admitted};
 use super::content::{
     ANALYST_ARTIFACT_REFUSED, SOURCE_FORMAT_BODY_REFUSED, drop_keys, hidden_parameters,
-    omit_content_fields, paused_value_keys, policy_keys, source_format_body,
+    omit_content_fields, paused_value_keys, policy_keys, researcher_text_key, source_format_body,
 };
 use super::listing::binary_response;
 use super::paging::{MAX_PAGE_ROUNDS, oversized, pin_pages, shrunk_pages};
 use super::results::{image_policy, project_completed, project_image, tool_message};
 use super::schema::{input_schema, schema_violation};
-use super::{Connection, Operation, projection, read_only_eligible};
+use super::{Connection, Operation, missing_parameter, projection, read_only_eligible};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -93,13 +93,8 @@ pub(super) async fn call_tool(
             if parameter["required"] == true
                 && !call_params.contains_key(parameter["name"].as_str().unwrap_or(""))
             {
-                return tool_message(
-                    format!(
-                        "Missing parameter: {}",
-                        parameter["name"].as_str().unwrap_or("")
-                    ),
-                    true,
-                );
+                let name = parameter["name"].as_str().unwrap_or("");
+                return tool_message(missing_parameter(definition, name), true);
             }
         }
     }
@@ -233,6 +228,7 @@ pub(super) async fn call_tool(
                 None,
                 projection.summary_string_chars,
                 &page_keys,
+                researcher_text_key(spec, name),
                 omit_content,
             );
             completed.bytes = serde_json::to_vec(&omitted).expect("omitted content JSON");

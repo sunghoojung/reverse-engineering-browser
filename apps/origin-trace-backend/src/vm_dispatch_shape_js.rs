@@ -14,6 +14,8 @@ use std::{
 
 #[path = "vm_dispatch_shape_js/index.rs"]
 mod index;
+#[path = "vm_dispatch_shape_js/ladder.rs"]
+mod ladder;
 #[path = "vm_dispatch_shape_js/parse.rs"]
 mod parse;
 #[path = "vm_dispatch_shape_js/trace.rs"]
@@ -182,6 +184,14 @@ struct Write {
     span: Span,
     function: Option<NodeId>,
     arithmetic: bool,
+    /// Moves by a fixed amount: `++`, `+= 1`, `p = p - 4`.
+    step: bool,
+}
+/// One write of a binding: where it stands and the function it runs in.
+#[derive(Clone, Copy)]
+struct Bound {
+    span: Span,
+    function: Option<NodeId>,
 }
 struct Candidate<'a> {
     node: NodeId,
@@ -192,23 +202,34 @@ struct Candidate<'a> {
     arms: Option<u64>,
     strings: bool,
     probe: Probe,
+    /// An if ladder only: the comparisons that make it one.
+    tests: Vec<NodeId>,
 }
 /// Where the native dispatch probe anchors a site, from the AST alone.
 #[derive(Clone, Copy)]
 enum Probe {
     /// The `switch` keyword, the statement's own start.
     Switch,
-    /// A computed-member callee: its object's end and its key's start
+    /// A computed member, the callee of an indexed call or the read that an
+    /// aliased call's temporary holds: its object's end and its key's start
     /// bound the `[` that the probe anchors.
     Member { object_end: u32, key_start: u32 },
     /// An optional chain at the call or its callee member.
     Optional,
-    /// A shape with no single anchor node: aliased call, self call, ladder.
+    /// A self call: every keyed read that feeds its variable, if all are known.
+    SelfCall,
+    /// The variable in the first test of an if ladder, which stands for the
+    /// whole chain.
+    Compare(u32),
+    /// An if ladder whose first test does not stand for the chain.
     Unobservable,
 }
 /// The probe's reason for a site with no anchor.
 pub(crate) const ANCHOR_UNOBSERVABLE: &str = "js-dispatch-shape-unobservable";
 pub(crate) const ANCHOR_UNRESOLVED: &str = "js-dispatch-anchor-unresolved";
+/// The read that picks this site's handler already arms another site, as when
+/// one temporary is called twice. A record names one site only.
+pub(crate) const ANCHOR_SHARED: &str = "js-dispatch-read-shared";
 
 /// The `[` opening a computed member, found from the end of its object.
 /// Between them a member that parsed can hold only whitespace, comments,
@@ -252,7 +273,17 @@ struct Facts<'s, 'a> {
     writes: HashMap<Key<'a>, Vec<Write>>,
     parameters: HashSet<SymbolId>,
     changed_symbols: HashSet<SymbolId>,
-    symbol_write_counts: HashMap<SymbolId, usize>,
+    /// Every write of a binding, in one place whatever its form: assignment,
+    /// update, initializer, destructuring, loop head, catch parameter, and
+    /// function or class declaration, block functions included. Parameters
+    /// are in `parameters`.
+    bound: HashMap<SymbolId, Vec<Bound>>,
+    /// Bindings a module exports where it declares them.
+    exported: HashSet<SymbolId>,
+    /// Scopes a direct `eval` can see. It can write any binding in them.
+    eval_scopes: HashSet<ScopeId>,
+    /// Functions that name `arguments`, which can write a parameter.
+    arguments_users: HashSet<NodeId>,
     loop_tables: HashMap<NodeId, HashSet<Key<'a>>>,
     invoked_loops: HashMap<NodeId, NodeId>,
     /// Each function stored directly in a table literal: the table's key
@@ -287,6 +318,10 @@ struct Facts<'s, 'a> {
     opaque_extends: bool,
     this_computed_write: bool,
     candidates: Vec<Candidate<'a>>,
+    /// Every indexed or accessor read of each resolved buffer, in AST order.
+    reads: HashMap<Key<'a>, Vec<NodeId>>,
+    /// Every call of a statically bound helper, in AST order.
+    helper_calls: Vec<(NodeId, NodeId)>,
 }
 impl<'s, 'a> Facts<'s, 'a> {
     fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
@@ -294,6 +329,33 @@ impl<'s, 'a> Facts<'s, 'a> {
             .scoping()
             .get_reference(id.reference_id.get()?)
             .symbol_id()
+    }
+    fn bind(&mut self, symbol: SymbolId, span: Span, function: Option<NodeId>) {
+        self.bound
+            .entry(symbol)
+            .or_default()
+            .push(Bound { span, function });
+    }
+    fn bound(&self, symbol: SymbolId) -> &[Bound] {
+        self.bound.get(&symbol).map_or(&[], Vec::as_slice)
+    }
+    /// Whether code this source does not show can reach a binding: a direct
+    /// `eval` in its scope, or another script when it is global. A module's
+    /// own scope is private.
+    fn seen_by_other_code(&self, symbol: SymbolId) -> bool {
+        let scoping = self.semantic.scoping();
+        let scope = scoping.symbol_scope_id(symbol);
+        self.eval_scopes.contains(&scope)
+            || (scope == scoping.root_scope_id() && !self.semantic.source_type().is_module())
+    }
+    /// The same for writing it. No code can write a `const`.
+    fn written_by_other_code(&self, symbol: SymbolId) -> bool {
+        self.seen_by_other_code(symbol)
+            && !self
+                .semantic
+                .scoping()
+                .symbol_flags(symbol)
+                .is_const_variable()
     }
     fn key(&self, expression: &'a Expression<'a>, context: Context) -> Option<Key<'a>> {
         match expression.get_inner_expression() {

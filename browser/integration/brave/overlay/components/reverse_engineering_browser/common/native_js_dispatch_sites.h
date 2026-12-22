@@ -16,6 +16,16 @@
 #include "native_js_dispatch.h"
 namespace reb {
 namespace native_js_dispatch_sites_detail {
+// The shape names a site file may use, or 0 for any other text.
+inline std::uint8_t Shape(const std::string* text) {
+  std::uint8_t shape = 0;
+  for (const std::string_view name : {"switch", "indexed-call", "indexed-read", "compare-chain"}) {
+    ++shape;
+    if (text && *text == name)
+      return shape;
+  }
+  return 0;
+}
 inline bool Keys(const base::DictValue& dict, std::initializer_list<std::string_view> keys) {
   if (dict.size() != keys.size())
     return false;
@@ -87,17 +97,14 @@ inline std::vector<std::uint8_t> ParseNativeJsDispatchSites(std::string_view jso
       return {};
     NativeJsDispatchSite site;
     std::uint32_t byte_offset = 0;
-    const auto* shape = site_dict->FindString("shape");
-    if (!shape || (*shape != "switch" && *shape != "indexed-call") ||
-        !U32(*site_dict, "anchor_offset", site.anchor_offset) ||
+    site.shape = static_cast<NativeJsDispatchShape>(Shape(site_dict->FindString("shape")));
+    if (!U32(*site_dict, "anchor_offset", site.anchor_offset) ||
         !U32(*site_dict, "source_length", site.source_length) ||
         !U32(*site_dict, "byte_offset", byte_offset) ||
         !Decimal(site_dict->FindString("artifact_id")) ||
         !Sha256(site_dict->FindString("artifact_sha256"), nullptr) ||
         !Sha256(site_dict->FindString("source_sha256"), &site.source_sha256))
       return {};
-    site.shape =
-        *shape == "switch" ? NativeJsDispatchShape::kSwitch : NativeJsDispatchShape::kIndexedCall;
     if (!IsValidNativeJsDispatchSite(site))
       return {};
     for (const auto& previous : sites)

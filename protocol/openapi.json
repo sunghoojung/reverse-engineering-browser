@@ -143,6 +143,17 @@
       ],
       "description": "A second line behind content_reads, which lists these operations only with --allow-content. If one were ever returned to a client without content admission, every value under these keys would be replaced by {\"omitted\":\"content\"} with no length: results, stub values and import arguments (value), memory bytes (hex), memory read and snapshot digests (sha256), per-entry expectation results (results_match, match) and the inputs digest. This alone does not protect values a run computed: its outcome, fuel, import call count, timing and repeated expectations disclose them too, which is why running captured code is Full access only."
     },
+    "researcher_text": {
+      "key": "analyst_comment",
+      "operations": [
+        "get_wasm_annotations",
+        "wasm_annotation_action",
+        "inspect_wasm",
+        "get_wasm_function_graph",
+        "get_wasm_pseudocode"
+      ],
+      "description": "A researcher's comment is interpretation the researcher or an agent wrote, not captured content, so these operations return it whole at every permission level, where --omit-content would replace a long or many-line string. Writers must not paste captured values into it (protocol/wasm-annotations-v1.md)."
+    },
     "content_reads": {
       "flag": "--allow-content",
       "conflicts": "--omit-content",
@@ -168,7 +179,7 @@
         "start"
       ],
       "title": "Start a live capture session",
-      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again first ends the session this connection started. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect, quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic and fresh_profile. Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
+      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again first ends the session this connection started. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect (both off with complete_recording, whose stream holds every branch), quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic and fresh_profile. Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
       "input": {
         "$ref": "#/components/schemas/LiveSessionStart"
       },
@@ -2133,7 +2144,7 @@
       "get": {
         "operationId": "get_flow_graph",
         "summary": "Fold every recorded stack of one session into one flow graph across frames, realms, JavaScript, eval and Wasm",
-        "description": "Every request_initiator_stack (34), navigation_initiator_stack (46), async_task_stack (48) and walked script_cookie write (39) of one session, folded into one observed graph: every record, with no budget on stacks, nodes, edges, identities or request IDs. The fold is kept per session and only moves forward. The event index names the session's records, so a request reads only those appended since the last, of this session alone; each distinct stack digest is decoded once and counted by occurrences, stack, script and module artifacts are found by SHA-256 through the artifact lookup and read in parallel, and each retained source is read again only for offsets it has not resolved. Nodes are functions (javascript, eval for eval or new Function scripts, wasm) and sinks (request as METHOD host, navigation kind, cookie_write API), keyed by realm and code, so the same code in one realm is one node; stacks counts the distinct stacks through each. contexts are realms: process_id plus the execution_context_id of the script_identity records (35), with every frame_id the realm's records were recorded in, every tab_id and every script origin. Edges: call (adjacent synchronous frames, with every call site), await (an async function's awaiter, labeled by any Promise combinator), task (a task segment: the stack that scheduled a timer, animation frame, idle callback, window.postMessage, XMLHttpRequest.send, scheduler.postTask, queued event or message, or the registration of a promise reaction, task microtask labeled Promise.then, Promise.catch, Promise.finally or await, to that task's first frame; via names microtask hops that recorded no registration), omitted (the run a stack deeper than 1,024 frames dropped) and request, navigation or cookie_write edges to sinks. crosses names frame (a change of realm), language (JavaScript and Wasm) and dynamic (a call into eval code). The answer is paged so that no answer holds a whole large session: every page carries the head and every context, nodes are grouped by context with IDs in that order, and each edge comes on the page that holds its later end, so a client that reads from cursor 0 along next_cursor, passing the generation, has both ends of every edge it reads, and a context's nodes start at its first_node. A page request with a generation folds nothing, so the pages of one generation stay one graph while the stores grow; once the graph has moved on it answers 409. A stack's path is served on demand by get_flow_graph_paths, by node, by renderer request or by digest, against the generation this answer names. A frame that does not resolve keeps its script ID and a reason; a missing scheduling stack cuts the chain (chain_cut on the node it would have entered), never bridged; a task no script scheduled (no_script) or a message whose origin was rejected (origin_rejected) ends its chain uncut, in chain_ends. Workers, MessagePort messages and out-of-process frames that the records cannot hold are listed in not_shown. An edge counts each stack once however often that stack walks it; via, label and omitted merge what the stacks that share it say. A task edge enters only a frame known to be its task's first: the last awaiter of an await chain, else the outermost synchronous frame, never the outermost of a walk that stopped at 256 frames or of a truncated await chain. Nothing is cut and no deadline applies: a request folds for at most 10 seconds and then answers with coverage.caught_up false, keeping its place for the next request, and complete is false until every record and artifact the stores held is folded. A client that disconnects stops the build where it is. Two requests for one session share one build. See protocol/flow-graph-v2.md. Wasm nodes carry their module sha256 and, when the researcher named the function, analyst_name; analyst_names reports the names document status.",        "tags": [
+        "description": "Every request_initiator_stack (34), navigation_initiator_stack (46), async_task_stack (48) and walked script_cookie write (39) of one session, folded into one observed graph: every record, with no budget on stacks, nodes, edges, identities or request IDs. The fold is kept per session and only moves forward. The event index names the session's records, so a request reads only those appended since the last, of this session alone; each distinct stack digest is decoded once and counted by occurrences, stack, script and module artifacts are found by SHA-256 through the artifact lookup and read in parallel, and each retained source is read again only for offsets it has not resolved. Nodes are functions (javascript, eval for eval or new Function scripts, wasm) and sinks (request as METHOD host, navigation kind, cookie_write API), keyed by realm and code, so the same code in one realm is one node; stacks counts the distinct stacks through each. contexts are realms: process_id plus the execution_context_id of the script_identity records (35), with every frame_id the realm's records were recorded in, every tab_id and every script origin. Edges: call (adjacent synchronous frames, with every call site), await (an async function's awaiter, labeled by any Promise combinator), task (a task segment: the stack that scheduled a timer, animation frame, idle callback, window.postMessage, XMLHttpRequest.send, scheduler.postTask, queued event or message, or the registration of a promise reaction, task microtask labeled Promise.then, Promise.catch, Promise.finally or await, to that task's first frame; via names microtask hops that recorded no registration), omitted (the run a stack deeper than 1,024 frames dropped) and request, navigation or cookie_write edges to sinks. crosses names frame (a change of realm), language (JavaScript and Wasm) and dynamic (a call into eval code). The answer is paged so that no answer holds a whole large session: every page carries the head and every context, nodes are grouped by context with IDs in that order, and each edge comes on the page that holds its later end, so a client that reads from cursor 0 along next_cursor, passing the generation, has both ends of every edge it reads, and a context's nodes start at its first_node. A page request with a generation folds nothing, so the pages of one generation stay one graph while the stores grow; once the graph has moved on it answers 409. A stack's path is served on demand by get_flow_graph_paths, by node, by renderer request or by digest, against the generation this answer names. A frame that does not resolve keeps its script ID and a reason; a missing scheduling stack cuts the chain (chain_cut on the node it would have entered), never bridged; a task no script scheduled (no_script) or a message whose origin was rejected (origin_rejected) ends its chain uncut, in chain_ends. Workers, MessagePort messages and out-of-process frames that the records cannot hold are listed in not_shown. An edge counts each stack once however often that stack walks it; via, label and omitted merge what the stacks that share it say. A task edge enters only a frame known to be its task's first: the last awaiter of an await chain, else the outermost synchronous frame, never the outermost of a walk that stopped at 256 frames or of a truncated await chain. Nothing is cut and no deadline applies: a request folds for at most 10 seconds and then answers with coverage.caught_up false, keeping its place for the next request, and complete is false until every record and artifact the stores held is folded. A client that disconnects stops the build where it is. Two requests for one session share one build. See protocol/flow-graph-v2.md. Wasm nodes carry their module sha256 and, when the researcher named the function, analyst_name; analyst_names reports the annotation store's status.",        "tags": [
           "events"
         ],
         "x-source": "apps/origin-trace-backend/src/app.rs",
@@ -2456,7 +2467,7 @@
       "get": {
         "operationId": "get_request_stack",
         "summary": "Read the JavaScript and Wasm call stack that started one renderer request or script navigation",
-        "description": "Newest request_initiator_stack record (34) inside the bytes the request index names for one renderer request (or the newest 64 MiB of events when it names none), named by the renderer's process_id and request_id as its request_initiated record carries them, or with navigation_sequence the navigation_initiator_stack record (46) a browser navigation_initiator_link (47) names, or with observation_sequence one debugger observation record (40 to 45) of that renderer; a navigation or observation record is found by its identity anywhere in the store through the event index. Every recorded frame is listed innermost first. JavaScript frames resolve through their script_identity record (35) and its SHA-256 to a retained JavaScript artifact of any capture origin (network, stack_script, compiled_script or dynamic_javascript), then to one-based line and UTF-16 column, artifact_line and artifact_column for Sources, and the function name the source gives at the function start. Wasm frames name their function index, module byte offset and a name-section name when the module is retained. A frame that does not resolve keeps its raw identity and a reason; nothing is guessed. A stack deeper than 1,024 frames keeps the innermost and outermost 512 with omitted frames after omitted_after_index. Await frames follow the synchronous ones. A version 2 record adds task_segments, nearest first: each async task (timer, animation frame, idle callback, window.postMessage, XMLHttpRequest.send, scheduler.postTask, queued event or observer) with the stack that scheduled it, resolved from its async_task_stack (48) artifact, and microtask hops linked through task attribution. A version 3 record adds scope, the isolate the stack was walked in (the document main thread or a dedicated, shared or service worker), message segments (MessagePort, BroadcastChannel and worker postMessage) whose frames resolve in the posting thread's or renderer's isolate, a microtask segment's promise registration (then, catch, finally or await) when promise stacks were recorded, a no_script segment that ends the chain where a task was scheduled with no script running, and an origin_rejected segment that ends it where a received message's task origin did not validate. task_chain_cut says an earlier caller was not recorded; async_callers_not_shown lists the callers this record version cannot show. status is not_recorded when the read covered the request's indexed bytes or the whole store and found no stack record, and outside_scan when it did not reach all of them; coverage says what was read. A frame keeps reason script_identity_outside_scan when its identity was not found and not every identity was read. An observation adds observation: its type, decoded detail and its own frame (the listener, timer callback or throw site) resolved alone as site, or null when it names none; its stack is the one recorded when it fired, and the site can resolve when the stack holds no script. See protocol/native-network-v3.md and protocol/native-debugger-observation-v1.md. Wasm frames carry module_sha256 and, when the researcher named the function, analyst_name; analyst_names reports the names document status.",
+        "description": "Newest request_initiator_stack record (34) inside the bytes the request index names for one renderer request (or the newest 64 MiB of events when it names none), named by the renderer's process_id and request_id as its request_initiated record carries them, or with navigation_sequence the navigation_initiator_stack record (46) a browser navigation_initiator_link (47) names, or with observation_sequence one debugger observation record (40 to 45) of that renderer; a navigation or observation record is found by its identity anywhere in the store through the event index. Every recorded frame is listed innermost first. JavaScript frames resolve through their script_identity record (35) and its SHA-256 to a retained JavaScript artifact of any capture origin (network, stack_script, compiled_script or dynamic_javascript), then to one-based line and UTF-16 column, artifact_line and artifact_column for Sources, and the function name the source gives at the function start. Wasm frames name their function index, module byte offset and a name-section name when the module is retained. A frame that does not resolve keeps its raw identity and a reason; nothing is guessed. A stack deeper than 1,024 frames keeps the innermost and outermost 512 with omitted frames after omitted_after_index. Await frames follow the synchronous ones. A version 2 record adds task_segments, nearest first: each async task (timer, animation frame, idle callback, window.postMessage, XMLHttpRequest.send, scheduler.postTask, queued event or observer) with the stack that scheduled it, resolved from its async_task_stack (48) artifact, and microtask hops linked through task attribution. A version 3 record adds scope, the isolate the stack was walked in (the document main thread or a dedicated, shared or service worker), message segments (MessagePort, BroadcastChannel and worker postMessage) whose frames resolve in the posting thread's or renderer's isolate, a microtask segment's promise registration (then, catch, finally or await) when promise stacks were recorded, a no_script segment that ends the chain where a task was scheduled with no script running, and an origin_rejected segment that ends it where a received message's task origin did not validate. task_chain_cut says an earlier caller was not recorded; async_callers_not_shown lists the callers this record version cannot show. status is not_recorded when the read covered the request's indexed bytes or the whole store and found no stack record, and outside_scan when it did not reach all of them; coverage says what was read. A frame keeps reason script_identity_outside_scan when its identity was not found and not every identity was read. An observation adds observation: its type, decoded detail and its own frame (the listener, timer callback or throw site) resolved alone as site, or null when it names none; its stack is the one recorded when it fired, and the site can resolve when the stack holds no script. See protocol/native-network-v3.md and protocol/native-debugger-observation-v1.md. Wasm frames carry module_sha256 and, when the researcher named the function, analyst_name; analyst_names reports the annotation store's status.",
         "tags": [
           "events"
         ],
@@ -2593,7 +2604,7 @@
       "get": {
         "operationId": "get_events",
         "summary": "Read native events, optionally filtered and paged",
-        "description": "Without filters this is the Origin Trace UI polling window: the newest events of the last 64 MiB plus an independent network window. Its gap and drop counts cover the whole store once the event index has caught up (event_window scope store), and the windows then end where the index does; read older events with before=event_window.next_before. With any filter or cursor it scans complete records from the cursor (default: newest first), returns up to limit matches unchanged, and adds a query object with next_before and next_after cursors. Filters combine with AND. Gap fields then describe only the scanned byte range, and network_events is empty: select network records with category=network. Network requests: request_body (22) gives each body's length, type and digest, and request_target (23) the path and query only when the session retains request content; response_body (33), in those sessions only, says whether each response body was retained, partial, refused or never observed, names its response_body artifact and joins its response_started parent; select one request with request_id. request_headers (30) and response_headers (31) summarize each header block in those sessions; read them with get_request_headers. Invocation sites: js_invocation_start (24), js_invocation_settle (25) and js_invocation_request (26) give armed calls and the requests made inside them. Each also includes js_invocation beside the hex (JsInvocationDecode): status decoded with kind start, settle or request, never a value digest; status invalid has no fields. wasm_execution_outcome (27) records a trap or that an instrumented Wasm call is still executing. A sample refused by a function, module, call-site, or a full one-second stream window is wasm_dispatch_overflow (28) or wasm_indirect_overflow (29): a compact identity, not a full observation. Payloads stay hex. wasm_dispatch_observation and wasm_indirect_observation also include wasm_observation beside that hex, decoded without an opcode workspace. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. callee_function_index is 0 unless resolution is resolved. status invalid carries no fields. Version 1 decodes as not observed. Any other payload version is invalid with no fields, not a version-2 prefix. The record is protocol 3, category vm, and flags 0.  wasm_dispatch_overflow and wasm_indirect_overflow include wasm_overflow beside that hex. status decoded names kind identity or omitted. An identity names ring_index, function_index, and module_byte_offset, plus selector and arm_count, or table_index, slot, and resolution. An omitted record names omitted_count and no site. status invalid carries no fields. With any filter or cursor, debugger observations, request_watch_match (40) through dom_mutation (45), include debugger_observation beside that hex (DebuggerObservationDecode); the unfiltered polling window does not. status decoded carries the fields get_native_debugger lists, site (the listener, timer callback or throw site, resolved to the retained script's url, line, column and function name, or a reason with its raw script_id and position; every site in up to 4 scripts per page, newest records first, the rest deferred with source_limit until the same cursor is read again) and stack_read, the exact arguments of get_request_stack (stack_read_operation) for its stack; status invalid has no fields. Unknown parameters are rejected. Use a small limit through MCP and page with query.next_before.",
+        "description": "Without filters this is the Origin Trace UI polling window: the newest events of the last 64 MiB plus an independent network window. Its gap and drop counts cover the whole store once the event index has caught up (event_window scope store), and the windows then end where the index does; read older events with before=event_window.next_before. With any filter or cursor it scans complete records from the cursor (default: newest first), returns up to limit matches unchanged, and adds a query object with next_before and next_after cursors. Filters combine with AND. Gap fields then describe only the scanned byte range (a sequence number stored outside it counts as absent, so sequence_gaps there is not a loss count), and network_events is empty: select network records with category=network. Network requests: request_body (22) gives each body's length, type and digest, and request_target (23) the path and query only when the session retains request content; response_body (33), in those sessions only, says whether each response body was retained, partial, refused or never observed, names its response_body artifact and joins its response_started parent; select one request with request_id. request_headers (30) and response_headers (31) summarize each header block in those sessions; read them with get_request_headers. Invocation sites: js_invocation_start (24), js_invocation_settle (25) and js_invocation_request (26) give armed calls and the requests made inside them. Each also includes js_invocation beside the hex (JsInvocationDecode): status decoded with kind start, settle or request, never a value digest; status invalid has no fields. wasm_execution_outcome (27) records a trap or that an instrumented Wasm call is still executing. A sample refused by a function, module, call-site, or a full one-second stream window is wasm_dispatch_overflow (28) or wasm_indirect_overflow (29): a compact identity, not a full observation. Payloads stay hex. wasm_dispatch_observation and wasm_indirect_observation also include wasm_observation beside that hex, decoded without an opcode workspace. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. callee_function_index is 0 unless resolution is resolved. status invalid carries no fields. Version 1 decodes as not observed. Any other payload version is invalid with no fields, not a version-2 prefix. The record is protocol 3, category vm, and flags 0.  wasm_dispatch_overflow and wasm_indirect_overflow include wasm_overflow beside that hex. status decoded names kind identity or omitted. An identity names ring_index, function_index, and module_byte_offset, plus selector and arm_count, or table_index, slot, and resolution. An omitted record names omitted_count and no site. status invalid carries no fields. With any filter or cursor, debugger observations, request_watch_match (40) through dom_mutation (45), include debugger_observation beside that hex (DebuggerObservationDecode); the unfiltered polling window does not. status decoded carries the fields get_native_debugger lists, site (the listener, timer callback or throw site, resolved to the retained script's url, line, column and function name, or a reason with its raw script_id and position; every site in up to 4 scripts per page, newest records first, the rest deferred with source_limit until the same cursor is read again) and stack_read, the exact arguments of get_request_stack (stack_read_operation) for its stack; status invalid has no fields. Unknown parameters are rejected. Use a small limit through MCP and page with query.next_before.",
         "tags": [
           "events"
         ],
@@ -3511,7 +3522,7 @@
       "get": {
         "operationId": "list_recording_streams",
         "summary": "List the recording streams of the session with their verdicts",
-        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. inputs is the verdict of the outside inputs, apart from whole (the control flow): all inputs are held when the coverage has bit 2, no cell names a reason, no entity has content of a kind the contract does not describe and no buffer is shared with a second agent; control flow can be whole while inputs are not, and the marks are counted by reason. The recording's inputs is held when every stream holds all its inputs and nothing in the manifest could have lost a record. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A light stream (records inputs_only) holds the outside inputs and no step: with every input held it is inputs_complete and never whole, and a recording with one is inputs_complete at best, never complete. A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. inputs is the verdict of the outside inputs, apart from whole (the control flow): all inputs are held when the coverage has bit 2, no cell names a reason, no entity has content of a kind the contract does not describe and no buffer is shared with a second agent; control flow can be whole while inputs are not, and the marks are counted by reason. The recording's inputs is held when every stream holds all its inputs and nothing in the manifest could have lost a record. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
         "tags": [
           "recording"
         ],
@@ -3609,7 +3620,7 @@
       "get": {
         "operationId": "get_recording_functions",
         "summary": "List the functions a recording stream ran, or summarize one",
-        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -3712,6 +3723,16 @@
               }
             }
           },
+          "409": {
+            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The stream cannot be decoded: the message names the first place and the reason.",
             "content": {
@@ -3774,7 +3795,7 @@
       "get": {
         "operationId": "get_recording_steps",
         "summary": "Read the steps a recording stream executed, from any place",
-        "description": "The execution the stream records, decoded against the stored code: at call detail the calls and returns, at branch detail also each decision with its outcome, at instruction detail every instruction. Each item names its function (module hash and function index, or JavaScript function), the Wasm instance, the module or bytecode offset, the JavaScript source position, and the stack depth. Start anywhere with from_step or from_word and continue with the cursor in next (a step and how many of its items were returned), or read before a place with before_step and before_skip and continue with previous. A place deep in a multi-gigabyte stream opens from the nearest checkpoint after reading at most one stretch. A page the time budget cut short says budget_exhausted and next continues it. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "The execution the stream records, decoded against the stored code: at call detail the calls and returns, at branch detail also each decision with its outcome, at instruction detail every instruction. Each item names its function (module hash and function index, or JavaScript function), the Wasm instance, the module or bytecode offset, the JavaScript source position, and the stack depth. Start anywhere with from_step or from_word and continue with the cursor in next (a step and how many of its items were returned), or read before a place with before_step and before_skip and continue with previous. A place deep in a multi-gigabyte stream opens from the nearest checkpoint after reading at most one stretch. A page the time budget cut short says budget_exhausted and next continues it. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -3898,6 +3919,16 @@
               }
             }
           },
+          "409": {
+            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The stream cannot be decoded: the message names the first place and the reason.",
             "content": {
@@ -3960,7 +3991,7 @@
       "get": {
         "operationId": "get_recording_site_executions",
         "summary": "Find every execution of one instruction in a recording stream",
-        "description": "Every execution of the instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, in order, after after_step, with the stack depth and the decision a branch took. The index says which stretches of the stream the function ran in, so the rest are skipped. exhausted says every such stretch was read; otherwise continue with next_after_step. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Every execution of the instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, in order, after after_step, with the stack depth and the decision a branch took. The index says which stretches of the stream the function ran in, so the rest are skipped. exhausted says every such stretch was read; otherwise continue with next_after_step. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -4074,6 +4105,16 @@
               }
             }
           },
+          "409": {
+            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The stream cannot be decoded: the message names the first place and the reason.",
             "content": {
@@ -4132,11 +4173,218 @@
         }
       }
     },
+    "/api/recording/dispatchers": {
+      "get": {
+        "operationId": "get_recording_dispatchers",
+        "summary": "Rank the places that chose between many handlers, or read what one chose",
+        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "wasm or js (with offset).",
+            "schema": {
+              "enum": [
+                "wasm",
+                "js"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Wasm: the module number the stream gives. JavaScript: the function number. With offset.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "function",
+            "in": "query",
+            "required": false,
+            "description": "Wasm function index (with offset; required for wasm, not allowed for js).",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "The offset of a listed dispatcher: asks for its sequence. Absent: the ranking.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "after_step",
+            "in": "query",
+            "required": false,
+            "description": "Begin after this step (with offset). To go on after a page, use cursor.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "next_cursor of the page before (with offset, not with after_step).",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9a-f]{16}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Ranking: candidates wanted, 1 to 20 (default 5). Sequence: choices wanted, 1 to 1000 (default 100).",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          {
+            "name": "budget_ms",
+            "in": "query",
+            "required": false,
+            "description": "How long the answer may take, 1 to 10000 milliseconds (default 2000). A ranking it cut short says budget_exhausted and holds the busiest functions; a page it cut short names where it goes on.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ranking, or with offset the sequence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RecordingDispatchers"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RecordingDispatchSequence"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The place chooses between other handlers now than when the cursor's page was read: more of the recording is indexed. Or: The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream cannot be decoded: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/dispatch.rs",
+              "symbol": "dispatchers"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/dispatch.rs",
+              "symbol": "dispatch_sequence"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
     "/api/recording/locate": {
       "get": {
         "operationId": "locate_recording_event",
         "summary": "Find where an event happened in a recording stream's execution",
-        "description": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 when the stream holds no copy, or the index has not reached it yet. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 when the stream holds no copy, or the index has not reached it yet. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -4193,6 +4441,16 @@
           },
           "404": {
             "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6379,7 +6637,7 @@
       "post": {
         "operationId": "analyst_action",
         "summary": "analyst action",
-        "description": "Local Analyst library actions: replace_local_analyst_workspace replaces the whole library, run_local_analyst_script and cancel_local_analyst_script run a saved script, and set_wasm_function_name sets, replaces or clears one researcher Wasm function name in the evidence-names file without the caller reading or resending the other Analyst files.",
+        "description": "Local Analyst library actions: replace_local_analyst_workspace replaces the whole library, run_local_analyst_script and cancel_local_analyst_script run a saved script, and set_wasm_function_name sets, replaces or clears one researcher Wasm function name in the annotation store (wasm_annotation_action sets many names and comments in one call).",
         "tags": [
           "local-analyst"
         ],
@@ -6515,11 +6773,377 @@
         }
       }
     },
+    "/api/wasm/annotations": {
+      "get": {
+        "operationId": "get_wasm_annotations",
+        "summary": "Read the researcher names and comments of a Wasm module",
+        "description": "One module's researcher names and comments in function order, in pages: name it with artifact_id (each row then carries the body's byte range and the module's own name) or sha256. filter picks annotated functions (default), named, unnamed (defined functions without a researcher name, which needs artifact_id) or commented. total counts what the filter admits and next_after continues. With neither ID, lists every module that has annotations. Every answer has an ETag and answers If-None-Match with 304 while unchanged. Researcher text is interpretation, not evidence. See protocol/wasm-annotations-v1.md. Each text carries when it was last written and, after a carry, the module it was copied from; read_at_ms is the backend's clock.",
+        "tags": [
+          "artifacts"
+        ],
+        "parameters": [
+          {
+            "name": "artifact_id",
+            "in": "query",
+            "required": false,
+            "description": "The captured module. Exclusive with sha256.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          {
+            "name": "sha256",
+            "in": "query",
+            "required": false,
+            "description": "The module's SHA-256, whether or not this session captured it.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          },
+          {
+            "name": "filter",
+            "in": "query",
+            "required": false,
+            "description": "Which functions to list.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "annotated",
+                "named",
+                "unnamed",
+                "commented"
+              ],
+              "default": "annotated"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Only functions with a larger index: the previous page's next_after.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Functions in the page. A page also stops at 116 KiB. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 200
+            }
+          },
+          {
+            "name": "comments",
+            "in": "query",
+            "required": false,
+            "description": "0 leaves comment text out of the rows.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "0",
+                "1"
+              ],
+              "default": "1"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of a module's annotations, or the annotated modules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/WasmAnnotations"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WasmAnnotationModules"
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "The answer has not changed since the ETag in If-None-Match."
+          },
+          "400": {
+            "description": "Unknown or conflicting parameter, or an invalid value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Local origin rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Artifact not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The artifact is not a module this backend can index.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Read or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ]
+        },
+        "x-source": "apps/origin-trace-backend/src/wasm_annotations/listing.rs",
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the annotation files beside the Analyst library, and the artifact when artifact_id names one. Never executes a module.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/wasm_annotations/listing.rs",
+              "symbol": "list"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/wasm_annotations/listing.rs",
+              "symbol": "modules"
+            }
+          ]
+        }
+      }
+    },
+    "/api/wasm/annotations/actions": {
+      "post": {
+        "operationId": "wasm_annotation_action",
+        "summary": "Write researcher names and comments of a Wasm module",
+        "description": "set_wasm_annotations writes up to 1,000 names and comments of one module: on a function, or a comment on one instruction with offset. Each entry is its own write: expected_name and expected_comment refuse only the entry whose saved text differs, not_saved lists it with the text saved now, and every other entry is saved. A malformed request saves nothing. Many writers may name different functions of one module at the same time without conflicts. carry_wasm_annotations copies names and comments from one build of a module to another over the functions get_wasm_module_diff matched, never replaces an entry, and reports what it copied and skipped; pass dry_run true first. Never put a captured value (a token, cookie, key or body text) into a name or comment: every connected agent reads them. Cite the artifact ID and byte range instead. See protocol/wasm-annotations-v1.md.",
+        "tags": [
+          "artifacts"
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "JSON object. Explicit decimal Content-Length required; 1..33554432 encoded bytes, which 1,000 entries with the longest comments and expected comments fit.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WasmAnnotationAction"
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 33554432,
+        "responses": {
+          "200": {
+            "description": "What was saved and what was not.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/WasmAnnotationSetResult"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WasmAnnotationCarryResult"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request; nothing was saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host/Origin/Sec-Fetch-Site rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Artifact not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The bounded request-body read deadline expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The module's annotation file is malformed; nothing was saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "411": {
+            "description": "Content-Length is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body exceeds x-max-body-bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "An artifact is not a module this backend can compare.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Store, read or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Another process kept the annotation file for 10 seconds; nothing was saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "apps/origin-trace-backend/src/wasm_annotations/actions.rs",
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        },
+        "x-reb-execution": {
+          "kind": "action-dependent",
+          "effects": null,
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            },
+            {
+              "id": "bounded-json-object",
+              "condition": "POST requires one valid Content-Length, no Transfer-Encoding, and a JSON object within x-max-body-bytes and the body deadline."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Resolve the exact request action and combine its prerequisites with these common operation guards. No action inherits a default effect classification.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/wasm_annotations/actions.rs",
+              "symbol": "action"
+            }
+          ]
+        }
+      }
+    },
     "/api/wasm/functions": {
       "get": {
         "operationId": "get_wasm_functions",
         "summary": "List a captured WebAssembly module's functions",
-        "description": "Inert function list for a hash-verified core WASM artifact: each defined function's index, byte range and type index, without decoding an instruction. Names come from the name section, then exports, as escaped single-line text. Every defined function is listed; a partial status and omissions say when the module's sections could not be read to the end. Researcher names of this module's functions are listed separately in analyst_names as [index, name] pairs, beside the captured names.",
+        "description": "Inert function list for a hash-verified core WASM artifact: each defined function's index, byte range and type index, without decoding an instruction. Names come from the name section, then exports, as escaped single-line text. Every defined function is listed; a partial status and omissions say when the module's sections could not be read to the end. Researcher names of this module's functions are listed separately in analyst_names as [index, name] pairs, beside the captured names; past one page, next_after continues in get_wasm_annotations.",
         "tags": [
           "artifacts"
         ],
@@ -6652,7 +7276,7 @@
       "get": {
         "operationId": "get_wasm_function_graph",
         "summary": "Basic blocks for one WebAssembly function",
-        "description": "Declared static control flow for one defined function of a hash-verified core WASM artifact. Blocks and edges come from the same decoder as inspect_wasm; every edge carries a kind and an unresolved target stays labeled with a null destination. complete is always false: reachable here is not observed execution and the drawing is not a proof. Every block, edge and row is returned, for a body up to the 7,654,321-byte limit web engines enforce, and the document streams once the function has decoded. Exception edges run from each instruction that may throw to the handlers that may catch it; a throw no clause certainly catches is also an unresolved edge. A partial status with omissions names a label that points past the frames. Never executes the module. The function's researcher name is analyst_name and its module's names are analyst_names, so a call row's target index resolves.",
+        "description": "Declared static control flow for one defined function of a hash-verified core WASM artifact. Blocks and edges come from the same decoder as inspect_wasm; every edge carries a kind and an unresolved target stays labeled with a null destination. complete is always false: reachable here is not observed execution and the drawing is not a proof. Every block, edge and row is returned, for a body up to the 7,654,321-byte limit web engines enforce, and the document streams once the function has decoded. Exception edges run from each instruction that may throw to the handlers that may catch it; a throw no clause certainly catches is also an unresolved edge. A partial status with omissions names a label that points past the frames. Never executes the module. The function's researcher name is analyst_name and its module's names are analyst_names, so a call row's target index resolves; its researcher comments are analyst_comments.",
         "tags": [
           "artifacts"
         ],
@@ -8235,7 +8859,7 @@
       "get": {
         "operationId": "inspect_wasm",
         "summary": "Inspect a captured WebAssembly module",
-        "description": "Inert decoding of a hash-verified core WASM artifact of any size, read as a window of rows. Never executes the module. The first request indexes where every section, entry run and function body's rows begin and keeps that index by module SHA-256 and section request; a window decodes only the units it shows, so every row of a module is reachable with row_offset, or with byte_offset at the row for an original byte. row_window names the window and total_rows; next_offset continues. The optional sections filter decodes rows for only the named sections. coverage names what was analyzed, excluded and left opaque, and a filtered document is never decoded. decoded does not assert type validity or runtime behavior. A request that goes away stops the decode and is answered 499. search_wasm_inspection finds text in every row. Researcher names (Analyst evidence names, keyed by module SHA-256 and function index) appear as analyst_name on function, import, declaration and start rows and as target_analyst_name beside target_function_index on call, return_call and ref.func rows, with the module's names in analyst_names; captured text is unchanged.",
+        "description": "Inert decoding of a hash-verified core WASM artifact of any size, read as a window of rows. Never executes the module. The first request indexes where every section, entry run and function body's rows begin and keeps that index by module SHA-256 and section request; a window decodes only the units it shows, so every row of a module is reachable with row_offset, or with byte_offset at the row for an original byte. row_window names the window and total_rows; next_offset continues. The optional sections filter decodes rows for only the named sections. coverage names what was analyzed, excluded and left opaque, and a filtered document is never decoded. decoded does not assert type validity or runtime behavior. A request that goes away stops the decode and is answered 499. search_wasm_inspection finds text in every row. Researcher names (protocol/wasm-annotations-v1.md, keyed by module SHA-256 and function index) appear as analyst_name on function, import, declaration and start rows and as target_analyst_name beside target_function_index on call, return_call and ref.func rows, with the module's names in analyst_names (get_wasm_annotations pages the rest). analyst_comment is the researcher's comment on that function or instruction. Captured text is unchanged. sections=element lists every element segment as an element row followed by one element_item row for each item, with its table, slot and function, so handlers that never ran are listed; a slot that depends on an imported global is null.",
         "tags": [
           "artifacts"
         ],
@@ -8276,7 +8900,7 @@
             "name": "row_limit",
             "in": "query",
             "required": false,
-            "description": "Rows in the window, 1 to 2048. The window also stops at 98,304 bytes of serialized rows, so one page always fits a 128 KiB MCP result; row_window.next_offset continues. Default 2048.",
+            "description": "Rows in the window, 1 to 2048. The window also stops at 98,304 bytes of serialized rows, before researcher names and comments join them; row_window.next_offset continues. Default 2048. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page), so long comments make a shorter page and never a summary.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -8376,6 +9000,11 @@
               }
             }
           }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "row_limit"
+          ]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -15617,7 +16246,7 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 80,
-                  "description": "Researcher name from the local Analyst evidence-names document, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+                  "description": "Researcher name from the local annotation store, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
                 }
               }
             }
@@ -18409,6 +19038,13 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "native_js_contexts": {
+                "description": "Producer 2.23.0 and later: every document, worker and worklet the accepted records ran in, in the order first seen, with how many of its records were accepted and how many have a row.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/nativeJsContext"
+                }
+              },
               "js_dispatch_arming": {
                 "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/jsDispatchArming"
               }
@@ -20238,7 +20874,7 @@
                   "multiplexer",
                   "other"
                 ],
-                "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
+                "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. An if ladder with selector.ladder_left_out is never a candidate. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
               },
               "confidence": {
                 "const": "structural"
@@ -20318,7 +20954,16 @@
                       "null"
                     ],
                     "minimum": 0,
-                    "description": "JavaScript only: artifact byte offset where the native dispatch probe anchors the site, the switch keyword or the [ that opens the callee's computed member. Null for WebAssembly and for sites the probe cannot observe: aliased calls, self calls, if ladders and optional-chain calls."
+                    "description": "JavaScript only: artifact byte offset where the native JavaScript dispatch probe anchors this site: the switch keyword, the [ that opens the computed member an indexed call calls or an aliased call's temporary holds, or the compared variable in an if ladder's first test. Null for Wasm, for optional chains, for a self call, whose anchors are read_anchor_offsets, and for sites without one resolvable anchor."
+                  },
+                  "read_anchor_offsets": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "description": "Self calls the native JavaScript dispatch probe can observe, only: artifact byte offsets of the [ of every keyed read that supplies the next handler, in source order. Absent on every other site and from documents of VM detector producers before 1.16.0."
                   }
                 }
               },
@@ -20353,6 +20998,14 @@
                   "through_helper": {
                     "type": "boolean",
                     "description": "The selector is the value a statically bound helper call returns, followed into the helper: a JavaScript function, unreassigned binding or this method, or a Wasm function whose result is a fetch at a global or frame-slot position it advances. It does not change the role."
+                  },
+                  "ladder_left_out": {
+                    "enum": [
+                      "js-dispatch-ladder-walks-in-order",
+                      "js-dispatch-ladder-scans-ahead",
+                      "js-dispatch-ladder-position-unknown"
+                    ],
+                    "description": "JavaScript if ladders only: why a ladder that the other fields would make a candidate is not one. Present only then, and the role is other. VM detector producers before 1.17.0 never write it."
                   }
                 }
               },
@@ -20662,7 +21315,10 @@
                     ],
                     "properties": {
                       "kind": {
-                        "const": "switch-case"
+                        "enum": [
+                          "switch-case",
+                          "compare-case"
+                        ]
                       },
                       "case_value": {
                         "type": "integer",
@@ -20988,6 +21644,7 @@
                         "kind": {
                           "enum": [
                             "switch-case",
+                            "compare-case",
                             "handler-span"
                           ]
                         }
@@ -21451,7 +22108,10 @@
                             ],
                             "properties": {
                               "kind": {
-                                "const": "switch-case"
+                                "enum": [
+                                  "switch-case",
+                                  "compare-case"
+                                ]
                               },
                               "case_value": {
                                 "type": "integer",
@@ -21604,8 +22264,53 @@
               }
             ]
           },
+          "nativeJsContext": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "realm",
+              "context_id",
+              "owner_context_id",
+              "accepted_count",
+              "retained_count"
+            ],
+            "properties": {
+              "realm": {
+                "enum": [
+                  "document",
+                  "dedicated-worker",
+                  "shared-worker",
+                  "service-worker",
+                  "worklet",
+                  "audio-worklet"
+                ]
+              },
+              "context_id": {
+                "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/nativeNonzeroUint64"
+              },
+              "owner_context_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/nativeNonzeroUint64"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accepted_count": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "retained_count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4096
+              }
+            }
+          },
           "nativeJsObservation": {
-            "description": "Producer 2.17.0 and later: one native JavaScript dispatch record of this artifact's script text, in the artifact's session and frame. Offsets are artifact bytes; start and end are the UTF-16 positions V8 reported.",
+            "description": "Producer 2.17.0 and later: one native JavaScript dispatch record of this artifact's script text, in the artifact's session and, for a document, its frame. Offsets are artifact bytes; start and end are the UTF-16 positions V8 reported.",
             "type": "object",
             "additionalProperties": false,
             "required": [
@@ -21640,10 +22345,38 @@
                 "minimum": 1,
                 "maximum": 4294967295
               },
+              "realm": {
+                "description": "Producer 2.23.0 and later: where the dispatch ran. Payload versions 1 to 3 were written for documents only.",
+                "enum": [
+                  "document",
+                  "dedicated-worker",
+                  "shared-worker",
+                  "service-worker",
+                  "worklet",
+                  "audio-worklet"
+                ]
+              },
+              "context_id": {
+                "description": "Producer 2.23.0 and later: the event's frame_id, the document's frame or the worker's own context.",
+                "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/nativeNonzeroUint64"
+              },
+              "owner_context_id": {
+                "description": "Producer 2.23.0 and later: the context_id of the document or worker that created a dedicated worker or worklet; null when the record names none.",
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/nativeNonzeroUint64"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "shape": {
                 "enum": [
                   "switch",
-                  "indexed-call"
+                  "indexed-call",
+                  "indexed-read",
+                  "compare-chain"
                 ]
               },
               "site_slot": {
@@ -21746,7 +22479,7 @@
                     }
                   }
                 ],
-                "description": "The function an indexed call invoked. Byte offsets are null when it belongs to another script."
+                "description": "The function an indexed call invoked or an indexed read picked. Byte offsets are null when it belongs to another script."
               },
               "activation_id": {
                 "type": "integer",
@@ -21781,7 +22514,7 @@
                 "maximum": 4294967295
               },
               "sample_index": {
-                "description": "The payload version 1 per-configuration sample index; null for version 2, which records every dispatch.",
+                "description": "The payload version 1 per-configuration sample index; null for later versions, which record every dispatch.",
                 "type": [
                   "integer",
                   "null"
@@ -21795,7 +22528,10 @@
                 "if": {
                   "properties": {
                     "shape": {
-                      "const": "switch"
+                      "enum": [
+                        "switch",
+                        "compare-chain"
+                      ]
                     }
                   }
                 },
@@ -21833,7 +22569,7 @@
             ]
           },
           "jsDispatchArming": {
-            "description": "Producer 2.17.0 and later: the native-js-dispatch-sites-v1 file for this artifact's interpreter-candidate switch and indexed-call sites, at most 256 in source order (8 before producer 2.18.0), and every refused interpreter candidate. file is the exact canonical file text, or null when nothing can be armed.",
+            "description": "Producer 2.17.0 and later: the native-js-dispatch-sites-v1 file for this artifact's interpreter candidates, at most 256 entries in source order (8 before producer 2.18.0), and every refused interpreter candidate. A self call takes one entry for each read that feeds it, all or none (producer 2.22.0). file is the exact canonical file text, or null when nothing can be armed.",
             "type": "object",
             "additionalProperties": false,
             "required": [
@@ -21905,7 +22641,9 @@
                     "shape": {
                       "enum": [
                         "switch",
-                        "indexed-call"
+                        "indexed-call",
+                        "indexed-read",
+                        "compare-chain"
                       ]
                     },
                     "source_length": {
@@ -21947,8 +22685,12 @@
                       "enum": [
                         "js-dispatch-shape-unobservable",
                         "js-dispatch-anchor-unresolved",
+                        "js-dispatch-read-shared",
                         "js-dispatch-site-limit",
-                        "js-dispatch-source-not-utf8"
+                        "js-dispatch-source-not-utf8",
+                        "js-dispatch-ladder-walks-in-order",
+                        "js-dispatch-ladder-scans-ahead",
+                        "js-dispatch-ladder-position-unknown"
                       ]
                     }
                   }
@@ -23584,7 +24326,7 @@
                   "multiplexer",
                   "other"
                 ],
-                "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
+                "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. An if ladder with selector.ladder_left_out is never a candidate. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
               },
               "confidence": {
                 "const": "structural"
@@ -23664,7 +24406,16 @@
                       "null"
                     ],
                     "minimum": 0,
-                    "description": "JavaScript only: artifact byte offset where the native dispatch probe anchors the site, the switch keyword or the [ that opens the callee's computed member. Null for WebAssembly and for sites the probe cannot observe: aliased calls, self calls, if ladders and optional-chain calls."
+                    "description": "JavaScript only: artifact byte offset where the native JavaScript dispatch probe anchors this site: the switch keyword, the [ that opens the computed member an indexed call calls or an aliased call's temporary holds, or the compared variable in an if ladder's first test. Null for Wasm, for optional chains, for a self call, whose anchors are read_anchor_offsets, and for sites without one resolvable anchor."
+                  },
+                  "read_anchor_offsets": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "description": "Self calls the native JavaScript dispatch probe can observe, only: artifact byte offsets of the [ of every keyed read that supplies the next handler, in source order. Absent on every other site and from documents of VM detector producers before 1.16.0."
                   }
                 }
               },
@@ -23699,6 +24450,14 @@
                   "through_helper": {
                     "type": "boolean",
                     "description": "The selector is the value a statically bound helper call returns, followed into the helper: a JavaScript function, unreassigned binding or this method, or a Wasm function whose result is a fetch at a global or frame-slot position it advances. It does not change the role."
+                  },
+                  "ladder_left_out": {
+                    "enum": [
+                      "js-dispatch-ladder-walks-in-order",
+                      "js-dispatch-ladder-scans-ahead",
+                      "js-dispatch-ladder-position-unknown"
+                    ],
+                    "description": "JavaScript if ladders only: why a ladder that the other fields would make a candidate is not one. Present only then, and the role is other. VM detector producers before 1.17.0 never write it."
                   }
                 }
               },
@@ -24368,7 +25127,7 @@
           },
           "sequence_gaps": {
             "$ref": "#/components/schemas/Uint64String",
-            "description": "Count of absent sequence IDs between observed minimum and maximum per session/process within event_window scope, including gap markers. Late arrivals close holes; duplicate IDs do not create gaps. Unknown prefixes and tails are not counted. Scope store counts the whole store."
+            "description": "Count of absent sequence IDs between observed minimum and maximum per session/process within event_window scope, including gap markers. Late arrivals close holes; duplicate IDs do not create gaps. Unknown prefixes and tails are not counted. Scope store counts the whole store. Scope bounded_range counts only between the lowest and highest numbers in the bytes this read scanned: records are not stored in number order, so a number stored outside that range counts as absent. A bounded_range value is not a loss count; get_session_summary counts the whole session."
           },
           "sequence_gaps_saturated": {
             "type": "boolean"
@@ -27167,7 +27926,7 @@
               "name": {
                 "type": "string",
                 "maxLength": 1024,
-                "description": "Plain single-line text of at most 80 characters after trimming; an empty name clears it. Control, invisible and direction-override characters are refused."
+                "description": "Plain single-line text of at most 80 characters after trimming; an empty name clears it. Control, invisible and direction-override characters are refused, and so is text that looks like a captured credential or value."
               },
               "expected_name": {
                 "type": [
@@ -27193,15 +27952,15 @@
               "uncertainties": [],
               "prerequisites": [
                 {
-                  "id": "usable-names-document",
-                  "condition": "The Analyst library holds no names document, or exactly one valid one; a malformed or ambiguous document is never overwritten (409)."
+                  "id": "usable-annotation-file",
+                  "condition": "The module's annotation file does not exist or is valid; a malformed file is never overwritten (409)."
                 }
               ],
               "confirmations": [],
-              "notes": "Sets, replaces or clears one researcher name for a Wasm function, keyed by module SHA-256 and function index, in the Analyst evidence-names file. The backend reads the library, changes only that entry and replaces one generation, so other names, files and folders are kept and a concurrent change is refused with 409, never retried. It does not change captured evidence.",
+              "notes": "Sets, replaces or clears one researcher name for a Wasm function, keyed by module SHA-256 and function index, in that module's annotation file. Writes to other functions never conflict with it. The first write also moves names an older version kept in the Analyst library. It does not change captured evidence.",
               "sources": [
                 {
-                  "path": "apps/origin-trace-backend/src/wasm_names.rs",
+                  "path": "apps/origin-trace-backend/src/wasm_annotations/actions.rs",
                   "symbol": "set_function_name"
                 }
               ]
@@ -28776,13 +29535,15 @@
       },
       "RecordingIndex": {
         "type": "object",
+        "description": "How much of the stream the index covers. complete says it will not grow: it covers every word the stream holds, or every word before error, the first place the stream cannot be read.",
         "additionalProperties": false,
         "required": [
           "words",
           "indexed_words",
           "indexed_steps",
           "checkpoints",
-          "complete"
+          "complete",
+          "error"
         ],
         "properties": {
           "words": {
@@ -28803,6 +29564,53 @@
           },
           "complete": {
             "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reason",
+                  "word",
+                  "bits",
+                  "message"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string"
+                  },
+                  "word": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "bits": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -28813,6 +29621,7 @@
           "stream",
           "verdict",
           "whole",
+          "records",
           "state",
           "manifest_closed",
           "words",
@@ -28834,12 +29643,23 @@
           "verdict": {
             "enum": [
               "whole",
+              "inputs_complete",
               "not_whole",
               "pending"
-            ]
+            ],
+            "description": "inputs_complete is the best a light stream can be: every outside input is held, and the steps are not recorded. Such a stream is never whole."
           },
           "whole": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the control flow is whole. Always false for a light stream."
+          },
+          "records": {
+            "enum": [
+              "steps_and_inputs",
+              "inputs_only",
+              null
+            ],
+            "description": "What the stream says it records: inputs_only for a light stream (stream_begin of version 2), which holds no step. null before stream_begin is read."
           },
           "state": {
             "type": "string"
@@ -29245,6 +30065,7 @@
           "unlisted_streams",
           "streams",
           "whole_streams",
+          "inputs_complete_streams",
           "reasons",
           "inputs"
         ],
@@ -29252,9 +30073,11 @@
           "verdict": {
             "enum": [
               "complete",
+              "inputs_complete",
               "not_complete",
               "pending"
-            ]
+            ],
+            "description": "inputs_complete: nothing failed, and at least one stream is light, so the outside inputs are all held and the steps are not recorded. complete is false then: a replay with full recording on is the way to get the steps."
           },
           "complete": {
             "type": "boolean"
@@ -29295,6 +30118,11 @@
           "whole_streams": {
             "type": "integer",
             "minimum": 0
+          },
+          "inputs_complete_streams": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Light streams that hold every outside input."
           },
           "reasons": {
             "type": "array",
@@ -29967,6 +30795,248 @@
                   {
                     "type": "integer",
                     "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "exhausted": {
+                "type": "boolean"
+              },
+              "index_complete": {
+                "type": "boolean"
+              }
+            }
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
+      "RecordingDispatchers": {
+        "type": "object",
+        "description": "Places that chose between three handlers or more, ordered by score: the bits one choice tells times the base-2 logarithm of the executions. effective_handlers is the number of equally likely handlers that would be as hard to foretell. handlers holds the most frequent ones; a sequence can name one it leaves out. A handler is a function (function) or a place in the dispatcher's own function (offset). A call that entered no function the stream records is in the sequence, as null, and not in these counts. candidate_functions went on in enough different ways to be looked at, and examined_functions of them were, the busiest first: budget_ms ends the look (budget_exhausted), and so do 1024 functions. complete says all of them were looked at and the counts are the whole stream's: false while the index grows and for a stream that cannot be read to its end (index.error).",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "dispatchers",
+          "candidate_functions",
+          "examined_functions",
+          "budget_exhausted",
+          "complete",
+          "index"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-dispatchers-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dispatchers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "function",
+                "offset",
+                "source_position",
+                "form",
+                "executions",
+                "handler_count",
+                "effective_handlers",
+                "score",
+                "handlers",
+                "handlers_truncated"
+              ],
+              "properties": {
+                "function": {
+                  "$ref": "#/components/schemas/RecordingFunction"
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "source_position": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "form": {
+                  "enum": [
+                    "call",
+                    "branch"
+                  ]
+                },
+                "executions": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "handler_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "effective_handlers": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "score": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "handlers": {
+                  "type": "array",
+                  "maxItems": 128,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "handler",
+                      "count"
+                    ],
+                    "properties": {
+                      "handler": {
+                        "type": "string",
+                        "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
+                      },
+                      "count": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "function": {
+                        "$ref": "#/components/schemas/RecordingFunction"
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "source_position": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                },
+                "handlers_truncated": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "candidate_functions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "examined_functions": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024
+          },
+          "budget_exhausted": {
+            "type": "boolean"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
+      "RecordingDispatchSequence": {
+        "type": "object",
+        "description": "What one dispatcher chose, in order. depth counts the frames on the stack, the dispatcher's own included, so an interpreter that a handler runs again chooses at a greater depth.",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "sequence",
+          "index"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-dispatch-sequence-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sequence": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "function",
+              "offset",
+              "form",
+              "choices",
+              "next_cursor",
+              "exhausted",
+              "index_complete"
+            ],
+            "properties": {
+              "function": {
+                "$ref": "#/components/schemas/RecordingFunction"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "form": {
+                "enum": [
+                  "call",
+                  "branch"
+                ]
+              },
+              "choices": {
+                "type": "array",
+                "maxItems": 1000,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "step",
+                    "depth",
+                    "handler"
+                  ],
+                  "properties": {
+                    "step": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "depth": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "handler": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "next_cursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9]+\\.[0-9a-f]{16}$"
                   },
                   {
                     "type": "null"
@@ -30745,11 +31815,9 @@
       "WasmAnalystNames": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Researcher Wasm function names joined into this read (docs/product/evidence-names-v1.md, protocol/wasm-function-names-v1.md). status says whether the library's names document was usable: none (no document yet), ready, malformed, ambiguous (several candidates) or unavailable (the library could not be read). Only ready joins names. A one-module read lists that module's names as [index, name] pairs; a read that spans modules reports how many items it joined.",
+        "description": "Researcher Wasm function names joined into this read (protocol/wasm-annotations-v1.md). A one-module read lists that module's names as [index, name] pairs in index order, at most one page; total counts them all and next_after continues in get_wasm_annotations. When they do not all fit, a one-function read lists the names of the functions it refers to instead, and next_after is null. A read that spans modules reports how many items it joined. status is none (nothing saved), ready, or malformed (the module's file is not valid, joins nothing and is never overwritten).",
         "required": [
           "status",
-          "file",
-          "library_generation",
           "notice"
         ],
         "properties": {
@@ -30757,23 +31825,8 @@
             "enum": [
               "none",
               "ready",
-              "malformed",
-              "ambiguous",
-              "unavailable"
+              "malformed"
             ]
-          },
-          "file": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "library_generation": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "minimum": 0
           },
           "notice": {
             "type": "string"
@@ -30781,6 +31834,14 @@
           "module_sha256": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Counts the writes to this module's annotations; null when none is saved."
           },
           "functions": {
             "type": "array",
@@ -30803,9 +31864,884 @@
               "maxItems": 2
             }
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 4294967295
+          },
           "joined": {
             "type": "integer",
             "minimum": 0
+          },
+          "unreadable_modules": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "names_document": {
+            "enum": [
+              "malformed",
+              "ambiguous",
+              "unavailable"
+            ],
+            "description": "Present only when the older evidence-names document cannot be read, so names saved there by an earlier version may be missing here."
+          }
+        }
+      },
+      "WasmFunctionComments": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Researcher comments on this function: its own, and those on its instructions by module byte offset (protocol/wasm-annotations-v1.md). Interpretation, not evidence; present only when a comment exists.",
+        "required": [
+          "instructions",
+          "omitted_instructions"
+        ],
+        "properties": {
+          "analyst_comment": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "instructions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "offset",
+                "analyst_comment"
+              ],
+              "properties": {
+                "offset": {
+                  "$ref": "#/components/schemas/SafeInteger"
+                },
+                "analyst_comment": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                }
+              }
+            }
+          },
+          "omitted_instructions": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instruction comments past this member's 24 KiB; get_wasm_annotations returns them all."
+          }
+        }
+      },
+      "WasmAnnotationModules": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "total",
+          "modules",
+          "notice"
+        ],
+        "properties": {
+          "schema": {
+            "const": "wasm-annotation-modules-v1"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "modules": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sha256",
+                "tag",
+                "status",
+                "revision",
+                "counts"
+              ],
+              "properties": {
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "tag": {
+                  "type": "string",
+                  "description": "Changes whenever this module's annotations may have."
+                },
+                "status": {
+                  "enum": [
+                    "ready",
+                    "malformed"
+                  ]
+                },
+                "revision": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "counts": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "named",
+                    "commented",
+                    "instruction_comments"
+                  ],
+                  "properties": {
+                    "named": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "commented": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Functions with a comment of their own or on an instruction."
+                    },
+                    "instruction_comments": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "notice": {
+            "type": "string"
+          },
+          "names_document": {
+            "enum": [
+              "malformed",
+              "ambiguous",
+              "unavailable"
+            ],
+            "description": "Present only when the older evidence-names document cannot be read, so names saved there by an earlier version may be missing here."
+          }
+        }
+      },
+      "WasmAnnotations": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "sha256",
+          "artifact_id",
+          "status",
+          "revision",
+          "filter",
+          "counts",
+          "defined_functions",
+          "imported_functions",
+          "total",
+          "rows",
+          "next_after",
+          "notice"
+        ],
+        "properties": {
+          "schema": {
+            "const": "wasm-annotations-v1"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "artifact_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "status": {
+            "enum": [
+              "none",
+              "ready",
+              "malformed"
+            ]
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "filter": {
+            "enum": [
+              "annotated",
+              "named",
+              "unnamed",
+              "commented"
+            ]
+          },
+          "counts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "named",
+              "commented",
+              "instruction_comments"
+            ],
+            "properties": {
+              "named": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "commented": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Functions with a comment of their own or on an instruction."
+              },
+              "instruction_comments": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "defined_functions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "imported_functions": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Functions the filter admits, on every page together."
+          },
+          "rows": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "function"
+              ],
+              "properties": {
+                "function": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "byte_offset": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "The body's module byte range, with artifact_id; null for an import."
+                },
+                "byte_end": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "module_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The name the module itself supplies, with artifact_id."
+                },
+                "analyst_name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "analyst_comment": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
+                "instructions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "offset",
+                      "analyst_comment"
+                    ],
+                    "properties": {
+                      "offset": {
+                        "$ref": "#/components/schemas/SafeInteger"
+                      },
+                      "analyst_comment": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096
+                      },
+                      "updated_at_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "When this comment was last written; absent for one saved before the store kept the time."
+                      },
+                      "carried_from": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$",
+                        "description": "The module a carry copied this comment from, until the next write."
+                      }
+                    }
+                  }
+                },
+                "name_updated_at_ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "When the name was last written; absent for one saved before the store kept the time."
+                },
+                "name_carried_from": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$",
+                  "description": "The module a carry copied the name from, until the next write."
+                },
+                "comment_updated_at_ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "When the function's comment was last written."
+                },
+                "comment_carried_from": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$",
+                  "description": "The module a carry copied the function's comment from, until the next write."
+                },
+                "instruction_marks_omitted": {
+                  "const": true,
+                  "description": "The marks of this row's instruction comments were left out to keep the row within one page."
+                }
+              }
+            }
+          },
+          "next_after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "Pass as after for the next page; null at the end."
+          },
+          "read_at_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The backend's clock at this read, to tell how old the times are. Not covered by the ETag."
+          },
+          "notice": {
+            "type": "string"
+          },
+          "names_document": {
+            "enum": [
+              "malformed",
+              "ambiguous",
+              "unavailable"
+            ],
+            "description": "Present only when the older evidence-names document cannot be read, so names saved there by an earlier version may be missing here."
+          }
+        }
+      },
+      "WasmAnnotationAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "sha256",
+              "entries"
+            ],
+            "properties": {
+              "action": {
+                "const": "set_wasm_annotations",
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$",
+                "description": "The module's SHA-256, as inspect_wasm and get_artifacts report it."
+              },
+              "entries": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1000,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "function"
+                  ],
+                  "anyOf": [
+                    {
+                      "required": [
+                        "name"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "comment"
+                      ]
+                    }
+                  ],
+                  "properties": {
+                    "function": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 4294967295,
+                      "description": "Function index in the full index space, imports included."
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "The instruction's byte offset in the module, as inspect_wasm reports it. With it, comment is that instruction's and name is refused."
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 1024,
+                      "description": "Plain single-line text of at most 80 characters after trimming; an empty one clears it. Text that looks like a captured credential or value is refused."
+                    },
+                    "expected_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The name the caller last read, or null for none. When present and the saved name differs, this entry is not written and is reported as a conflict."
+                    },
+                    "comment": {
+                      "type": "string",
+                      "description": "Plain text of at most 4096 UTF-8 bytes after trimming, with line breaks and tabs; an empty one clears it. Text that looks like a captured credential or value is refused."
+                    },
+                    "expected_comment": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The comment the caller last read, or null for none. When present and the saved comment differs, this entry is not written and is reported as a conflict."
+                    }
+                  }
+                }
+              }
+            },
+            "x-reb-execution": {
+              "kind": "action",
+              "effects": [
+                "filesystem-write"
+              ],
+              "state_dependent_effects": [],
+              "uncertainties": [],
+              "prerequisites": [
+                {
+                  "id": "usable-annotation-file",
+                  "condition": "The module's annotation file does not exist or is valid; a malformed file is never overwritten (409)."
+                }
+              ],
+              "confirmations": [],
+              "notes": "Writes up to 1,000 names and comments of one module in one replacement of that module's annotation file. A malformed request writes nothing; otherwise an entry that conflicts or passes a bound is reported and the others are saved. It does not change captured evidence.",
+              "sources": [
+                {
+                  "path": "apps/origin-trace-backend/src/wasm_annotations/actions.rs",
+                  "symbol": "set"
+                }
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "artifact_id",
+              "compare_artifact_id"
+            ],
+            "properties": {
+              "action": {
+                "const": "carry_wasm_annotations",
+                "type": "string"
+              },
+              "artifact_id": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*$",
+                "description": "The module whose names and comments are copied (A)."
+              },
+              "compare_artifact_id": {
+                "type": "string",
+                "pattern": "^[1-9][0-9]*$",
+                "description": "The module that receives them (B)."
+              },
+              "methods": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "identical",
+                    "normalized",
+                    "import_name",
+                    "export_name",
+                    "name",
+                    "call_graph",
+                    "structural"
+                  ]
+                },
+                "description": "The get_wasm_module_diff match methods to trust. Default identical, normalized, import_name, export_name and name; call_graph and structural matches are weak and skipped unless named here."
+              },
+              "dry_run": {
+                "type": "boolean",
+                "description": "Report what would be copied without writing."
+              }
+            },
+            "x-reb-execution": {
+              "kind": "action",
+              "effects": [
+                "filesystem-write"
+              ],
+              "state_dependent_effects": [],
+              "uncertainties": [],
+              "prerequisites": [
+                {
+                  "id": "usable-annotation-file",
+                  "condition": "The module's annotation file does not exist or is valid; a malformed file is never overwritten (409)."
+                }
+              ],
+              "confirmations": [],
+              "notes": "Copies names and comments from one build of a module to another over matched functions. An entry the second module already has is never replaced; everything skipped is counted by reason. It does not change captured evidence.",
+              "sources": [
+                {
+                  "path": "apps/origin-trace-backend/src/wasm_annotations/carry.rs",
+                  "symbol": "carry"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "WasmAnnotationSetResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "sha256",
+          "file",
+          "revision",
+          "saved",
+          "unchanged",
+          "conflicts",
+          "refused",
+          "not_saved",
+          "not_saved_omitted"
+        ],
+        "properties": {
+          "schema": {
+            "const": "wasm-annotation-result-v1"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "file": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "saved": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unchanged": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "conflicts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "not_saved": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "function",
+                "field",
+                "status"
+              ],
+              "properties": {
+                "function": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "offset": {
+                  "$ref": "#/components/schemas/SafeInteger"
+                },
+                "field": {
+                  "enum": [
+                    "name",
+                    "comment"
+                  ]
+                },
+                "status": {
+                  "enum": [
+                    "conflict",
+                    "refused"
+                  ]
+                },
+                "analyst_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 80,
+                  "description": "The saved name now; null when it was cleared."
+                },
+                "analyst_comment": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "The saved comment now; null when it was cleared."
+                },
+                "current_omitted": {
+                  "const": true
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "not_saved_omitted": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "WasmAnnotationCarryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "artifact_id",
+          "compare_artifact_id",
+          "sha256",
+          "compare_sha256",
+          "dry_run",
+          "methods",
+          "comparison",
+          "annotated_functions",
+          "copied",
+          "already_the_same",
+          "skipped",
+          "skipped_functions",
+          "skipped_functions_omitted",
+          "revision",
+          "notice"
+        ],
+        "properties": {
+          "schema": {
+            "const": "wasm-annotation-carry-v1"
+          },
+          "artifact_id": {
+            "type": "string"
+          },
+          "compare_artifact_id": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "compare_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "identical",
+                "normalized",
+                "import_name",
+                "export_name",
+                "name",
+                "call_graph",
+                "structural"
+              ]
+            }
+          },
+          "comparison": {
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "description": "partial when the module comparison left functions out, so some matches may be missing."
+          },
+          "annotated_functions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "copied": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "names",
+              "comments",
+              "instruction_comments"
+            ],
+            "properties": {
+              "names": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "comments": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "instruction_comments": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "description": "Entries copied, or that a dry run would copy."
+          },
+          "already_the_same": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "object",
+            "propertyNames": {
+              "enum": [
+                "weak_match",
+                "ambiguous",
+                "not_compared",
+                "no_match",
+                "already_named",
+                "already_commented",
+                "instructions_differ",
+                "not_an_instruction",
+                "limit"
+              ]
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "Entries left behind, by reason."
+          },
+          "skipped_functions": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "function",
+                "compare_function",
+                "method",
+                "reasons"
+              ],
+              "properties": {
+                "function": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "compare_function": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "method": {
+                  "enum": [
+                    "identical",
+                    "normalized",
+                    "import_name",
+                    "export_name",
+                    "name",
+                    "call_graph",
+                    "structural",
+                    null
+                  ]
+                },
+                "reasons": {
+                  "type": "object",
+                  "propertyNames": {
+                    "enum": [
+                      "weak_match",
+                      "ambiguous",
+                      "not_compared",
+                      "no_match",
+                      "already_named",
+                      "already_commented",
+                      "instructions_differ",
+                      "not_an_instruction",
+                      "limit"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          },
+          "skipped_functions_omitted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "revision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "notice": {
+            "type": "string"
+          },
+          "names_document": {
+            "enum": [
+              "malformed",
+              "ambiguous",
+              "unavailable"
+            ],
+            "description": "Present only when the older evidence-names document cannot be read, so names saved there by an earlier version may be missing from the copy."
           }
         }
       },
@@ -30820,12 +32756,12 @@
           "name",
           "previous_name",
           "changed",
-          "library_generation",
+          "revision",
           "file"
         ],
         "properties": {
           "schema": {
-            "const": "wasm-function-name-result-v1"
+            "const": "wasm-function-name-result-v2"
           },
           "key": {
             "type": "string",
@@ -30857,8 +32793,10 @@
           "changed": {
             "type": "boolean"
           },
-          "library_generation": {
-            "$ref": "#/components/schemas/SafeInteger"
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Counts the writes to this module's annotations."
           },
           "file": {
             "type": "string"
@@ -30937,10 +32875,13 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 80,
-            "description": "Researcher name of this function from the local Analyst evidence-names document (protocol/wasm-function-names-v1.md), beside the module-supplied name. Interpretation, not evidence; present only when a name exists. The loopback route joins it; the native route and the CLI do not."
+            "description": "Researcher name of this function from the local annotation store (protocol/wasm-annotations-v1.md), beside the module-supplied name. Interpretation, not evidence; present only when a name exists. The loopback route joins it; the native route and the CLI do not."
           },
           "analyst_names": {
             "$ref": "#/components/schemas/WasmAnalystNames"
+          },
+          "analyst_comments": {
+            "$ref": "#/components/schemas/WasmFunctionComments"
           },
           "name_source": {
             "enum": [
@@ -31504,10 +33445,13 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 80,
-            "description": "Researcher name of this function. Researcher name from the local Analyst evidence-names document, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+            "description": "Researcher name of this function. Researcher name from the local annotation store, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
           },
           "analyst_names": {
             "$ref": "#/components/schemas/WasmAnalystNames"
+          },
+          "analyst_comments": {
+            "$ref": "#/components/schemas/WasmFunctionComments"
           }
         }
       },
@@ -34720,6 +36664,7 @@
                     "instruction",
                     "data",
                     "element",
+                    "element_item",
                     "custom"
                   ]
                 },
@@ -34752,13 +36697,91 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 80,
-                  "description": "Researcher name of function_index on function, import, declaration and start rows. Researcher name from the local Analyst evidence-names document, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+                  "description": "Researcher name of function_index on function, import, declaration and start rows. Researcher name from the local annotation store, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+                },
+                "analyst_comment": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "description": "Researcher comment on the function of a function, import or declaration row, or on the instruction that starts at byte_offset. Interpretation, not evidence; present only when a comment exists."
                 },
                 "target_analyst_name": {
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 80,
-                  "description": "Researcher name of target_function_index. Researcher name from the local Analyst evidence-names document, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+                  "description": "Researcher name of target_function_index. Researcher name from the local annotation store, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+                },
+                "segment": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The element segment's index, on element and element_item rows."
+                },
+                "table": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "The table of an active segment, on element and element_item rows; null for a passive or declared one."
+                },
+                "mode": {
+                  "enum": [
+                    "active",
+                    "passive",
+                    "declared"
+                  ],
+                  "description": "On element rows."
+                },
+                "placement": {
+                  "enum": [
+                    "placed",
+                    "relative",
+                    "unresolved",
+                    "out-of-range",
+                    "unreached",
+                    "passive",
+                    "declared"
+                  ],
+                  "description": "On element rows: whether the segment's slots are resolved, and why not."
+                },
+                "offset": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "On element rows: the evaluated constant offset, or null."
+                },
+                "offset_global": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The imported global a relative offset reads."
+                },
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "On element rows: the segment's item count."
+                },
+                "item": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "On element_item rows: the item's place in the segment."
+                },
+                "slot": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "On element_item rows: the table slot the module's bytes place the item in; null when it is not resolved. Later segments, table instructions and the host can change a slot."
+                },
+                "holds": {
+                  "enum": [
+                    "function",
+                    "null",
+                    "not_resolved"
+                  ],
+                  "description": "On element_item rows: what the item puts in the slot. A function is named by target_function_index."
                 }
               }
             },
@@ -40408,7 +42431,54 @@
               },
               "complete_recording": {
                 "type": "boolean",
-                "description": "The launcher started this session as a complete recording (--reb-complete-recording; a Brave without the recorder refuses the start): request content, request stacks, Wasm dispatch and every Wasm record are on and the page may wait for room, so it runs much slower and a script can notice that. Off by default. It is a label, not a proof: gaps and drops are still reported by get_session_summary, and get_session_completeness judges the recording from the launcher's verification report. A session started for passive observation never turns it on."
+                "description": "The launcher started this session as a complete recording (--reb-complete-recording; a Brave without the recorder refuses the start): request content, request stacks and every step are kept and the page may wait for room, so it runs much slower and a script can notice that. Off by default. It is a label, not a proof: gaps and drops are still reported by get_session_summary, and get_session_completeness judges the recording from the launcher's verification report. A session started for passive observation never turns it on."
+              },
+              "light_recording": {
+                "type": "boolean",
+                "description": "The launcher started this session as a light recording: the recorder stores what came in from outside the pages' code (the answers of calls into the browser, times, random numbers, buffers) and not the steps the code took. The step reads (get_recording_steps, get_recording_functions, get_recording_site_executions, get_recording_dispatchers, locate_recording_event) refuse its streams: a replay is the way to get the steps. Request content is on and the page may wait for room. Off by default, never on together with complete_recording. It is a label, not a proof. Not required: a backend from before light recording omits it."
+              },
+              "shields_lists": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "state",
+                  "default_list_version",
+                  "default_list_sha256",
+                  "components"
+                ],
+                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled them at this start, by the version and digest named here. not_confirmed: given to Brave, which did not compile them in time, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Set only by REB_BRAVE_COMPONENTS for make live; a session started with start_live_session or reb-api session start has none. Not required: a backend from before this object omits it.",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "loading",
+                      "loaded",
+                      "not_confirmed",
+                      "unknown"
+                    ]
+                  },
+                  "default_list_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64,
+                    "description": "The one version of Brave's default list in the profile."
+                  },
+                  "default_list_sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "components": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "List and resource components copied into the profile."
+                  }
+                }
               },
               "js_invocation": {
                 "type": "object",
@@ -47119,7 +49189,7 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 80,
-                "description": "Researcher name from the local Analyst evidence-names document, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+                "description": "Researcher name from the local annotation store, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
               }
             }
           },
@@ -47367,7 +49437,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 80,
-            "description": "Researcher name from the local Analyst evidence-names document, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+            "description": "Researcher name from the local annotation store, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
           }
         }
       },
@@ -49067,7 +51137,7 @@
             "required": [
               "complete_recording"
             ],
-            "description": "The complete recording of a session whose configuration says complete_recording, as far as the verdict judges it. Absent only for a session with no event store. Only complete_recording is present unless it is true.",
+            "description": "The recording of a session whose configuration says complete_recording or light_recording, as far as the verdict judges it. Absent only for a session with no event store. Only complete_recording is present unless one of the two is true.",
             "properties": {
               "complete_recording": {
                 "type": [
@@ -49075,6 +51145,18 @@
                   "null"
                 ],
                 "description": "What the capture configuration says; null when it does not say, and then no recording is judged."
+              },
+              "light_recording": {
+                "type": "boolean",
+                "const": true,
+                "description": "Present only for a light recording: the session stores the outside inputs and not the steps, so its verdict is at best complete_with_named_exclusions."
+              },
+              "inputs_only": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Present only for a light recording: whether the report says nothing is missing from it. null unless state is judged."
               },
               "state": {
                 "type": "string",
@@ -49084,9 +51166,10 @@
                   "report_missing",
                   "report_unreadable",
                   "of_another_session",
-                  "report_stale"
+                  "report_stale",
+                  "of_another_mode"
                 ],
-                "description": "judged: the verification report is the report of this session's recording on disk and decides. Every other state leaves the recording unproven, with a cause of its own: not_judged_yet while the session or its recorder runs, report_missing, report_unreadable (not valid JSON, or not what reb-recording-verify writes), of_another_session, report_stale (older than the manifest, or counting a different number of streams)."
+                "description": "judged: the verification report is the report of this session's recording on disk and decides. Every other state leaves the recording unproven, with a cause of its own: not_judged_yet while the session or its recorder runs, report_missing, report_unreadable (not valid JSON, or not what reb-recording-verify writes), of_another_session, report_stale (older than the manifest, or counting a different number of streams), of_another_mode (a light session whose streams hold steps)."
               },
               "complete": {
                 "type": [
@@ -50103,7 +52186,10 @@
                     "summary_indexing",
                     "script_text_missing",
                     "script_join_limited",
-                    "script_join_indexing"
+                    "script_join_indexing",
+                    "js_dispatch_sites_left_out",
+                    "js_dispatch_workers_unsupported",
+                    "js_dispatch_workers_unknown"
                   ]
                 },
                 "severity": {
@@ -52583,7 +54669,12 @@
           "complete_recording": {
             "type": "boolean",
             "default": false,
-            "description": "Complete recording, an experiment: keep request content, request stacks, Wasm dispatch and every Wasm record, and let the page wait for room instead of losing a record. It turns those four on, so naming request_content, request_stacks, wasm_dispatch, wasm_call_indirect or wasm_every_record false, a Wasm count or filter, or a category_mask other than 4095 is refused. It needs the consent (confirm_sensitive_capture for reb-api session start; start_live_session confirms it) and a Brave with the recorder (it defines --reb-recorder-socket): an older Brave refuses the start and says a newer build is needed. The page runs much slower, a script can notice that, and a busy page can write many gigabytes. Off by default and never inherited from the environment. Only for a target you own or are explicitly authorized to test, never for passive observation of public pages (SAFETY.md)."
+            "description": "Complete recording, an experiment: keep request content, request stacks and every step, Wasm branches included, and let the page wait for room instead of losing a record. It turns request_content and request_stacks on and arms no Wasm sampling, because its stream holds every branch; wasm_dispatch, wasm_call_indirect or wasm_every_record true samples as well, keeping every record. Naming request_content or request_stacks false, wasm_every_record false beside sampling, a Wasm count or filter, or a category_mask other than 4095 is refused. It needs the consent (confirm_sensitive_capture for reb-api session start; start_live_session confirms it) and a Brave with the recorder (it defines --reb-recorder-socket): an older Brave refuses the start and says a newer build is needed. The page runs much slower, a script can notice that, and a busy page can write many gigabytes. Off by default and never inherited from the environment. Only for a target you own or are explicitly authorized to test, never for passive observation of public pages (SAFETY.md)."
+          },
+          "light_recording": {
+            "type": "boolean",
+            "default": false,
+            "description": "Light recording, an experiment: store what comes in from outside the pages' code (the answers of calls into the browser, times, random numbers, buffers) and not the steps the code takes, so V8 keeps its optimizing compilers and the page runs far closer to its normal speed than in a complete recording. The steps are not in it: a later replay adds them, and until then get_recording_steps and the other step reads refuse its streams. It needs request content, so naming request_content false is refused, and so is naming it together with complete_recording. The page may still wait for room instead of losing a record, and a script can time calls into the browser. It needs the consent (confirm_sensitive_capture for reb-api session start; start_live_session confirms it) and a Brave whose V8 has light recording: an older Brave refuses the start and says a newer build is needed. Off by default and never inherited from the environment. Only for a target you own or are explicitly authorized to test, never for passive observation of public pages (SAFETY.md)."
           },
           "document_start": {
             "type": "boolean",
@@ -53559,7 +55650,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 80,
-            "description": "Researcher name from the local Analyst evidence-names document, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+            "description": "Researcher name from the local annotation store, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
           }
         }
       }

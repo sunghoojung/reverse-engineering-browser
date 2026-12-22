@@ -435,6 +435,17 @@ page reliably: a partial report says its pages can repeat or skip rows. Page wit
 `row_window.next_offset`.
 See [WASM module diff v1](wasm-module-diff-v1.md).
 
+## WASM annotations
+
+`get_wasm_annotations` projects `GET /api/wasm/annotations`: one module's
+researcher names and comments in pages, by `artifact_id` or `sha256`, or the
+list of annotated modules. `wasm_annotation_action` projects
+`POST /api/wasm/annotations/actions`, at level A: `set_wasm_annotations` saves up
+to 1,000 entries with a result for each, and `carry_wasm_annotations` copies
+them to another build of the module. Bodies are at most 32 MiB. Researcher text
+is returned at every permission level (`x-reb-mcp.researcher_text`).
+See [Wasm annotations v1](wasm-annotations-v1.md).
+
 ## WASM value flow
 
 `get_wasm_value_flow` projects `GET /api/wasm/value-flow`: the complete static
@@ -470,11 +481,18 @@ this Brave honors it is `document_start_supported` in `get_native_console`),
 its backend was given the debugger socket; whether the browser answers is
 `availability` in `get_native_debugger`), `complete_recording` (the session
 started with the complete recording experiment, which keeps request content,
-request stacks, Wasm dispatch and every Wasm record; it is a label, not a
-proof, and gaps and drops are still reported by `get_session_summary`), and
+request stacks and every step; it is a label, not a
+proof, and gaps and drops are still reported by `get_session_summary`),
+`light_recording` (the session started with the light recording experiment: the
+page's outside inputs are recorded and its steps are not), and
 `js_invocation` with `state`
 (`not_armed`, `armed`, `browser_unsupported` or `unreadable`), `count` and
-`digests`. `run-live-session.sh` passes the backend
+`digests`. `shields_lists` says whether Shields blocked by filter lists
+(`state` `off`, `loading`, `loaded`, `not_confirmed` or `unknown`) and names the
+default list's version and digest. It is read from the session's stored
+`capture-configuration-v1.json`, so a stored session answers too, and a session
+without that record is `unknown`, never `off`
+([filter lists](../docs/development/brave-filter-lists.md)). `run-live-session.sh` passes the backend
 `--session-request-content`, `--session-canvas-images`,
 `--session-request-stacks`, `--session-document-start` and, only after it
 found the browser able to record completely, `--session-complete-recording`;
@@ -596,7 +614,7 @@ returns 409 `dependency_unavailable` for these actions.
 `duration_seconds`, `localhost_only`, `canvas_images`, `request_content`,
 `request_stacks`, `promise_stacks`, `document_start`, `browser_internal`,
 `extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording`,
-`js_invocation_sites`,
+`light_recording`, `js_invocation_sites`,
 `js_invocation_saved_sites`, `js_invocation_digests`, `confirm_sensitive_capture`,
 `publish_canonical_endpoint`, `brave_binary`, `timeout_seconds`,
 `wasm_every_record`, `wasm_samples_per_function`,
@@ -613,8 +631,9 @@ the Origin Trace app's default, and `false` turns it off: `wasm_dispatch` and
 `document_start` are on; with the consent, `request_content` (bits 256 and
 1024), `canvas_images` (bits 1 and 1024) and, with named sites and request
 content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger` and `complete_recording` are off. A switch
-whose bits the mask lacks stays off, except that `complete_recording` is refused with a mask that
+`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording` and
+`light_recording` are off. A switch
+whose bits the mask lacks stays off, except that both recordings are refused with a mask that
 lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
 `~/.config/origin-trace/agent-sessions/research-profiles`, so a sign-in
@@ -638,7 +657,8 @@ agent session.
 | `extension_traffic` | `REB_CAPTURE_EXTENSION_TRAFFIC=1` | Records requests of extension workers, which are otherwise counted and not recorded. |
 | `fresh_profile` | `REB_FRESH_PROFILE=1` | A new, empty browser profile for this session, in its session folder, instead of the shared agent research profile. |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
-| `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks, Wasm dispatch sampling and every Wasm record, and lets a page wait for room instead of dropping a record. It sets those four, so asking for it beside one of them `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
+| `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks and every step, and lets a page wait for room instead of dropping a record. It takes no Wasm dispatch samples, because its stream holds every branch (`wasm_sampling` is then `null`); `wasm_dispatch`, `wasm_call_indirect` or `wasm_every_record` set `true` samples as well, keeping every record. It sets `request_content` and `request_stacks`, so asking for it beside one of them `false`, beside sampling with `wasm_every_record` `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
+| `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; a later replay is the way to steps, and no replay tool ships yet. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
 | `js_invocation_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Absolute path of a `native-js-invocation-sites-v1` file. Checked, then armed from a private copy under the agent session directory. Needs category bit 512. |
 | `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
 | `js_invocation_digests` | `REB_NATIVE_JS_INVOCATION_DIGESTS=1` | Sensitive: needs named sites and the consent; on by default with both and request content. |
@@ -655,6 +675,8 @@ content and target, and an agent names a sensitive switch `false` when the
 question does not need what it keeps. Named invocation sites are strict:
 `REB_NATIVE_JS_INVOCATION_IF_SUPPORTED` is removed, so a Brave without
 invocation capture refuses the start instead of silently dropping the sites.
+`REB_BRAVE_COMPONENTS` is removed too: no option names Shields' filter lists, so
+an agent session has none.
 The start result's `options` (and `js_invocation_sites_armed`), the first
 line of the launch log (`Agent session options: {...}`) and the session
 context's `capture_options` show what the session runs with. A launcher
@@ -879,6 +901,10 @@ about renderers it could not record, and the `excluded_renderers` it counted. Th
 verifier's report (`recording-verification.json`, beside `recording/`) is read, never
 the recording's streams; the rules are in
 [the complete recording](capture-completeness-v1.md#the-complete-recording).
+For a light recording `light_recording` is true, `inputs_only` says that the
+verifier found every stream sound and at least one light, and the state can also
+be `of_another_mode`: streams that hold steps in a session that asked for a light
+recording ([the light recording](capture-completeness-v1.md#the-light-recording)).
 
 `get_session_summary` carries a `completeness` member: the same `verdict` and
 `capture`, the `qualifier`, the cause codes by certainty (`losses`, `unproven`,
@@ -936,6 +962,9 @@ plain message:
 | `script_text_missing` | Severity `warning`: the text of some compiled scripts is not in the session, one check per `reason` ([native compiled scripts v3](native-compiled-scripts-v3.md#join-and-missing-text)). `not_permitted`, `transfer_backlog`, `unavailable`, `source_budget` and `too_large` count `script_compiled` records whose retention says no text was kept. `queued_text_missing` counts distinct texts a record says were sent to the artifact receiver that no stored source or response body has by SHA-256, and `network_body_missing` distinct texts a record says the network service's response body carries that no stored body or source has. |
 | `script_join_limited` | The text join looked up only `checked` of the distinct texts the records claim (it checks up to 100,000 per read); the rest are counted as neither found nor missing. |
 | `script_join_indexing` | The artifact manifest is still being indexed, so a text counted missing may still be found; read again shortly. |
+| `js_dispatch_sites_left_out` | Severity `warning`: the launcher left `count` JavaScript dispatch sites out because this Brave was built before their shapes (`indexed-read`, `compare-chain`) could be armed. They leave no record and no gap, so their silence says nothing about whether that code ran. The launcher passes the count as `--session-js-dispatch-left-out`; a stored session opened later does not have it. |
+| `js_dispatch_workers_unsupported` | Severity `warning`: this Brave was built before Chromium patch `0073`, so JavaScript dispatch sites are armed in documents only. A worker or worklet that runs one leaves no record and no gap. The launcher passes `--session-js-dispatch-workers browser-unsupported`; a stored session opened later does not have it. |
+| `js_dispatch_workers_unknown` | Severity `warning`: the launcher could not read this Brave to tell which of the two it is (`--session-js-dispatch-workers unknown`). |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `response_bodies` counts every request's response body case from the request
@@ -1569,7 +1598,9 @@ the start of the store) and
 pass the cursor on to continue. A record without its newline is still being
 written and is not returned until it is complete. `event_window.scope` is
 `bounded_range` unless the read covered the whole store. Gap fields describe
-only the scanned range. `network_events` is empty: select network records with
+only the scanned range. Records are not stored in sequence order, so a number
+stored outside that range counts as absent: `sequence_gaps` there is not a loss
+count. The session summary and the completeness record count the whole store. `network_events` is empty: select network records with
 `category=network`.
 
 Cursors are byte offsets of record boundaries in this backend's store. An offset
@@ -1737,7 +1768,7 @@ route template.
 ## Recording streams
 
 A session started with `complete_recording` keeps `recording/` beside its event
-store ([contract](native-recording-stream-v1.md)). Five read-only operations
+store ([contract](native-recording-stream-v1.md)). Six read-only operations
 (effect `analysis`, listed at every permission level) read it through the
 reader in `apps/origin-trace-backend/src/recording_stream/`. The answers carry
 no source, bytecode, module bytes or values. A Wasm function is named by its
@@ -1749,8 +1780,10 @@ keeps the values behind the content permission, and a step list never shows one.
 A request never waits for an index. The reader indexes each stream in the
 background (`recording-index/<stream>.sqlite` beside `recording/`, user-only)
 and every answer carries `index` (`words`, `indexed_words`, `indexed_steps`,
-`checkpoints`, `complete`) so a caller sees how much of the stream the counts
-cover. A stream still being written is read up to the last word it holds.
+`checkpoints`, `complete`, `error`) so a caller sees how much of the stream the
+counts cover. `error` is the first place a damaged stream cannot be read, with
+the reason: the counts end there, though `complete` says the index will not
+grow. A stream still being written is read up to the last word it holds.
 
 The stream is the only authority, so an index is never trusted for what it
 says about itself. On open the reader compares what the index recorded about its
@@ -1771,6 +1804,18 @@ call is one step whose callee takes the caller's place. The stand-in the stream
 keeps for a tail-called host function counts as no Wasm frame and owns nothing,
 so it is never in `frames`, `depth` or the frame count a trap or stop record
 must agree with.
+
+A stream says itself whether it holds steps. `records` is `steps_and_inputs`,
+`inputs_only` for a light stream, or `null` while its first words are not read.
+A light stream is never `whole` and its recording is never `complete`: read to
+its end with every input held, its verdict is `inputs_complete`, and so is the
+recording's (`inputs_complete_streams` counts them) when nothing else failed. The
+five operations below that read steps or counts of steps
+(`get_recording_functions`, `get_recording_steps`,
+`get_recording_site_executions`, `get_recording_dispatchers` and
+`locate_recording_event`) answer a light stream with 409 `state_conflict` from its
+first word on, never with an empty list: "no steps" would read as "nothing ran".
+The message names a replay of the recording as the way to get them.
 
 - `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
   verdict of the recording as a whole, and `streams`, each stream with the
@@ -1868,6 +1913,40 @@ must agree with.
   in order after `after_step`, with the decision a branch took. The index
   says which stretches the function ran in; `exhausted` says every one was read,
   otherwise `next_after_step` continues.
+- `GET /api/recording/dispatchers` (`get_recording_dispatchers`): without
+  `offset`, the places that ran often and went on in many different ways, the
+  likeliest interpreter dispatcher first (`limit` 1 to 20, default 5), each with
+  its handlers and their counts. `form` is `call` (one call that entered many
+  functions) or `branch` (a `br_table`, a `switch`, or tests that decide on one
+  value together, joined from the stored bytecode). It is a ranking and not a
+  verdict: a tokenizer's `switch` has the same form, and so has the switch V8
+  puts at the start of a generator or async function to resume it. All counts
+  are of one moment of the index. `budget_ms` ends the look over the candidate
+  functions, the busiest first (`budget_exhausted`, `examined_functions` of
+  `candidate_functions`); `complete` says all were looked at and the counts are
+  the whole stream's, and `index.error` names the first place a damaged stream
+  cannot be read, as a sequence read over it does with 422. With `kind`, `id`,
+  `function` and `offset` of one of them, what it chose each time, in order
+  (`limit` 1 to 1000), with the stack depth; `next_cursor` goes back as `cursor`
+  until `exhausted`, and `after_step` begins at a step instead. While the
+  recording is still being written, a sequence and the executions of a site end
+  where its last word settles what ran: a call whose entry has not arrived is
+  left out, not shown as null, and `after_step` reads on from there. What a place
+  chooses between is read from what ran so far (a branch that goes on to a call
+  is one choice with it only once that call has entered three functions), so it
+  can change while the index grows: a `cursor` names the reading of its pages,
+  and one that no longer holds is refused with 409 rather than joined with pages
+  that name handlers another way. A call counts once each time it runs, by the
+  first function it enters, not by what a built-in calls back later; the target
+  of a Wasm tail call belongs to the `return_call` and not to the call below. A
+  handler is
+  `js:<function number>`, `wasm:<module>:<function index>` or `at:<offset>` in
+  the dispatcher's own function, and null when the call entered no function the
+  stream records (one of V8's own or a host function). What it cannot tell: two
+  bytecode numbers that run one handler are one handler, a handler made of
+  several steps is one handler, a Wasm `br_if` ladder is not joined, and
+  handlers that each choose the next from a call of their own have no one
+  dispatcher, so such a program shows as several places with a part each.
 - `GET /api/recording/locate` (`locate_recording_event`): the step, word and
   frames at which the stream holds a copy of the event with `process_id` and
   `sequence`. A Wasm frame whose function has returned to the embedder is not
@@ -1878,7 +1957,8 @@ must agree with.
 
 Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
 404 for a session without a recording, a stream not in it, or a function, site
-or event it does not show; 422 for a stream the reader cannot decode (the
+or event it does not show; 409 for a dispatcher `cursor` whose reading the
+grown index no longer holds; 422 for a stream the reader cannot decode (the
 message names the reason, word and bit); 500 when the recording or the index
 cannot be read (500 also answers a request that needs a checkpoint the index
 has not written yet, see above). A definition table is bounded at 256 MiB of
@@ -1888,10 +1968,10 @@ definition-heavy stream (1.03 times, measured, 4 imports per instance, at the
 default checkpoint cadence of 65,536 words); the answer names the
 table and the limit. `capture clear` removes the recording first (with its own
 checks: it refuses, removing nothing, while the recorder holds the folder) and
-`recording-index/` right after it, before the events and every other step, so
-that no later failure leaves the index behind; a clear that cannot remove the
-index answers 500 and finishes when repeated. An evidence package never
-contains either.
+`recording-index/` and the replays of it (`recording-replays/`) right after it,
+before the events and every other step, so that no later failure leaves them
+behind; a clear that cannot remove one answers 500 and finishes when repeated.
+An evidence package never contains any of them.
 
 ## Cross-references
 

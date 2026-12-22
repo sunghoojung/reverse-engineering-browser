@@ -30,6 +30,7 @@
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/web/web_local_frame.h"
+#include "v8/include/v8-native-wasm-dispatch.h"
 
 namespace reb {
 
@@ -49,6 +50,17 @@ std::uint64_t CurrentFrameId() noexcept {
 std::vector<std::uint8_t> EventRecordBytes(const NativeProbeEvent& event) {
   const auto bytes = std::bit_cast<std::array<std::uint8_t, sizeof(NativeProbeEvent)>>(event);
   return {bytes.begin(), bytes.end()};
+}
+
+// On the IO thread, so a main thread that never leaves its Wasm loop still has
+// its sample window closed.
+void EndWasmSkipsAfter(const std::uint64_t budget_epoch, const std::uint64_t delay_ns) noexcept {
+  blink::Platform::Current()->GetIOTaskRunner()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](const std::uint64_t epoch) { NativeProbeSink::Get().EndNativeWasmSkips(epoch); },
+          budget_epoch),
+      base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
 }
 
 // The sites of a table, or nullopt for a malformed one or one the browser
@@ -135,6 +147,13 @@ void NativeProbeTransport::Configure(const std::uint64_t session_id,
   // is published; the mapping is kept for the life of the process.
   NativeProbeSink::Get().BindSequenceQueue(queue);
   wasm_capture_epoch_.store(wasm_capture_epoch, std::memory_order_release);
+  // The first configuration of the process sets it; later calls change nothing.
+  auto* const br_table = v8::GetWasmBrTableDispatchSkips();
+  auto* const call_indirect = v8::GetWasmCallIndirectDispatchSkips();
+  NativeProbeSink::Get().SetNativeWasmSkips(
+      {&br_table->window, &br_table->skipped, &v8::SkipWasmDispatchSite},
+      {&call_indirect->window, &call_indirect->skipped, &v8::SkipWasmDispatchSite},
+      &EndWasmSkipsAfter);
   NativeProbeSink::Get().SetNativeWasmDispatchEmitter(&EmitWasmDispatch);
   NativeProbeSink::Get().SetNativeWasmIndirectEmitter(&EmitWasmIndirect);
   NativeProbeSink::Get().SetNativeWasmExecutionEmitter(&EmitWasmExecution);

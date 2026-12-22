@@ -132,7 +132,8 @@ native probe -> bounded renderer transport -> browser-process bridge
 - Preserve session, navigation, frame, execution context, artifact, event, and
   parent identifiers across boundaries.
 - Keep capture separate from interpretation. Preserve raw evidence when an
-  analyzer assigns or later revises meaning.
+  analyzer assigns or later revises meaning. What a replay of a recording writes
+  is derived too: it never goes into the event store or a recording folder.
 - Keep all services on localhost or user-only local transports. The exposure
   and threat-model policy is in [`SAFETY.md`](SAFETY.md).
 
@@ -141,9 +142,9 @@ native probe -> bounded renderer transport -> browser-process bridge
 Browser probes run in sensitive execution paths. They must remain disabled by
 default, allocation-free while inactive, bounded in memory and per-event work,
 non-blocking, and observational unless a visibly enabled experiment authorizes
-mutation. One opt-in mode may block: in a session started with
-`complete_recording`, page threads wait for the recorder, for a bounded time,
-instead of dropping a record
+mutation. Two opt-in modes may block: in a session started with
+`complete_recording` or `light_recording`, page threads wait for the recorder,
+for a bounded time, instead of dropping a record
 ([contract](protocol/native-recording-stream-v1.md)).
 
 Never lose evidence silently. A full queue must increment a visible drop

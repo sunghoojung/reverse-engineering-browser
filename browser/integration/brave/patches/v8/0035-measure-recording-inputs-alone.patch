@@ -1,0 +1,1209 @@
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index 2728ed1..ccd4639 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -143,6 +143,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-icache.cc",
+     "test-inobject-slack-tracking.cc",
+     "test-js-weak-refs.cc",
++    "test-reb-light-recording.cc",
+     "test-lockers.cc",
+     "test-mementos.cc",
+     "test-reb-host-inputs.cc",
+diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
+new file mode 100644
+index 0000000..b3b7690
+--- /dev/null
++++ b/test/cctest/test-reb-light-recording.cc
+@@ -0,0 +1,1191 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Can a recording hold every outside input while the compilers run? These
++// tests write the outside input records (kinds 0x30 to 0x3d) without the
++// JavaScript and Wasm flow words, with each compiler in turn, and compare each
++// stream with the one the interpreter alone writes. They print what escapes,
++// what replays, and what a light recording costs:
++//   REB_LIGHT_INPUT   records of one input, interpreter against tier
++//   REB_LIGHT_STREAM  one program at one tier: same stream or not
++//   REB_LIGHT_REPLAY  one light stream replayed, light and with flow words
++//   REB_LIGHT_COST    time without recording, with inputs, with everything
++//
++// No product flag exists for this. StartInputs() below starts the recorder by
++// hand in an isolate that was made without --reb-recording, so its interpreter
++// has the stock handlers and its functions have no TraceEnter.
++
++#include "include/v8-fast-api-calls.h"
++#include "src/date/date.h"
++#include "src/execution/frames-inl.h"
++#include "src/execution/protectors-inl.h"
++#include "src/objects/shared-function-info-inl.h"
++#include "test/cctest/cctest.h"
++
++// The embedder, the stream reader and the replayer are those of
++// test-reb-host-inputs.cc. Its tests are compiled here as plain functions that
++// nothing registers, so each still runs once, from its own file.
++#pragma push_macro("UNINITIALIZED_TEST")
++#undef UNINITIALIZED_TEST
++#define UNINITIALIZED_TEST(Name) [[maybe_unused]] static void Test##Name()
++#include "test/cctest/test-reb-host-inputs.cc"
++#pragma pop_macro("UNINITIALIZED_TEST")
++
++namespace {
++
++// --- A host that records only the inputs -------------------------------------
++
++enum class Tier { kIgnition, kSparkplug, kMaglev, kTurbofan, kAll };
++enum class Mode { kNone, kInputs, kEverything };
++
++const char* TierName(Tier tier) {
++  switch (tier) {
++    case Tier::kIgnition:
++      return "ignition";
++    case Tier::kSparkplug:
++      return "sparkplug";
++    case Tier::kMaglev:
++      return "maglev";
++    case Tier::kTurbofan:
++      return "turbofan";
++    case Tier::kAll:
++      return "all";
++  }
++  return "";
++}
++
++struct Setting {
++  Tier tier = Tier::kIgnition;
++  Mode mode = Mode::kInputs;
++  // Optimized code calls the embedder without looking at the execution mode as
++  // long as V8's NoProfiling protector is intact. |closed| breaks it when the
++  // recording starts, as a profiler that starts does.
++  bool closed = true;
++  bool fast_api = false;
++  bool natives = true;
++};
++
++class LightHost final {
++ public:
++  LightHost(const Setting& setting, v8::NativeInputSource* source)
++      : ring_(1 << 16),
++        natives_(&i::v8_flags.allow_natives_syntax, setting.natives),
++        turbofan_(&i::v8_flags.turbofan, setting.tier == Tier::kTurbofan ||
++                                             setting.tier == Tier::kAll),
++        maglev_(&i::v8_flags.maglev,
++                setting.tier == Tier::kMaglev || setting.tier == Tier::kAll),
++        sparkplug_(&i::v8_flags.sparkplug, setting.tier == Tier::kSparkplug ||
++                                               setting.tier == Tier::kAll),
++        always_sparkplug_(&i::v8_flags.always_sparkplug,
++                          setting.tier == Tier::kSparkplug),
++        everything_(setting.mode == Mode::kEverything),
++        host_(everything_, everything_ ? source : nullptr, 1 << 16),
++        fast_api_(&i::v8_flags.turbo_fast_api_calls, setting.fast_api) {
++    if (setting.mode == Mode::kInputs) StartInputs(source);
++    if (setting.closed) {
++      v8::Isolate::Scope isolate_scope(host_.isolate());
++      v8::HandleScope handle_scope(host_.isolate());
++      if (i::Protectors::IsNoProfilingIntact(host_.internal())) {
++        i::Protectors::InvalidateNoProfiling(host_.internal());
++      }
++    }
++  }
++
++  RebHost* host() { return &host_; }
++  std::string Run(const std::string& source) { return host_.Run(source); }
++  std::vector<uint64_t> Words() {
++    return everything_ ? host_.Words() : ring_.Words();
++  }
++  Stream Decode() { return DecodeStream(Words()); }
++
++ private:
++  // What Isolate::Init and the DateCache do under --reb-recording for the
++  // inputs, and nothing of what the interpreter does for the flow.
++  void StartInputs(v8::NativeInputSource* source) {
++    i::FlagScope<bool> recording(&i::v8_flags.reb_recording, true);
++    i::Isolate* isolate = host_.internal();
++    v8::Isolate::Scope isolate_scope(host_.isolate());
++    v8::HandleScope handle_scope(host_.isolate());
++    isolate->reb_recorder().Start(1, 1, 1, 0);
++    *reinterpret_cast<uint8_t*>(
++        isolate->isolate_data()->execution_mode_address()) |=
++        static_cast<uint8_t>(i::IsolateExecutionModeFlag::kRecordsInputs);
++    CHECK_NOT_NULL(i::RebHostInputs::Get(isolate));
++    isolate->set_date_cache(new i::DateCache());
++    if (source != nullptr) v8::SetNativeInputSource(host_.isolate(), source);
++    CHECK(v8::SetNativeRecordingSink(host_.isolate(), &ring_));
++  }
++
++  RebRing ring_;
++  i::FlagScope<bool> natives_;
++  i::FlagScope<bool> turbofan_;
++  i::FlagScope<bool> maglev_;
++  i::FlagScope<bool> sparkplug_;
++  i::FlagScope<bool> always_sparkplug_;
++  const bool everything_;
++  RebHost host_;
++  i::FlagScope<bool> fast_api_;
++};
++
++// --- Programs ----------------------------------------------------------------
++
++// Embedder functions only these tests have. Each has code of its own, so that
++// a linker that folds equal functions leaves each its own address.
++
++std::atomic<int> g_fast_calls{0};
++
++void HostTick(const Info& info) {
++  v8::Local<v8::Uint8Array> view = info[0].As<v8::Uint8Array>();
++  uint8_t* bytes =
++      static_cast<uint8_t*>(view->Buffer()->Data()) + view->ByteOffset();
++  const int tick = ++g_host->counter;
++  bytes[tick & 15] = static_cast<uint8_t>(tick * 11);
++}
++
++void HostFast(const Info& info) {
++  info.GetReturnValue().Set(IntArg(info, 0) * 3 + 1);
++}
++
++int32_t HostFastDirect(v8::Local<v8::Object> receiver, int32_t value) {
++  g_fast_calls.fetch_add(1, std::memory_order_relaxed);
++  return value * 3 + 1;
++}
++
++void HostLevel(const Info& info) {
++  info.GetReturnValue().Set(g_host->counter * 2 + 5);
++}
++
++void InstallHotWith(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global,
++                    v8::FunctionCallback construct, v8::FunctionCallback inc,
++                    v8::FunctionCallback level, v8::FunctionCallback tick,
++                    v8::FunctionCallback fast, const v8::CFunction* direct) {
++  v8::Local<v8::FunctionTemplate> counter =
++      v8::FunctionTemplate::New(isolate, construct);
++  counter->SetClassName(Str(isolate, "Counter"));
++  counter->InstanceTemplate()->SetInternalFieldCount(1);
++  counter->PrototypeTemplate()->Set(isolate, "inc",
++                                    v8::FunctionTemplate::New(isolate, inc));
++  counter->PrototypeTemplate()->SetAccessorProperty(
++      Str(isolate, "level"), v8::FunctionTemplate::New(isolate, level));
++  global->Set(isolate, "Counter", counter);
++  global->Set(isolate, "hostTick", v8::FunctionTemplate::New(isolate, tick));
++  global->Set(
++      isolate, "hostFast",
++      v8::FunctionTemplate::New(isolate, fast, v8::Local<v8::Value>(),
++                                v8::Local<v8::Signature>(), 1,
++                                v8::ConstructorBehavior::kThrow,
++                                v8::SideEffectType::kHasSideEffect, direct));
++}
++
++void InstallHot(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
++  static const v8::CFunction direct = v8::CFunction::Make(HostFastDirect);
++  InstallHotWith(isolate, global, CounterNew, CounterInc, HostLevel, HostTick,
++                 HostFast, &direct);
++}
++
++void InstallHotReplay(v8::Isolate* isolate,
++                      v8::Local<v8::ObjectTemplate> global) {
++  InstallHotWith(isolate, global, Replayer::ReplayFor(kReplayCounterNew),
++                 Replayer::ReplayFor(kReplayCounterInc),
++                 Replayer::ReplayFor(18), Replayer::ReplayFor(19),
++                 Replayer::ReplayFor(17), nullptr);
++}
++
++void InstallPaths(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
++  InstallCounter(isolate, global);
++  global->Set(isolate, "hostMagic",
++              v8::FunctionTemplate::New(isolate, HostMagic));
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++void InstallTwice(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
++  global->Set(isolate, "hostTwice",
++              v8::FunctionTemplate::New(isolate, HostTwice));
++}
++void InstallTwiceReplay(v8::Isolate* isolate,
++                        v8::Local<v8::ObjectTemplate> global) {
++  global->Set(isolate, "hostTwice",
++              v8::FunctionTemplate::New(isolate, Replayer::ReplayFor(19)));
++}
++#endif
++
++// A program defines function program(n). It is called with |warm|, compiled by
++// the tier under test, and called with |hot|.
++struct Program {
++  std::string name;
++  std::string define;
++  int warm = 1;
++  int hot = 1;
++  int rounds = 1;
++  std::string after = "undefined";
++  ExtraSetup install = InstallCounter;
++  ExtraSetup replay_install = InstallCounterReplay;
++  uint64_t seed = 1;
++  // The names of the callbacks by the order in which |define| first calls them.
++  std::vector<std::string> callbacks = {};
++  std::string tier_up_wasm = {};
++  bool replays = true;
++};
++
++// The same number of scripts at every tier, so script IDs agree, and no text
++// twice: V8 answers a second compile of a text from its cache, with the ID of
++// the first. Optimized code that meets something new falls back to the
++// interpreter, so |rounds| compiles and calls program() again and again.
++std::vector<std::string> Sources(const Program& program, Tier tier) {
++  std::string prepare = "undefined";
++  std::string optimize = "undefined";
++  if (tier == Tier::kSparkplug) optimize = "%CompileBaseline(program)";
++  if (tier == Tier::kMaglev || tier == Tier::kTurbofan) {
++    prepare = "%PrepareFunctionForOptimization(program)";
++    optimize = prepare + (tier == Tier::kMaglev
++                              ? ";%OptimizeMaglevOnNextCall(program)"
++                              : ";%OptimizeFunctionOnNextCall(program)");
++    if (!program.tier_up_wasm.empty()) {
++      optimize += ";%WasmTierUpFunction(" + program.tier_up_wasm + ")";
++    }
++  }
++  std::vector<std::string> sources = {
++      program.define + "\nundefined", prepare + "  // prepare",
++      "program(" + std::to_string(program.warm) + ")  // warm"};
++  for (int round = 0; round < program.rounds; ++round) {
++    const std::string number = "  // round " + std::to_string(round);
++    sources.push_back(optimize + number);
++    sources.push_back("program(" + std::to_string(program.hot) + ")" + number);
++  }
++  sources.push_back(program.after + "  // after");
++  return sources;
++}
++
++struct LightOutcome {
++  std::vector<std::string> results;
++  Stream stream;
++  std::string tier;  // the tier of program() once it has run
++  int fast_calls = 0;
++};
++
++LightOutcome RunLight(const Program& program, const Setting& setting) {
++  FakeSource source(program.seed);
++  LightHost light(setting, &source);
++  CurrentHost current(light.host());
++  light.host()->Open(CommonFunctions(), program.install);
++  {
++    v8::Isolate::Scope isolate_scope(light.host()->isolate());
++    light.host()->isolate()->SetModifyCodeGenerationFromStringsCallback(
++        ModifyCode);
++    light.host()->isolate()->SetHostImportModuleDynamicallyCallback(
++        ImportCallback);
++  }
++  g_fast_calls = 0;
++  LightOutcome outcome;
++  for (const std::string& source_text : Sources(program, setting.tier)) {
++    outcome.results.push_back(light.Run(source_text));
++  }
++  outcome.fast_calls = g_fast_calls;
++  outcome.stream = light.Decode();
++  outcome.tier = light.Run(
++      "%ActiveTierIsIgnition(program) ? 'ignition' :"
++      "%ActiveTierIsSparkplug(program) ? 'sparkplug' :"
++      "%ActiveTierIsMaglev(program) ? 'maglev' :"
++      "%ActiveTierIsTurbofan(program) ? 'turbofan' : 'none'");
++  return outcome;
++}
++
++// --- Comparing streams -------------------------------------------------------
++
++std::string InputName(const HostRecord& record,
++                      const std::map<uint64_t, std::string>& callbacks) {
++  const uint64_t low = record.payload & 0xff;
++  const auto callback = [&] {
++    const uint64_t number = record.payload & ((uint64_t{1} << 42) - 1);
++    const auto found = callbacks.find(number);
++    return found != callbacks.end() ? found->second
++                                    : "callback" + std::to_string(number);
++  };
++  switch (record.kind) {
++    case reb::kRecordEntity:
++      return "entity";
++    case reb::kRecordSlots:
++      return "slots";
++    case reb::kRecordCall:
++      return "call" + std::to_string(record.payload >> 42) + ":" + callback();
++    case reb::kRecordReturn:
++      return "return:" + callback();
++    case reb::kRecordEnter:
++      return "enter" + std::to_string(low);
++    case reb::kRecordExit:
++      return "exit";
++    case reb::kRecordBuffer:
++      return "buffer";
++    case reb::kRecordSettle:
++      return "settle";
++    case reb::kRecordCallback:
++      return "question" + std::to_string(low);
++    case reb::kRecordRead:
++      return low == 1   ? "clock"
++             : low == 2 ? "random_seed"
++                        : "read" + std::to_string(low);
++    case reb::kRecordLabel:
++      return "label";
++    case reb::kRecordWrite:
++      return "write" + std::to_string(low);
++    case reb::kRecordGet:
++      return "get" + std::to_string(low);
++    default:
++      return "other";
++  }
++}
++
++std::map<uint64_t, std::string> CallbackNames(const Stream& stream,
++                                              const Program& program) {
++  std::map<uint64_t, std::string> names;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind != reb::kRecordCall) continue;
++    if (names.size() == program.callbacks.size()) break;
++    names.emplace(record.payload & ((uint64_t{1} << 42) - 1),
++                  program.callbacks[names.size()]);
++  }
++  return names;
++}
++
++std::map<std::string, int> CountInputs(const Stream& stream,
++                                       const Program& program) {
++  const std::map<uint64_t, std::string> names = CallbackNames(stream, program);
++  std::map<std::string, int> counts;
++  for (const HostRecord& record : stream.records) {
++    ++counts[InputName(record, names)];
++  }
++  return counts;
++}
++
++// The first record that differs, or -1 when the streams are the same.
++int FirstDifference(const Stream& before, const Stream& after) {
++  const size_t common = std::min(before.records.size(), after.records.size());
++  for (size_t at = 0; at < common; ++at) {
++    if (!(before.records[at] == after.records[at])) return static_cast<int>(at);
++  }
++  if (before.records.size() != after.records.size()) {
++    return static_cast<int>(common);
++  }
++  return before.blobs == after.blobs ? -1 : static_cast<int>(common);
++}
++
++// A recording with everything also keeps the text of each script as a blob, so
++// blob n of the light stream has another number there. Words are the same when
++// they are equal or name blobs of equal bytes.
++bool SameWord(const Stream& before, uint64_t left, const Stream& after,
++              uint64_t right) {
++  if (left == right) return true;
++  constexpr uint64_t kLow = (uint64_t{1} << 48) - 1;
++  if ((left & ~kLow) != (right & ~kLow)) return false;
++  const uint64_t a = left & kLow;
++  const uint64_t b = right & kLow;
++  if (a == 0 || a > before.blobs.size()) return false;
++  if (b == 0 || b > after.blobs.size()) return false;
++  return before.blobs[a - 1] == after.blobs[b - 1];
++}
++
++// Script IDs too: a text that ran twice is one script in the light stream and
++// two in the other (RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords). Each
++// script of |after| must still stand for one script of |before|. |renumbered|
++// counts those with another ID.
++int FirstDifferenceButNumbers(const Stream& before, const Stream& after,
++                              int* renumbered) {
++  std::map<uint64_t, uint64_t> scripts;
++  *renumbered = 0;
++  const auto same_function = [&](uint64_t left, uint64_t right) {
++    constexpr uint64_t kId = (uint64_t{1} << 32) - 1;
++    if ((left & ~kId) != (right & ~kId)) return false;
++    const auto [found, added] = scripts.emplace(right & kId, left & kId);
++    if (added && left != right) ++*renumbered;
++    return found->second == (left & kId);
++  };
++  const size_t common = std::min(before.records.size(), after.records.size());
++  for (size_t at = 0; at < common; ++at) {
++    const HostRecord& left = before.records[at];
++    const HostRecord& right = after.records[at];
++    if (left.kind != right.kind || left.payload != right.payload ||
++        left.words.size() != right.words.size()) {
++      return static_cast<int>(at);
++    }
++    const bool function = left.kind == reb::kRecordEntity &&
++                          static_cast<reb::EntityKind>(left.words[0] >> 56) ==
++                              reb::EntityKind::kFunction;
++    for (size_t k = 0; k < left.words.size(); ++k) {
++      if (function && k > 0 && k + 1 == left.words.size()) {
++        if (same_function(left.words[k], right.words[k])) continue;
++        return static_cast<int>(at);
++      }
++      if (!SameWord(before, left.words[k], after, right.words[k])) {
++        return static_cast<int>(at);
++      }
++    }
++  }
++  return before.records.size() == after.records.size()
++             ? -1
++             : static_cast<int>(common);
++}
++
++void ShowDifference(const Stream& before, const Stream& after, int at) {
++  if (at < 0) return;
++  for (int k = std::max(0, at - 2); k < at + 3; ++k) {
++    const size_t index = static_cast<size_t>(k);
++    if (index < before.records.size()) {
++      std::printf("  [%d] first:  %s\n", k,
++                  Show(before.records[index]).c_str());
++    }
++    if (index < after.records.size()) {
++      std::printf("  [%d] second: %s\n", k, Show(after.records[index]).c_str());
++    }
++  }
++}
++
++// A test runs every setting and fails at its end, so one job shows them all.
++class Findings final {
++ public:
++  void Expect(bool holds, const std::string& what) {
++    if (holds) return;
++    std::printf("REB_LIGHT_UNEXPECTED %s\n", what.c_str());
++    ++count_;
++  }
++  ~Findings() {
++    std::fflush(stdout);
++    CHECK_EQ(0, count_);
++  }
++
++ private:
++  int count_ = 0;
++};
++
++std::string Describe(const Program& program, const Setting& setting) {
++  return "program=" + program.name + " tier=" + TierName(setting.tier) +
++         " protector=" + (setting.closed ? "invalid" : "intact") +
++         " fast_api=" + (setting.fast_api ? "on" : "off");
++}
++
++// Prints each input the two streams do not hold equally often; all of them
++// when |all|.
++int PrintInputs(const Program& program, const Setting& setting,
++                const Stream& reference, const Stream& stream, bool all) {
++  const std::map<std::string, int> expected = CountInputs(reference, program);
++  const std::map<std::string, int> found = CountInputs(stream, program);
++  std::map<std::string, std::pair<int, int>> both;
++  for (const auto& [name, count] : expected) both[name].first = count;
++  for (const auto& [name, count] : found) both[name].second = count;
++  int differ = 0;
++  for (const auto& [name, counts] : both) {
++    if (counts.first != counts.second) ++differ;
++    if (counts.first == counts.second && !all) continue;
++    std::printf("REB_LIGHT_INPUT %s input=%s ignition=%d kept=%d escaped=%d\n",
++                Describe(program, setting).c_str(), name.c_str(), counts.first,
++                counts.second, counts.first - counts.second);
++  }
++  return differ;
++}
++
++// Runs |program| with |setting| and compares it with the interpreter's stream.
++LightOutcome Compare(const Program& program, const Setting& setting,
++                     const LightOutcome& reference, bool all) {
++  LightOutcome outcome = RunLight(program, setting);
++  const int at = FirstDifference(reference.stream, outcome.stream);
++  std::printf(
++      "REB_LIGHT_STREAM %s ran_at=%s records_ignition=%zu records=%zu "
++      "same_stream=%s same_results=%s fast_calls=%d\n",
++      Describe(program, setting).c_str(), outcome.tier.c_str(),
++      reference.stream.records.size(), outcome.stream.records.size(),
++      at < 0 ? "yes" : "no",
++      reference.results == outcome.results ? "yes" : "no", outcome.fast_calls);
++  const int differ =
++      PrintInputs(program, setting, reference.stream, outcome.stream, all);
++  if (at >= 0 && (differ == 0 || setting.closed)) {
++    ShowDifference(reference.stream, outcome.stream, at);
++  }
++  std::fflush(stdout);
++  return outcome;
++}
++
++// --- Replaying a light stream ------------------------------------------------
++
++LightOutcome ReplayLight(const Program& program, const Stream& recorded,
++                         Mode mode) {
++  const std::vector<std::string> sources = Sources(program, Tier::kIgnition);
++  Replayer replayer(recorded, sources);
++  g_replayer = &replayer;
++  LightOutcome outcome;
++  {
++    Setting setting;
++    setting.mode = mode;
++    LightHost light(setting, &replayer);
++    CurrentHost current(light.host());
++    replayer.Attach(light.host());
++    light.host()->Open(ReplayFunctions(), program.replay_install);
++    {
++      v8::Isolate::Scope isolate_scope(light.host()->isolate());
++      light.host()->isolate()->SetModifyCodeGenerationFromStringsCallback(
++          ReplayModify);
++      light.host()->isolate()->SetHostImportModuleDynamicallyCallback(
++          ReplayImport);
++    }
++    outcome.results = replayer.RunMain();
++    outcome.stream = light.Decode();
++    replayer.Reset();
++  }
++  g_replayer = nullptr;
++  return outcome;
++}
++
++void CheckLightReplays(const Program& program, const LightOutcome& recorded,
++                       const char* tier, Findings* findings) {
++  for (Mode mode : {Mode::kInputs, Mode::kEverything}) {
++    const LightOutcome replayed = ReplayLight(program, recorded.stream, mode);
++    int renumbered = 0;
++    const int at = FirstDifferenceButNumbers(recorded.stream, replayed.stream,
++                                             &renumbered);
++    const bool results = recorded.results == replayed.results;
++    std::printf(
++        "REB_LIGHT_REPLAY program=%s recorded_at=%s replay=%s records=%zu "
++        "same_results=%s same_inputs=%s scripts_renumbered=%d\n",
++        program.name.c_str(), tier,
++        mode == Mode::kInputs ? "inputs_only" : "with_flow_words",
++        recorded.stream.records.size(), results ? "yes" : "no",
++        at < 0 ? "yes" : "no", renumbered);
++    findings->Expect(mode != Mode::kInputs || renumbered == 0,
++                     "script IDs of a light replay of " + program.name);
++    ShowDifference(recorded.stream, replayed.stream, at);
++    findings->Expect(results && at < 0,
++                     "replay of " + program.name + " recorded at " + tier);
++  }
++  std::fflush(stdout);
++}
++
++// --- The programs ------------------------------------------------------------
++
++// Each iteration meets the outside in each way a page's hot loop does.
++Program HotProgram(int hot) {
++  Program program;
++  program.name = "hot";
++  program.define =
++      "var view = new Uint8Array(16), counter = new Counter();\n"
++      "hostSum(1, 1); counter.level; counter.inc(); hostTick(view);"
++      " hostFast(1);\n"
++      "function program(n) {\n"
++      "  var s = 0;\n"
++      "  for (var i = 0; i < n; i++) {\n"
++      "    s = (s * 31 + Date.now()) | 0;\n"
++      "    s = (s * 31 + new Date().getTime()) | 0;\n"
++      "    s = (s * 31 + Math.random() * 1000000) | 0;\n"
++      "    s = (s * 31 + hostSum(i, 1)) | 0;\n"
++      "    s = (s * 31 + counter.level) | 0;\n"
++      "    s = (s * 31 + counter.inc()) | 0;\n"
++      "    hostTick(view);\n"
++      "    s = (s * 31 + view[i & 15]) | 0;\n"
++      "    s = (s * 31 + hostFast(i)) | 0;\n"
++      "  }\n"
++      "  return s;\n"
++      "}";
++  program.warm = 200;
++  program.hot = hot;
++  program.install = InstallHot;
++  program.replay_install = InstallHotReplay;
++  program.seed = 21;
++  program.callbacks = {"construct", "function",      "accessor",
++                       "method",    "buffer_writer", "fast_function"};
++  return program;
++}
++
++// The other ways from page code into the embedder. Only compared: the replayer
++// has no stand-in for the interceptor and the native data property.
++Program PathsProgram() {
++  Program program;
++  program.name = "paths";
++  program.define =
++      "var counter = new Counter(), magic = hostMagic(), list = [1, 2];\n"
++      "var made = Object.defineProperty({}, 'x', {get: hostCount});\n"
++      "var bound = hostEcho.bind(null, 3);\n"
++      "function enter(x) { return x + Math.random(); }\n"
++      "counter.value; counter.value = 1; magic.foo; magic.bar = 1;"
++      " hostCount(); hostSum(1, 1); hostEcho(1); counter.inc();"
++      " hostCall(enter, 1); try { hostThrow(1); } catch (e) {}\n"
++      "function program(n) {\n"
++      "  var s = 0;\n"
++      "  for (var i = 0; i < n; i++) {\n"
++      "    counter.value = i; s += counter.value;\n"
++      "    s += magic.foo; magic.bar = i;\n"
++      "    s += new Counter().inc();\n"
++      "    s += list.map(hostSum)[1];\n"
++      "    s += hostCall(enter, i);\n"
++      "    s += made.x + bound(i);\n"
++      "    s += hostEcho.call(null, i, 2) + hostEcho.apply(null, [i, 3]);\n"
++      "    s += Reflect.apply(hostEcho, null, [i, 4]);\n"
++      "    try { hostThrow(i); } catch (e) { s += e; }\n"
++      "    Date.now(); new Date(); Math.random(); hostCount();\n"
++      "  }\n"
++      "  return s;\n"
++      "}";
++  program.warm = 200;
++  program.hot = 300;
++  program.rounds = 5;
++  program.install = InstallPaths;
++  program.replay_install = nullptr;
++  program.seed = 22;
++  program.callbacks = {"construct",
++                       "make_magic",
++                       "data_getter",
++                       "data_setter",
++                       "interceptor_get",
++                       "interceptor_set",
++                       "count_direct_and_accessor",
++                       "sum_in_map",
++                       "echo_call_apply_bound",
++                       "method",
++                       "enters_page",
++                       "throws"};
++  program.replays = false;
++  return program;
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++Program WasmProgram() {
++  Program program;
++  program.name = "wasm_import";
++  program.define =
++      std::string(kWasmPage) +
++      ";\nfunction program(n) { var s = 0;"
++      " for (var i = 0; i < n; i++) s = (s * 31 + instance.exports.run(i)) | 0;"
++      " return s; }";
++  program.warm = 100;
++  program.hot = 500;
++  program.install = InstallTwice;
++  program.replay_install = InstallTwiceReplay;
++  program.seed = 23;
++  program.tier_up_wasm = "instance.exports.run";
++  return program;
++}
++#endif
++
++// A program of test-reb-host-inputs.cc as the body of program(): run once in
++// the interpreter and once compiled. Its result list stays a global, because
++// its second script reads it.
++Program Wrapped(const std::string& name, std::string body, uint64_t seed,
++                const std::string& after = "undefined") {
++  Program program;
++  program.name = name;
++  program.define = "var out, log, r, p;\nfunction program() {\n" + body + "\n}";
++  program.after = after;
++  program.rounds = 5;
++  program.seed = seed;
++  return program;
++}
++
++std::vector<Program> HandwrittenPrograms() {
++  std::vector<Program> programs;
++  programs.push_back(Wrapped(
++      "values",
++      "out = [hostSum(1, 2), hostCount(), hostCount()];\n"
++      "for (var i = 0; i < 8; i++) {\n"
++      "  var t = hostText(i); out.push(t.length + ':' + t.charCodeAt(0));\n"
++      "}\n"
++      "out.push(String(hostBigInt(7)), String(hostBigInt(2)));\n"
++      "out.push(hostEcho(1.5, -0, 'abc', 2 ** 60, NaN), hostEcho('é€'));\n"
++      "return out.join('|')",
++      3));
++  programs.push_back(Wrapped(
++      "objects",
++      "var o = hostObject(3); var q = hostObject(4);\n"
++      "hostSet(o, 'extra', {k: 1}); hostSet(o, 5, 'five');\n"
++      "var holder = {child: {z: 5}}; var ch = hostGetChild(holder);\n"
++      "return [o.s, o.nested.list.length, o.nested.list[3], o.self === o, q.n,"
++      " o.extra.k, o[5], Object.keys(o).join(), ch.z, ch === holder.child]"
++      ".join('|')",
++      5));
++  programs.push_back(Wrapped(
++      "entries",
++      "function f(n) { return n == 0 ? 0 : 1 + hostCall(f, n - 1); }\n"
++      "out = [f(0), hostCall(f, 5)];\n"
++      "out.push(hostCall(function(x) { throw 'e' + x; }, 3));\n"
++      "out.push(hostCall(function(x) { return {v: x}; }, 4).v);\n"
++      "out.push(hostCall(function(x) { return x; }, [1, {a: 2}]).length);\n"
++      "try { hostThrow({code: 9}); } catch (e) { out.push(e.code); }\n"
++      "try { hostThrow('s'); } catch (e) { out.push(e); }\n"
++      "var same = {};\n"
++      "out.push(hostCall(function(x) { return x; }, same) === same);\n"
++      "return out.join('|')",
++      7));
++  programs.push_back(Wrapped(
++      "buffers",
++      "var u = new Uint8Array(150000); hostFill(u, 3); hostFill(u, 70000);\n"
++      "var small = new Uint8Array(20); hostFill(small, 4);\n"
++      "var b = hostBuffer(300); hostFill(b, 5);\n"
++      "var sum = 0; for (var i = 0; i < u.length; i += 997) sum += u[i];\n"
++      "var s2 = 0; for (var j = 0; j < b.length; j++) s2 += b[j];\n"
++      "return [sum, s2, b.length, small[4]].join('|')",
++      9));
++  programs.push_back(
++      Wrapped("promises",
++              "log = []; p = hostPromise();\n"
++              "p.then(function(v) { log.push('then ' + v); });\n"
++              "hostSettle('v1', false);\n"
++              "var f = hostFunction(); log.push(f() + f.name);\n"
++              "Promise.resolve(1).then(function() { log.push('micro'); });\n"
++              "var q = hostPromise(); q.catch(function(e) { log.push('caught ' "
++              "+ e); });\n"
++              "hostSettle('v2', true);\n"
++              "log.push(typeof f); return log.join('|')",
++              11, "log.join('|')"));
++  programs.push_back(Wrapped("template_class",
++                             "var c = new Counter(); c.inc(); c.inc();\n"
++                             "var d = new Counter();\n"
++                             "return [c.inc(), d.inc(), c.inc()].join()",
++                             13));
++  programs.push_back(
++      Wrapped("clock_and_random",
++              "var a = Date.now(), b = Date.now(); var x = Math.random(),"
++              " s = Math.random();\n"
++              "return [a, b, x, s, a === b].join('|')",
++              15));
++  programs.push_back(Wrapped(
++      "callbacks_of_v8",
++      "out = [eval('1+1'), eval('2+2')];\n"
++      "try { Function('return 5'); } catch (e) { out.push('denied'); }\n"
++      "r = 0; import('spec').then(function(v) { r = v; });\n"
++      "return out.join()",
++      17, "r"));
++  return programs;
++}
++
++Program RandomProgram(uint64_t seed) {
++  const Scenario scenario = RandomScenario(seed);
++  std::string body = scenario.sources[0];
++  const std::string begin = "var out = [];\n";
++  const std::string end = "out.join('|')";
++  CHECK_EQ(0, body.rfind(begin, 0));
++  CHECK_EQ(body.size() - end.size(), body.rfind(end));
++  body = body.substr(4, body.size() - 4 - end.size()) + "return " + end;
++  return Wrapped("random_" + std::to_string(seed), body, scenario.seed, end);
++}
++
++// Every program at every forced tier, with the protector intact and broken.
++// Broken, each stream must be the interpreter's, word for word, and replay.
++void CompareAtEachTier(const std::vector<Program>& programs) {
++  Findings findings;
++  for (const Program& program : programs) {
++    const LightOutcome reference = RunLight(program, Setting{});
++    for (Tier tier : {Tier::kSparkplug, Tier::kMaglev, Tier::kTurbofan}) {
++      for (bool closed : {false, true}) {
++        Setting setting;
++        setting.tier = tier;
++        setting.closed = closed;
++        const LightOutcome outcome =
++            Compare(program, setting, reference, false);
++        findings.Expect(reference.results == outcome.results,
++                        "results of " + Describe(program, setting));
++        findings.Expect(outcome.tier == TierName(tier),
++                        "tier of " + Describe(program, setting));
++        const bool same = FirstDifference(reference.stream, outcome.stream) < 0;
++        findings.Expect(same || (!closed && tier != Tier::kSparkplug),
++                        "stream of " + Describe(program, setting));
++        if (closed && same && tier == Tier::kTurbofan && program.replays) {
++          CheckLightReplays(program, outcome, TierName(tier), &findings);
++        }
++      }
++    }
++  }
++}
++
++}  // namespace
++
++// --- Which inputs escape at which tier ---------------------------------------
++
++UNINITIALIZED_TEST(RebLightInputsOfAHotLoopAtEachTier) {
++  Findings findings;
++  const LightOutcome short_run = RunLight(HotProgram(3000), Setting{});
++  const LightOutcome long_run = RunLight(HotProgram(30000), Setting{});
++  for (Tier tier : {Tier::kIgnition, Tier::kSparkplug, Tier::kMaglev,
++                    Tier::kTurbofan, Tier::kAll}) {
++    // With every compiler on, V8 chooses when: the loop has to be long.
++    const Program program = HotProgram(tier == Tier::kAll ? 30000 : 3000);
++    const LightOutcome& reference = tier == Tier::kAll ? long_run : short_run;
++    for (bool closed : {false, true}) {
++      for (bool fast_api : {false, true}) {
++        Setting setting;
++        setting.tier = tier;
++        setting.closed = closed;
++        setting.fast_api = fast_api;
++        const LightOutcome outcome = Compare(program, setting, reference, true);
++        const std::string where = Describe(program, setting);
++        findings.Expect(reference.results == outcome.results,
++                        "results of " + where);
++        const bool same = FirstDifference(reference.stream, outcome.stream) < 0;
++        const bool optimizes = tier == Tier::kMaglev ||
++                               tier == Tier::kTurbofan || tier == Tier::kAll;
++        const bool turbofans = tier == Tier::kTurbofan || tier == Tier::kAll;
++        const bool escapes = (optimizes && !closed) || (turbofans && fast_api);
++        findings.Expect(same == !escapes, "stream of " + where);
++        if (tier != Tier::kAll) {
++          findings.Expect(outcome.tier == TierName(tier), "tier of " + where);
++        }
++        findings.Expect((outcome.fast_calls > 0) == (turbofans && fast_api),
++                        "fast calls of " + where);
++        if (closed && !fast_api && same) {
++          CheckLightReplays(program, outcome, TierName(tier), &findings);
++        }
++      }
++    }
++  }
++}
++
++UNINITIALIZED_TEST(RebLightInputsOfOtherPathsAtEachTier) {
++  CompareAtEachTier({PathsProgram()});
++}
++
++UNINITIALIZED_TEST(RebLightInputsOfHandwrittenProgramsAtEachTier) {
++  CompareAtEachTier(HandwrittenPrograms());
++}
++
++UNINITIALIZED_TEST(RebLightInputsOfRandomProgramsAtEachTier) {
++  std::vector<Program> programs;
++  for (uint64_t seed = 1; seed <= 24; ++seed) {
++    programs.push_back(RandomProgram(seed));
++  }
++  CompareAtEachTier(programs);
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++UNINITIALIZED_TEST(RebLightInputsOfWasmImportsAtEachTier) {
++  // The replay with flow words runs Wasm in Liftoff alone.
++  i::FlagScope<bool> wasm_fast_api(&i::v8_flags.wasm_fast_api, false);
++  Program program = WasmProgram();
++  program.replays = false;
++  CompareAtEachTier({program});
++  Findings findings;
++  Setting setting;
++  setting.tier = Tier::kTurbofan;
++  const LightOutcome recorded = RunLight(program, setting);
++  i::FlagScope<bool> liftoff_only(&i::v8_flags.liftoff_only, true);
++  CheckLightReplays(program, recorded, "turbofan", &findings);
++}
++#endif
++
++// --- What depends on the tier itself -----------------------------------------
++
++// How deep a page can recurse is an input, and the frames of each tier have
++// another size: the record holds bytes, which say nothing at another tier.
++UNINITIALIZED_TEST(RebLightStackOverflowDepthDependsOnTheTier) {
++  Findings findings;
++  Program program;
++  program.name = "stack_overflow";
++  program.define =
++      "var depth = 0;\n"
++      "function program(n) {\n"
++      "  depth++;\n"
++      "  if (n == 0) return 0;\n"
++      "  return program(n - 1) + 1;\n"
++      "}\n"
++      "function overflow() {\n"
++      "  depth = 0;\n"
++      "  try { program(1e9); } catch (e) { return e instanceof RangeError; }\n"
++      "  return false;\n"
++      "}";
++  program.warm = 100;
++  program.hot = 100;
++  program.after = "overflow() + ' ' + depth";
++  std::string ignition;
++  int differs = 0;
++  for (Tier tier :
++       {Tier::kIgnition, Tier::kSparkplug, Tier::kMaglev, Tier::kTurbofan}) {
++    Setting setting;
++    setting.tier = tier;
++    const LightOutcome outcome = RunLight(program, setting);
++    const std::string& result = outcome.results.back();
++    int overflows = 0;
++    for (const HostRecord& record : outcome.stream.records) {
++      if (record.kind == reb::kRecordRead && (record.payload & 0xff) == 4) {
++        ++overflows;
++      }
++    }
++    std::printf(
++        "REB_LIGHT_STACK tier=%s ran_at=%s threw_and_depth=\"%s\" "
++        "records=%d\n",
++        TierName(tier), outcome.tier.c_str(), result.c_str(), overflows);
++    findings.Expect(result.rfind("true ", 0) == 0, "the stack overflowed");
++    findings.Expect(overflows >= 1, "the overflow is a record");
++    if (tier == Tier::kIgnition) ignition = result;
++    if (result != ignition) ++differs;
++  }
++  findings.Expect(differs > 0, "a tier that reaches another depth");
++}
++
++// --- What a replay can check -------------------------------------------------
++
++namespace {
++
++bool g_sums_places = false;
++uint64_t g_places = 0;
++
++// Where the page called from: the function and the bytecode of the call. Every
++// tier knows both, because a deoptimization would need them.
++void SumPlace(v8::Isolate* isolate) {
++  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
++  i::HandleScope scope(i_isolate);
++  i::JavaScriptStackFrameIterator frames(i_isolate);
++  if (frames.done()) return;
++  const i::FrameSummary summary = i::FrameSummary::GetInnermost(frames.frame());
++  if (!summary.IsJavaScript()) return;
++  const uint64_t function = static_cast<uint32_t>(
++      summary.AsJavaScript().function()->shared()->StartPosition());
++  const uint64_t offset = static_cast<uint32_t>(summary.code_offset());
++  g_places = (g_places ^ (function << 32 | offset)) * 0x100000001b3ull;
++  g_places ^= g_places >> 29;
++}
++
++void HostPlace(const Info& info) {
++  if (g_sums_places) SumPlace(info.GetIsolate());
++  info.GetReturnValue().Set(IntArg(info, 0) + 1);
++}
++
++void InstallPlace(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
++  InstallCounter(isolate, global);
++  global->Set(isolate, "hostPlace",
++              v8::FunctionTemplate::New(isolate, HostPlace));
++}
++
++Program PlaceProgram(int hidden) {
++  Program program;
++  program.name = "hidden_" + std::to_string(hidden);
++  // |hidden| stands for an input the recording missed. Both values make the
++  // same calls with the same arguments, from two places.
++  program.define = "var hidden = " + std::to_string(hidden) +
++                   ";\nfunction inner(i) { return hostPlace(i); }\n"
++                   "function program(n) {\n"
++                   "  var s = 0, unseen = 0;\n"
++                   "  for (var i = 0; i < n; i++) {\n"
++                   "    if ((i & 7) == hidden) { unseen += hidden;"
++                   " s += hostPlace(i); }\n"
++                   "    else s += inner(i);\n"
++                   "  }\n"
++                   "  return s;\n"
++                   "}";
++  program.warm = 200;
++  program.hot = 2000;
++  program.install = InstallPlace;
++  return program;
++}
++
++}  // namespace
++
++// Equal inputs do not prove an equal run. Two runs that take other branches and
++// cross with the same values write the same light stream; a sum of the places
++// the calls came from tells them apart, and is the same at every tier.
++UNINITIALIZED_TEST(RebLightReplayNeedsMoreThanEqualInputs) {
++  Findings findings;
++  g_sums_places = true;
++  uint64_t places[2] = {0, 0};
++  Stream streams[2];
++  std::vector<std::string> results[2];
++  for (int hidden : {1, 2}) {
++    for (Tier tier :
++         {Tier::kIgnition, Tier::kSparkplug, Tier::kMaglev, Tier::kTurbofan}) {
++      Setting setting;
++      setting.tier = tier;
++      g_places = 1;
++      const LightOutcome outcome = RunLight(PlaceProgram(hidden), setting);
++      std::printf("REB_LIGHT_PLACES hidden=%d tier=%s ran_at=%s sum=%016llx\n",
++                  hidden, TierName(tier), outcome.tier.c_str(),
++                  static_cast<unsigned long long>(g_places));
++      if (tier == Tier::kIgnition) {
++        places[hidden - 1] = g_places;
++        streams[hidden - 1] = outcome.stream;
++        results[hidden - 1] = outcome.results;
++      }
++      findings.Expect(places[hidden - 1] == g_places,
++                      std::string("places at ") + TierName(tier));
++    }
++  }
++  g_sums_places = false;
++  findings.Expect(FirstDifference(streams[0], streams[1]) < 0,
++                  "the runs have the same inputs");
++  findings.Expect(results[0] == results[1], "the runs have the same results");
++  findings.Expect(places[0] != places[1], "the places differ");
++}
++
++// A second compile of the same text is answered from V8's compilation cache,
++// with the script of the first. With every flow word on, the cache is not used,
++// and the function has another script ID. The IDs are in the records of
++// functions that cross, so a light mode must keep the cache off or a replay
++// must map them.
++UNINITIALIZED_TEST(RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords) {
++  Findings findings;
++  for (Mode mode : {Mode::kInputs, Mode::kEverything}) {
++    Setting setting;
++    setting.mode = mode;
++    LightHost light(setting, nullptr);
++    CurrentHost current(light.host());
++    light.host()->Open(CommonFunctions(), InstallCounter);
++    light.Run("1 + 1");
++    light.Run("1 + 1");
++    const Stream stream = light.Decode();
++    std::vector<uint64_t> scripts;
++    for (const HostRecord* entity :
++         EntitiesOfKind(stream, reb::EntityKind::kFunction)) {
++      scripts.push_back(entity->words.back());
++    }
++    const bool one = scripts.size() == 1 ||
++                     (scripts.size() == 2 && scripts[0] == scripts[1]);
++    std::printf("REB_LIGHT_SAME_TEXT mode=%s functions=%zu one_script=%s\n",
++                mode == Mode::kInputs ? "inputs_only" : "with_flow_words",
++                scripts.size(), one ? "yes" : "no");
++    findings.Expect(!scripts.empty() && one == (mode == Mode::kInputs),
++                    "scripts of a text that ran twice");
++  }
++}
++
++// --- Cost --------------------------------------------------------------------
++
++namespace {
++
++struct Workload {
++  const char* name;
++  const char* source;
++};
++
++double Milliseconds(const Workload& workload, const Setting& setting,
++                    size_t* words, size_t* calls) {
++  double best = 0;
++  // Fresh isolates, and the fastest of nine: a shared machine only adds time.
++  // The simulator is slow and its times say little, so it runs each once.
++#ifdef USE_SIMULATOR
++  constexpr int kAttempts = 1;
++#else
++  constexpr int kAttempts = 9;
++#endif
++  for (int attempt = 0; attempt < kAttempts; ++attempt) {
++    LightHost light(setting, nullptr);
++    CurrentHost current(light.host());
++    light.host()->Open(CommonFunctions(), InstallPlace);
++    const auto begin = std::chrono::steady_clock::now();
++    const std::string result = light.Run(workload.source);
++    const auto end = std::chrono::steady_clock::now();
++    CHECK_NE(0, result.rfind("exception", 0));
++    const double ms =
++        std::chrono::duration<double, std::milli>(end - begin).count();
++    if (attempt == 0 || ms < best) best = ms;
++    if (attempt == 0 && setting.mode != Mode::kNone) {
++      const std::vector<uint64_t> stream = light.Words();
++      *words = stream.size();
++      *calls = OfKind(DecodeStream(stream), reb::kRecordCall).size() +
++               OfKind(DecodeStream(stream), reb::kRecordRead).size();
++    }
++  }
++  return best;
++}
++
++}  // namespace
++
++// The first three are the workloads of REB_JS_COST (test-reb-js-recording.cc)
++// and are timed the same way, compilation included.
++UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
++  const Workload workloads[] = {
++      {"calls",
++       "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }\n"
++       "fib(24);"},
++      {"loops",
++       "var s = 0;\n"
++       "for (var i = 0; i < 400000; i++) { if (i % 3 == 0) s += i; else s -= "
++       "1; }\n"
++       "s;"},
++      {"builtins",
++       "var a = [];\n"
++       "for (var i = 0; i < 20000; i++) a.push((i * 7919) % 10007);\n"
++       "a.sort(function(x, y) { return x - y; });\n"
++       "a.map(function(v) { return v + 1; }).filter(function(v) { return v & "
++       "1; }).length;"},
++      // A bytecode interpreter written in JavaScript, the shape of a page's own
++      // virtual machine: 90000 steps, and the clock every 900.
++      {"vm",
++       "function run(steps) {\n"
++       "  var code = [0, 1, 2, 3, 2, 1, 0, 3, 4], r = [1, 2, 3, 4], pc = 0;\n"
++       "  for (var i = 0; i < steps; i++) {\n"
++       "    switch (code[pc++]) {\n"
++       "      case 0: r[0] = (r[0] + r[1]) | 0; break;\n"
++       "      case 1: r[1] = r[1] ^ (r[2] << 3); break;\n"
++       "      case 2: r[2] = Math.imul(r[2], 31) + r[3] | 0; break;\n"
++       "      case 3: r[3] = (r[3] >>> 1) + r[0] | 0; break;\n"
++       "      default: pc = 0;\n"
++       "    }\n"
++       "    if (i % 900 == 0) r[3] ^= Date.now() & 1;\n"
++       "  }\n"
++       "  return r.length;\n"
++       "}\n"
++       "run(90000);"},
++      // Nothing but crossings: the worst a page can do to a light recording.
++      {"crossings",
++       "function cross(n) { var s = 0; for (var i = 0; i < n; i++)"
++       " s = (s + hostPlace(i)) | 0; return s; }\n"
++       "cross(50000);"},
++      {"clock",
++       "function clock(n) { var s = 0; for (var i = 0; i < n; i++)"
++       " s = (s + Date.now()) | 0; return typeof s; }\n"
++       "clock(50000);"},
++  };
++  for (const Workload& workload : workloads) {
++    double ignition = 0;
++    double full = 0;
++    size_t full_words = 0;
++    size_t unused = 0;
++    {
++      Setting setting;
++      setting.mode = Mode::kEverything;
++      full = Milliseconds(workload, setting, &full_words, &unused);
++    }
++    double inputs_at_all = 0;
++    double stock_at_all = 0;
++    for (Tier tier : {Tier::kIgnition, Tier::kSparkplug, Tier::kMaglev,
++                      Tier::kTurbofan, Tier::kAll}) {
++      Setting stock;
++      stock.tier = tier;
++      stock.mode = Mode::kNone;
++      stock.closed = false;
++      stock.natives = false;
++      size_t words = 0;
++      size_t inputs = 0;
++      const double off = Milliseconds(workload, stock, &words, &inputs);
++      Setting recording = stock;
++      recording.mode = Mode::kInputs;
++      recording.closed = true;
++      const double on = Milliseconds(workload, recording, &words, &inputs);
++      if (tier == Tier::kIgnition) ignition = off;
++      stock_at_all = off;
++      inputs_at_all = on;
++      std::printf(
++          "REB_LIGHT_COST workload=%s tier=%s no_recording_ms=%.2f "
++          "inputs_only_ms=%.2f ratio=%.2fx inputs=%zu stream_bytes=%zu "
++          "ns_per_input=%.0f\n",
++          workload.name, TierName(tier), off, on, on / off, inputs, words * 8,
++          inputs > 0 ? (on - off) * 1e6 / static_cast<double>(inputs) : 0.0);
++    }
++    std::printf(
++        "REB_LIGHT_COST_FULL workload=%s ignition_ms=%.2f everything_ms=%.2f "
++        "everything_over_ignition=%.2fx everything_over_all_tiers=%.2fx "
++        "inputs_only_over_all_tiers=%.2fx stream_bytes=%zu\n",
++        workload.name, ignition, full, full / ignition, full / stock_at_all,
++        inputs_at_all / stock_at_all, full_words * 8);
++    // The sum of the places alone, on the worst workload.
++    if (std::string(workload.name) == "crossings") {
++      Setting setting;
++      setting.tier = Tier::kAll;
++      setting.natives = false;
++      size_t words = 0;
++      size_t inputs = 0;
++      g_sums_places = true;
++      const double sums = Milliseconds(workload, setting, &words, &inputs);
++      g_sums_places = false;
++      std::printf(
++          "REB_LIGHT_COST_PLACES inputs_only_ms=%.2f with_places_ms=%.2f "
++          "ns_per_input=%.0f\n",
++          inputs_at_all, sums,
++          (sums - inputs_at_all) * 1e6 / static_cast<double>(inputs));
++    }
++    std::fflush(stdout);
++  }
++}

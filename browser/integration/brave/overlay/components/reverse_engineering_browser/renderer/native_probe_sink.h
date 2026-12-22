@@ -17,6 +17,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_wasm_guest.h"
 
 #include "base/component_export.h"
+#include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/raw_ref.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
 #include "brave/components/reverse_engineering_browser/common/native_compiled_script.h"
@@ -396,6 +397,31 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   void SetNativeWasmIndirectEmitter(NativeWasmIndirectEmitter emitter) noexcept;
   [[nodiscard]] bool IsNativeWasmIndirectEnabled() const noexcept;
   void RecordNativeWasmIndirect(NativeWasmIndirectObservation observation) noexcept;
+  // V8's skips of one stream (v8/include/v8-native-wasm-dispatch.h): while
+  // `window` keeps a nonzero value, an instruction named by `skip_site` adds 1
+  // to `skipped` in generated code and does not reach this sink.
+  struct NativeWasmSkipControl final {
+    // Both address V8's static storage, which PartitionAlloc does not own.
+    RAW_PTR_EXCLUSION std::atomic<std::uint64_t>* window = nullptr;
+    RAW_PTR_EXCLUSION std::atomic<std::uint64_t>* skipped = nullptr;
+    // Names the instruction whose callback is running on this thread.
+    void (*skip_site)() = nullptr;
+  };
+  // Must call EndNativeWasmSkips(budget_epoch) on another thread after
+  // `delay_ns`, however busy this one is.
+  using NativeWasmSkipDeadline = void (*)(std::uint64_t budget_epoch,
+                                          std::uint64_t delay_ns) noexcept;
+  // Once, before the first session. Without it no instruction is skipped.
+  // Only an execution that ends as nothing but one more of its window's
+  // omitted count, for a reason that holds until the window closes, asks V8
+  // to skip its instruction. The skipped ones join that count when the window
+  // closes, so the records are the ones a call per execution would leave.
+  void SetNativeWasmSkips(const NativeWasmSkipControl& br_table,
+                          const NativeWasmSkipControl& call_indirect,
+                          NativeWasmSkipDeadline deadline) noexcept;
+  // The window of `budget_epoch` or its session has ended: executions call
+  // again, and the first one turns the window over. Any thread.
+  void EndNativeWasmSkips(std::uint64_t budget_epoch) noexcept;
   // Published by the next SetEmitters. Empty lists and zero caps pace only
   // by the window budgets. Invalid policies are ignored.
   void SetNativeWasmSampleBudgetPolicy(const NativeWasmSampleBudgetPolicy& policy) noexcept;
@@ -902,11 +928,32 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   void RememberNativeWasmOverflowScope(NativeWasmOverflowAccount& account,
                                        const VmAdmission& admission,
                                        std::uint64_t budget_epoch) noexcept;
-  void NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& account,
+  // True when the execution is in the count.
+  bool NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& account,
                                      const VmAdmission& admission,
                                      std::uint64_t budget_epoch,
                                      std::atomic<std::uint64_t>& capped) noexcept;
-  void PublishNativeWasmOverflow(NativeWasmOverflowAccount& account, NativeProbeType type) noexcept;
+  // One stream's use of V8's skips. The control is set once, before
+  // native_wasm_skip_deadline_ publishes it.
+  struct NativeWasmSkips {
+    NativeWasmSkipControl control{};
+    // The budget epoch whose skips are open or were last open.
+    std::atomic<std::uint64_t> epoch{0};
+    // The part of *control.skipped already in an omitted count.
+    std::atomic<std::uint64_t> counted{0};
+  };
+  void SkipNativeWasmSite(NativeWasmSkips& skips,
+                          const VmAdmission& admission,
+                          std::uint64_t budget_epoch,
+                          NativeWasmOmission reason) noexcept;
+  void CloseNativeWasmSkips() noexcept;
+  static void CloseNativeWasmSkips(NativeWasmSkips& skips) noexcept;
+  // The skips of `budget_epoch` not counted yet.
+  [[nodiscard]] static std::uint64_t TakeNativeWasmSkipped(NativeWasmSkips& skips,
+                                                           std::uint64_t budget_epoch) noexcept;
+  void PublishNativeWasmOverflow(NativeWasmOverflowAccount& account,
+                                 NativeWasmSkips& skips,
+                                 NativeProbeType type) noexcept;
   [[nodiscard]] WasmOverflowStore StoreNativeWasmDispatchOverflow(
       const VmAdmission& admission,
       std::uint64_t budget_epoch,
@@ -923,8 +970,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                     std::uint64_t budget_epoch,
                                     NativeWasmOmission reason,
                                     const NativeWasmIndirectObservation& observation) noexcept;
-  // Coalesced JS dispatch gaps: transport, input, activation IDs exhausted,
-  // then one compiled-before-arming reason per site slot.
+  // JS dispatch gaps, each reported once per thread and configuration:
+  // transport, input, activation IDs exhausted, then one
+  // compiled-before-arming reason per site slot.
   static constexpr std::size_t kNativeJsTransportGap = 0, kNativeJsInputGap = 1,
                                kNativeJsIdsGap = 2, kNativeJsCompiledBeforeArmingGap = 3;
   [[nodiscard]] bool NativeJsDispatchActive(std::uint64_t generation) const noexcept;
@@ -936,12 +984,6 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::array<NativeJsDispatchSite, kNativeJsDispatchSiteLimit> native_js_sites_{};
   std::atomic<std::size_t> native_js_site_count_{0};
   std::atomic<std::uint64_t> native_js_generation_{0};
-  // Each site's next dispatch ordinal, zeroed before a configuration is
-  // published.
-  std::array<std::atomic<std::uint32_t>, kNativeJsDispatchSiteLimit> native_js_site_ordinals_{};
-  std::array<std::atomic<std::uint64_t>,
-             kNativeJsCompiledBeforeArmingGap + kNativeJsDispatchSiteLimit>
-      native_js_gap_generations_{};
   // Coalesced invocation gaps: transport, input, settle unavailable and IDs
   // exhausted, then a compiled-before-arming and an unsupported-function
   // reason per site slot, gap kInvocationSlotGap + 2 * slot + reason.
@@ -1080,6 +1122,15 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::array<std::atomic<std::uint64_t>, kNativeWasmOverflowRingLimit>
       native_wasm_indirect_overflow_slots_{};
   NativeWasmOverflowAccount native_wasm_indirect_overflow_{};
+  NativeWasmSkips native_wasm_skips_{};
+  NativeWasmSkips native_wasm_indirect_skips_{};
+  std::atomic<NativeWasmSkipDeadline> native_wasm_skip_deadline_{nullptr};
+  // The newest budget epoch that has a deadline, and the newest whose
+  // deadline has passed. Skips open only between the two.
+  std::atomic<std::uint64_t> native_wasm_skip_armed_epoch_{0};
+  std::atomic<std::uint64_t> native_wasm_skip_ended_epoch_{0};
+  // The high half of the next `window` value; never used twice.
+  std::atomic<std::uint64_t> native_wasm_skip_next_window_{1};
   [[nodiscard]] bool SnapshotWasmExecutionAdmission(VmAdmission& admission) const noexcept;
   bool NoteNativeWasmExecutionOmission(const VmAdmission& admission,
                                        std::size_t reason,

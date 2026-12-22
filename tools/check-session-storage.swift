@@ -79,7 +79,14 @@ enum SessionStorageChecks {
     let linkedRoot = temporary.appendingPathComponent("linked-root")
     try files.createSymbolicLink(at: linkedRoot, withDestinationURL: root)
     let open = [url("500").appendingPathComponent("events.jsonl")]
-    let listing = SessionStorage.list(root: linkedRoot, open: open)
+    // Every folder here is new, so by default no lock is probed: a broker that
+    // is just starting would find it held and end its session.
+    let fresh = SessionStorage.list(root: linkedRoot, open: open)
+    precondition(fresh.sessions.count == 7 && fresh.sessions.allSatisfy { $0.state == ($0.name == "500" ? .openHere : .justStarted) },
+      "fresh: \(fresh.sessions)")
+    let untouched = SessionStorage.trash([url("100")], root: root, open: open) { _ in preconditionFailure("moved a new session") }
+    precondition(untouched.refused == [.init(folder: url("100"), reason: "it started less than a minute ago")])
+    let listing = SessionStorage.list(root: linkedRoot, open: open, starting: 0)
     let states = Dictionary(uniqueKeysWithValues: listing.sessions.map { ($0.name, $0.state) })
     precondition(states == [
       "100": .ended, "200": .inUse, "300": .ended, "400": .ended, "500": .openHere, "600": .inUse, "700": .unchecked,
@@ -88,7 +95,7 @@ enum SessionStorageChecks {
       "others: \(listing.others)")
     precondition(listing.sessions.first { $0.name == "400" }?.hasEvents == false, "half deleted")
     precondition(SessionStorage.list(root: temporary.appendingPathComponent("none"), open: []).problem == nil, "no root yet")
-    print("PASS session storage listing: running, locked, open, half-deleted, malformed and linked folders")
+    print("PASS session storage listing: new, running, locked, open, half-deleted, malformed and linked folders")
 
     let size = SessionStorage.size(of: url("100"))!
     precondition(!size.partial && size.bytes >= 3000 * 4096 && size.bytes < 8 << 20 + 3000 * 4096,
@@ -113,7 +120,7 @@ enum SessionStorageChecks {
     let late = hold("400/events.jsonl.reb-lock-v1", LOCK_EX)
     let folders = ["100", "200", "300", "400", "500", "600", "700", "800", "902", "gone"].map(url) + [elsewhere]
     var heldWhileMoving = false
-    let result = SessionStorage.trash(folders, root: root, open: open) { folder in
+    let result = SessionStorage.trash(folders, root: root, open: open, starting: 0) { folder in
       let probe = Darwin.open(folder.appendingPathComponent("events.jsonl.reb-lock-v1").path, O_RDONLY)
       defer { close(probe) }
       heldWhileMoving = flock(probe, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
@@ -133,7 +140,7 @@ enum SessionStorageChecks {
 
     // A volume without a Trash: the folder stays and the error is named.
     close(Darwin.open(url("400/kept").path, O_CREAT | O_WRONLY, 0o600))
-    let failed = SessionStorage.trash([url("400")], root: root, open: []) { _ in
+    let failed = SessionStorage.trash([url("400")], root: root, open: [], starting: 0) { _ in
       throw NSError(domain: "check", code: 1, userInfo: [NSLocalizedDescriptionKey: "no Trash here"])
     }
     precondition(failed.moved.isEmpty && failed.refused == [.init(folder: url("400"), reason: "no Trash here")])

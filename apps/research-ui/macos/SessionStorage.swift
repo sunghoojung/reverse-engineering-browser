@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-// What Settings' Storage section knows about the sessions folder: which
+// What Settings' Storage pane knows about the sessions folder: which
 // entries are recorded sessions, whether one is in use, how much disk each
 // takes, and moving ended ones to the Trash. Nothing here unlinks a file, and
 // nothing runs on a timer. Symbolic links inside the sessions folder are never
@@ -18,10 +18,17 @@ enum SessionStorage {
     "artifacts/evidence.reb-lock-v1", "recording/recorder.lock",
   ]
 
+  // How long a new session is left alone without a look at its locks. Its
+  // writers take them, without waiting, as they start: a lock probed in that
+  // moment would refuse one of them and end the session.
+  static let startingSeconds: TimeInterval = 60
+
   enum State: Equatable {
     case ended
     // A writer holds one of the session's locks.
     case inUse
+    // Started within `startingSeconds`, so its locks were not probed.
+    case justStarted
     // This app has its stores open.
     case openHere
     // A lock could not be checked, so the session is left alone.
@@ -61,7 +68,7 @@ enum SessionStorage {
   // MARK: Listing
 
   // Direct children of `root`. `open` holds the paths this app has open.
-  static func list(root: URL, open: [URL]) -> Listing {
+  static func list(root: URL, open: [URL], starting: TimeInterval = startingSeconds) -> Listing {
     var listing = Listing()
     let root = root.resolvingSymlinksInPath()
     let names: [String]
@@ -76,7 +83,7 @@ enum SessionStorage {
     let openPaths = open.map { $0.resolvingSymlinksInPath().path }
     for name in names {
       let folder = root.appendingPathComponent(name, isDirectory: true)
-      if let session = session(at: folder, openPaths: openPaths) {
+      if let session = session(at: folder, openPaths: openPaths, starting: starting) {
         listing.sessions.append(session)
       } else {
         listing.others.append(folder)
@@ -89,7 +96,7 @@ enum SessionStorage {
   // A recorded session is a real folder named with the launcher's session
   // number that holds an event store, or the broker's lock for one whose event
   // store is gone. A folder with neither may be a session still starting.
-  private static func session(at folder: URL, openPaths: [String]) -> Session? {
+  private static func session(at folder: URL, openPaths: [String], starting: TimeInterval) -> Session? {
     let name = folder.lastPathComponent
     guard !name.isEmpty, name.utf8.allSatisfy({ (48...57).contains($0) }),
       let status = linkStatus(folder.path), status.st_mode & S_IFMT == S_IFDIR
@@ -101,12 +108,18 @@ enum SessionStorage {
     guard hasEvents || isFile("events.jsonl.reb-lock-v1") else { return nil }
     let started = Date(
       timeIntervalSince1970: Double(status.st_birthtimespec.tv_sec) + Double(status.st_birthtimespec.tv_nsec) / 1e9)
-    let locks = Locks(folder: folder, mode: LOCK_SH)
-    locks.release()
     let path = folder.path
-    let isOpen = openPaths.contains { $0 == path || $0.hasPrefix(path + "/") }
-    return Session(
-      folder: folder, started: started, hasEvents: hasEvents, state: isOpen ? .openHere : locks.state)
+    let state: State
+    if openPaths.contains(where: { $0 == path || $0.hasPrefix(path + "/") }) {
+      state = .openHere
+    } else if abs(started.timeIntervalSinceNow) < starting {
+      state = .justStarted
+    } else {
+      let locks = Locks(folder: folder, mode: LOCK_SH)
+      locks.release()
+      state = locks.state
+    }
+    return Session(folder: folder, started: started, hasEvents: hasEvents, state: state)
   }
 
   private static func linkStatus(_ path: String) -> stat? {
@@ -295,6 +308,7 @@ enum SessionStorage {
     switch state {
     case .ended: return nil
     case .inUse: return "another process is using it"
+    case .justStarted: return "it started less than a minute ago"
     case .openHere: return "it is open in Origin Trace"
     case .unchecked: return "its lock could not be checked"
     }
@@ -303,7 +317,7 @@ enum SessionStorage {
   // Moves each folder to the Trash, checking it again first and holding its
   // locks while it moves. There is no other way to remove a session.
   static func trash(
-    _ folders: [URL], root: URL, open: [URL],
+    _ folders: [URL], root: URL, open: [URL], starting: TimeInterval = startingSeconds,
     move: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
   ) -> (moved: [URL], refused: [Refusal]) {
     var moved: [URL] = []
@@ -312,7 +326,7 @@ enum SessionStorage {
     let openPaths = open.map { $0.resolvingSymlinksInPath().path }
     for folder in folders {
       guard folder.deletingLastPathComponent().path == root.path,
-        let current = session(at: folder, openPaths: openPaths)
+        let current = session(at: folder, openPaths: openPaths, starting: starting)
       else {
         refused.append(Refusal(folder: folder, reason: "it is no longer a session folder here"))
         continue

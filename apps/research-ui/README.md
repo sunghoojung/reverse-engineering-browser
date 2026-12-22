@@ -765,23 +765,44 @@ concurrency.
 ## Settings
 
 **Origin Trace > Settings…** (⌘,) opens a native window
-([`SettingsWindow.swift`](macos/SettingsWindow.swift)) with four sections:
+([`SettingsWindow.swift`](macos/SettingsWindow.swift)) with five toolbar panes,
+chosen by click or ⌘1 to ⌘5. The last pane chosen is remembered, each pane
+sizes the window to its content, and a pane taller than the screen scrolls.
+The data sharing controls in the workspace open the Agents pane.
 
-- **Capture defaults**: the capture mode and every saved session option, the
-  values the start panel starts from and a session started at launch uses.
-  Beside each one Settings names the start-panel option and the environment
-  variable it mirrors.
-- **Agent and data sharing**: **Share captured data with the agent's model
-  provider**, off by default, which governs the in-app agent and future app
-  integrations only; the agent dock's saved destination and permission level,
-  shown read-only because the dock chooses them; and what the agent sends once
-  it is on.
-- **Profile**: the research profile, the mock Keychain and the Brave in use,
+- **Capture**: the capture mode and every saved session option, the values the
+  start panel starts from and a session started at launch uses. Under each one
+  Settings says what it does, in the start panel's words, and names the
+  environment variable that can hold it.
+- **Agents**: **Share captured data with the agent's model provider**, off by
+  default, which governs the in-app agent and future app integrations only; the
+  agent dock's saved destination and permission level, shown read-only because
+  the dock chooses them; what the agent sends once it is on; and **Connect a
+  coding agent**. That gives the command for Claude Code or Codex, or the
+  `mcpServers` configuration for another MCP client, at a chosen
+  [permission level](../../docs/development/local-coding-agents.md#permission-levels),
+  with what the level lets the agent read. It runs the bundled
+  `OriginTraceAPI mcp` on the live session's endpoint file with
+  `--require-live`; below Full access a live session must be running when the
+  client starts it. Origin Trace never edits another app's configuration.
+- **Browser**: the research profile, the mock Keychain and the Brave in use,
   shown read-only. They are launch settings: the start panel and Settings
   offer no Keychain choice, `REB_AUTOMATIC_USE_SYSTEM_KEYCHAIN=1` stays the
   only route to the macOS Keychain, and an explicit `REB_BRAVE_BINARY` is used
-  exactly.
+  exactly. Below them, whether macOS grants **Accessibility** (snapshots,
+  clicks and typing) and **Screen Recording** (screenshots), with a button for
+  each System Settings page. macOS judges a permission on the process it holds
+  responsible: these grants are Origin Trace's, which cover the sessions it
+  starts. A session a coding agent starts itself is judged on that agent's app,
+  which Origin Trace cannot check, and the pane says so. When another program
+  started Origin Trace, the pane names it.
 - **Storage**: the [recorded sessions](#storage) and the disk they take.
+- **Appearance**: **System**, **Light** or **Dark** (the default), the same
+  setting as **Appearance** at the foot of the sidebar. System follows macOS
+  as it changes.
+
+A new pane is a `SettingsPane` subclass in its own file, listed once in
+`SettingsWindow.makePanes`.
 
 Settings keeps two small versioned files under
 `~/Library/Application Support/Origin Trace/`, both user-only (`0600`, written
@@ -791,7 +812,7 @@ atomically) and holding no key, token or captured value
 | File | Holds | Other path |
 | --- | --- | --- |
 | `live-session-preferences-v1.json` | The capture mode and session options other than Fresh profile; the start panel saves here too | `REB_LIVE_SESSION_PREFERENCES` |
-| `settings-v1.json` | `data_sharing` only | `REB_SETTINGS_STORE` |
+| `settings-v1.json` | `data_sharing`, and `appearance` when it is not Dark | `REB_SETTINGS_STORE` |
 
 Provider keys stay in the macOS Keychain, and the dock's provider, payment and
 level stay in `agent-preferences-v1.json`.
@@ -825,9 +846,11 @@ call_indirect sampling off for the app run, and Settings names it beside
 **Wasm dispatch sampling**. A file that exists but cannot be used (not
 JSON, not version 1, or a value of the wrong type) falls back to the defaults.
 Settings names the file and the reason, and the next change saves a valid
-file. Plain Tab reaches every control, with its focus ring drawn whether or
-not the system's keyboard navigation setting is on. Space changes the focused
-control, and Escape or ⌘W closes the window.
+file. Appearance applies at once. Plain Tab reaches every control of a pane,
+with its focus ring drawn whether or not the system's keyboard navigation
+setting is on; ⌘1 to ⌘5 choose the pane, which the toolbar keeps outside the
+Tab order. Space changes the focused control, and Escape or ⌘W closes the
+window.
 
 **Data sharing** governs the in-app agent and future app integrations: the
 ways Origin Trace itself may send captured evidence to a model provider. Off,
@@ -873,9 +896,10 @@ applies once every size is known. Each row shows:
   configuration recorded;
 - **First page**, the host of the first main-frame request found in the first
   2 MiB of the event store, when there is one;
-- **Status**: **In use** while another process holds one of the session's
-  locks, **Open here**, **Lock unreadable**, **Events missing**, or else how it
-  ended: the recording verifier's verdict, or whether the broker and receiver
+- **Status**: **Just started** for its first minute, when its locks are not
+  probed because its writers are taking them, **In use** while another process
+  holds one of them, **Open here**, **Lock unreadable**, **Events missing**, or
+  else how it ended: the recording verifier's verdict, or whether the broker and receiver
   recorded a clean stop. A clean stop is not the
   [completeness verdict](../../protocol/capture-completeness-v1.md), which only
   the open session computes.
@@ -2111,7 +2135,7 @@ failures. See [API Collection v1](../../docs/product/api-collection-v1.md) for
 the stored template contract.
 
 The dark theme uses [Rosé Pine Moon](https://rosepinetheme.com/palette/), with
-slightly brighter secondary labels for legibility. Appearance switches to Rosé
+slightly brighter secondary labels for legibility. Appearance ([Settings](#settings)) switches to Rosé
 Pine Dawn, the light variant the code views already use.
 
 Fingerprinting starts with an Overview of active surfaces and captured Canvas

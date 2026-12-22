@@ -628,6 +628,24 @@ enum LiveSessionFailureChecks {
       let read = SavedSettings.read(settingsStore)
       precondition(!read.settings.dataSharing && read.problem == problem, "unusable settings \(text)")
     }
+    // The appearance: Dark unless chosen and then absent from the file, kept
+    // beside sharing, and an unknown value named without touching sharing.
+    precondition(SavedSettings().appearance == .dark, "appearance is Dark until chosen")
+    try! SavedSettings(dataSharing: true, appearance: .system).write(to: settingsStore)
+    precondition(SavedSettings.read(settingsStore).settings == SavedSettings(dataSharing: true, appearance: .system)
+      && SavedSettings.appearanceProblem(settingsStore) == nil, "appearance round trip")
+    try! SavedSettings(dataSharing: true).write(to: settingsStore)
+    let plain = try! JSONSerialization.jsonObject(with: Data(contentsOf: settingsStore)) as! [String: Any]
+    precondition(plain.count == 2, "Dark is not written")
+    try! "{\"version\":1,\"data_sharing\":true,\"appearance\":\"sepia\"}".write(to: settingsStore, atomically: true, encoding: .utf8)
+    precondition(SavedSettings.read(settingsStore).settings == SavedSettings(dataSharing: true)
+      && SavedSettings.appearanceProblem(settingsStore) == "its appearance is not system, light or dark", "unknown appearance")
+    let appearanceStore = PreferencesStore(environment: ["REB_SETTINGS_STORE": settingsStore.path], applicationSupport: preferenceFolder)
+    precondition(appearanceStore.appearanceProblem != nil, "the store names the unusable appearance")
+    appearanceStore.saveAppearance(.light)
+    try! appearanceStore.saveDataSharing(false)
+    precondition(appearanceStore.appearanceProblem == nil && appearanceStore.appearanceSaveError == nil
+      && SavedSettings.read(settingsStore).settings == SavedSettings(appearance: .light), "sharing and appearance keep each other")
     precondition(SavedSettings.storeURL(environment: ["REB_SETTINGS_STORE": "/a/s.json"], applicationSupport: preferenceFolder).path == "/a/s.json"
       && SavedSettings.storeURL(environment: [:], applicationSupport: preferenceFolder).lastPathComponent == SavedSettings.fileName, "settings location")
 

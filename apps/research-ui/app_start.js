@@ -49,16 +49,31 @@
       });
     }
 
-      let savedTheme = null;
-
+    // The color theme. In Origin Trace it is the app's appearance setting, which
+    // Settings also changes: the app names it before the page draws and again on
+    // each change (AppearanceBridge.swift). A browser remembers its own choice.
     function startTheme() {
+      const root = document.documentElement;
+      const app = globalThis.webkit?.messageHandlers?.appearance;
+      const systemDark = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
+      let choice = app ? globalThis.rebAppearance : null;
+      if (!app) {
+        try { choice = localStorage.getItem('reb-theme'); } catch { /* Keep the default theme. */ }
+      }
+      const apply = () => {
+        if (choice === 'system') root.dataset.theme = systemDark?.matches ? 'dark' : 'light';
+        else if (choice === 'light' || choice === 'dark') root.dataset.theme = choice;
+      };
       document.querySelector('#theme-toggle').addEventListener('click', () => {
-        const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-        document.documentElement.dataset.theme = next;
-        try { localStorage.setItem('reb-theme', next); } catch { /* Native private mode may not persist preferences. */ }
+        choice = root.dataset.theme === 'light' ? 'dark' : 'light';
+        apply();
+        if (app) app.postMessage({appearance: choice});
+        else try { localStorage.setItem('reb-theme', choice); } catch { /* Private mode may not persist preferences. */ }
       });
-      try { savedTheme = localStorage.getItem('reb-theme'); } catch { /* Keep the system theme. */ }
-      if (savedTheme === 'light' || savedTheme === 'dark') document.documentElement.dataset.theme = savedTheme;
+      // With System chosen, the page follows macOS as it changes.
+      systemDark?.addEventListener?.('change', apply);
+      globalThis.RebAppearance = {set(next) { choice = next; apply(); }};
+      apply();
     }
 
       // Researcher names (evidence_names.js). Each kind reuses the exact

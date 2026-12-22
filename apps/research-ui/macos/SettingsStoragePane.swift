@@ -1,25 +1,20 @@
 import Cocoa
 
-// Settings' Storage section: what the sessions folder takes, the disk left,
+// Settings' Storage pane: what the sessions folder takes, the disk left,
 // and the recorded sessions, which can be revealed, opened for review or moved
 // to the Trash. SessionStorage.swift decides what is a session and what may
 // move. Listing and measuring run off the main thread and fill the table as
-// they go; nothing is measured while Settings is closed.
-final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-  let view = NSStackView()
-  private let width: CGFloat
+// they go; nothing is measured while the pane is off screen.
+final class SettingsStoragePane: SettingsPane, NSTableViewDataSource, NSTableViewDelegate {
   private let root: URL
-  private let environment: [String: String]
-  // The paths this app has open, read each time they matter.
-  private let openPaths: () -> [URL]
-  private let openForReview: (URL) -> Void
+  private let recordings: SettingsRecordings
 
-  private let folderValue: NSTextField
-  private let totalValue: NSTextField
-  private let freeValue: NSTextField
-  private let reserveValue: NSTextField
+  private let folderValue = SettingsPane.value(id: "settings-storage-folder")
+  private let totalValue = SettingsPane.value(id: "settings-storage-total")
+  private let freeValue = SettingsPane.value(id: "settings-storage-free")
+  private let reserveValue = SettingsPane.value(id: "settings-storage-reserve")
   private let table = SessionTableView()
-  private let status: NSTextField
+  private let status = SettingsPane.label("", id: "settings-storage-status")
   private let largestButton = KeyboardButton(radioButtonWithTitle: "Largest first", target: nil, action: nil)
   private let newestButton = KeyboardButton(radioButtonWithTitle: "Newest first", target: nil, action: nil)
   private let refreshButton = KeyboardButton(title: "Refresh", target: nil, action: nil)
@@ -51,54 +46,35 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
   }
 
   private static let columns: [(id: String, title: String, width: CGFloat)] = [
-    ("started", "Started", 108), ("page", "First page", 112), ("size", "Size", 62),
-    ("mode", "Capture", 104), ("status", "Status", 122),
+    ("started", "Started", 112), ("page", "First page", 118), ("size", "Size", 64),
+    ("mode", "Capture", 118), ("status", "Status", 126),
   ]
 
-  init(
-    width: CGFloat, root: URL, environment: [String: String],
-    openPaths: @escaping () -> [URL], openForReview: @escaping (URL) -> Void
-  ) {
-    self.width = width
-    self.root = root.resolvingSymlinksInPath()
-    self.environment = environment
-    self.openPaths = openPaths
-    self.openForReview = openForReview
-    folderValue = Self.label("", id: "settings-storage-folder", color: .labelColor)
-    totalValue = Self.label("", id: "settings-storage-total", color: .labelColor)
-    freeValue = Self.label("", id: "settings-storage-free", color: .labelColor)
-    reserveValue = Self.label("", id: "settings-storage-reserve", color: .labelColor)
-    status = Self.label("", id: "settings-storage-status")
-    super.init()
+  init(settings: SettingsWindow, recordings: SettingsRecordings) {
+    root = recordings.root.resolvingSymlinksInPath()
+    self.recordings = recordings
+    super.init(key: "storage", title: "Storage", symbol: "internaldrive", settings: settings)
     build()
     update()
   }
 
+  override var firstControl: NSView? { largestButton }
+
+  // Sizes are kept while the window stays open, whichever pane shows.
+  override func appear(opening: Bool) { reload(measuringAgain: opening) }
+  override func disappear() { stop() }
+
   // MARK: Building
 
   private func build() {
-    view.orientation = .vertical
-    view.alignment = .leading
-    view.spacing = 6
-
-    let heading = NSTextField(labelWithString: "Storage")
-    heading.font = .boldSystemFont(ofSize: 13)
-    add(heading, after: 4)
-    add(wrapped(Self.label(
-      "Recorded sessions stay on this Mac until you remove them. Origin Trace never deletes one by itself.")), after: 12)
+    section("Recorded sessions",
+      "Recorded sessions stay on this Mac until you remove them. Origin Trace never deletes one by itself.")
     for (name, value) in [
       ("Sessions folder", folderValue), ("Size on disk", totalValue),
       ("Free disk space", freeValue), ("Kept free", reserveValue),
     ] {
-      let title = Self.label(name, color: .secondaryLabelColor)
-      title.preferredMaxLayoutWidth = 130
-      title.widthAnchor.constraint(equalToConstant: 130).isActive = true
-      value.preferredMaxLayoutWidth = width - 138
       value.isSelectable = true
-      let line = NSStackView(views: [title, value])
-      line.alignment = .firstBaseline
-      line.spacing = 8
-      add(line, after: 4)
+      row(name, value)
     }
     folderValue.stringValue = (root.path as NSString).abbreviatingWithTildeInPath
 
@@ -109,14 +85,13 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
     ] {
       button.target = self
       button.action = action
-      button.identifier = NSUserInterfaceItemIdentifier("settings-storage-\(id)")
-      button.setAccessibilityIdentifier("settings-storage-\(id)")
+      Self.identify(button, "settings-storage-\(id)")
     }
     largestButton.state = .on
     let sorting = NSStackView(views: [largestButton, newestButton, NSView(), refreshButton])
     sorting.spacing = 12
-    sorting.widthAnchor.constraint(equalToConstant: width).isActive = true
-    view.setCustomSpacing(12, after: view.arrangedSubviews.last ?? sorting)
+    sorting.widthAnchor.constraint(equalToConstant: Self.textWidth).isActive = true
+    stack.setCustomSpacing(12, after: stack.arrangedSubviews.last ?? sorting)
     add(sorting, after: 6)
 
     for column in Self.columns {
@@ -143,44 +118,22 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
     scroll.hasHorizontalScroller = true
     scroll.autohidesScrollers = true
     scroll.borderType = .bezelBorder
-    scroll.widthAnchor.constraint(equalToConstant: width).isActive = true
+    scroll.widthAnchor.constraint(equalToConstant: Self.textWidth).isActive = true
     scroll.heightAnchor.constraint(equalToConstant: 232).isActive = true
     add(scroll, after: 8)
 
     let actions = NSStackView(views: [revealButton, reviewButton, NSView(), trashButton])
     actions.spacing = 8
-    actions.widthAnchor.constraint(equalToConstant: width).isActive = true
+    actions.widthAnchor.constraint(equalToConstant: Self.textWidth).isActive = true
     add(actions, after: 6)
     status.isSelectable = true
-    add(wrapped(status), after: 4)
-  }
-
-  private func add(_ child: NSView, after spacing: CGFloat) {
-    view.addArrangedSubview(child)
-    view.setCustomSpacing(spacing, after: child)
-  }
-
-  private func wrapped(_ label: NSTextField) -> NSTextField {
-    label.preferredMaxLayoutWidth = width
-    return label
-  }
-
-  private static func label(_ text: String, id: String? = nil, color: NSColor = .secondaryLabelColor) -> NSTextField {
-    let label = NSTextField(wrappingLabelWithString: text)
-    label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-    label.textColor = color
-    label.isSelectable = false
-    if let id {
-      label.identifier = NSUserInterfaceItemIdentifier(id)
-      label.setAccessibilityIdentifier(id)
-    }
-    return label
+    add(status)
   }
 
   // MARK: Scanning
 
   // Lists the folder again and measures what is not yet known.
-  func reload(measuringAgain: Bool = false) {
+  private func reload(measuringAgain: Bool = false) {
     scan.cancel()
     let scan = Scan()
     self.scan = scan
@@ -188,7 +141,7 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
       sizes = [:]
       details = [:]
     }
-    let root = self.root, open = openPaths()
+    let root = self.root, open = recordings.openPaths()
     let known = Set(sizes.keys)
     measuring = true
     update()
@@ -228,7 +181,7 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
     }
   }
 
-  func stop() {
+  private func stop() {
     scan.cancel()
     measuring = false
   }
@@ -276,7 +229,7 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
   private func update() {
     let free = SessionStorage.freeBytes(at: root)
     freeValue.stringValue = free.map(Self.bytes) ?? "Unknown"
-    reserveValue.stringValue = SessionStorage.reserveBytes(environment: environment).map { reserve in
+    reserveValue.stringValue = SessionStorage.reserveBytes(environment: settings.store.environment).map { reserve in
       "Capture keeps \(Self.bytes(reserve)) free and names each body it does not store."
         + (free.map { $0 < reserve } ?? false ? " The disk is below that now." : "")
     } ?? "REB_ARTIFACT_DISK_RESERVE_MIB is not a whole number, so capture will not start."
@@ -304,7 +257,7 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
     var lines: [String] = []
     if !chosen.isEmpty {
       var line = "\(Self.count(chosen.count, "session")) selected."
-      if kept > 0 { line += " \(kept) in use or open cannot be moved to the Trash." }
+      if kept > 0 { line += " \(kept) just started, in use or open cannot be moved to the Trash." }
       lines.append(line)
     } else if listed && sessions.isEmpty && listProblem == nil {
       lines.append("No recorded sessions.")
@@ -326,6 +279,7 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
   private static func statusText(_ session: SessionStorage.Session, _ details: SessionStorage.Details?) -> String {
     switch session.state {
     case .inUse: return "In use"
+    case .justStarted: return "Just started"
     case .openHere: return "Open here"
     case .unchecked: return "Lock unreadable"
     case .ended:
@@ -395,7 +349,7 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
   @objc private func reviewClicked(_ sender: Any?) {
     let chosen = selection
     guard chosen.count == 1, chosen[0].state == .ended, chosen[0].hasEvents else { return }
-    openForReview(chosen[0].folder)
+    recordings.openForReview(chosen[0].folder)
   }
 
   @objc private func trashClicked(_ sender: Any?) {
@@ -407,7 +361,7 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
     alert.alertStyle = .warning
     alert.messageText = "Move \(Self.count(movable.count, "session")) (\(size)) to the Trash?"
     alert.informativeText = "The disk space is freed when you empty the Trash."
-      + (selection.count > movable.count ? " Sessions in use or open stay where they are." : "")
+      + (selection.count > movable.count ? " Sessions just started, in use or open stay where they are." : "")
     alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
     alert.addButton(withTitle: "Cancel")
     alert.beginSheetModal(for: window) { [weak self] response in
@@ -420,7 +374,7 @@ final class SettingsStoragePane: NSObject, NSTableViewDataSource, NSTableViewDel
     outcome = ""
     update()
     // Read after the confirmation, so a session opened meanwhile stays.
-    let root = self.root, open = openPaths()
+    let root = self.root, open = recordings.openPaths()
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       let result = SessionStorage.trash(folders, root: root, open: open)
       DispatchQueue.main.async {

@@ -81,13 +81,17 @@ extension OriginTraceRenderedUITests {
     XCTAssertFalse(problem.isHiddenOrHasHiddenAncestor, "Settings names the file it could not use")
     XCTAssertTrue(problem.stringValue.contains("settings-v1.json") && problem.stringValue.contains("its data_sharing is not true or false")
       && problem.stringValue.contains("Data sharing is off"), problem.stringValue)
+    try showPane(settings, "agents")
     let sharing: NSButton = try settingsView(settings, "settings-data-sharing")
     XCTAssertEqual(sharing.state, .off, "an unusable file leaves data sharing off")
+    let destination: NSTextField = try settingsView(settings, "settings-agent-destination")
+    XCTAssertEqual(destination.stringValue, "Claude (Anthropic), API key")
     let session: NSTextField = try settingsView(settings, "settings-session-note")
     XCTAssertTrue(session.isHiddenOrHasHiddenAncestor, "no session runs after Continue Offline")
     let status: NSTextField = try settingsView(settings, "settings-sharing-status")
     XCTAssertEqual(status.stringValue, "Off: the in-app agent sends nothing captured to a model provider.")
     // Saved by Settings in the main pass, read here after a real relaunch.
+    try showPane(settings, "capture")
     let extensionTraffic: NSButton = try settingsView(settings, "settings-option-extension_traffic")
     XCTAssertEqual(extensionTraffic.state, .on, "the saved capture default survives a relaunch")
     XCTAssertTrue(extensionTraffic.isEnabled)
@@ -107,13 +111,13 @@ extension OriginTraceRenderedUITests {
       dispatchNote.stringValue)
     let dispatch: NSButton = try settingsView(settings, "settings-option-wasm_dispatch")
     XCTAssertTrue(dispatch.isEnabled, "Wasm dispatch sampling itself stays a saved choice")
+    try await settingsScreenshot(ui, settings, "settings-after-relaunch")
+    try showPane(settings, "browser")
     let keychain: NSTextField = try settingsView(settings, "settings-keychain")
     XCTAssertTrue(keychain.stringValue.contains("mock Keychain"), keychain.stringValue)
     let brave: NSTextField = try settingsView(settings, "settings-brave")
     XCTAssertTrue(brave.stringValue.contains("REB_BRAVE_BINARY") && brave.stringValue.contains("used exactly"), brave.stringValue)
-    let destination: NSTextField = try settingsView(settings, "settings-agent-destination")
-    XCTAssertEqual(destination.stringValue, "Claude (Anthropic), API key")
-    try await settingsScreenshot(ui, settings, "settings-after-relaunch")
+    try showPane(settings, "agents")
 
     // A change saves a valid file, and the notice goes.
     settings.makeFirstResponder(sharing)
@@ -162,6 +166,7 @@ extension OriginTraceRenderedUITests {
       let settings = try await settingsWindow()
       XCTAssertEqual(settings.title, "Settings")
       try await waitFor("Settings did not become the key window") { settings.isKeyWindow }
+      try showPane(settings, "capture")
       let first = settings.firstResponder as? NSButton
       XCTAssertEqual(first?.identifier?.rawValue, "settings-mode-content", "the first control is focused")
       XCTAssertEqual(first?.cell?.showsFirstResponder, true, "and draws its focus ring")
@@ -174,39 +179,15 @@ extension OriginTraceRenderedUITests {
       let order = ["settings-mode-content", "settings-mode-metadata"]
         + ["request_stacks", "promise_stacks", "wasm_dispatch", "wasm_every_record", "ignore_debugger_statements", "canvas_images",
            "invocation_digests", "document_start", "browser_internal", "extension_traffic"].map { "settings-option-\($0)" }
-        + ["settings-data-sharing"]
-        + ["sort-size", "sort-date", "refresh", "sessions"].map { "settings-storage-\($0)" }
-      for id in order.dropFirst() + [order[0]] {
-        try nativeKey(settings, 48, "\t")
-        let focused = settings.firstResponder as? NSView
-        XCTAssertEqual(focused?.identifier?.rawValue, id, "Tab order")
-        if let button = focused as? NSButton {
-          XCTAssertEqual(button.cell?.showsFirstResponder, true, "\(id) draws its focus ring")
-        }
-      }
+      try assertTabOrder(settings, order)
       try nativeKey(settings, 48, "\u{19}", modifiers: .shift)
-      XCTAssertEqual((settings.firstResponder as? NSView)?.identifier?.rawValue, "settings-storage-sessions", "Shift-Tab goes back")
-
-      // Storage lists the recorded sessions, measures them, and offers its
-      // actions for a selected one.
-      let sessions: NSTableView = try settingsView(settings, "settings-storage-sessions")
-      let total: NSTextField = try settingsView(settings, "settings-storage-total")
-      let reveal: NSButton = try settingsView(settings, "settings-storage-reveal")
-      let trash: NSButton = try settingsView(settings, "settings-storage-trash")
-      XCTAssertFalse(reveal.isEnabled || trash.isEnabled, "nothing is selected")
-      try await waitFor("Storage did not measure the recorded sessions") {
-        sessions.numberOfRows > 0 && total.stringValue.contains("session") && !total.stringValue.contains("measuring")
-      }
-      sessions.selectRowIndexes([0], byExtendingSelection: false)
-      XCTAssertTrue(reveal.isEnabled, "a selected session can be revealed")
-      try await settingsScreenshot(ui, settings, "settings-storage", showing: trash)
-      sessions.deselectAll(nil)
+      XCTAssertEqual((settings.firstResponder as? NSButton)?.identifier?.rawValue, "settings-option-extension_traffic", "Shift-Tab goes back")
 
       // Space changes a capture default, saved for later sessions and named
       // beside the start panel option and variable it mirrors.
       let extensionTraffic: NSButton = try settingsView(settings, "settings-option-extension_traffic")
       let extensionNote: NSTextField = try settingsView(settings, "settings-option-extension_traffic-note")
-      XCTAssertTrue(extensionNote.stringValue.contains("start panel's Extension traffic")
+      XCTAssertTrue(extensionNote.stringValue.contains("Record requests of extension workers.")
         && extensionNote.stringValue.contains("REB_CAPTURE_EXTENSION_TRAFFIC"), extensionNote.stringValue)
       XCTAssertEqual(extensionTraffic.state, .off)
       settings.makeFirstResponder(extensionTraffic)
@@ -228,6 +209,12 @@ extension OriginTraceRenderedUITests {
       try nativeKey(settings, 49, " ")
       try await waitFor("Space did not turn Promise stacks off") { promise.state == .off && request.state == .on }
 
+      try await checkConnectionPane(ui, settings)
+      try await checkBrowserPane(ui, settings)
+      try await checkStoragePane(ui, settings)
+      try await checkAppearancePane(ui, settings, store: expected.settingsStore)
+      try showPane(settings, "capture")
+
       // The start panel starts from the saved default.
       try await openStartPanel(ui)
       try await ui.click("#session-panel-advanced")
@@ -242,11 +229,14 @@ extension OriginTraceRenderedUITests {
       defer { backstop.invalidate() }
       try await waitFor("the menu item did not bring Settings forward") { settings.isKeyWindow }
 
-      // Escape closes Settings; Command-comma opens it; Command-W closes it.
+      // Escape closes Settings; Command-comma opens it on the pane last chosen;
+      // Command-W closes it.
+      try showPane(settings, "browser")
       try nativeKey(settings, 53, "\u{1b}")
       try await waitFor("Escape did not close Settings") { !settings.isVisible }
       XCTAssertEqual(NSApp.mainMenu?.performKeyEquivalent(with: shortcut), true)
       try await waitFor("Command-comma did not open Settings again") { settings.isVisible }
+      XCTAssertEqual(settings.toolbar?.selectedItemIdentifier?.rawValue, "browser", "the last pane chosen is remembered")
       let close = try XCTUnwrap(NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
         windowNumber: settings.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13))
@@ -257,6 +247,140 @@ extension OriginTraceRenderedUITests {
       try? await returnToHarness(ui, harnessURL)
       throw error
     }
+  }
+
+  // Tab from the focused first control visits each control in order and wraps.
+  @MainActor
+  private func assertTabOrder(_ window: NSWindow, _ order: [String]) throws {
+    for id in order.dropFirst() + [order[0]] {
+      try nativeKey(window, 48, "\t")
+      let focused = window.firstResponder as? NSView
+      XCTAssertEqual(focused?.identifier?.rawValue, id, "Tab order")
+      if let button = focused as? NSButton {
+        XCTAssertEqual(button.cell?.showsFirstResponder, true, "\(id) draws its focus ring")
+      }
+    }
+  }
+
+  // Command-1 and on choose a pane, in toolbar order.
+  @MainActor
+  func showPane(_ window: NSWindow, _ pane: String) throws {
+    let index = try XCTUnwrap(["capture", "agents", "browser", "storage", "appearance"].firstIndex(of: pane))
+    let digit = String(index + 1)
+    let event = try XCTUnwrap(NSEvent.keyEvent(
+      with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+      windowNumber: window.windowNumber, context: nil, characters: digit, charactersIgnoringModifiers: digit, isARepeat: false,
+      keyCode: [18, 19, 20, 21, 23][index]))
+    XCTAssertTrue(window.performKeyEquivalent(with: event), "Command-\(digit) is Settings' own")
+    XCTAssertEqual(window.toolbar?.selectedItemIdentifier?.rawValue, pane)
+  }
+
+  // Storage lists the recorded sessions, measures them, and offers its actions
+  // for a selected one.
+  @MainActor
+  private func checkStoragePane(_ ui: Harness, _ settings: NSWindow) async throws {
+    try showPane(settings, "storage")
+    try assertTabOrder(settings, ["sort-size", "sort-date", "refresh", "sessions"].map { "settings-storage-\($0)" })
+    let sessions: NSTableView = try settingsView(settings, "settings-storage-sessions")
+    let total: NSTextField = try settingsView(settings, "settings-storage-total")
+    let reveal: NSButton = try settingsView(settings, "settings-storage-reveal")
+    let trash: NSButton = try settingsView(settings, "settings-storage-trash")
+    XCTAssertFalse(reveal.isEnabled || trash.isEnabled, "nothing is selected")
+    try await waitFor("Storage did not measure the recorded sessions") {
+      sessions.numberOfRows > 0 && total.stringValue.contains("session") && !total.stringValue.contains("measuring")
+    }
+    sessions.selectRowIndexes([0], byExtendingSelection: false)
+    XCTAssertTrue(reveal.isEnabled, "a selected session can be revealed")
+    try await settingsScreenshot(ui, settings, "settings-storage", showing: trash)
+    sessions.deselectAll(nil)
+  }
+
+  // Connect a coding agent: the level and client choose the text, which names
+  // the bundled tool server, and Copy puts exactly it on the pasteboard.
+  @MainActor
+  private func checkConnectionPane(_ ui: Harness, _ settings: NSWindow) async throws {
+    try showPane(settings, "agents")
+    try assertTabOrder(settings, ["settings-data-sharing", "settings-connect-level", "settings-connect-client", "settings-connect-copy"])
+    let level: NSPopUpButton = try settingsView(settings, "settings-connect-level")
+    let client: NSPopUpButton = try settingsView(settings, "settings-connect-client")
+    let command: NSTextField = try settingsView(settings, "settings-connect-command")
+    let note: NSTextField = try settingsView(settings, "settings-connect-level-note")
+    XCTAssertTrue(command.stringValue.hasPrefix("claude mcp add --transport stdio origin-trace -- ")
+      && command.stringValue.hasSuffix("--require-live --permission read-only"), command.stringValue)
+    XCTAssertTrue(command.stringValue.contains("Contents/MacOS/OriginTraceAPI"), command.stringValue)
+    XCTAssertTrue(FileManager.default.isExecutableFile(atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/OriginTraceAPI").path))
+    XCTAssertTrue(note.stringValue.contains("model provider"), note.stringValue)
+    level.selectItem(at: 3)
+    XCTAssertTrue(level.sendAction(level.action, to: level.target))
+    client.selectItem(at: 2)
+    XCTAssertTrue(client.sendAction(client.action, to: client.target))
+    XCTAssertTrue(command.stringValue.contains("\"mcpServers\"") && command.stringValue.contains("\"full\""), command.stringValue)
+    XCTAssertTrue(note.stringValue.contains("credential headers") && note.stringValue.contains("model provider"), note.stringValue)
+    let copy: NSButton = try settingsView(settings, "settings-connect-copy")
+    settings.makeFirstResponder(copy)
+    try nativeKey(settings, 49, " ")
+    try await waitFor("Space did not copy") { copy.title == "Copied" }
+    XCTAssertEqual(NSPasteboard.general.string(forType: .string), command.stringValue)
+    try await settingsScreenshot(ui, settings, "settings-agents-connect", showing: copy)
+  }
+
+  // The permissions are shown as this app reads them, with why and where to
+  // grant them. The buttons are not pressed: they leave the app.
+  @MainActor
+  private func checkBrowserPane(_ ui: Harness, _ settings: NSWindow) async throws {
+    try showPane(settings, "browser")
+    try assertTabOrder(settings, ["settings-open-accessibility", "settings-open-screen-recording"])
+    for id in ["settings-accessibility", "settings-screen-recording"] {
+      let status: NSTextField = try settingsView(settings, id)
+      XCTAssertTrue(status.stringValue.hasPrefix("Granted") || status.stringValue.hasPrefix("Not granted"), "\(id): \(status.stringValue)")
+    }
+    let scope: NSTextField = try settingsView(settings, "settings-permission-scope")
+    XCTAssertTrue(scope.stringValue.contains("judged on that agent's app"), scope.stringValue)
+    try await settingsScreenshot(ui, settings, "settings-browser")
+  }
+
+  // One setting with the sidebar's Appearance button, and System follows the
+  // system's appearance, which a window appearance stands in for here.
+  @MainActor
+  private func checkAppearancePane(_ ui: Harness, _ settings: NSWindow, store: String) async throws {
+    try showPane(settings, "appearance")
+    let system: NSButton = try settingsView(settings, "settings-appearance-system")
+    let light: NSButton = try settingsView(settings, "settings-appearance-light")
+    let dark: NSButton = try settingsView(settings, "settings-appearance-dark")
+    XCTAssertEqual(dark.state, .on, "Dark until chosen")
+    let saved = { () -> String? in
+      let object = try? JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: store))) as? [String: Any]
+      return object?["appearance"] as? String
+    }
+    let theme = { (name: String, why: String) in
+      try await ui.waitUntil("document.documentElement.dataset.theme === '\(name)'", why)
+    }
+    settings.makeFirstResponder(light)
+    try nativeKey(settings, 49, " ")
+    try await theme("light", "Light in Settings did not reach the workspace")
+    XCTAssertEqual(saved(), "light")
+    try await settingsScreenshot(ui, settings, "settings-appearance-light")
+
+    try await ui.click("#theme-toggle")
+    try await waitFor("the sidebar's button did not reach Settings") { dark.state == .on }
+    try await theme("dark", "the sidebar's button did not turn dark")
+    XCTAssertNil(saved(), "Dark is the default and is not written")
+
+    settings.makeFirstResponder(system)
+    try nativeKey(settings, 49, " ")
+    try await waitFor("Space did not choose System") { system.state == .on }
+    XCTAssertNil(NSApp.appearance, "System leaves the app to macOS")
+    XCTAssertEqual(saved(), "system")
+    defer { ui.window.appearance = nil }
+    ui.window.appearance = NSAppearance(named: .aqua)
+    try await theme("light", "System did not follow a light appearance")
+    ui.window.appearance = NSAppearance(named: .darkAqua)
+    try await theme("dark", "System did not follow a dark appearance")
+
+    settings.makeFirstResponder(dark)
+    try nativeKey(settings, 49, " ")
+    try await waitFor("Space did not choose Dark") { dark.state == .on }
+    XCTAssertNil(saved())
   }
 
   @MainActor

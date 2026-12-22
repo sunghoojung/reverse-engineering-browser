@@ -257,10 +257,32 @@
       const vmNativeJsSelectorKinds = ['integer', 'number', 'string', 'symbol', 'undefined', 'null', 'boolean', 'bigint', 'object'];
       // Producer 2.17.0 and later: native JavaScript dispatch rows of this
       // artifact's script text. Offsets are artifact bytes.
+      const vmNativeJsRealms = ['document', 'dedicated-worker', 'shared-worker', 'service-worker', 'worklet', 'audio-worklet'];
+      // Producer 2.23.0 names where a row ran; an older row has none of the
+      // three fields and was a document's.
+      function vmNativeJsRealmValid(row) {
+        if (['realm', 'context_id', 'owner_context_id'].every(key => row[key] === undefined)) return true;
+        return vmNativeJsRealms.includes(row.realm) && isCanonicalInteger(row.context_id, 1n, uint64Max) &&
+          (row.owner_context_id === null ? row.realm !== 'dedicated-worker'
+            : ['dedicated-worker', 'worklet', 'audio-worklet'].includes(row.realm) && isCanonicalInteger(row.owner_context_id, 1n, uint64Max));
+      }
+      // Every context the accepted records ran in. The rows cannot say this
+      // alone: they are at most 4096, shared evenly between the contexts.
+      function vmNativeJsContextsValid(contexts, rows, count) {
+        if (!Array.isArray(contexts) || !contexts.every(entry => vmWorkspaceExact(entry,
+          ['realm', 'context_id', 'owner_context_id', 'accepted_count', 'retained_count']) && vmNativeJsRealmValid(entry) &&
+          isSafeIntegerInRange(entry.accepted_count, 1, count) && isSafeIntegerInRange(entry.retained_count, 0, entry.accepted_count))) return false;
+        const key = entry => `${entry.realm}:${entry.context_id}`;
+        const retained = new Map(contexts.map(entry => [key(entry), entry.retained_count]));
+        for (const row of rows) retained.set(key(row), (retained.get(key(row)) ?? 0) - 1);
+        return retained.size === contexts.length && [...retained.values()].every(left => left === 0) &&
+          contexts.reduce((sum, entry) => sum + entry.accepted_count, 0) === count;
+      }
       function isNativeJsObservation(row) {
-        if (!vmWorkspaceExact(row, ['event', 'monotonic_time_ns', 'thread_id', 'shape', 'site_slot', 'script_id', 'anchor_offset',
+        if (!vmWorkspaceExact(row, ['event', 'monotonic_time_ns', 'thread_id', ...(row?.realm === undefined ? [] : ['realm', 'context_id', 'owner_context_id']),
+          'shape', 'site_slot', 'script_id', 'anchor_offset',
           'selector_kind', 'selector', 'selector_bits', 'handler', 'activation_id', 'parent_activation_id', 'new_activation',
-          'parent_unknown', 'parent_search_truncated', 'site_sample_index', 'sample_index']) ||
+          'parent_unknown', 'parent_search_truncated', 'site_sample_index', 'sample_index']) || !vmNativeJsRealmValid(row) ||
           !vmSampleEvent(row.event) || !isCanonicalInteger(row.monotonic_time_ns, 1n, uint64Max) ||
           !isSafeIntegerInRange(row.thread_id, 1, 0xffffffff) || !vmNativeJsShapeNames.includes(row.shape) ||
           !isSafeIntegerInRange(row.site_slot, 0, 255) || !isSafeIntegerInRange(row.script_id, 1, 0xffffffff) ||

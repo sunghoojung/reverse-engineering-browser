@@ -225,9 +225,7 @@ pub(crate) fn workspace(
             javascript_rows.invalid
         )}));
     }
-    if javascript_rows.count > javascript_rows.rows.len() as u64 {
-        omissions.push(json!({"reason":"native-js-observation-limit","detail":"Only the first 4096 native JavaScript dispatch records are retained; counts include all accepted records."}));
-    }
+    omissions.extend(javascript_rows.limit_omission());
     if runtime == "javascript"
         && let Some(omission) = native_js::gap_omission(artifact, native_js_gaps)
     {
@@ -471,6 +469,7 @@ pub(crate) fn workspace(
     if runtime == "javascript" {
         workspace["native_js_observations"] = json!(javascript_rows.rows);
         workspace["native_js_observation_count"] = json!(javascript_rows.count);
+        workspace["native_js_contexts"] = javascript_rows.contexts_json();
         if let Some(arming) = roles.and_then(|roles| native_js::arming(artifact, bytes, roles)) {
             workspace["js_dispatch_arming"] = arming;
         }

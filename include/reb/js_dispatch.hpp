@@ -14,12 +14,13 @@ namespace reb {
 // that text as UTF-16LE), source_length and anchor_offset. No argument,
 // receiver or string content is part of this record.
 //
-// Payload version 3 adds the indexed read and compare chain shapes. Version 2,
-// with only the first two shapes, also recorded every dispatch of up to 256
-// sites, each with a u32 ordinal. Version 1, written by earlier builds, armed at most 8 sites and
-// recorded at most 64 dispatches per site and 256 per configuration. Both stay
-// readable.
-inline constexpr std::uint16_t kJsDispatchPayloadVersion = 3;
+// Payload version 4 adds the realm and its owner, so a record can come from a
+// worker, and counts ordinals per thread. Version 3 adds the indexed read and compare chain shapes.
+// Version 2, with only the first two shapes, also recorded every dispatch of up to 256 sites, each
+// with a u32 ordinal. Version 1, written by earlier builds, armed at most 8 sites and recorded at
+// most 64 dispatches per site and 256 per configuration. All stay readable, and versions 1 to 3
+// came from documents only.
+inline constexpr std::uint16_t kJsDispatchPayloadVersion = 4;
 inline constexpr std::size_t kJsDispatchSiteLimit = 256;
 inline constexpr std::size_t kJsDispatchV1SiteLimit = 8;
 inline constexpr std::size_t kJsDispatchV1SampleBudget = 256;
@@ -33,6 +34,16 @@ enum class JsDispatchShape : std::uint8_t {
   kIndexedRead = 3,
   // The first test of an if ladder on one variable.
   kCompareChain = 4,
+};
+
+// Where the dispatch ran. The numbers are the recording's thread kinds.
+enum class JsDispatchRealm : std::uint8_t {
+  kDocument = 1,
+  kDedicatedWorker = 2,
+  kSharedWorker = 3,
+  kServiceWorker = 4,
+  kWorklet = 5,
+  kAudioWorklet = 6,
 };
 
 enum class JsDispatchSelectorKind : std::uint8_t {
@@ -73,12 +84,19 @@ struct JsDispatchObservationPayload final {
   std::uint32_t activation_id = 0;
   std::uint32_t parent_activation_id = 0;
   // Versions 2 and 3: this dispatch's ordinal among the site's dispatches in its
-  // configuration, from 0. A missing ordinal is a dropped record. Version 1
+  // configuration, from 0; version 4 counts each thread's dispatches apart. A
+  // missing ordinal is a dropped record. Version 1
   // held the per-site index in the low 16 bits and the per-configuration
   // index in the high 16 bits.
   std::uint32_t site_ordinal = 0;
   std::array<std::byte, 32> source_sha256{};
-  std::array<std::byte, 48> reserved{};
+  // Version 4. The execution context that created this one, folded like the
+  // envelope's frame_id: the document's frame_id, or the parent worker's
+  // context. Zero for a document, for a shared or service worker, and for a
+  // worklet that has no creator context.
+  std::uint64_t owner_context_id = 0;
+  std::uint8_t realm = static_cast<std::uint8_t>(JsDispatchRealm::kDocument);
+  std::array<std::byte, 39> reserved{};
 };
 static_assert(sizeof(JsDispatchObservationPayload) == 128);
 static_assert(std::is_standard_layout_v<JsDispatchObservationPayload>);
@@ -100,7 +118,9 @@ static_assert(offsetof(JsDispatchObservationPayload, activation_id) == 36);
 static_assert(offsetof(JsDispatchObservationPayload, parent_activation_id) == 40);
 static_assert(offsetof(JsDispatchObservationPayload, site_ordinal) == 44);
 static_assert(offsetof(JsDispatchObservationPayload, source_sha256) == 48);
-static_assert(offsetof(JsDispatchObservationPayload, reserved) == 80);
+static_assert(offsetof(JsDispatchObservationPayload, owner_context_id) == 80);
+static_assert(offsetof(JsDispatchObservationPayload, realm) == 88);
+static_assert(offsetof(JsDispatchObservationPayload, reserved) == 89);
 
 // Explicit little-endian encoding; no native structure padding is serialized.
 [[nodiscard]] inline std::array<std::byte, 128> EncodeJsDispatchObservationPayload(
@@ -127,7 +147,10 @@ static_assert(offsetof(JsDispatchObservationPayload, reserved) == 80);
   put(40, value.parent_activation_id, 4);
   put(44, value.site_ordinal, 4);
   std::copy(value.source_sha256.begin(), value.source_sha256.end(), out.begin() + 48);
-  std::copy(value.reserved.begin(), value.reserved.end(), out.begin() + 80);
+  put(80, static_cast<std::uint32_t>(value.owner_context_id), 4);
+  put(84, static_cast<std::uint32_t>(value.owner_context_id >> 32U), 4);
+  put(88, value.realm, 1);
+  std::copy(value.reserved.begin(), value.reserved.end(), out.begin() + 89);
   return out;
 }
 
@@ -159,7 +182,9 @@ static_assert(offsetof(JsDispatchObservationPayload, reserved) == 80);
   value.parent_activation_id = get(40, 4);
   value.site_ordinal = get(44, 4);
   std::copy(bytes.begin() + 48, bytes.begin() + 80, value.source_sha256.begin());
-  std::copy(bytes.begin() + 80, bytes.end(), value.reserved.begin());
+  value.owner_context_id = get(80, 4) | (static_cast<std::uint64_t>(get(84, 4)) << 32U);
+  value.realm = static_cast<std::uint8_t>(get(88, 1));
+  std::copy(bytes.begin() + 89, bytes.end(), value.reserved.begin());
   return true;
 }
 
@@ -172,11 +197,10 @@ static_assert(offsetof(JsDispatchObservationPayload, reserved) == 80);
       value.shape == static_cast<std::uint8_t>(JsDispatchShape::kIndexedCall) ||
       value.shape == static_cast<std::uint8_t>(JsDispatchShape::kIndexedRead);
   const auto last_shape = static_cast<std::uint8_t>(
-      value.protocol_version == kJsDispatchPayloadVersion ? JsDispatchShape::kCompareChain
-                                                          : JsDispatchShape::kIndexedCall);
+      value.protocol_version >= 3 ? JsDispatchShape::kCompareChain : JsDispatchShape::kIndexedCall);
   // Version 1 also bounded the slot and both packed indexes.
   const bool version = value.protocol_version == kJsDispatchPayloadVersion ||
-                       value.protocol_version == 2 ||
+                       value.protocol_version == 2 || value.protocol_version == 3 ||
                        (value.protocol_version == 1 && value.site_slot < kJsDispatchV1SiteLimit &&
                         (value.site_ordinal & 0xFFFFU) < kJsDispatchV1SiteSampleBudget &&
                         (value.site_ordinal >> 16U) < kJsDispatchV1SampleBudget);
@@ -185,6 +209,17 @@ static_assert(offsetof(JsDispatchObservationPayload, reserved) == 80);
       (value.flags & ~kJsDispatchKnownFlags) != 0 || value.script_id == 0 ||
       value.source_length == 0 || value.anchor_offset >= value.source_length ||
       value.activation_id == 0)
+    return false;
+  // Earlier versions left these bytes zero; every dispatch was a document's.
+  const auto realm = static_cast<JsDispatchRealm>(value.realm);
+  const bool owned = value.owner_context_id != 0;
+  if (value.protocol_version < 4
+          ? value.realm != 0 || owned
+          : value.realm < 1 || value.realm > 6 ||
+                (realm == JsDispatchRealm::kDedicatedWorker && !owned) ||
+                ((realm == JsDispatchRealm::kDocument || realm == JsDispatchRealm::kSharedWorker ||
+                  realm == JsDispatchRealm::kServiceWorker) &&
+                 owned))
     return false;
   const auto kind = static_cast<JsDispatchSelectorKind>(value.selector_kind);
   if ((kind == JsDispatchSelectorKind::kBoolean && value.selector_low32 > 1) ||

@@ -193,6 +193,29 @@ fn sites_left_out_for_an_older_browser_are_reported() {
 }
 
 #[test]
+fn a_browser_that_cannot_record_workers_is_reported() {
+    let contract = include_str!("../../../../protocol/openapi.json");
+    for (workers, code) in [
+        (
+            JsDispatchWorkers::BrowserUnsupported,
+            "js_dispatch_workers_unsupported",
+        ),
+        (JsDispatchWorkers::Unknown, "js_dispatch_workers_unknown"),
+    ] {
+        let mut summary = json!({"checks": []});
+        add_js_dispatch_workers(&mut summary, None);
+        assert_eq!(summary["checks"], json!([]));
+        add_js_dispatch_workers(&mut summary, Some(workers));
+        let check = &summary["checks"][0];
+        assert_eq!(
+            (&check["code"], &check["severity"]),
+            (&json!(code), &json!("warning"))
+        );
+        assert!(contract.contains(&format!("\"{code}\"")));
+    }
+}
+
+#[test]
 fn an_empty_idle_store_explains_itself() {
     let root = tempfile::tempdir().unwrap();
     let store = root.path().join("events.jsonl");

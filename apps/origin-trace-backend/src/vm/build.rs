@@ -157,12 +157,15 @@ pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documen
             }
         };
         if let Some((sha256, length)) = source {
-            native_js_sources.borrow_mut().insert((
-                artifact["session_id"].as_str().unwrap_or("").to_owned(),
-                artifact["frame_id"].as_str().unwrap_or("").to_owned(),
-                sha256,
-                length,
-            ));
+            // A document's record names its frame, a worker's leaves it empty.
+            for frame in [artifact["frame_id"].as_str().unwrap_or(""), ""] {
+                native_js_sources.borrow_mut().insert((
+                    artifact["session_id"].as_str().unwrap_or("").to_owned(),
+                    frame.to_owned(),
+                    sha256,
+                    length,
+                ));
+            }
         }
         if result["status"] != "failed" {
             // Resolved before normalization so conflicting identities remain
@@ -247,7 +250,7 @@ pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documen
         .count();
     if unmatched > 0 {
         omissions.push(json!({"reason":"native-js-observation-unmatched","observed_records":unmatched,
-            "detail":"Native JavaScript dispatch records name script text that no analyzed JavaScript artifact of the same session and frame has. They supply no observed claim."}));
+            "detail":"Native JavaScript dispatch records name script text that no analyzed JavaScript artifact of the same session, and for a document the same frame, has. They supply no observed claim."}));
     }
     let mut mixed = Vec::new();
     for wasm in results.findings.iter().filter(|r| {

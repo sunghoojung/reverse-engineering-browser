@@ -285,7 +285,7 @@ must stay the browser's. Then:
 ```sh
 export PATH="$SIDE/src/brave/vendor/depot_tools:$PATH" PYTHONPATH="$SIDE/src/brave/script"
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-cd "$SIDE/src" && ./buildtools/mac/gn/gn gen out/Replay && autoninja -C out/Replay v8:reb-replay
+cd "$SIDE/src" && ./buildtools/mac/gn gen out/Replay && autoninja -C out/Replay v8:reb-replay
 ```
 
 Run it from that folder: V8's snapshot and ICU data lie beside it. A recording

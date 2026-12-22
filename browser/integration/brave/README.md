@@ -545,7 +545,9 @@ Neither a page process nor a session limits how many snapshots it sends. A
 script's repeats of one content are one snapshot: each renderer thread remembers
 a digest of what it sent in one configuration, up to 256 Ki of them, and past
 that sends a repeat again. The browser remembers each allocating script whose
-source it stored until the configuration ends.
+source it stored until the configuration ends. A burst larger than the browser's
+in-flight pool waits there, charged to the renderer's artifact credit, until the
+writer makes room.
 
 Growing a Wasm memory moves its bytes to a new buffer and empties every view of
 the old one. A QuickJS debug build grows nine times in its first task and makes

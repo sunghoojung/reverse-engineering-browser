@@ -62,6 +62,7 @@ fn instructions_name_only_real_tools() {
         "did_not_return",
         "tab_id",
         "first_offset",
+        "wait_ms",
         "request_stacks",
         "process_id",
         "third_party",

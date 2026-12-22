@@ -231,6 +231,21 @@ wait_for_events {"type": "artifact_captured", "after": "260479", "timeout_ms": 3
 Waits are capped at 60 seconds and eight concurrent calls. Waiting changes
 nothing.
 
+`get_requests` reads an index that follows the store in the background. Right
+after a page or action finishes, ask it to wait:
+
+```text
+get_requests {"wait_ms": 10000, "limit": 50}
+```
+
+Good: `index.wait.timed_out` is false and there is no `incomplete` text, so
+everything stored when you asked is in the rows and counts. Without `wait_ms`,
+an answer with `index.complete` false and an `incomplete` sentence misses
+requests: do not count from it or report a request as absent. Use the wait
+after `wait_for_events` or a `browser_action`, and before any total or "no
+request did X"; skip it when paging with `through`. It does not wait for the
+page to finish: recipe 15 or `browser_action` `wait` does that.
+
 ## 8. Read a long capture in order
 
 ```text
@@ -1118,6 +1133,7 @@ for one page as a few commands.
 | --- | --- |
 | `get_session_summary` | `checks`, `events.by_type`, `events.frames`, `artifacts.items` |
 | `get_events` | `events`, `named_gaps`, `query` |
+| `get_requests` | `incomplete`, `index.complete`, `index.wait`, `matching`, `requests` |
 | `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`), `next_offset`, `truncated`, `text_nodes_withheld` |
 | `browser_action` | `ok`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |

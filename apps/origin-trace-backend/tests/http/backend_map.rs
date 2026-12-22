@@ -2,7 +2,6 @@
 use crate::support::{Server, assert_contract_response, jsonl};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
 
 /// The backend map reads every row through the HAR joins: a response block's
 /// headers and remote address name Vercel, Next.js and Cloudflare, cookies
@@ -98,26 +97,15 @@ async fn backend_map_guesses_the_stack_from_headers_without_values() {
         .as_bytes(),
     );
     let route = "/api/backend-map";
-    let mut answers = 0;
-    let (map, tag) = loop {
-        let response = server.get(route).await;
-        if response.status() != 200 {
-            panic!("{}: {}", response.status(), response.text().await.unwrap());
-        }
-        let tag = response.headers()["etag"].to_str().unwrap().to_owned();
-        let bytes = assert_contract_response(response, "get", route, 200).await;
-        let map: Value = serde_json::from_slice(&bytes).unwrap();
-        if map["coverage"]["complete"] == true && map["coverage"]["rows"] == 2 {
-            break (map, tag);
-        }
-        answers += 1;
-        assert!(
-            answers < 240,
-            "the map never covered the store: {}",
-            map["coverage"]
-        );
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
+    // A map holds the rows the request index has folded.
+    server.wait_for_index().await;
+    let response = server.get(route).await;
+    assert_eq!(response.status(), 200);
+    let tag = response.headers()["etag"].to_str().unwrap().to_owned();
+    let bytes = assert_contract_response(response, "get", route, 200).await;
+    let map: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(map["coverage"]["complete"], true, "{}", map["coverage"]);
+    assert_eq!(map["coverage"]["rows"], 2, "{}", map["coverage"]);
     let text = map.to_string();
     assert!(!text.contains("BM-SECRET"), "{text}");
     assert!(!text.contains("1732560000000"), "{text}");

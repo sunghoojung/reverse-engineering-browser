@@ -2,7 +2,6 @@
 use crate::support::{Server, assert_schema, jsonl, specification};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
 
 /// A cookie spans the session: the response that set it, a script write and
 /// the request that sent it are all listed with 6,000 records between them,
@@ -125,8 +124,7 @@ async fn cookie_provenance_reads_every_list_and_script_call_of_the_session() {
     server.file("events.jsonl", &jsonl(&events));
     // The request index folds a long store in steps; until it reaches the
     // end an answer says it covered a bounded range, not the store.
-    let mut answers = 0;
-    let document: Value = loop {
+    let read = async || -> Value {
         let document: Value = server
             .get("/api/cookie-provenance?session_id=1&name=sid")
             .await
@@ -139,17 +137,14 @@ async fn cookie_provenance_reads_every_list_and_script_call_of_the_session() {
             &document,
             "provenance",
         );
-        if document["coverage"]["complete"] == true {
-            break document;
-        }
-        assert_eq!(document["coverage"]["scope"], "bounded_range", "{document}");
-        answers += 1;
-        assert!(
-            answers < 240,
-            "provenance never covered the store: {document}"
-        );
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        document
     };
+    let early = read().await;
+    if early["coverage"]["complete"] != true {
+        assert_eq!(early["coverage"]["scope"], "bounded_range", "{early}");
+    }
+    server.wait_for_index().await;
+    let document = read().await;
     assert_eq!(document["coverage"]["scope"], "store", "{document}");
     assert_eq!(document["coverage"]["complete"], true);
     assert_eq!(document["coverage"]["limited"], false);

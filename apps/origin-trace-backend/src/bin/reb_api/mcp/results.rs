@@ -166,6 +166,7 @@ pub(super) fn project_success_body(bytes: &[u8], limit: usize, string_chars: usi
     let pretty = serde_json::to_string_pretty(&value).unwrap_or_default();
     if bytes.len() <= limit && pretty.len() <= limit {
         let mut result = tool_message(pretty, false);
+        add_incomplete(&mut result, &value);
         if value.is_object() {
             result["structuredContent"] = value;
         }
@@ -185,6 +186,19 @@ pub(super) fn project_success_body(bytes: &[u8], limit: usize, string_chars: usi
         );
     }
     let mut result = tool_message(text, false);
+    add_incomplete(&mut result, &value);
     result["structuredContent"] = summary;
     result
+}
+
+/// An answer the backend marks `incomplete`, such as a request index that was
+/// behind its store, says so again as its own text block after the document,
+/// where it is not one key among the rows or lost in a structural summary.
+fn add_incomplete(result: &mut Value, value: &Value) {
+    let Some(sentence) = value["incomplete"].as_str() else {
+        return;
+    };
+    if let Some(content) = result["content"].as_array_mut() {
+        content.push(json!({"type": "text", "text": format!("Incomplete answer. {sentence}")}));
+    }
 }

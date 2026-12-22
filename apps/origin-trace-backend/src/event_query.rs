@@ -508,7 +508,7 @@ pub fn wait_timeout(q: &Query) -> Result<u64> {
 }
 
 pub fn waiters_full() -> Error {
-    Error::new(503, "Too many waiting event reads; retry explicitly").with_code(Code::ResourceLimit)
+    Error::new(503, "Too many waiting reads; retry explicitly").with_code(Code::ResourceLimit)
 }
 
 /// Where a wait without `after` begins: the end of the complete records now,

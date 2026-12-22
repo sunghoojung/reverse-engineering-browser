@@ -100,6 +100,15 @@ request content (protocol/native-network-v2.md). Consumers insert them as text.
 
 None of these drops a row. A store indexed for the first time answers with the
 rows indexed so far and `index.complete` false until the indexer reaches its end.
+`wait_ms` waits for that on the server
+([Session request index](http-api.md#session-request-index)). The 200 ms and
+250 ms slices start once the index database is open, so opening or creating it
+on a busy machine does not use them up.
+
+Answers built from the index (the backend map's cache and the header, cookie and
+provenance ETags) are keyed by the epoch and byte position the index had reached,
+besides the stores, so an answer read while the index was behind is never served
+for a later position.
 
 A record that names `network` and is not valid JSON or fails event validation
 is counted in `index.malformed_records`, and so is any line that is not a whole

@@ -1635,7 +1635,8 @@ Without `after` it waits only for records written after the call starts. On a
 timeout it returns no events and `query.next_after`, which is the `after` for
 the next wait. `event_window` covers every byte read while waiting. The server
 checks the store length every 200 ms and holds no reader between checks. At
-most eight waits run at once; a ninth returns 503 `resource_limit`. Waiting
+most eight waits run at once, `get_requests` with `wait_ms` included; a ninth
+returns 503 `resource_limit`. Waiting
 changes nothing in the browser or the stores.
 
 ### Session request index
@@ -1648,7 +1649,24 @@ and domain `facets` are exact for the indexed bytes; filters (`tab_id`,
 `to_ns`), the Traffic filter grammar (`q`) and sort cover every request, and
 `offset` with `through` pages the same requests, whose fields stay live. Rows carry recorded sizes, MIME type,
 protocol and initiator class; the answer adds matching sizes and a start
-timeline. Each row names its root event and the
+timeline.
+
+The index follows the store in the background, so an answer can be behind it,
+right after a page finished or while a large store is first indexed. It then has
+`index.complete: false` and a top-level `incomplete` sentence, and its rows and
+counts miss records. `wait_ms` (0 to 60,000, default 0) waits on the server
+until the index has read the store up to its end as of the call, then answers;
+it returns as soon as that is true. The answer then has `index.wait` with
+`timed_out`, `timeout_ms`, `waited_ms` and `target_end`. A wait that ran out
+answers with what is indexed, still says `incomplete`, and has no ETag. Records
+written after the call are not waited for, so while capture runs
+`index.complete` can be false after a wait that did not time out. These waits
+and `wait_for_events` share eight slots; a ninth returns 503 `resource_limit`.
+Waiting folds the index, which changes nothing in the browser or the stores.
+`reb-api mcp` returns `incomplete` again as its own text block, and adds the
+wait to the client timeout.
+
+Each row names its root event and the
 `session_id`, `process_id` and `request_id` members whose records form it, so
 `get_events` with `category=network`, `after=first_offset` and the member's
 `records` as `limit` reads them. The

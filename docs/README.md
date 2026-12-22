@@ -39,8 +39,8 @@ skills under `.agents/skills/`.
   needs, with what is not exposed and why.
 - [Agent swarm playbook](development/agent-swarm-playbook.md): how several
   agents split, test and merge the work on one captured virtual machine.
-- [vmre](../tools/vmre_kit/README.md): a few commands for the first questions
-  about an interpreter in a captured page.
+- [vmre](../tools/vmre_kit/README.md): a few commands from a captured page to
+  the handlers and the program of its interpreter, in JavaScript or Wasm.
 - [Twin runs](../tools/twin_runs/README.md): comparing two stored sessions of
   one page to see whether capture changed what it did, and what each capture
   costs a page that times itself

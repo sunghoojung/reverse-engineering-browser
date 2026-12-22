@@ -25,9 +25,11 @@ python3 {KIT}/open_session.py {KIT}/<case>/session      # prints an endpoint fil
 python3 {KIT}/tools/vmre.py scan --endpoint-file FILE --permission full
 ```
 
-Every operation goes through `reb-api call <operation>`; `reb-api <operation>`
-does not work. Content access sends the captured code to your model provider.
-All of it here is made for this test.
+`--allow-content` belongs to the `mcp` line only: `reb-api call` takes no such
+flag and returns content without it. Every operation goes through
+`reb-api call <operation>`; `reb-api <operation>` does not work. Content access
+sends the captured code to your model provider. All of it here is made for this
+test.
 
 ## Rules
 

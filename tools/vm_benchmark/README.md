@@ -30,7 +30,7 @@ sandbox, so check its commands afterwards.
 
 ## Cases
 
-| Case | Machine | Program | What makes it hard |
+| Case | Machine | Program | What is in the way |
 | --- | --- | --- | --- |
 | c1 | js-virtualizer, machine readable | checksum | The easy one: handler names are in the source. The program is bytes |
 | c2 | js-virtualizer, machine obfuscated | cipher | 380 KB of obfuscated machine, names gone, opcode numbers shuffled |
@@ -40,7 +40,7 @@ sandbox, so check its commands afterwards.
 | c6 | Lua 5.4 in Wasm | loop with a branch | As c5 |
 | c7 | Lua 5.4 in Wasm | cipher | The same program as c2 on another machine |
 | c8 | our own (`agent_swarm/owned_vm.py`) | loop | Control: handlers in a table among 160 unrelated functions |
-| c9 | our own array machine (`hard.py`) | checksum with a branch | No handler names anywhere, random identifiers, two or three spellings of one operation, handlers that do two |
+| c9 | our own array machine (`arrays.py`) | checksum with a branch | No handler names anywhere, random identifiers, two or three spellings of one operation, handlers that do two |
 | c10 | the same, loaded twice | small mix | Handler numbers, operand key and identifiers change with every load; the answer is a function that names the handlers of three builds never served |
 | c11 | the same | ten rounds a character, four more for inputs over 16 | About 190 instructions, and the captured run never takes the long branch |
 
@@ -89,12 +89,21 @@ read the handler names from the obfuscated machine's own decrypted string table,
 and the c5 solver knew Lua's opcode numbers. The times are the solvers' own
 estimates, not measured. It is one run of each, so it says nothing about spread.
 
-c9 to c11 were added after that pilot. They were captured with the v0.6.0 Brave,
-but no solver has run them, so nothing says yet that they are hard. Their machines are small and readable JavaScript.
-What should cost a solver time is not the names but the work: telling spellings
-apart and splitting double handlers (c9), writing code that reads a machine
-rather than a list of numbers (c10), and disassembling a long program while
-keeping track of what was never seen (c11).
+A second round the same day ran one solver of the same model on each of c9 to
+c11, v0.6.0 Brave, kit folders, commands audited.
+
+| Case | Handlers right of those run | Program | Instructions not observed |
+| --- | --- | --- | --- |
+| c9 | 19/19 | 24/24 | |
+| c10 | 45/45, over three builds never served | 24/24 | |
+| c11 | 23/23 | 24/24 | 56/56 |
+
+The handler numbers are after the key was fixed: it now takes `add` for the
+handler that adds a constant and `mod` for the one that takes a remainder by
+one, as `SOLVER.md` words them, and `get_property` for `charCodeAt`. Each run
+took 45 to 85 seconds. **c9 to c11 are also too easy.** A machine of 3 KB of
+readable JavaScript is simply read: each solver took `program.js` as plain text,
+and random names, several spellings and a long program did not get in its way.
 
 ## What it cannot judge
 

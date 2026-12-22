@@ -18,7 +18,7 @@ import string
 import subprocess
 import sys
 
-from . import hard, node, words
+from . import arrays, node, words
 
 HERE = Path(__file__).resolve().parent
 ANSWERS = HERE / "answers"
@@ -28,7 +28,7 @@ TESTS = 24
 @dataclass(frozen=True)
 class Case:
     id: str
-    machine: str          # jsv, lua, control or array (hard.py)
+    machine: str          # jsv, lua, control or array (arrays.py)
     program: str          # programs/<program>.js, and .lua for Lua
     demo: str
     seed: int = 0
@@ -68,7 +68,7 @@ def inputs(case: Case) -> list[list]:
         return [[text(), {"navigator": {"hardwareConcurrency": rng.choice((2, 4, 6, 8, 12, 16, 24))}}]
                 for _ in range(TESTS)]
     if case.program == "long":      # half are long enough for the branch the demo never takes
-        longer = [["".join(rng.choice(letters) for _ in range(rng.randrange(hard.LIMIT + 1, 30))), {}]
+        longer = [["".join(rng.choice(letters) for _ in range(rng.randrange(arrays.LIMIT + 1, 30))), {}]
                   for _ in range(TESTS // 2)]
         return [[text(), {}] for _ in range(TESTS - len(longer))] + longer
     if case.program != "gate":
@@ -257,10 +257,10 @@ def interpreter_place(wasm: bytes, opcodes: int) -> dict:
     return found[0]
 
 
-# How each hard case is built, which seeds a solver sees, and which only the scorer does.
-HARD = {"nameless": {"program": hard.NAMELESS, "fused": True},
-        "changing": {"program": hard.CHANGING},
-        "long": {"program": hard.long_program(), "junk": True}}
+# How each array case is built, which seeds a solver sees, and which only the scorer does.
+ARRAYS = {"nameless": {"program": arrays.NAMELESS, "fused": True},
+        "changing": {"program": arrays.CHANGING},
+        "long": {"program": arrays.long_program(), "junk": True}}
 LOADS = {"changing": 2}
 UNSEEN_BUILDS = 3
 
@@ -270,9 +270,9 @@ def folders(case: Case) -> list[str]:
     return [case.id] + [f"{case.id}-load{n}" for n in range(2, LOADS.get(case.program, 1) + 1)]
 
 
-def hard_build(case: Case, load: int) -> tuple[hard.Build, dict]:
-    """One load of a hard case, and its handlers with those the demo input runs marked."""
-    built = hard.build(seed=case.seed + load, **HARD[case.program])
+def array_build(case: Case, load: int) -> tuple[arrays.Build, dict]:
+    """One load of an array case, and its handlers with those the demo input runs marked."""
+    built = arrays.build(seed=case.seed + load, **ARRAYS[case.program])
     ran = set(json.loads(node.run(built.traced, "traced", [[case.demo, {}]])[0]["output"]))
     numbers = {line["opcode"] for line in built.listing if line["offset"] in ran}
     handlers = {number: {**handler, "ran": int(number) in numbers} for number, handler in built.handlers.items()}
@@ -280,12 +280,12 @@ def hard_build(case: Case, load: int) -> tuple[hard.Build, dict]:
     return built, {"handlers": handlers, "unseen": unseen}
 
 
-def hard_answer(case: Case, out: Path | None = None) -> dict:
-    """The answer of a hard case, and with `out` its pages. Needs no download."""
+def array_answer(case: Case, out: Path | None = None) -> dict:
+    """The answer of an array case, and with `out` its pages. Needs no download."""
     for load, name in enumerate(folders(case)):
         if out:
-            write_page(out / name, case.demo, hard_build(case, load)[0].script)
-    built, seen = hard_build(case, 0)
+            write_page(out / name, case.demo, array_build(case, load)[0].script)
+    built, seen = array_build(case, 0)
     pairs = inputs(case)
     answer = {"case": case.id, "machine": case.machine, "program": case.program,
               "dispatcher": {"file": "program.js", "what": "p() calls the table T with the next number of C"},
@@ -297,7 +297,7 @@ def hard_answer(case: Case, out: Path | None = None) -> dict:
         answer["unseen"] = seen["unseen"]
     if case.program == "changing":
         first = len(folders(case))
-        later = [hard_build(case, load) for load in range(first, first + UNSEEN_BUILDS)]
+        later = [array_build(case, load) for load in range(first, first + UNSEEN_BUILDS)]
         answer["builds"] = [{"script": other.script, "handlers": facts["handlers"]} for other, facts in later]
     return answer
 
@@ -346,7 +346,7 @@ def build(deps: Path, out: Path) -> dict[str, dict]:
     answers = {}
     for case in CASES:
         if case.machine == "array":
-            answers[case.id] = hard_answer(case, out)
+            answers[case.id] = array_answer(case, out)
             continue
         result = built[case.id]
         pairs = inputs(case)

@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 from agent_swarm import owned_vm
-from vm_benchmark import corpus, hard, kit, node, score, words
+from vm_benchmark import arrays, corpus, kit, node, score, words
 from vm_benchmark.serve import Server
 
 
@@ -27,7 +27,7 @@ def answer_file(cases: dict) -> str:
 
 def names_by_shape() -> str:
     """What a solver of c10 has to write: each handler found by its shape, whatever the names are."""
-    shapes = {word.split("|")[0]: bodies for word, bodies in hard.OPS.values()}
+    shapes = {word.split("|")[0]: bodies for word, bodies in arrays.OPS.values()}
     return """function recovered_names(script) {
       const keep = "function var if Math imul floor push pop length charCodeAt".split(" ");
       const shape = (body) => { const seen = []; return body.replace(/(?<![\\w$])[A-Za-z_]\\w*/g,
@@ -92,18 +92,18 @@ class Corpus(unittest.TestCase):
         self.assertNotEqual([line["opcode"] for line in first["instructions"]],
                             [line["opcode"] for line in second["instructions"]])
 
-    def test_the_hard_cases_are_what_the_builder_makes(self):
+    def test_the_array_cases_are_what_the_builder_makes(self):
         for case in corpus.CASES:
             if case.machine != "array":
                 continue
             with self.subTest(case.id):
-                self.assertEqual(json.loads(json.dumps(corpus.hard_answer(case))), corpus.answer_of(case))
+                self.assertEqual(json.loads(json.dumps(corpus.array_answer(case))), corpus.answer_of(case))
                 pairs = corpus.inputs(case)
-                run = node.run(corpus.hard_build(case, 0)[0].script, "p", pairs)
+                run = node.run(corpus.array_build(case, 0)[0].script, "p", pairs)
                 self.assertEqual([result["output"] for result in run], corpus.expected(case, pairs))
 
-    def test_nothing_in_a_hard_page_names_a_handler(self):
-        script = corpus.hard_build(corpus.BY_ID["c9"], 0)[0].script
+    def test_nothing_in_an_array_page_names_a_handler(self):
+        script = corpus.array_build(corpus.BY_ID["c9"], 0)[0].script
         for name in ("push", "load", "store"):
             self.assertNotIn(f'"{name}"', script)
         ran = [h["name"] for h in corpus.answer_of(corpus.BY_ID["c9"])["handlers"].values() if h["ran"]]
@@ -120,8 +120,8 @@ class Corpus(unittest.TestCase):
     def test_the_untaken_branch_needs_long_inputs(self):
         case = corpus.BY_ID["c11"]
         answer = corpus.answer_of(case)
-        self.assertLessEqual(len(answer["demo"]["input"]), hard.LIMIT)
-        self.assertEqual(sum(len(test["input"]) > hard.LIMIT for test in answer["tests"]), corpus.TESTS // 2)
+        self.assertLessEqual(len(answer["demo"]["input"]), arrays.LIMIT)
+        self.assertEqual(sum(len(test["input"]) > arrays.LIMIT for test in answer["tests"]), corpus.TESTS // 2)
         self.assertGreater(len(answer["unseen"]), 30)
 
     def test_our_own_machine_computes_its_reference(self):

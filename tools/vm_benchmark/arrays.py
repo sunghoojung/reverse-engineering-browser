@@ -1,4 +1,4 @@
-"""Our own machines, each hard for one stated reason. Generated, so no download is needed.
+"""Our own array machines. Generated, so no download is needed.
 
 A machine is a table of anonymous handlers over a stack, and a program in an
 array. From a seed, `build` picks the handler numbers, the operand key, every
@@ -33,7 +33,7 @@ OPS = {
     "jump": ("jump", ["m.p=m.c[m.p]^K"]),
     "jz": ("jump_if", [f"var t={_NEXT};if(!m.s.pop())m.p=t", f"var t={_NEXT};m.p=m.s.pop()?m.p:t"]),
     "len": ("length|get_property", ["m.s.push(m.i.length)"]),
-    "char": ("host_call|call", ["m.s.push(m.i.charCodeAt(m.s.pop()))"]),
+    "char": ("host_call|call|get_property", ["m.s.push(m.i.charCodeAt(m.s.pop()))"]),
     "dup": ("duplicate", ["var a=m.s.pop();m.s.push(a,a)"]),
     "drop": ("drop", ["m.s.pop()"]),
     "emit": ("concat", ['m.o+=m.s.pop()+"."']),
@@ -60,8 +60,13 @@ class Build:
 
 
 def accepted(parts: tuple[str, ...]) -> list[str]:
-    """Every accepted spelling in words: `a+b` for a handler that does both, in order."""
-    return ["+".join(chosen) for chosen in itertools.product(*(OPS[part][0].split("|") for part in parts))]
+    """Every accepted spelling in words: `a+b` for a handler that does both, in order. Where the
+    first part only fetches the operand, the second word alone is right too, as SOLVER.md says
+    of adding a constant."""
+    words = ["+".join(chosen) for chosen in itertools.product(*(OPS[part][0].split("|") for part in parts))]
+    if len(parts) == 2 and parts[0] in ("push", "load"):
+        words += OPS[parts[1]][0].split("|")
+    return words
 
 
 def build(program: str, seed: int, fused: bool = False, junk: bool = False) -> Build:

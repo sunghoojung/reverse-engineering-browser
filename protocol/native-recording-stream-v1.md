@@ -1,4 +1,4 @@
-# Native recording stream, versions 1 and 2
+# Native recording stream, versions 1 to 3
 
 A recording stream says what one V8 isolate's thread executed, in order, with
 nothing dropped. A reader that has the stream can rebuild the exact sequence of
@@ -8,9 +8,10 @@ events and outside inputs belong to each point of it.
 Streams exist only in a session started with `complete_recording`
 (`--reb-complete-recording`, off by default), in a browser whose V8 runs with
 `--js-flags=--reb-recording`. Every other session has none and pays nothing,
-except one started with `light_recording`: its stream, version 2, holds what
-entered the page's code and none of its steps ([The light stream](#the-light-stream)).
-Everything below is about version 1 unless it says otherwise.
+except one started with `light_recording`: its stream, version 3 (version 2 from
+v0.6.1), holds what entered the page's code and none of its steps
+([The light stream](#the-light-stream)). Everything below is about version 1
+unless it says otherwise.
 The mode is for owned or explicitly authorized targets
 ([SAFETY.md](../SAFETY.md)). The page runs much slower, and its threads may wait
 for the writer instead of losing words.
@@ -83,7 +84,7 @@ branch word at index `word`. Other evidence names a place by stream and word.
 
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
-| `0x01` | `stream_begin` | version: 1, or 2 for a [light stream](#the-light-stream) | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash; coverage |
+| `0x01` | `stream_begin` | version: 1, or 2 or 3 for a [light stream](#the-light-stream) | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash; coverage |
 | `0x02` | `time` | 0 | `t` |
 | `0x03` | `event` | 0 | the 40 words of one 320-byte native event record |
 | `0x04` | `blob_begin` | blob kind | blob number, byte length |
@@ -403,7 +404,7 @@ function index (bits 19..0).
 
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
-| `0x20` | `wasm_module` | module number | the 32 bytes of the module's SHA-256, its byte length, blob number of its bytes |
+| `0x20` | `wasm_module` | module number | the 32 bytes of the module's SHA-256, its byte length, blob number of its bytes (0 for none, in a [light stream](#the-light-stream) of version 3 alone) |
 | `0x21` | `wasm_instance` | instance number | module number, then one word per imported function: bit 63 clear for a host function; set for a Wasm function, with its function reference in bits 47..0. More than 254 imports continue in `wasm_instance` records with the same number, each starting with the module number again |
 | `0x22` | `wasm_enter` | function reference | bytecode offset of the nearest JavaScript frame below, whether it called directly, through a builtin or through the host; 2^32 - 1 when a Wasm frame is nearer or there is none. A tail call out of a frame that a host entered appends it again |
 | `0x23` | `wasm_callee` | function reference | none |
@@ -696,9 +697,10 @@ Two objects need no content although the stream holds none of them:
   Where the page made it, a replay makes it again by running the page. Where the
   embedder handed it in (a module posted to a worker, say), the replay has only
   the stream: a module's bytes are in its `wasm_module` record, which the
-  recorder writes for that entity if none stood. Where the stream holds no
-  record, as in every light recording, the entity has flag bit 6 and the inputs
-  are not held.
+  recorder writes for that entity if none stood. A light stream of version 3
+  names it [in its own way](#webassembly-in-a-light-stream). Where the stream
+  cannot name it, as in every light stream of version 2, the entity has flag bit
+  6 and the inputs are not held.
 
 | Kind | Code | Words |
 | --- | --- | --- |
@@ -732,7 +734,8 @@ for a `Date` (kind 10, flag bit 6 clear), the time value as a `double` cell; for
 a Wasm module or instance (kind 10, flag bit 3), two `int` cells, 1 and the
 module number of its `wasm_module` record or 2 and the instance number of its
 `wasm_instance` record, which stands before the entity (a reader refuses a
-number the stream has no record for); for
+number the stream has no record for), and other cells in a
+[light stream](#webassembly-in-a-light-stream); for
 a regular expression (kind 15), three cells: its source as `source` gives it,
 its flags as `flags` gives them (a string cell) and `lastIndex`; for a boxed
 primitive (kind 16), one cell, the primitive it holds; none for anything else.
@@ -763,7 +766,19 @@ as pairs of a key cell and a value cell, with an `attributes` cell before the
 key when any attribute is set, the index counting the pairs. A key is a string,
 an `int` for an index, or a symbol as an `object` cell. Only own data
 properties are read; an accessor is a pair whose value is `not kept` for
-reason 4. The content of a `Map`, a `Set`, a regular expression and a boxed
+reason 4, but for the one V8 itself gives every error: `stack`. Reading that one
+can run the page's `Error.prepareStackTrace`, so its value is a string cell with
+what V8 captured, and no code runs:
+
+- the lines of the stack frames as V8 writes them, each starting with a newline
+  and `    at `, and none for an error made outside every function. The first line
+  is left out, because V8 makes it from the error's name and message when the
+  page asks;
+- or the whole text where the error came with one, as an error another agent
+  posted does. A whole text that is empty or starts like the lines of frames
+  would read as those, so it stays `not kept`.
+
+A stream of v0.6.1 has reason 4 there for every error the embedder made. The content of a `Map`, a `Set`, a regular expression and a boxed
 primitive is read from the object's own tables and fields, never through the
 page's code, whatever the page did to their prototypes. **Content is recorded
 the first time an entity crosses towards the page** (a result, a settled value,
@@ -935,7 +950,8 @@ callback only listens.
 | 8 | `Temporal.Now` | one raw word, the nanoseconds since the epoch, as a signed 64-bit integer |
 | 9 | an `Atomics.waitAsync` promise was settled | flags bits 15..8 as for kind 3 (0 `"ok"`, 2 `"timed-out"`); the promise as an `object` cell |
 | 10 | the operating system was asked about local time (`Date` and `Temporal` in a time zone) | flags bits 9..8 which question (0 the offset of local time from UTC, 1 the daylight saving offset, 2 the name of the time zone), bit 10 set when the time asked about is on the UTC clock; the time in milliseconds as the 64 bits of a double; then the answer as the 64 bits of a double, or for question 2 a string cell |
-| 11 | crossings happened while the recorder was writing a record, and have none | one raw word: how many since the last record of this kind. It stands before the next record of kinds `0x30` to `0x3c`. A stream that holds one is incomplete |
+| 11 | crossings happened while the recorder was writing a record, or on another thread than the isolate's (the calls into a streaming compilation can), and have none | one raw word: how many since the last record of this kind. It stands before the next record of kinds `0x30` to `0x3c`. A stream that holds one is incomplete |
+| 12 | V8 went on with an asynchronous WebAssembly call of the page. Only a [light stream](#webassembly-in-a-light-stream) of version 3 has it | flags bits 15..8: 0 the compilation ended, 1 the instantiation ended or was refused before it began; one raw word, the number of the call, 1 or more |
 
 V8 keeps those targets alive so that `WeakRef.prototype.deref` always answers the
 target and no finalization callback ever runs. Both are allowed outcomes, and
@@ -983,7 +999,9 @@ data as a cell when the callback has data. What a callback does when it runs is
 recorded where it does it, on the embedder's side, as an entry or a write. The
 second is the calls into a streaming compilation, which start with an `int`
 cell, a counter that ties the calls of one compilation together (1 for the first
-compilation of the stream that gets a call, 2 for the next; never an address):
+compilation of the stream that gets a call, 2 for the next; never an address; in
+a light stream of version 3 the number of the page's
+[call](#webassembly-in-a-light-stream)):
 `WasmStreaming::OnBytesReceived` (then the bytes as one string cell, a code unit
 per byte), `Finish`, `Abort` (then the exception as a cell, none when the
 page's promise stays pending), `SetUrl` (then the URL as a string cell) and
@@ -1129,8 +1147,8 @@ can still be told without a record of its own is limited to the following.
    crosses towards the page: a `WeakMap`, `WeakSet`, `WeakRef`, a module
    namespace, a Wasm object other than a memory, a module or an instance, a
    generator and
-   the like (flag bit 6, with V8's instance type), an accessor property
-   (reason 4) and a proxy (reason 5). A `Map`, a `Set`, a regular expression
+   the like (flag bit 6, with V8's instance type), an accessor property other
+   than the `stack` of an error (reason 4) and a proxy (reason 5). A `Map`, a `Set`, a regular expression
    and a boxed primitive are described. A later version can describe more kinds.
 3. **The own data properties of a host object or of a function the embedder
    made, at its first crossing.** Flag bit 3 says no content was recorded. The
@@ -1192,12 +1210,13 @@ The words of the short string `"a=1"` are `0x13` in bits 63..56 and `61 3d 31` i
 
 ## The light stream
 
-Seven owned pages have been recorded in a real browser, and no stream of
-them lost a word. Six hold every input, one of them with a dedicated worker, whose
-stream followed these rules. The seventh compiles Wasm: its promises were settled
-with a `WebAssembly.Module` and an `Instance`, whose content this contract does
-not describe, so it reads as not holding every input. No replay has played one.
-The measurements below are from V8's own tests.
+Seven owned pages have been recorded in a real browser (v0.6.1, version 2), and no
+stream of them lost a word. Six hold every input, one of them with a dedicated
+worker, whose stream followed these rules. The seventh compiles Wasm: its
+promises were settled with a `WebAssembly.Module` and an `Instance`, which
+version 2 cannot name, so it reads as not holding every input. Version 3 names
+them; it has run in V8's own tests and in no browser yet. No replay has played
+a stream of a browser. The measurements below are from V8's own tests.
 
 A light stream is what V8 writes with `--js-flags=--reb-recording-inputs`, which
 a session gets from `light_recording`. It holds what came into the page's code
@@ -1207,9 +1226,10 @@ same browser build, with every outside answer taken from the stream) can add the
 steps later. V8 therefore keeps every compiler, and the page runs near its own
 speed while it is recorded.
 
-**It says that it is one.** The version in `stream_begin` is 2 and the coverage
-is exactly 4 (outside inputs, and neither JavaScript nor Wasm). A reader of
-version 1 refuses the first record, so it can never show such a stream as a
+**It says that it is one.** The version in `stream_begin` is 2 or 3 and the
+coverage is exactly 4 (outside inputs, and neither JavaScript nor Wasm). Version 3
+adds [WebAssembly](#webassembly-in-a-light-stream) to version 2 and changes
+nothing else. A reader of version 1 refuses the first record, so it can never show such a stream as a
 thread in which nothing ran. `--reb-recording` together with
 `--reb-recording-inputs` writes a stream of version 1, unchanged.
 A fixed sample of a version 1 stream of an owned test program
@@ -1220,8 +1240,8 @@ is compared byte for byte with what V8 writes in CI, its clock readings set to 0
 records of [Outside inputs](#outside-inputs), `js_script`, and `host_place`. It
 never holds a decision (a branch word of 1, which holds none, can stand
 anywhere), an entry word, `js_function` to `js_uncovered` (`0x10` to `0x16`) or
-a Wasm record (`0x20` to `0x2b`). A reader refuses a light stream with one of
-them: it is not what it says it is.
+a Wasm record (`0x20` to `0x2b`), but for `wasm_module` (`0x20`) in version 3. A
+reader refuses a light stream with one of them: it is not what it says it is.
 
 **The scripts.** `js_script` and its text (the layout of
 [JavaScript](#javascript)) stand in a light stream before the first record that
@@ -1234,8 +1254,7 @@ names the script, and at the latest when one of these happens:
 Each script ID has one, and the records can stand between the `entity` records
 of one group without ending it. The text a page compiles itself (`eval`,
 `new Function`) and that does none of the three has no record: a replay's page
-compiles it again from strings it already has. The bytes of a Wasm module cross
-as an input, so they are in the stream as a buffer.
+compiles it again from strings it already has.
 
 **Script IDs are labels.** V8 may answer a text it has compiled before from its
 cache, with the script it already has. Full recording does not use that cache.
@@ -1339,7 +1358,7 @@ past one lost input, because everything the page does after it can depend on it.
 So a lost input is worth a wait. There are few words to store, so waits are rare.
 
 **Whole.** Conditions 1, 2, 4 and 5 of [Complete](#complete) hold for a light
-stream as they stand. Condition 3 becomes: version 2, coverage exactly 4, no
+stream as they stand. Condition 3 becomes: version 2 or 3, coverage exactly 4, no
 `js_script` without its text, and every `checkpoint` and `stream_end` names its
 own index. A light stream that meets them is never *whole*, because its steps are
 not in it. Its best verdict is `inputs_complete`, and only when it also has none
@@ -1352,6 +1371,57 @@ one, it lists for that stream under `not_held` what is missing (the reason's
 name, `content_not_described`, `shared_memory` or `crossings_dropped`), the
 kind of record, the count and the first word, says `NOT COMPLETE` and exits with
 1. The report has `"inputs_checked": true`.
+
+### WebAssembly in a light stream
+
+Version 3 has this. V8 settles the promises of `WebAssembly.compile`,
+`compileStreaming`, `instantiate` and `instantiateStreaming` through the
+embedder, so the `Module` or `Instance` a page waited for crosses as an input. A
+replay needs to know which one it is, and to have its bytes.
+
+**Which one.** The page's calls of those four functions are numbered from 1, in the
+order the page makes them, also a call that V8 refuses. The same page makes the
+same calls in a replay, and V8 makes the module and the instance again from the
+page's own bytes and imports: the number of the call is the whole name. So the
+extra cells of such an entity (kind 10, flag bit 3) are all `int` cells: 1 for a
+module or 2 for an instance, the number of the `wasm_module` record, and the
+number of the call. An instance has no number and no record of its own. A
+`wasm_module` record stands before the first group that names the module, once
+for each module (V8 shares one between calls that compile the same bytes), with
+its SHA-256 and length.
+
+**When.** Two calls can end in another order than they were made. A `host_read` of
+kind 12 stands where V8 went on with a call: for a compilation, and again for the
+instantiation that followed it. It stands right before the `host_settle` that
+answers the call, and an entity names only the call of the last such record.
+Where an instantiation runs the page's code (the getters of the imports, a start
+function), the calls that code makes stand between the two records. That code is
+entered by V8 for the page and not by the embedder, so there is no `host_enter`.
+What V8 does with promises of its own on the way is not a record either: the
+same call does it again.
+
+**Its bytes.** The blob number of the `wasm_module` record says where they are:
+
+| The module | Blob | Where a replay has the bytes |
+| --- | --- | --- |
+| the page compiled a buffer | 0 | in the page: what was fetched crossed as a buffer |
+| the page compiled a response | 0 | in the `WasmStreaming::OnBytesReceived` records (`host_write` kind 14), whose number is that of the call, also when V8 took the module from a code cache |
+| no call of the page made it: another agent posted it, or the embedder made it in another way | the bytes | in the stream: nothing else in the session is certain to hold them. The entity's call is 0 |
+
+An entity of call 0 has three more cells, for what the embedder compiled the
+module with: the name of its script (its URL, as the page reads it in
+`Error.stack`; `undefined` for none), its compile-time imports as an `int` cell
+(bit 0 `js-string`, 1 string constants, 2 `text-encoder`, 3 `text-decoder`, 4
+JavaScript prototypes, 5 denormals disabled) and the module name of the string
+constants (`undefined` when bit 1 is clear). A module that the page made and gets
+back as a copy (`structuredClone`, a message to itself) also has call 0, and its
+record may name no blob: the replay has it by its number. A reader refuses a
+module whose first entity has call 0 and whose record names no blob.
+
+**Not held.** An instance that no call of the page made (an embedder can hand one
+in; a browser does not) cannot be named and has flag bit 6. Bytes the embedder
+gave a streaming compilation on another thread are not in the stream: a
+`host_read` of kind 11 counts them, and the stream does not hold every input.
 
 ## Shared ring
 

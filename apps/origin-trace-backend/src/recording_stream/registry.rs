@@ -11,7 +11,7 @@ use super::{
     cursor::{Cursor, Item, Record},
     error::{Reason, Result, StreamError},
     source::WordSource,
-    words::{self, MAX_BLOB_BYTES_PER_RECORD, Pos, VERSION_INPUTS, VERSION_STEPS, blob, kind},
+    words::{self, MAX_BLOB_BYTES_PER_RECORD, Pos, VERSION_INPUTS_WASM, VERSION_STEPS, blob, kind},
     wtf8::Utf16Count,
 };
 use sha2::{Digest, Sha256};
@@ -53,9 +53,10 @@ pub struct BlobInfo {
 pub struct ModuleInfo {
     pub number: u32,
     /// What the stream says the digest is. It has been checked against the
-    /// blob.
+    /// blob, when there is one.
     pub sha256: [u8; 32],
     pub len: u64,
+    /// 0 when a light stream leaves the bytes out, which the replay then has.
     pub blob: u64,
 }
 
@@ -150,8 +151,20 @@ pub struct Begin {
     /// What cannot run unrecorded: bit 0 JavaScript, bit 1 Wasm, bit 2
     /// outside inputs.
     pub coverage: u64,
+    /// The version of the format.
+    pub version: u64,
+}
+
+impl Begin {
     /// A light stream: the outside inputs and none of the steps.
-    pub light: bool,
+    pub fn light(&self) -> bool {
+        words::is_light(self.version)
+    }
+
+    /// A light stream that says which Wasm module or instance crossed.
+    pub fn names_wasm(&self) -> bool {
+        self.version == VERSION_INPUTS_WASM
+    }
 }
 
 struct OpenBlob {
@@ -316,11 +329,11 @@ impl Registry {
                 if record.index != 0 {
                     return Err(bad(Reason::BadStart, record, "stream_begin is not first"));
                 }
-                if !matches!(h.payload, VERSION_STEPS | VERSION_INPUTS) || w.len() != 4 {
+                if !(h.payload == VERSION_STEPS || words::is_light(h.payload)) || w.len() != 4 {
                     return Err(bad(
                         Reason::BadStart,
                         record,
-                        "stream_begin is not version 1 or 2",
+                        "stream_begin is not version 1, 2 or 3",
                     ));
                 }
                 self.begin = Some(Begin {
@@ -328,7 +341,7 @@ impl Registry {
                     v8_version: w[1],
                     flag_hash: w[2],
                     coverage: w[3],
-                    light: h.payload == VERSION_INPUTS,
+                    version: h.payload,
                 });
             }
             kind::BLOB_BEGIN => {
@@ -465,6 +478,18 @@ impl Registry {
                     return Err(bad(Reason::Limit, record, "too many modules"));
                 }
                 let declared = digest_of(w);
+                let module = ModuleInfo {
+                    number: number as u32,
+                    sha256: declared,
+                    len: w[4],
+                    blob: w[5],
+                };
+                // The page had the bytes, or the calls of the browser into the
+                // streaming compilation hold them: a replay has them.
+                if w[5] == 0 && self.begin.is_some_and(|b| b.names_wasm()) {
+                    self.modules.push(module);
+                    return Ok(());
+                }
                 let Some(stored) = self.blob(w[5]) else {
                     return Err(bad(
                         Reason::Undefined,
@@ -496,12 +521,7 @@ impl Registry {
                         format!("module {number}'s bytes do not hash to its digest"),
                     ));
                 }
-                self.modules.push(ModuleInfo {
-                    number: number as u32,
-                    sha256: declared,
-                    len: w[4],
-                    blob: w[5],
-                });
+                self.modules.push(module);
             }
             kind::WASM_INSTANCE => {
                 if w.is_empty() {

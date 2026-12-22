@@ -963,7 +963,7 @@ an access check were named as host objects, and no Blink wrapper was. A
 `v8::External` (Chromium's extension bindings keep one on every global) is a
 host object too. A `WebAssembly.Module` or `Instance` is named by the number of
 the module or instance record the stream already holds, or writes then. A light
-recording writes no Wasm records, so one of a page with Wasm stays incomplete.
+recording names them only from patch `0044` on.
 The patch needs no Chromium change. It applies whole on top of `0039`, whose
 test files it extends. On a checkout that has the V8 patches up to `0037`,
 `0038` or `0039`, apply its source part alone and rebuild, from the V8
@@ -978,6 +978,19 @@ the bytecode, so bytecode from a code cache would name functions by another
 stream's numbers. V8 already writes no code cache while `--reb-recording` is set,
 and refuses one written without it because the flags differ; the test holds both,
 for a browser that is started without the launcher's `--v8-cache-options=none`.
+
+V8 patch `0044` lets a light recording hold a page that compiles WebAssembly behind
+a promise. Such a page gets its `Module` or `Instance` from the browser, and a light
+stream could not say which one. It now opens with version 3 and names each by the
+page's call that made it, with the module's SHA-256 and length. The bytes are in the
+stream only when no call of the page made the module, as in a worker it was posted
+to; for a streaming compilation they are in the records of the browser's calls into
+it. It also records the `stack` of an error the browser makes, in both modes, which
+no recording held. A complete recording is otherwise unchanged. See
+[WebAssembly in a light stream](../../../protocol/native-recording-stream-v1.md#webassembly-in-a-light-stream).
+`test-reb-light-wasm` holds the rules and prints what a large module costs on the
+lines that begin with `REB_LIGHT_WASM_COST`. The patch needs no Chromium change and
+applies on top of `0043`.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

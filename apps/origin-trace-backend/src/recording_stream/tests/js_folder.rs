@@ -52,7 +52,7 @@ pub struct CaseReport {
     pub streams: usize,
     pub words: u64,
     pub steps: u64,
-    /// Light streams (version 2): no steps, so no `mark()` to reach.
+    /// Light streams (versions 2 and 3): no steps, so no `mark()` to reach.
     pub light: usize,
     /// Of those, the ones that hold every input.
     pub light_held: usize,
@@ -70,14 +70,20 @@ pub struct CaseReport {
     pub unseen_files: usize,
 }
 
-/// The one light case whose program passes a value V8 does not keep.
-const LIGHT_CASE_WITH_A_MARK: &str = "host-inputs-Light-paths-1";
+/// The light cases that lose an input: a program that passes a value V8 does
+/// not keep, and Wasm bytes that came on a thread the recorder does not see.
+const LIGHT_CASES_WITH_A_MARK: [&str; 2] = [
+    "host-inputs-Light-paths-1",
+    "host-inputs-Light-WasmBytesOfAnotherThread",
+];
 
 /// The light cases that lost an input and may not have.
 pub fn light_cases_without_every_input(cases: &[CaseReport]) -> Vec<&str> {
     cases
         .iter()
-        .filter(|case| case.light_held < case.light && case.name != LIGHT_CASE_WITH_A_MARK)
+        .filter(|case| {
+            case.light_held < case.light && !LIGHT_CASES_WITH_A_MARK.contains(&case.name.as_str())
+        })
         .map(|case| case.name.as_str())
         .collect()
 }

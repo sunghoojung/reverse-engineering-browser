@@ -26,6 +26,7 @@ mod jspi;
 mod large;
 mod legacy_exceptions;
 pub(crate) mod light;
+mod light_wasm;
 pub(crate) mod reader;
 mod recording_verdict;
 mod reference;

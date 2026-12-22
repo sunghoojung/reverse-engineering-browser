@@ -20,10 +20,19 @@ pub const NO_CALLER: u32 = u32::MAX;
 pub const PROLOGUE: u32 = u32::MAX;
 /// The version of a stream that says what the thread executed.
 pub const VERSION_STEPS: u64 = 1;
-/// The version of a light stream: the outside inputs and none of the steps.
+/// The first version of a light stream: the outside inputs and none of the
+/// steps.
 pub const VERSION_INPUTS: u64 = 2;
+/// A light stream that also says which `WebAssembly.Module` or `Instance`
+/// crossed.
+pub const VERSION_INPUTS_WASM: u64 = 3;
 /// "None" in a `js_switch` payload.
 pub const SWITCH_NONE: u64 = (1 << 48) - 1;
+
+/// Whether streams of this version hold the outside inputs and no step.
+pub fn is_light(version: u64) -> bool {
+    matches!(version, VERSION_INPUTS | VERSION_INPUTS_WASM)
+}
 
 /// Record kinds.
 pub mod kind {

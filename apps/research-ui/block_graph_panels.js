@@ -257,8 +257,10 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     view.setTitle(displayName(index));
     view.setState('loading', 'Decoding basic blocks…');
     try {
+      const at = remarks()?.stamp();
       const result = await loadWasmFunctionGraph({artifactId: source.artifact_id, functionIndex: index, view, runner, signal: abort.signal});
       if (!current()) return;
+      remarks()?.adopt(source.sha256, index, result.graph.comments ?? null, at);
       remember(cacheKey, result); applyResult(result);
     } catch (error) {
       if (current() && error.name !== 'AbortError') { const failure = blockGraphFailure(error); view.setState('error', failure.message, failure.retry); }

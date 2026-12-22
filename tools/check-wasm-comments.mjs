@@ -212,12 +212,13 @@ backend.fetcher = async (url, options) => {
   if (url.startsWith('/api/wasm/functions')) return Response.json({});
   if (!url.startsWith('/api/wasm/pseudocode')) return annotations(url, options);
   lifts++;
-  return Response.json({schema: 'wasm-pseudocode-v1', artifact_id: '9', function_index: 5, name: 'run', byte_size: 100, status: 'complete',
+  const index = Number(new URL(url, 'http://local').searchParams.get('function')), comment = index === 5 ? 'stale from the lift' : backend.saved(index);
+  return Response.json({schema: 'wasm-pseudocode-v1', artifact_id: '9', function_index: index, name: 'run', byte_size: 100, status: 'complete',
     instruction_count: 2, fallback_count: 0, spill_count: 0, omissions: [], line_count: 2, window: {line_offset: 0, next_line_offset: null},
-    analyst_comments: {analyst_comment: 'stale from the lift', instructions: []},
+    ...(comment ? {analyst_comments: {analyst_comment: comment, instructions: []}} : {}),
     lines: [[0, 0, 0, []], [1, 1, 2, [[48, 52]]]], text: 'func run\n  run()\n'});
 };
-global.readWasmFunctionIndex = async () => ({index: [5], size: new Map([[5, 4]]), names: new Map(), status: 'decoded', omissions: []});
+global.readWasmFunctionIndex = async () => ({index: [5, 6], size: new Map([[5, 4], [6, 4]]), names: new Map(), status: 'decoded', omissions: []});
 const readableHost = document.querySelector('#source-readable-host');
 const readable = models.readable({host: readableHost, editor, button: document.querySelector('#readable-toggle'), initialFunction: () => 5});
 readable.sync(source); event(document.querySelector('#readable-toggle'), 'click'); await settle(); await tick();
@@ -237,7 +238,19 @@ event(list, 'keydown', {key: ';'}); await settle();
 assert.equal(input().value, 'the call'); press('Cancel');
 event(readableHost.querySelector('.wasm-readable-write'), 'click'); await settle();
 assert.equal(input().value, 'changed by an agent'); press('Cancel');
-console.log('PASS Wasm comments in Readable: an open view follows an agent without another lift; `;` and Comment');
+// A function read now shows the comment that read carried, before the next
+// poll; one read earlier and kept never brings an old comment back.
+const step = async label => {event([...readableHost.querySelectorAll('button')].find(node => node.getAttribute('aria-label') === label), 'click'); await settle();};
+backend.write(6, null, 'just written');
+await step('Next function');
+assert.equal(note(), 'just written');
+backend.write(6, null, 'written later'); await tick();
+assert.equal(note(), 'written later');
+await step('Previous function'); assert.equal(note(), 'changed by an agent');
+await step('Next function'); assert.equal(note(), 'written later');
+assert.equal(lifts, 2);
+backend.write(6, null, ''); await tick(); assert.equal(note(), '');
+console.log('PASS Wasm comments in Readable: an open view follows an agent without another lift; a fresh read shows its own comment; `;` and Comment');
 
 // Carry: the dry run is shown first and nothing is written before Copy.
 const carryDialog = () => document.querySelector('.wasm-carry-dialog');

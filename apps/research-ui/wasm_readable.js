@@ -204,7 +204,9 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
     const cacheKey = key(index, start);
     const hit = cache.get(cacheKey);
     if (!hit) { list.replaceChildren(); setStatus('Lifting the function from immutable module bytes…'); }
+    const remarks = remarkStore(), sha256 = source.sha256, at = remarks?.stamp();
     const result = hit ?? await readWasmReadable(source.artifact_id, index, start, abort.signal);
+    if (!hit) remarks?.adopt(sha256, index, result.doc.analyst_comments ?? null, at);
     cache.delete(cacheKey); cache.set(cacheKey, result);
     while (cache.size > WASM_READABLE_CACHE) cache.delete(cache.keys().next().value);
     return result;

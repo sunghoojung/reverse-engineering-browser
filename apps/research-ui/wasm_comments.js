@@ -21,7 +21,10 @@
 
   let fetcher = (...args) => fetch(...args);
   const listeners = new Set(), watched = [], modules = new Map();
-  let writes = 0, syncing = null, queued = false;
+  let writes = 0, syncing = null, queued = false, clock = 0;
+  /** A number that grows, taken before a read starts: of two reads that name
+   * one function, the one that started later is the newer. */
+  const stamp = () => ++clock;
 
   async function request(url, options = {}) {
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -87,13 +90,13 @@
       if (!state || state.damaged) continue;
       const kept = modules.get(sha256);
       if (kept && state.version !== null && kept.version === state.version) continue;
-      const before = writes;
+      const before = writes, at = stamp();
       let functions;
       try {functions = state.version === 'none' ? new Map() : await readModule(sha256);} catch {continue;}
-      // A comment saved here while this was read may be missing from it.
+      // A comment saved or adopted here while this was read may be missing from it.
       if (writes !== before || !watched.includes(sha256)) continue;
       if (signature(kept?.functions) !== signature(functions) || !kept) differs = true;
-      modules.set(sha256, {version: state.version, functions});
+      modules.set(sha256, {version: state.version, functions, at, newer: new Map()});
     }
     if (differs) changed();
   }
@@ -122,6 +125,23 @@
     return module ? module.functions.get(functionIndex) ?? empty() : commentsOf(document);
   }
   const loaded = sha256 => modules.has(sha256);
+  /** Takes the comments a view's own fresh read carried (`document`, an
+   * `analyst_comments`, null when it had none), read since `at` (stamp). They
+   * are newer than the module's until the next poll sees the change. */
+  function adopt(sha256, functionIndex, document, at) {
+    const module = modules.get(sha256);
+    if (!module || at <= (module.newer.get(functionIndex) ?? module.at)) return;
+    const found = commentsOf(document), kept = module.functions.get(functionIndex) ?? empty();
+    if (signature([[0, found]]) === signature([[0, kept]])) return;
+    // A read with none may be of a file that cannot be read, and a long list is
+    // cut: the module is read again before anything is taken away.
+    module.version = null;
+    if (!document || document.omitted_instructions) {sync(); return;}
+    writes++;
+    module.functions.set(functionIndex, found);
+    module.newer.set(functionIndex, at);
+    changed();
+  }
   function keep(target, text) {
     writes++;
     const module = modules.get(target.sha256);
@@ -132,6 +152,7 @@
     else if (text) next.instructions.set(target.offset, text);
     else next.instructions.delete(target.offset);
     module.functions.set(target.function, next);
+    module.newer.set(target.function, stamp());
     module.version = null;
     changed();
   }
@@ -312,6 +333,6 @@
     });
   }
 
-  globalThis.RebWasmComments = Object.freeze({watch, sync, subscribe, commentsFor, loaded, open, save,
+  globalThis.RebWasmComments = Object.freeze({watch, sync, subscribe, commentsFor, loaded, stamp, adopt, open, save,
     configure: options => {fetcher = options.fetcher ?? fetcher;}});
 }());

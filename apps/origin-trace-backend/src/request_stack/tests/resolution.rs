@@ -2,6 +2,7 @@
 //! worker and message segments resolved in their own scope.
 use super::*;
 use crate::request_stack::{decode::segment_digests, resolution::resolve};
+use std::time::Duration;
 
 #[test]
 fn initiator_frames_resolve_alone_and_keep_settled_outcomes() {
@@ -24,7 +25,11 @@ fn initiator_frames_resolve_alone_and_keep_settled_outcomes() {
         {"initiator_frame": Value::Null},
     ]});
     let mut frames = InitiatorFrames::default();
-    assert!(frames.resolve_with(&mut document, root.path(), |_| vec![script.clone()]));
+    assert!(
+        frames.resolve_with(&mut document, root.path(), Duration::ZERO, |_| vec![
+            script.clone()
+        ])
+    );
     let resolved = &document["requests"][0]["initiator_frame"];
     assert_eq!(
         (&resolved["status"], &resolved["line"], &resolved["column"]),
@@ -34,16 +39,71 @@ fn initiator_frames_resolve_alone_and_keep_settled_outcomes() {
     assert_eq!(document["requests"][1]["initiator_frame"], Value::Null);
     // The kept outcome answers without the manifest; a missing identity is retried.
     let mut again = json!({"requests": [{"initiator_frame": raw(None)}]});
-    frames.resolve_with(&mut again, root.path(), |_| Vec::new());
+    frames.resolve_with(&mut again, root.path(), Duration::ZERO, |_| Vec::new());
     assert_eq!(again["requests"][0]["initiator_frame"], *resolved);
     let mut missing = json!({"requests": [{"initiator_frame": raw(None)}]});
     missing["requests"][0]["initiator_frame"]["frame"] = json!(hex::encode(frame(1, 0, 8, 1, 0)));
-    frames.resolve_with(&mut missing, root.path(), |_| Vec::new());
+    frames.resolve_with(&mut missing, root.path(), Duration::ZERO, |_| Vec::new());
     assert_eq!(
         missing["requests"][0]["initiator_frame"]["reason"],
         "script_identity_missing"
     );
     assert_eq!(frames.0.len(), 1);
+}
+
+/// A page of rows from more scripts than one answer has the time for: each
+/// answer has at least one script more, and the other rows say what they wait
+/// for, so that none reads as a request without a stack.
+#[test]
+fn a_row_whose_script_was_not_read_yet_says_so() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("blobs")).unwrap();
+    let (mut rows, mut manifest) = (Vec::new(), Vec::new());
+    for script in 1..=100u32 {
+        let source = format!("// {script}\nfetch('/x');\n");
+        let hash = hex::encode(Sha256::digest(&source));
+        std::fs::write(root.path().join(format!("blobs/{hash}.bin")), &source).unwrap();
+        let mut artifact = artifact(&script.to_string(), "javascript", source.as_bytes());
+        artifact["byte_size"] = json!(source.len());
+        artifact["content_path"] = json!(format!("blobs/{hash}.bin"));
+        manifest.push(artifact);
+        let identity = identity_bytes(1, 0x02, script, (0, 0), 99, source.as_bytes());
+        // Two calls of each script, in rows far apart.
+        for position in [1, source.find("fetch").unwrap() as u32] {
+            rows.push(
+                json!({"initiator_frame": {"session_id": "9", "process_id": 41,
+                "frame": hex::encode(frame(1, 2, script, position, 0)),
+                "identity": hex::encode(&identity)}}),
+            );
+        }
+    }
+    rows.sort_by_key(|row| row["initiator_frame"]["frame"].as_str().unwrap()[16..].to_owned());
+    let page = json!({ "requests": rows });
+    let count = |document: &Value, field: &str, value: &str| {
+        let rows = document["requests"].as_array().unwrap();
+        let is = |row: &&Value| row["initiator_frame"][field] == value;
+        rows.iter().filter(is).count()
+    };
+    let mut all = page.clone();
+    assert!(InitiatorFrames::default().resolve_with(
+        &mut all,
+        root.path(),
+        Duration::from_secs(600),
+        |_| { manifest.clone() }
+    ));
+    assert_eq!(count(&all, "status", "resolved"), 200);
+    let mut frames = InitiatorFrames::default();
+    for answer in 1..=100 {
+        let mut some = page.clone();
+        let settled =
+            frames.resolve_with(&mut some, root.path(), Duration::ZERO, |_| manifest.clone());
+        assert_eq!(settled, answer == 100);
+        assert_eq!(count(&some, "status", "resolved"), 2 * answer);
+        assert_eq!(count(&some, "reason", "not_resolved_yet"), 200 - 2 * answer);
+        if settled {
+            assert_eq!(some, all);
+        }
+    }
 }
 
 /// A version 3 identity digests a source past 16 MiB, so a frame beyond
@@ -69,7 +129,11 @@ fn a_hashed_source_of_any_size_resolves_its_frames() {
         "process_id": 41, "frame": hex::encode(frame(1, 0, 7, at, start)),
         "identity": hex::encode(identity)}}]});
     let mut frames = InitiatorFrames::default();
-    assert!(frames.resolve_with(&mut document, root.path(), |_| vec![script.clone()]));
+    assert!(
+        frames.resolve_with(&mut document, root.path(), Duration::ZERO, |_| vec![
+            script.clone()
+        ])
+    );
     let resolved = &document["requests"][0]["initiator_frame"];
     assert_eq!(
         (&resolved["status"], &resolved["line"], &resolved["column"]),

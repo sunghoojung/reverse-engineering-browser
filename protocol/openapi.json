@@ -1348,7 +1348,7 @@
       "get": {
         "operationId": "get_origin_trace",
         "summary": "get origin trace",
-        "description": "Traces back through the whole session: the event and edge stores are read by identity through disk-backed indexes the backend keeps beside them, so the oldest request of a long session traces like the newest. While the indexes are still catching up with the stores past a 5 s wait, returns 503 with how far indexing got rather than a trace over part of the session. A malformed, oversized or duplicate record anywhere in a store refuses every trace over it. Optional session_id limits selection to that exact captured session. Supply it with root_process_id and root_sequence_number for an exact event. Omitted selectors remain backward-compatible only for unambiguous matches; cross-session or multiple-root matches return ambiguous without selecting a trace. A missing exact match is empty, with no fallback. An empty/ambiguous/partial document is a successful result, not a missing-resource error. Where the identity chain ends, monotonic_time_ns proximity is a separate declared correlation input: at most one cross-process record of the same request identity within 1 ms is reported as a terminal temporal_adjacency step with time_adjacent confidence. It is counted only in time_adjacent_links, never in observed_links or correlated_links, it never replaces the no_predecessor gap, and it moves neither linked_steps nor percent.",
+        "description": "Traces back through the whole session: the event and edge stores are read by identity through disk-backed indexes the backend keeps beside them, so the oldest request of a long session traces like the newest. While the indexes are still catching up with the stores past a 5 s wait, returns 503 with how far indexing got rather than a trace over part of the session. A line of a store that is no valid record, or longer than any, hides only itself: a capture_gap entry of gaps gives the count of such lines and the bytes of the first three. A duplicate event identity anywhere in a store refuses every trace over it. Optional session_id limits selection to that exact captured session. Supply it with root_process_id and root_sequence_number for an exact event. Omitted selectors remain backward-compatible only for unambiguous matches; cross-session or multiple-root matches return ambiguous without selecting a trace. A missing exact match is empty, with no fallback. An empty/ambiguous/partial document is a successful result, not a missing-resource error. Where the identity chain ends, monotonic_time_ns proximity is a separate declared correlation input: at most one cross-process record of the same request identity within 1 ms is reported as a terminal temporal_adjacency step with time_adjacent confidence. It is counted only in time_adjacent_links, never in observed_links or correlated_links, it never replaces the no_predecessor gap, and it moves neither linked_steps nor percent.",
         "tags": [
           "origin-trace"
         ],
@@ -1976,7 +1976,7 @@
       "get": {
         "operationId": "get_request_signal_profile",
         "summary": "get request signal profile",
-        "description": "Exact identity lookup over every profile in the signal store, through its disk index (`request-signals.jsonl.profiles-v1`); a later record for the same root replaces an earlier one. While the index has not reached a root it returns 503 with how far it got. A malformed or oversized profile line fails every lookup with 500. A 404 may also carry ETag; an exact conditional request can return 304 before redoing lookup.",
+        "description": "Exact identity lookup over every profile in the signal store, through its disk index (`request-signals.jsonl.profiles-v1`); a later record for the same root replaces an earlier one. While the index has not reached a root it returns 503 with how far it got. A line that is no valid profile, or longer than any, hides only itself: a 404 names the bytes of such lines, since the profile may be one of them. A 404 may also carry ETag; an exact conditional request can return 304 before redoing lookup.",
         "tags": [
           "request-signal-profile"
         ],
@@ -16192,7 +16192,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The first store line the event index refused (not a record, a duplicate or oversized), which no fold reads; null when there is none."
+                "description": "The lines of the event store and the artifact manifest that no fold reads (not a record, a duplicate or longer than any record): their count and the bytes of the first three; null when there are none."
               },
               "elapsed_ms": {
                 "type": "integer",
@@ -17111,6 +17111,7 @@
             "enum": [
               "script_identity_missing",
               "script_identity_outside_scan",
+              "not_resolved_yet",
               "source_unavailable",
               "source_not_retained",
               "source_backlog",
@@ -26179,7 +26180,7 @@
                 "$ref": "#/components/schemas/RequestStackResolution"
               }
             ],
-            "description": "The innermost frame of the request_initiator_stack that names this row, resolved like get_request_stack; null without a walked stack, or for a frame past the 64 resolved per answer."
+            "description": "The innermost frame of the request_initiator_stack that names this row, resolved like get_request_stack; null without a walked stack. Reason not_resolved_yet: this answer spent its second on the scripts of other rows, so ask again."
           },
           "main_frame": {
             "type": "boolean",
@@ -26253,7 +26254,7 @@
                   },
                   "complete": {
                     "type": "boolean",
-                    "description": "Nothing is missing: every selected row was written, no entry lacks anything and the index had read the whole store."
+                    "description": "Nothing is missing: every selected row was written, no entry lacks anything and the index had read the whole store, every record of it."
                   },
                   "error": {
                     "type": [
@@ -26324,8 +26325,15 @@
                       "indexed_end",
                       "store_end",
                       "complete",
+                      "malformed_records",
                       "through"
-                    ]
+                    ],
+                    "properties": {
+                      "malformed_records": {
+                        "$ref": "#/components/schemas/Uint64String",
+                        "description": "Records of the store the index could not read, any of which may have been a request's. The malformed_lines check of get_session_summary names their bytes."
+                      }
+                    }
                   },
                   "credential_values": {
                     "enum": [
@@ -27017,7 +27025,7 @@
               },
               "malformed_records": {
                 "$ref": "#/components/schemas/Uint64String",
-                "description": "Network records the index could not read."
+                "description": "Network records the index could not read. The malformed_lines check of get_session_summary names their bytes."
               },
               "reopened": {
                 "type": "boolean",
@@ -27033,7 +27041,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Why the index lives in a private temporary directory instead, such as a read-only evidence directory."
+                "description": "Why the index lives in a private temporary directory or in memory instead, such as a read-only evidence directory or a full disk."
               },
               "wait": {
                 "type": "object",
@@ -43600,7 +43608,7 @@
                   "indexing",
                   "stopped"
                 ],
-                "description": "store: the whole manifest is indexed. indexing: the lookup index is still catching up, so read again shortly. stopped: the index cannot read past scan_end."
+                "description": "store: the whole manifest is indexed. indexing: the lookup index is still catching up, so read again shortly. stopped: the index could not be brought up to the manifest, for a full disk or a read error, and counts what is before scan_end."
               },
               "scan_end": {
                 "$ref": "#/components/schemas/Uint64String",
@@ -51988,9 +51996,15 @@
           "filters",
           "scope",
           "scan_start",
-          "scan_end"
+          "scan_end",
+          "malformed_lines"
         ],
         "properties": {
+          "malformed_lines": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Lines in this scope that are left out of the page: no valid artifact record, or a second record of an artifact ID. The session summary names their bytes."
+          },
           "direction": {
             "type": "string",
             "enum": [
@@ -52876,7 +52890,7 @@
                   "indexing",
                   "stopped"
                 ],
-                "description": "store: every complete record of the event store is counted. indexing: the backend is still indexing a long store, so the counts cover [scan_start, scan_end) of store_end bytes, and a summary_indexing check says so. stopped: the index cannot read the record at scan_end, which an events_unreadable check names, so nothing after it is counted."
+                "description": "store: every complete record of the event store is counted. indexing: the backend is still indexing a long store, so the counts cover [scan_start, scan_end) of store_end bytes, and a summary_indexing check says so. stopped: the index could not be brought up to the store, for a full disk or a read error, which an events_unreadable check names, so nothing after scan_end is counted."
               },
               "scan_start": {
                 "$ref": "#/components/schemas/Uint64String"
@@ -53032,7 +53046,7 @@
               },
               "malformed_lines": {
                 "$ref": "#/components/schemas/Uint64String",
-                "description": "Stored lines that are not valid events, which no count includes."
+                "description": "Stored lines that are not valid events, which no count includes. The malformed_lines check names the bytes of the first three."
               },
               "sequence_gaps": {
                 "$ref": "#/components/schemas/Uint64String"

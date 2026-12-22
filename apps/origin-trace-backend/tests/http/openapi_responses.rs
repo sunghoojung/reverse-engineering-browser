@@ -342,10 +342,14 @@ async fn openapi_action_envelopes_and_stored_failures_are_json_errors() {
         )
         .await;
     }
-    server.file("events.jsonl", b"not-json\n");
-    assert_contract_response(server.get("/api/events").await, "get", "/api/events", 200).await;
     for (file, route) in [
+        ("events.jsonl", "/api/events"),
         ("artifacts/manifest.jsonl", "/api/artifacts"),
+    ] {
+        server.file(file, b"not-json\n");
+        assert_contract_response(server.get(route).await, "get", route, 200).await;
+    }
+    for (file, route) in [
         ("collection.json", "/api/api-collection"),
         ("analyst.json", "/api/local-analyst"),
     ] {

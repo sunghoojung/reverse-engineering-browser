@@ -675,6 +675,7 @@ pub(super) fn configuration(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     if index.present
         && broker_gone
         && index.stopped.is_none()
+        && !index.long_line
         && index.scanned_to >= index.file_end
         && index.file_end > index.indexed_to
     {

@@ -31,7 +31,6 @@
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
 #include "brave/components/reverse_engineering_browser/browser/native_response_body_capture.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
-#include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 #include "crypto/hash.h"
 #include "services/network/public/cpp/data_element.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -168,7 +167,6 @@ void NativeArtifactCaptureSink::SetEmitter(
   guest_host_parent_lost_gap_emitted_ = false;
   wasm_dispatch_modules_.clear();
   wasm_sample_budget_ = {};
-  runtime_typed_array_count_.store(0, std::memory_order_relaxed);
   allocating_scripts_.clear();
   emitter_.store(emitter, std::memory_order_release);
   NativeResponseBodyCapture::Get().Configure(emitter, session_id, category_mask,
@@ -549,11 +547,6 @@ void NativeArtifactCaptureSink::CaptureRuntimeTypedArray(
     if (script_source.size() == 0) {
       EmitResult(NativeProbeType::kArtifactCaptureFailed, 0, 0, frame_id,
                  "allocating_script_unavailable", NativeProbeCategory::kVm);
-      return;
-    }
-    if (allocating_scripts_.size() >= kRuntimeTypedArraySessionSnapshots) {
-      EmitResult(NativeProbeType::kArtifactCaptureFailed, 0, 0, frame_id,
-                 "allocating_script_registry_limit", NativeProbeCategory::kVm);
       return;
     }
     // Eval source uses the same exact-script capture path. is_eval is kept on
@@ -1523,15 +1516,6 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
                creator_process_id);
     return 0;
   }
-  if (is_runtime_typed_array &&
-      runtime_typed_array_count_.fetch_add(1, std::memory_order_relaxed) >=
-          kRuntimeTypedArraySessionSnapshots) {
-    EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "runtime_typed_array_session_limit", result_category, parent_event,
-               creator_process_id);
-    return 0;
-  }
-
   const std::string captured_url(source_url);
   const std::string mime_type = kind == NativeArtifactKind::kJavaScript         ? "text/javascript"
                                 : kind == NativeArtifactKind::kWasm             ? "application/wasm"

@@ -173,35 +173,44 @@ void InFlightPool(NativeArtifactCaptureSink& sink,
                "20 MiB generated script kept whole through backpressure, stale abort\n";
 }
 
-// One page process sends at most kRuntimeTypedArrayMaxSnapshots; the session
-// holds that many of sixteen of them, and names what comes after.
-void RuntimeSnapshotSessionLimit(NativeArtifactCaptureSink& sink,
-                                 NativeArtifactSocketClient& client) {
+// The browser keeps as many runtime snapshots and allocating scripts as pages
+// send, far past the counts earlier builds refused at, and forgets the scripts
+// with the configuration.
+void RuntimeSnapshotsWithoutCountLimit(NativeArtifactCaptureSink& sink,
+                                       NativeArtifactSocketClient& client) {
+  constexpr std::size_t kScripts = 2000;
   Configure(kSession + 1);
   client.transfers.clear();
   const std::vector<std::uint8_t> buffer(32, 1);
-  const auto capture = [&](const std::size_t index) {
-    const int process = static_cast<int>(index / reb::kRuntimeTypedArrayMaxSnapshots) + 1;
-    sink.CaptureRuntimeTypedArray(process, kSession + 1, index + 1, false, 0, 71, kFrame,
-                                  "https://fixture.test/stack.js", mojo_base::BigBuffer(source), {},
-                                  mojo_base::BigBuffer(buffer), {});
+  const auto capture = [&](const std::uint64_t session, const std::size_t script,
+                           const bool with_source) {
+    sink.CaptureRuntimeTypedArray(
+        1, session, script, false, 0, 71, kFrame, "https://fixture.test/stack.js",
+        with_source ? mojo_base::BigBuffer(source) : mojo_base::BigBuffer({}), {},
+        mojo_base::BigBuffer(buffer), {});
   };
-  const auto refused = [&] {
-    return std::ranges::count_if(events, [](const NativeProbeEvent& event) {
-      return event.header.session_id == kSession + 1 &&
+  const auto refused = [&](const std::uint64_t session) {
+    return std::ranges::count_if(events, [&](const NativeProbeEvent& event) {
+      return event.header.session_id == session &&
              event.header.type == NativeProbeType::kArtifactCaptureFailed;
     });
   };
-  for (std::size_t index = 0; index < reb::kRuntimeTypedArraySessionSnapshots; ++index) {
-    capture(index);
+  for (std::size_t script = 1; script <= kScripts; ++script) {
+    capture(kSession + 1, script, true);
   }
   // Each snapshot goes with the source of the script that made it.
-  Check(client.transfers.size() == 2 * reb::kRuntimeTypedArraySessionSnapshots && refused() == 0,
-        "Sixteen page processes send every snapshot they may");
-  // A script the session knows, with one snapshot more.
-  capture(0);
-  Check(refused() == 1 && Payload(events.back()) == "runtime_typed_array_session_limit",
-        "A snapshot past the session limit is named");
+  Check(client.transfers.size() == 2 * kScripts && refused(kSession + 1) == 0,
+        "Two thousand scripts and snapshots are all sent");
+  // A known script needs no source again.
+  capture(kSession + 1, 1, false);
+  Check(client.transfers.size() == 2 * kScripts + 1 && refused(kSession + 1) == 0,
+        "A known script keeps its stored source");
+  client.transfers.clear();
+  Configure(kSession + 2);
+  capture(kSession + 2, 1, false);
+  Check(client.transfers.empty() && refused(kSession + 2) == 1 &&
+            Payload(events.back()) == "allocating_script_unavailable",
+        "A new configuration remembers no allocating script");
   client.transfers.clear();
   Configure();
 }
@@ -298,7 +307,7 @@ void Admission(const std::filesystem::path& output) {
                                       kFrame, "fixture://source", mojo_base::BigBuffer(too_short),
                                       1) == 0,
         "Runtime snapshot minimum enforced");
-  RuntimeSnapshotSessionLimit(sink, client);
+  RuntimeSnapshotsWithoutCountLimit(sink, client);
 
   // A real receiver refuses this otherwise admitted body to keep its disk
   // reserve free.

@@ -1,0 +1,102 @@
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+index b346b5a..3366f6e 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+@@ -1388,6 +1388,7 @@ class RuntimeBufferSnapshots final : public V8PerIsolateData::UserData {
+ 
+   void Enqueue(v8::Local<v8::Value> buffer,
+                std::size_t size,
++               std::size_t retained_buffer_size,
+                const v8::RuntimeBufferScript& allocator,
+                ExecutionContext& execution_context,
+                std::uint64_t generation) {
+@@ -1444,20 +1445,32 @@ class RuntimeBufferSnapshots final : public V8PerIsolateData::UserData {
+         offset = view->ByteOffset();
+       }
+     }
++    const auto bytes = reinterpret_cast<std::uintptr_t>(
++        array_buffer.IsEmpty() ? nullptr : array_buffer->Data());
++    const auto match = reb::NativeRuntimeSnapshotMatchHash(
++        {bytes, offset, size, script_id, context_id});
+     // Several typed views are often made of one buffer at once. All are read at
+     // the same checkpoint with no script in between, so a waiting view of the
+     // same bytes by the same script already stands for this one.
+     if (!array_buffer.IsEmpty() &&
+-        pending_.Contains([&](const PendingRuntimeBuffer& waiting) {
++        pending_.Contains(match, [&](const PendingRuntimeBuffer& waiting) {
+           return waiting.generation == generation &&
+                  waiting.execution_context_id == context_id &&
+                  waiting.script_id == script_id && waiting.offset == offset &&
+                  waiting.size == size && waiting.array_buffer == array_buffer;
+         }))
+       return;
+-    if (!pending_.CanRetain())
+-      ReleaseDetached();
+-    if (!pending_.CanRetain()) {
++    // What waiting keeps alive: the whole buffer behind a view, and the
++    // allocating script's text and name, each once however many share it.
++    reb::NativeRuntimeSnapshotCharge charge;
++    charge.buffer = bytes;
++    charge.buffer_bytes = array_buffer.IsEmpty() ? size : retained_buffer_size;
++    charge.source = script_id;
++    charge.source_bytes = static_cast<std::size_t>(allocator.source->Length()) *
++                          (allocator.source->IsOneByte() ? 1U : 2U);
++    if (!pending_.CanRetain(charge) && pending_.TakeReclaimTurn())
++      ReleaseUnreadable();
++    if (!pending_.CanRetain(charge)) {
+       sink.RecordRuntimeBufferOmission(generation, frame_id,
+                                         "runtime_buffer_checkpoint_limit");
+       return;
+@@ -1486,7 +1499,7 @@ class RuntimeBufferSnapshots final : public V8PerIsolateData::UserData {
+             static_cast<int>(reb::kNativeArtifactMaxUrlBytes) &&
+         allocator.name->Utf8Length(isolate_) <= reb::kNativeArtifactMaxUrlBytes)
+       pending.name.Reset(isolate_, allocator.name);
+-    pending_.Push(std::move(pending));
++    pending_.Push(std::move(pending), charge, match);
+     if (!scheduled_) {
+       scheduled_ = true;
+       if (!base::SingleThreadTaskRunner::HasCurrentDefault() ||
+@@ -1530,13 +1543,19 @@ class RuntimeBufferSnapshots final : public V8PerIsolateData::UserData {
+   }
+ 
+   // One task can grow a Wasm memory many times. Each growth leaves dead views
+-  // that would otherwise hold every place and refuse the live one.
+-  void ReleaseDetached() {
++  // whose charge would otherwise keep out the live one, as would entries of a
++  // configuration that has ended.
++  void ReleaseUnreadable() {
++    const auto current = reb::NativeProbeSink::Get().RuntimeCaptureGeneration();
+     pending_.DrainIf(
+-        [this](const PendingRuntimeBuffer& waiting) {
+-          return Detached(waiting);
++        [&](const PendingRuntimeBuffer& waiting) {
++          v8::HandleScope handle_scope(isolate_);
++          return waiting.generation != current || Detached(waiting);
+         },
+-        [](PendingRuntimeBuffer dead) { RecordDetached(dead); });
++        [&](PendingRuntimeBuffer dead) {
++          if (dead.generation == current)
++            RecordDetached(dead);
++        });
+   }
+ 
+   void Drain() {
+@@ -1635,7 +1654,7 @@ void CaptureRuntimeBuffer(v8::Local<v8::Context> context,
+                           const v8::RuntimeBufferKind kind,
+                           v8::Local<v8::Value> buffer,
+                           const std::size_t size,
+-                          const std::size_t /*retained_buffer_size*/) {
++                          const std::size_t retained_buffer_size) {
+   auto& sink = reb::NativeProbeSink::Get();
+   const auto generation = sink.RuntimeCaptureGeneration();
+   if (generation == 0 || size < 32)
+@@ -1672,7 +1691,8 @@ void CaptureRuntimeBuffer(v8::Local<v8::Context> context,
+     snapshots = MakeGarbageCollected<RuntimeBufferSnapshots>(isolate);
+     data->SetUserData(key, snapshots);
+   }
+-  snapshots->Enqueue(buffer, size, allocator, *execution_context, generation);
++  snapshots->Enqueue(buffer, size, retained_buffer_size, allocator,
++                     *execution_context, generation);
+ }
+ 
+ // NOTE: when editing this, please also edit the error messages we throw when

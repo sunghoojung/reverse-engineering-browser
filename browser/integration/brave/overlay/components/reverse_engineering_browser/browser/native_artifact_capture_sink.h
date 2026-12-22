@@ -425,7 +425,6 @@ class NativeArtifactCaptureSink final {
   std::atomic<std::uint64_t> next_artifact_id_{1};
   NativeArtifactMemoryPool memory_pool_{kNativeArtifactInFlightBytes,
                                         &NativeArtifactStream::OnPoolSpace};
-  std::atomic<std::size_t> runtime_typed_array_count_{0};
   std::map<std::uint64_t, PendingContext> pending_;
   std::map<std::uint64_t, ResponseStream> response_streams_;
   std::map<std::uint64_t, GeneratedStream> generated_streams_;
@@ -439,7 +438,8 @@ class NativeArtifactCaptureSink final {
                                    std::array<std::uint8_t, 32>>;
   std::map<WasmModuleKey, std::pair<std::uint64_t, bool>> wasm_dispatch_modules_;
   NativeWasmSampleBudgetPolicy wasm_sample_budget_{};
-  // Only the browser assigns artifact IDs. Never key this relation by URL.
+  // Only the browser assigns artifact IDs. Never key this relation by URL. One
+  // entry per script whose source this session stored, emptied with it.
   using ScriptKey = std::tuple<int, std::uint64_t, std::uint64_t, std::uint64_t>;
   std::map<ScriptKey, std::uint64_t> allocating_scripts_;
 };

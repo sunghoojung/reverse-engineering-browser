@@ -96,7 +96,7 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
     method: index % 3 ? 'GET' : 'POST', path: `https://fixture-${index % 8}.invalid/item-${String(index).padStart(5, '0')}`,
     status: 200, time: index / 10, type: 'xhr', origin: 'demo', tabId: String(index % 8),
     firstTimestamp: BigInt(index), operation: 'authored_fixture', events: []}));
-  const state = {requests, nativeRequests: requests, selectedRequestId: null, requestTabId: 'all', requestDomain: 'all', requestType: 'all',
+  const state = {requests, nativeRequests: requests, events: [], selectedRequestId: null, requestTabId: 'all', requestDomain: 'all', requestType: 'all',
     trafficSort: 'name', trafficSortDirection: 1, trafficWindowStart: 0, trafficWindowAnchor: null,
     trafficNewIds: new Set(), trafficKnownIds: null, originTraceGeneration: 0, signalProfileGeneration: 0,
     sessionMode: 'demo', trafficLoaded: new Map(), trafficLoadController: null, trafficLoadingId: null,
@@ -118,6 +118,7 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
       return id === undefined ? [] : [{id: `request-${id}`, method: 'GET', path: `https://fixture.invalid/item-${id}`, status: 200, time: 1,
         type: 'xhr', origin, tabId: '1', firstTimestamp: 1n, operation: 'authored_fixture', events, details: []}];
     },
+    decodePayload: event => Buffer.from(event.payload, 'hex').toString(),
     setImmediate, ...extra};
   const instrument = `
     const search = trafficSearchRequests;
@@ -786,11 +787,18 @@ console.log('PASS Traffic selection reuses rendered search/sort/window; only row
   t.state.requests[3].responseBody = {state: 'not_captured_disk_reserve'};
   t.state.requests[4].responseBody = {state: 'not_captured_disk_reserve'};
   t.state.requests[5].body = {state: 'not_captured_disk_reserve'};
-  t.state.requests[7].responseBody = {state: 'captured'};
+  t.state.requests[7].responseBody = {state: 'captured', sessionId: '1', artifactId: '70'};
+  // The browser had read this one before the refusal arrived: only the later
+  // failure of its artifact says so. The same artifact number of another
+  // session, and a failure for another reason, are not this body's.
+  t.state.requests[8].body = {state: 'captured', sessionId: '1', artifactId: '80'};
+  const failure = (session_id, artifact_id, reason) => ({type: 'artifact_capture_failed', category: 'artifact', session_id, artifact_id,
+    sequence_number: String(9000 + Number(artifact_id)), process_id: 1, payload: Buffer.from(reason).toString('hex')});
+  t.state.events = [...t.state.events, failure('1', '80', 'disk_reserve'), failure('2', '70', 'disk_reserve'), failure('1', '70', 'transfer_failed')];
   const resume = f.hold();
   api.renderTrafficNotKept();
   assert.equal(notice.hidden, false);
-  assert.equal(line.textContent, `Disk reserve reached: at least 3 bodies ${disk}.`);
+  assert.equal(line.textContent, `Disk reserve reached: at least 4 bodies ${disk}.`);
   assert.equal(toggle.textContent, 'Disk reserve reached', 'the stacked layout\'s one-line button');
   // The summary's whole count, exact while the store is as it was when it was read.
   resume(); await settle();
@@ -851,7 +859,7 @@ console.log('PASS Traffic selection reuses rendered search/sort/window; only row
   api.toggleTrafficNotKept(false);
   assert.deepEqual([line.style.left, line.style.top], ['', ''], 'closing clears the placement');
 }
-console.log('PASS Traffic footer not-kept notice: the summary read once in every session, its whole-session counts, at least the loaded rows\' until it answers, after the live store changed, after a failed read or when its scan was bounded, refusals outside the loaded rows, disk reserve refusals and an older browser\'s budget named without a control to raise, and the stacked layout\'s button and its sentence placed inside the window');
+console.log('PASS Traffic footer not-kept notice: the summary read once in every session, its whole-session counts, at least the loaded rows\' until it answers, after the live store changed, after a failed read or when its scan was bounded, refusals outside the loaded rows, disk reserve refusals, those that came after the body was read included, and an older browser\'s budget named without a control to raise, and the stacked layout\'s button and its sentence placed inside the window');
 
 const baseline = process.argv.find(value => value.startsWith('--baseline-ref='))?.slice('--baseline-ref='.length);
 if (baseline) {

@@ -6,6 +6,50 @@ use rusqlite::{Transaction, params};
 use serde_json::Value;
 use std::collections::HashMap;
 
+/// The bodies a record can say were kept, by the number `artifact_refs` stores.
+pub(super) const KEPT_BODIES: [(i64, &str); 2] = [(1, "request_body"), (2, "response_body")];
+pub(super) const DISK_RESERVE: &str = "not_captured_disk_reserve";
+
+fn payload(event: &Value) -> Option<Vec<u8>> {
+    event["payload"]
+        .as_str()
+        .and_then(|text| hex::decode(text).ok())
+}
+
+/// The state a body record names when it kept less than the whole body, or
+/// `None` when it says nothing was refused or is no body record.
+fn body_state(event: &Value) -> Option<(&'static str, Option<&'static str>)> {
+    if event["category"] != "network" {
+        return None;
+    }
+    let bytes = payload(event).filter(|bytes| bytes.len() == 128)?;
+    match event["type"].as_str()? {
+        "request_body" => Some(("request_body", body_refusal(bytes[5]))),
+        "response_body" if (1..=3).contains(&bytes[0]) => {
+            Some(("response_body", response_refusal(bytes[4])))
+        }
+        _ => None,
+    }
+}
+
+/// Which of `KEPT_BODIES` a record is when it says its artifact holds the
+/// body, or 0. The receiver can still refuse that artifact, and only a later
+/// artifact_capture_failed record says so.
+pub(crate) fn kept_body(event: &Value) -> i64 {
+    match body_state(event) {
+        Some((kind, None)) => KEPT_BODIES
+            .iter()
+            .find(|(_, name)| *name == kind)
+            .map_or(0, |(number, _)| *number),
+        _ => 0,
+    }
+}
+
+/// Whether an artifact_capture_failed record names the receiver's disk reserve.
+pub(crate) fn names_disk_reserve(event: &Value) -> bool {
+    payload(event).is_some_and(|bytes| bytes == b"disk_reserve")
+}
+
 /// Every capture refusal by its native reason: artifact_capture_failed
 /// payloads, and request content a content session did not retain.
 #[derive(Default)]
@@ -15,11 +59,7 @@ pub(super) struct Refusals {
 }
 impl Refusals {
     pub(super) fn record(&mut self, event: &Value) {
-        let payload = || {
-            event["payload"]
-                .as_str()
-                .and_then(|text| hex::decode(text).ok())
-        };
+        let payload = || payload(event);
         match (event["category"].as_str(), event["type"].as_str()) {
             (_, Some("artifact_capture_failed")) => {
                 let reason = payload()
@@ -34,12 +74,9 @@ impl Refusals {
                     .unwrap_or_else(|| "unrecognized".into());
                 *self.failures.entry(reason).or_default() += 1;
             }
-            (Some("network"), Some("request_body")) => {
-                if let Some(reason) = payload()
-                    .filter(|b| b.len() == 128)
-                    .and_then(|b| body_refusal(b[5]))
-                {
-                    *self.content.entry(("request_body", reason)).or_default() += 1;
+            (Some("network"), Some("request_body" | "response_body")) => {
+                if let Some((kind, Some(reason))) = body_state(event) {
+                    *self.content.entry((kind, reason)).or_default() += 1;
                 }
             }
             (Some("network"), Some("request_target")) => {
@@ -67,14 +104,6 @@ impl Refusals {
                     request_cookies::list_facts(event).and_then(|(state, _)| header_refusal(state))
                 {
                     *self.content.entry(("cookie_list", reason)).or_default() += 1;
-                }
-            }
-            (Some("network"), Some("response_body")) => {
-                if let Some(reason) = payload()
-                    .filter(|b| b.len() == 128 && (1..=3).contains(&b[0]))
-                    .and_then(|b| response_refusal(b[4]))
-                {
-                    *self.content.entry(("response_body", reason)).or_default() += 1;
                 }
             }
             _ => {}
@@ -128,7 +157,7 @@ fn body_refusal(state: u8) -> Option<&'static str> {
         10 => "not_captured_session_budget",
         11 => "not_captured_credential_form",
         12 => "not_captured_read_incomplete",
-        13 => "not_captured_disk_reserve",
+        13 => DISK_RESERVE,
         _ => return None,
     })
 }
@@ -155,7 +184,7 @@ fn response_refusal(state: u8) -> Option<&'static str> {
         10 => "not_captured_artifact_unavailable",
         11 => "not_captured_transfer_refused",
         12 => "not_captured_session_budget",
-        13 => "not_captured_disk_reserve",
+        13 => DISK_RESERVE,
         _ => return None,
     })
 }

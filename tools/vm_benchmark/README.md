@@ -20,7 +20,9 @@ make vm-benchmark-check                                         # no browser, ne
 build that has the recorder. It starts each session with a new profile, a
 scratch `HOME`, `--localhost-only` and no viewer window, ends it, and removes
 everything but the stored evidence, the page and a record of what was captured.
-Capture again after changing the browser; the answers do not change.
+The stored
+evidence includes the records the completeness verdict reads, so a solver gets
+the same verdict as on the original session. Capture again after changing the browser; the answers do not change.
 
 `kit` makes a folder that holds the named captures, `reb-api`, the backend,
 `vmre` and a brief that names only that folder, so a solver never needs the
@@ -77,12 +79,11 @@ reads that from their code.
 | The fetched value | `get_artifact_text` of that request's response body |
 | The seal | No operation records it. `run_wasm_function` with the words and both values in `memory_writes`, a few thousand fuel and a `memory_reads` of it; or by hand from the first instructions |
 | The order the program ran | The same samples, in `sample_index` order |
-| The branch that never ran | Decrypting it, which needs the seal. No sample covers it |
+| The branch that never ran | Decrypting it, which needs the seal. No sample covers it; `inspect_wasm` with `sections=element` names the function in each slot |
 
-Two limits of the evidence. No capture records a value the machine computed, so
-every operand comes from decryption. And the table entry of a slot that never
-ran is only in the module's bytes: `inspect_wasm` does not list the element
-segment's functions. Those slots are not scored.
+One limit of the evidence: no capture records a value the machine computed, so
+every operand comes from decryption. The handlers in slots that never ran can be
+read too, but are not scored.
 
 ## The score
 
@@ -96,7 +97,8 @@ Each prints:
 3. **Unseen** (c11, c12): the instructions the captured run did not execute that the
    solver names, less those it names that did run.
 4. **Capture**: whether the solver's trust call matches the recorder's verdict.
-   `not measurable yet` where the browser cannot record.
+   `not measurable yet` where the browser cannot record: every session there is
+   unproven, so `SOLVER.md` fixes the answer and there is nothing to measure.
 
 ## Baseline
 
@@ -130,8 +132,26 @@ took 45 to 85 seconds. **c9 to c11 are also too easy.** A machine of 3 KB of
 readable JavaScript is simply read: each solver took `program.js` as plain text,
 and random names, several spellings and a long program did not get in its way.
 
-c12 was added after that round. **No solver has run it**, so nothing says yet
-how hard it is.
+A third round ran two solvers of the same model on c12, v0.6.0 Brave, kit
+folders. Neither left its folder, and each took about 2 minutes 15 seconds.
+
+| Solver | Handlers right of those run | Program | Instructions not observed |
+| --- | --- | --- | --- |
+| a | 40/40, after the key was fixed to take the inverse comparison | 24/24 | 19/19 |
+| b | 38/40 | 24/24 | 19/19 |
+
+b called a handler that duplicates the value under the top `other`, and a
+compare and jump `jump_if`, which leaves out the comparison. Both called the
+capture `trustworthy` because their decoded path fitted every sample; the brief
+now says why that is not enough.
+
+**What this shows:** encrypting the program did not stop a solver that had the
+evidence below. **What it does not show:** every dispatch was sampled (756, none
+missing), the module is small, each handler is a few readable instructions,
+there is one key, and we wrote the page. It says nothing about a capture with
+samples missing, a large or obfuscated module, keys that change, or a real
+page. It does not compare a solver with and without the tools, and two runs say
+little about spread.
 
 ## What it cannot judge
 

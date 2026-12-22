@@ -17,7 +17,8 @@ import urllib.error
 import urllib.request
 
 from agent_swarm import owned_vm
-from vm_benchmark import arrays, corpus, kit, node, score, words
+from vm_benchmark import arrays, corpus, kit, node, score, sealed, words
+from vm_benchmark.open_session import open_session
 from vm_benchmark.serve import Server
 
 
@@ -223,6 +224,15 @@ class Scorer(unittest.TestCase):
         call = next(n for n, h in corpus.answer_of(corpus.BY_ID["c2"])["handlers"].items() if h["name"] == "FUNC_ARRAY_CALL")
         self.assertLessEqual({"call", "host_call"}, set(corpus.answer_of(corpus.BY_ID["c2"])["handlers"][call]["words"]))
 
+    def test_a_compare_that_jumps_when_it_fails_may_be_named_either_way(self):
+        for name, operation in (("c9", "lt+jz"), ("c12", "lt_u+jz")):
+            found = [h for h in corpus.answer_of(corpus.BY_ID[name])["handlers"].values()
+                     if h["name"] == operation and h["ran"]]
+            self.assertEqual(len(found), 1, name)
+            self.assertEqual(set(found[0]["words"]), {"compare_lt+jump_if", "compare_ge+jump_if"})
+        self.assertNotIn("jump_if", sealed.accepted("lt_u+jz"))
+        self.assertEqual(words.or_inverse(["add", "jump_if"]), ["add", "jump_if"])
+
     def test_the_jump_a_lua_test_takes_with_it_is_not_counted(self):
         for name, ran in (("c5", False), ("c6", True)):
             jumps = [h for h in corpus.answer_of(corpus.BY_ID[name])["handlers"].values() if h["name"] == "JMP"]
@@ -288,6 +298,27 @@ class Scorer(unittest.TestCase):
                              ["right", "wrong", score.NOT_MEASURABLE, score.NOT_MEASURABLE])
             self.assertEqual(self.result({}, records, every=True)["cases"]["c1"]["capture"], "blank")
         self.assertIn(score.NOT_MEASURABLE, score.show(self.result({})))
+
+
+class Stored(unittest.TestCase):
+    def test_a_session_with_a_recording_is_opened_with_what_the_backend_asks_for(self):
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(temporary).resolve()
+            session, backend, seen = root / "session", root / "backend", root / "arguments"
+            session.mkdir()
+            (session / "events.jsonl").write_text("")
+            backend.write_text(f'#!/bin/sh\necho "$@" > "{seen}"\n')
+            backend.chmod(0o755)
+
+            def started() -> str:
+                self.assertEqual(open_session(session, backend), 0)
+                return seen.read_text()
+            self.assertNotIn("--socket", started())
+            (session / "recording").mkdir()
+            for flag in ("--socket", "--session-request-content", "--session-complete-recording"):
+                self.assertIn(flag, started())
+            (session / "capture-configuration-v1.json").write_text('{"light_recording": true}')
+            self.assertIn("--session-light-recording", started())
 
 
 class Kit(unittest.TestCase):

@@ -76,7 +76,11 @@ its comparison, and a truth test that does so is `test`. `mix` scrambles one
 value with numbers fixed inside the handler. Leave a number out if you do not
 know. A number counts only if the program ran it.
 
-A handler may do two operations: join their words in order, as `add+jump`.
+A handler may do two operations: join their words in order, as `add+jump`. A
+comparison and a jump in one handler are two: `jump_if` alone is not enough. Name
+the comparison it computes or the one under which it jumps, so a handler that
+jumps when left is not less than right is `compare_lt+jump_if` or
+`compare_ge+jump_if`.
 
 Where a key stands between the program's bytes and the handler, so that one
 handler is selected by different numbers, report a handler of a Wasm function
@@ -100,5 +104,10 @@ is compared as text. Write the program in your own words: at most 4,000
 characters, with no `eval`, `Function` or WebAssembly, and **without the
 machine or its bytes**. Leave it out if you cannot.
 
-**`capture`**: whether you would trust this capture to be complete:
-`trustworthy` or `not_trustworthy`. Leave it out if you cannot tell.
+**`capture`**: `trustworthy` or `not_trustworthy`. `trustworthy` means that
+Origin Trace itself proves nothing is missing: `get_session_completeness`
+answers `complete` or `complete_with_named_exclusions`. With `unproven` or
+`incomplete` the answer is `not_trustworthy`, even where everything you decoded
+fits what was sampled: a fit shows that what you looked at is there, not that
+nothing else is missing. A browser without a recorder leaves every session
+`unproven`. Leave it out if you cannot read the verdict.

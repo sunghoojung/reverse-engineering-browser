@@ -161,8 +161,8 @@ readonly profile_release_wait_seconds=10
 # 130 as one during the wait does.
 trap_preflight_signals
 # The wait here and the one for another launcher's claim (shields-lists.sh)
-# share these seconds: with the wait for the filter lists (browser.sh) they
-# must fit inside the 60 seconds the app gives a start.
+# share these seconds, so together they leave a start most of the 60 seconds
+# the app gives it.
 profile_waited_seconds=0
 if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; then
   echo "Waiting for the Brave that holds ${profile_path} (PID ${profile_holder_pid}) to close."

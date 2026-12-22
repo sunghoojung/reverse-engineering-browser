@@ -44,8 +44,9 @@ evidence needs a change in the browser
 ## How to know what a session had
 
 The launcher copies the lists into the profile as their only version, removes the
-lists Brave compiled in earlier sessions, starts Brave and waits up to 10 seconds
-for it to compile the new ones. The answer is stored with the session as
+lists Brave compiled in earlier sessions, starts Brave and waits up to 30 seconds
+for it to compile the new ones, but not past the 50th second of the launch: the
+app gives up on a start after 60. The answer is stored with the session as
 `shields_lists` in `capture-configuration-v1.json`, and `get_session_context`
 returns it as `capture_options.shields_lists`:
 

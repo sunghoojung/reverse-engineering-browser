@@ -291,33 +291,35 @@ release_profile`;
   }
   console.log('PASS filter lists: a stopped or killed launcher leaves a profile the next start can use');
 
-  // The waits a successful start can make fit inside the app's 60 second start limit, with room to start.
-  const profileWait = Number(launcher.match(/profile_release_wait_seconds=(\d+)/)[1]);
-  const listsWait = Number(launcher.match(/shields_lists_deadline=\$\(\(SECONDS \+ (\d+)\)\)/)[1]);
-  assert(profileWait + listsWait <= 20, `${profileWait} + ${listsWait}`);
+  // The two waits for the profile share their seconds.
   assert.match(launcher, /profile_release_wait_seconds - \$\{profile_waited_seconds:-0\}/, 'the two profile waits share their seconds');
 
   // Only the lists Brave compiled in this session make it "loaded".
   const wait = section('if [[ "${shields_lists_state:-off}" == loading ]]; then\n  shields_lists_state=not_confirmed', '# This launch never opens a DevTools');
   const record = section('# Record whether Brave loaded the lists', 'broker_pid=""');
   const summary = section('case "${shields_lists_state}" in', 'if [[ "${capture_canvas_images}" == 1 ]]; then\n  echo "Canvas');
-  const answer = async compiledNow => {
+  const answer = async (compiledNow, second) => {
     await rm(dirname(compiled), {recursive:true, force:true});
     if (compiledNow) await put(compiled, 'compiled');
     await writeFile(at('configuration'), '{"shields_lists": {\n    "state": "loading",\n    "components": 2\n  }}');
     const result = spawnSync(shell, ['-c', `set -euo pipefail; brave_pid=$$; embedded_session=0; shields_lists_state=loading
 shields_lists_version=1.0.10; profile_path="$1"; capture_configuration_path="$2"; capture_configuration_temporary="$2.tmp"
 ${record}
-${wait.replace('SECONDS + 10', 'SECONDS + 1')}
+SECONDS=${second}
+${wait}
+((SECONDS <= ${second} + 5)) || { echo "waited until second \${SECONDS}" >&2; exit 1; }
 ${summary}`, 'sh', profile, at('configuration')], {encoding:'utf8'});
     assert.equal(result.status, 0, result.stderr);
     return [JSON.parse(await readFile(at('configuration'), 'utf8')).shields_lists.state, result.stdout];
   };
-  const [loaded, says] = await answer(true);
-  assert.equal(loaded, 'loaded');
+  // The app gives up on a start after 60 seconds. However late the launch comes
+  // to this wait, it is over by second 50, and it looks at least once.
+  for (const second of [0, 49, 55]) assert.equal((await answer(true, second))[0], 'loaded', `${second}`);
+  const [, says] = await answer(true, 0);
   assert.match(says, /^Shields filter lists: on, default list 1\.0\.10;/);
-  const [unconfirmed, doubts] = await answer(false);
+  const [unconfirmed, doubts] = await answer(false, 49);
   assert.equal(unconfirmed, 'not_confirmed');
+  assert.equal((await answer(false, 55))[0], 'not_confirmed');
   assert.match(doubts, /^Shields filter lists: not confirmed;/);
   assert.doesNotMatch(launcher, /as (?:in )?the official Brave/);
   // The updater never reaches Brave's server, with lists or without.

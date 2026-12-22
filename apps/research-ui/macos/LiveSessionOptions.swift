@@ -174,7 +174,8 @@ struct LiveSessionOptions: Equatable {
   var panelState: [String: Any] { panelState(held: []) }
 
   // `saved` false marks a choice that is not saved (Fresh profile, the filter
-  // lists, the pausing debugger), which an open panel keeps when Settings sends new defaults.
+  // lists, the experiments), which an open panel keeps when Settings sends new
+  // defaults.
   func panelState(held: Set<String>) -> [String: Any] {
     let saved = Set(Self.savedFields.map(\.key))
     return Dictionary(uniqueKeysWithValues: Self.fields.map {
@@ -221,10 +222,11 @@ struct LiveSessionOptions: Equatable {
     return options
   }
 
-  // Fresh profile and the filter lists are choices for this app run and the two experiments for one
-  // session, so none is saved. Saved, the first would start every later run's
-  // automatic session signed out, and the others would turn an experiment on
-  // with no panel on screen to show it was chosen (SAFETY.md).
+  // Fresh profile and the filter lists are choices for this app run and the two
+  // experiments for one session, so none is saved. Saved, the first would start
+  // every later run's automatic session signed out, and the others would block
+  // scripts or turn an experiment on with no panel on screen to show it was
+  // chosen (SAFETY.md).
   private static let savedFields = fields.filter {
     !["fresh_profile", "shields_lists", "native_debugger", "complete_recording"].contains($0.key)
   }

@@ -807,7 +807,7 @@ atomically) and holding no key, token or captured value
 
 | File | Holds | Other path |
 | --- | --- | --- |
-| `live-session-preferences-v1.json` | The capture mode and session options other than Fresh profile; the start panel saves here too | `REB_LIVE_SESSION_PREFERENCES` |
+| `live-session-preferences-v1.json` | The capture mode and session options other than the per-session ones; the start panel saves here too | `REB_LIVE_SESSION_PREFERENCES` |
 | `settings-v1.json` | `data_sharing` only | `REB_SETTINGS_STORE` |
 
 Provider keys stay in the macOS Keychain, and the dock's provider, payment and
@@ -833,8 +833,9 @@ A change saved while a session runs applies when the next session starts, and
 Settings says so while one runs. An open start panel takes a saved capture
 change at once, but only the defaults that changed, and names them. Every
 other choice made in the panel stays, so a Settings change to one option never
-brings Content or another option back, and neither do its per-session choices,
-Fresh profile and the pausing debugger, which Settings does not hold. A
+brings Content or another option back, and neither do its per-session choices
+(Fresh profile, Shields filter lists, the pausing debugger and complete
+recording), which Settings does not hold. A
 dependent option stays off while the panel has its prerequisite off. A Start
 sent before the panel saw the change is refused, so a session never starts
 from values Settings replaced. `REB_NATIVE_WASM_CALL_INDIRECT=0` has no saved setting: it holds
@@ -1502,7 +1503,7 @@ Again** after a session that ran (the ended and failed panels say so), the
 next panel, and any automatic session later in the run start with it off, so
 each session that can pause a page is one the researcher chose in the panel.
 **Complete recording (experiment)** is held the same way, for the same reason.
-Settings lists none of the three: they are per-session choices. While any choice differs
+Settings lists none of these, nor **Shields filter lists**: they are per-session choices. While any choice differs
 from its
 default, **Advanced options** says how many (for example **2 changed**).
 `REB_AUTOMATIC_CAPTURE_MODE=metadata`
@@ -1523,6 +1524,7 @@ either on in the app, only in `make live`.
 | Option | Default | Environment variable |
 | --- | --- | --- |
 | **Fresh profile** | Off | `REB_FRESH_PROFILE` |
+| **Shields filter lists** | Off | None (an inherited `REB_BRAVE_COMPONENTS` never reaches an app session) |
 | **Request stacks** | On | `REB_NATIVE_REQUEST_STACKS` |
 | **Promise stacks** (turns on request stacks) | Off | `REB_NATIVE_PROMISE_STACKS` |
 | **Wasm dispatch sampling** | On | `REB_NATIVE_WASM_DISPATCH` |
@@ -1540,6 +1542,17 @@ A switch whose capture categories the session's mask lacks stays off, as the
 defaults always have, instead of failing the launch. Complete recording is the
 exception: it keeps all of those, so a mask that lacks a category refuses the
 start with a cause instead of recording less.
+
+**Shields filter lists** gives a session the ad and tracker lists prepared in
+`~/.config/origin-trace/shields-lists/default`
+([how to prepare them](../../docs/development/brave-filter-lists.md)). Blocked
+scripts then do not run, so they are not recorded, and Brave runs scripts of its
+own in pages. It holds for the app run, as Fresh profile does, and is never
+saved. A missing or incomplete folder refuses the start with that cause. Every
+live session's title bar says what it had, read from `/api/session/context`
+(`capture_options.shields_lists`): **Filter lists off**, **Filter lists** with
+the version of the default list, or **Filter lists not confirmed** when Brave did
+not report compiling them.
 
 **Complete recording (experiment)** keeps request content, request stacks and
 every step its pages take, Wasm branches included, and lets the page wait for room instead of dropping a

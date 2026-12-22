@@ -642,8 +642,8 @@ final class LiveSessionCoordinator {
   // Reports the published workspace or a timeout; the termination handler
   // reports an exit. Broker and receiver each allow 5 seconds and the backend
   // 15 before they report their own failure. A start that succeeds may first
-  // wait 10 seconds for the profile and 10 for Brave to compile filter lists
-  // (scripts/live-session).
+  // wait 10 seconds for the profile, and its wait for Brave to compile filter
+  // lists ends 50 seconds after the launch (scripts/live-session).
   private static func waitForReadiness(
     process child: Process,
     handshakeURL: URL,

@@ -431,14 +431,15 @@ index 9286f771..106b4e7f 100644
  // |inner| when the isolate records, else is |inner|.
  V8_EXPORT_PRIVATE base::TimezoneCache* RebWrapTimezoneCache(
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
-index 8bf27303..e113f22a 100644
+index 8bf27303..b77b8f5a 100644
 --- a/src/reb-replay/replayer.cc
 +++ b/src/reb-replay/replayer.cc
-@@ -795,6 +795,15 @@ void Replayer::FillProperties(v8::Local<v8::Object> object,
+@@ -795,6 +795,16 @@ void Replayer::FillProperties(v8::Local<v8::Object> object,
                                       : key->ToString(context)
                                             .ToLocalChecked()
                                             .As<v8::Name>();
-+      if (is_error && name->StringEquals(Text("stack")) && value->IsString()) {
++      if (is_error && name->IsString() && value->IsString() &&
++          name.As<v8::String>()->StringEquals(Text("stack"))) {
 +        // The lines of the frames are what V8 captured again just now. Any
 +        // other text is one the embedder brought, and the accessor takes it.
 +        const std::string text = *v8::String::Utf8Value(isolate_, value);
@@ -464,7 +465,7 @@ index 985beb0e..c0cd78bd 100644
    }
    constexpr uint64_t kNeeded = Recorder::kCoversJavaScript |
 diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
-index 57b2b513..40f7536b 100644
+index 57b2b513..3abe06f8 100644
 --- a/src/wasm/wasm-js.cc
 +++ b/src/wasm/wasm-js.cc
 @@ -4,6 +4,7 @@
@@ -959,6 +960,16 @@ index 57b2b513..40f7536b 100644
  
    // The first parameter is a buffer source, we have to check if we are allowed
    // to compile it.
+@@ -3867,7 +3972,8 @@ std::unique_ptr<WasmStreaming> StartStreamingForTesting(
+     std::shared_ptr<wasm::CompilationResultResolver> resolver) {
+   return std::make_unique<WasmStreaming>(
+       std::make_unique<WasmStreaming::WasmStreamingImpl>(
+-          isolate, "StartStreamingForTesting", CompileTimeImports{}, resolver));
++          isolate, "StartStreamingForTesting", CompileTimeImports{}, resolver,
++          0));
+ }
+ }  // namespace wasm
+ 
 diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
 index e95249c1..2155a026 100644
 --- a/src/wasm/wasm-reb-recording.cc

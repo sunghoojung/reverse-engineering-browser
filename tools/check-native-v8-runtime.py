@@ -158,7 +158,7 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsRecordingCostIsPrinted",
     "test-reb-js-recording/RebJsUncoveredRecordReplacesTheChecks",
     "test-reb-js-recording/RebJsSnapshotCodeIsCompiledAgain",
-    "test-reb-js-recording/RebJsCodeCacheIsRefusedWhileRecording",
+    "test-reb-js-recording/RebJsNoCodeCacheEntersOrLeavesARecording",
     "test-reb-js-recording/RebJsRealmsWithoutAnIdAreToldApart",
     "test-reb-js-recording/RebJsEveryDecisionSeesBothArms",
     "test-reb-js-recording/RebJsMoreCorpusDecodesToTheRealExecution",

@@ -67,12 +67,18 @@ impl App {
                     return Err(Error::new(404, "This session has no recording"));
                 };
                 if !recording.stream_numbers().contains(&stream) {
-                    return Err(Error::new(
-                        404,
-                        format!("The recording has no stream {stream}"),
-                    ));
+                    // A recording that cannot be read is damage, not a wrong
+                    // stream number.
+                    return Err(match &recording.manifest_error {
+                        Some(why) => failure(StreamError::new(
+                            Reason::Container,
+                            format!("the recording cannot be read: {why}"),
+                        )),
+                        None => Error::new(404, format!("The recording has no stream {stream}")),
+                    });
                 }
                 let reader = service.reader(&folder, stream).map_err(failure)?;
+                reader.recheck(&recording).map_err(failure)?;
                 reader.expect_steps().map_err(failure)?;
                 Ok(reader)
             })

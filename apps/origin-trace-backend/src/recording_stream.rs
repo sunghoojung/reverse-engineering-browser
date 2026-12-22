@@ -16,6 +16,7 @@
 #![allow(dead_code)]
 
 pub mod build;
+pub mod chunk_check;
 pub mod code_cache;
 pub mod cursor;
 pub mod dispatch;

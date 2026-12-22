@@ -60,7 +60,6 @@ fn browser_internal_exclusions_are_named_counts_not_gaps() {
     std::fs::write(&store, lines.join("\n") + "\n").unwrap();
     let state = CaptureState {
         instance_id: "1:2",
-        store: &store,
         capture_mode: "live",
         broker_connected: true,
         capture_stopped: false,
@@ -180,7 +179,6 @@ fn buffers_left_out_on_purpose_are_not_reported_as_losses() {
     std::fs::write(&store, lines.join("\n") + "\n").unwrap();
     let state = CaptureState {
         instance_id: "1:2",
-        store: &store,
         capture_mode: "live",
         broker_connected: true,
         capture_stopped: false,

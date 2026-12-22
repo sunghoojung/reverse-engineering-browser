@@ -136,7 +136,6 @@ fn summary_counts_frames_gaps_and_names_what_went_wrong() {
     std::fs::write(&store, lines.join("\n") + "\n").unwrap();
     let state = CaptureState {
         instance_id: "1:2",
-        store: &store,
         capture_mode: "live",
         broker_connected: true,
         capture_stopped: false,
@@ -221,7 +220,6 @@ fn an_empty_idle_store_explains_itself() {
     let store = root.path().join("events.jsonl");
     let state = CaptureState {
         instance_id: "1:2",
-        store: &store,
         capture_mode: "idle",
         broker_connected: false,
         capture_stopped: false,

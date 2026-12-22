@@ -120,6 +120,11 @@ impl origin_trace::Evidence for StoredEvidence<'_> {
             None => self.tail_event(|tail, _| tail == reference),
         })
     }
+    fn missing_edge_store(&self) -> Option<String> {
+        self.edges
+            .is_none()
+            .then(|| self.indexes.edges.index.source_name())
+    }
     fn edges_from(&mut self, reference: &Reference) -> Result<Vec<Value>> {
         let mut edges = match self.edges.as_mut() {
             Some(file) => self.indexes.edges.records(

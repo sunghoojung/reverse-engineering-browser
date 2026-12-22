@@ -36,6 +36,7 @@ mod session_completeness;
 mod session_summary;
 mod source_facts;
 mod source_format;
+mod stored_files;
 mod support;
 mod transport;
 mod vm_analysis;

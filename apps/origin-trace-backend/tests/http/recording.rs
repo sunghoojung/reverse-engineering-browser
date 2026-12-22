@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 /// A stream that has its `stream_begin` and `stream_end` and nothing else, in
 /// the one chunk the contract's container holds, with its manifest.
-fn write_recording(server: &Server) {
+pub(crate) fn write_recording(server: &Server) {
     write_recording_of(server, 1, 3);
 }
 
@@ -51,7 +51,7 @@ fn write_recording_of(server: &Server, version: u64, coverage: u64) {
 
 /// The listing, read again until the background worker has indexed the stream
 /// far enough for a verdict: a request never waits for the index.
-async fn whole_listing(server: &Server) -> Value {
+pub(crate) async fn whole_listing(server: &Server) -> Value {
     for _ in 0..400 {
         let response = server.get("/api/recording/streams").await;
         let bytes = assert_contract_response(response, "get", "/api/recording/streams", 200).await;

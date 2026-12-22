@@ -1,0 +1,448 @@
+//! Evidence that was whole when the session ended and is not now, and losses
+//! the session's own records count: each is a cause that names the file or
+//! says what its count counts, and none reads as complete.
+use super::*;
+use crate::{
+    recording_stream::tests::{
+        files::{Disk, StreamSpec},
+        reader::looped,
+    },
+    session_completeness::{derived_stores, files::Stores, recording, recording_files},
+};
+use std::{
+    fs,
+    os::unix::fs::FileExt,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+fn message<'a>(verdict: &'a Value, code: &str) -> &'a str {
+    cause(verdict, code)["message"].as_str().unwrap()
+}
+
+/// A session of a complete recording of two streams, with the report that says
+/// it is whole.
+fn recorded() -> Disk {
+    let disk = Disk::new();
+    let whole = |stream| StreamSpec::new(stream, looped(3, 2).0, "ended");
+    disk.write(&[whole(1), whole(2)], true);
+    std::thread::sleep(Duration::from_millis(30));
+    let streams = [1, 2].map(|stream| {
+        json!({"stream": stream, "process_id": 500 + stream, "thread_id": 7, "thread_kind": 1,
+            "state": "ended", "words": 50, "records": 12, "whole": true,
+            "conditions": [true, true, true, true], "failures": []})
+    });
+    fs::write(
+        disk.session().join(recording::REPORT_FILE),
+        json!({"schema": "reb-recording-verification-v1", "directory": "/session/recording",
+            "browser_reasons": [], "manifest_readable": true, "closed": true, "session_id": "42",
+            "words": 100, "incomplete": [], "unlisted_streams": [], "whole_streams": 2,
+            "condition_5_checked": false, "complete": true,
+            "streams": streams})
+        .to_string(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(30));
+    disk
+}
+
+/// The verdict of the session in `folder` as the backend reads it now.
+fn judged(folder: &Path, verify: bool) -> Value {
+    let mut case = Case::complete();
+    case.files.configuration = Record::Present({
+        let mut configuration = configuration();
+        configuration["complete_recording"] = json!(true);
+        configuration
+    });
+    let mut stop = broker("stopped", true, "stop_signal");
+    stop["session_id"] = json!("42");
+    case.files.broker_stop = Record::Present(stop);
+    case.files.receiver_stop = Record::Present({
+        let mut stop = receiver("stopped", true);
+        stop["session_id"] = json!("42");
+        stop
+    });
+    for stream in &mut case.ends.reported {
+        stream.session = 42;
+    }
+    case.files.recording = recording::read(folder);
+    case.files.recording_files = recording_files::read(folder, false, verify, soon());
+    case.verdict()
+}
+
+/// Changes one byte of a file in place.
+fn flip(path: &Path) {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let at = file.metadata().unwrap().len() / 2;
+    let mut byte = [0u8];
+    file.read_exact_at(&mut byte, at).unwrap();
+    file.write_all_at(&[byte[0] ^ 1], at).unwrap();
+}
+
+#[test]
+fn the_files_of_a_recording_are_looked_at_and_read_back_when_asked() {
+    let disk = recorded();
+    let verdict = judged(disk.session(), false);
+    assert_eq!(verdict["verdict"], "complete", "{verdict:#}");
+    assert_eq!(verdict["recording"]["files"]["listed"], "2");
+    assert_eq!(verdict["recording"]["files"]["read_back"], "0");
+    let verdict = judged(disk.session(), true);
+    assert_eq!(verdict["verdict"], "complete", "{verdict:#}");
+    assert_eq!(verdict["recording"]["files"]["read_back"], "2");
+}
+
+#[test]
+fn a_recording_file_that_changed_after_the_report_is_a_loss_by_name() {
+    type Damage = (&'static str, fn(PathBuf), &'static str, &'static str);
+    let cases: [Damage; 4] = [
+        (
+            "a flipped bit",
+            |chunk| flip(&chunk),
+            "recording_files_damaged",
+            "recording/streams/1/0.rebr does not hash to its digest",
+        ),
+        (
+            "half a chunk",
+            |chunk| {
+                let file = fs::OpenOptions::new().write(true).open(chunk).unwrap();
+                let bytes = file.metadata().unwrap().len();
+                file.set_len(bytes / 2).unwrap();
+            },
+            "recording_files_damaged",
+            "recording/streams/1/0.rebr ",
+        ),
+        (
+            "no chunk",
+            |chunk| fs::remove_file(chunk).unwrap(),
+            "recording_files_missing",
+            "recording/streams/1/0.rebr",
+        ),
+        (
+            "no folder of the stream",
+            |chunk| fs::remove_dir_all(chunk.parent().unwrap()).unwrap(),
+            "recording_files_missing",
+            "recording/streams/1/0.rebr",
+        ),
+    ];
+    for (what, damage, code, named) in cases {
+        let disk = recorded();
+        // Seen whole by this backend first, and not at all by the other.
+        for seen in [true, false] {
+            let disk = if seen { &disk } else { &recorded() };
+            if seen {
+                assert_eq!(judged(disk.session(), true)["verdict"], "complete");
+            }
+            damage(disk.chunk_path(1, 0));
+            let verdict = judged(disk.session(), false);
+            assert_eq!(verdict["verdict"], "incomplete", "{what}: {verdict:#}");
+            assert_eq!(codes(&verdict, "loss"), [code], "{what}");
+            assert!(message(&verdict, code).contains(named), "{what}");
+            let files = cause(&verdict, code)["files"].as_array().unwrap();
+            assert_eq!(files.len(), 1, "{what}");
+            assert!(
+                files[0]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("recording/streams/1/0.rebr")
+            );
+        }
+    }
+}
+
+/// A disk that fails changes bytes and no time: only reading them finds it.
+#[test]
+fn damage_that_left_the_times_as_they_were_is_found_by_reading_back() {
+    let disk = recorded();
+    let chunk = disk.chunk_path(2, 0);
+    flip(&chunk);
+    // The report is newer than the chunk, as when the chunk was damaged and
+    // its times say it was not.
+    std::thread::sleep(Duration::from_millis(30));
+    let report = disk.session().join(recording::REPORT_FILE);
+    let text = fs::read(&report).unwrap();
+    fs::write(&report, text).unwrap();
+    assert_eq!(judged(disk.session(), false)["verdict"], "complete");
+    let verdict = judged(disk.session(), true);
+    assert!(
+        message(&verdict, "recording_files_damaged").contains("recording/streams/2/0.rebr"),
+        "{verdict:#}"
+    );
+    // What was found stays found.
+    assert_eq!(judged(disk.session(), false)["verdict"], "incomplete");
+}
+
+#[test]
+fn a_recording_without_its_manifest_or_its_folder_is_a_loss() {
+    let disk = recorded();
+    fs::remove_file(disk.session().join("recording/manifest.json")).unwrap();
+    let verdict = judged(disk.session(), false);
+    assert!(
+        message(&verdict, "recording_files_missing").contains("recording/manifest.json"),
+        "{verdict:#}"
+    );
+    fs::remove_dir_all(disk.session().join("recording")).unwrap();
+    let verdict = judged(disk.session(), false);
+    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(
+        cause(&verdict, "recording_files_missing")["files"],
+        json!(["recording/"])
+    );
+}
+
+#[test]
+fn a_chunk_the_manifest_does_not_list_leaves_the_recording_unproven() {
+    let disk = recorded();
+    fs::copy(disk.chunk_path(1, 0), disk.chunk_path(1, 1)).unwrap();
+    let verdict = judged(disk.session(), false);
+    assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
+    assert!(
+        message(&verdict, "recording_files_unlisted").contains("recording/streams/1/1.rebr"),
+        "{verdict:#}"
+    );
+}
+
+/// The trace store holds `trace`, the signal store `signals`, and the broker
+/// says it wrote two lines to each.
+fn derived(trace: Option<&str>, signals: Option<&str>) -> Value {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    for (name, content) in [
+        ("origin-trace.jsonl", trace),
+        ("request-signals.jsonl", signals),
+    ] {
+        if let Some(content) = content {
+            fs::write(path(name), content).unwrap();
+        }
+    }
+    let mut case = Case::complete();
+    let mut stop = broker("stopped", true, "stop_signal");
+    stop["stores"]["origin_trace_lines"] = json!(2);
+    stop["stores"]["request_signal_lines"] = json!(2);
+    case.files.broker_stop = Record::Present(stop);
+    case.files.derived = derived_stores::read(
+        &path("origin-trace.jsonl"),
+        &path("request-signals.jsonl"),
+        false,
+        soon(),
+    );
+    case.verdict()
+}
+
+#[test]
+fn a_trace_or_signal_store_that_is_not_what_the_broker_wrote_is_named() {
+    let whole = Some("{\"a\":1}\n{\"a\":2}\n");
+    assert_eq!(derived(whole, whole)["verdict"], "complete");
+    let named = |verdict: &Value, code: &str, file: &str, words: &str| {
+        // They are made from the events, so nothing captured is lost.
+        assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
+        assert_eq!(codes(verdict, "unproven"), [code]);
+        assert_eq!(cause(verdict, code)["file"], file);
+        let message = message(verdict, code);
+        assert!(
+            message.contains(file) && message.contains(words),
+            "{message}"
+        );
+    };
+    let missing = "derived_store_missing";
+    named(
+        &derived(None, whole),
+        missing,
+        "origin-trace.jsonl",
+        "2 lines",
+    );
+    named(
+        &derived(whole, None),
+        missing,
+        "request-signals.jsonl",
+        "2 lines",
+    );
+    let damaged = "derived_store_damaged";
+    let short = Some("{\"a\":1}\n");
+    named(
+        &derived(short, whole),
+        damaged,
+        "origin-trace.jsonl",
+        "1 line ",
+    );
+    let torn = Some("{\"a\":1}\nxxxxxxx\n");
+    named(
+        &derived(whole, torn),
+        damaged,
+        "request-signals.jsonl",
+        "line 2",
+    );
+}
+
+#[test]
+fn an_event_store_that_is_gone_is_a_loss_and_not_an_empty_session() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    fs::create_dir(path("artifacts")).unwrap();
+    let mut stop = broker("stopped", true, "stop_signal");
+    stop["stores"]["events_bytes"] = json!(4096);
+    fs::write(path("events.jsonl.broker-stop-v1.json"), stop.to_string()).unwrap();
+    let (events, trace, signals, artifacts) = (
+        path("events.jsonl"),
+        path("origin-trace.jsonl"),
+        path("request-signals.jsonl"),
+        path("artifacts"),
+    );
+    let stores = Stores {
+        events: &events,
+        trace: &trace,
+        signals: &signals,
+        artifacts: &artifacts,
+    };
+    let verdict = |stores: &Stores<'_>| {
+        let mut indexes = crate::event_index::Indexes::new(&events, &trace, &signals);
+        let files = crate::session_summary::completeness_files(stores, false);
+        crate::session_summary::completeness(&mut indexes, &files, false, soon()).unwrap()
+    };
+    let gone = verdict(&stores);
+    assert_eq!(gone["verdict"], "incomplete", "{gone:#}");
+    assert!(message(&gone, "store_missing").contains("events.jsonl"));
+    assert!(message(&gone, "store_missing").contains("4096 bytes"));
+    // Nothing says there ever was one: nothing is known, and nothing is lost.
+    fs::remove_file(path("events.jsonl.broker-stop-v1.json")).unwrap();
+    let never = verdict(&stores);
+    assert_eq!(never["verdict"], "unproven");
+    assert_eq!(codes(&never, "unproven"), ["no_event_store"]);
+}
+
+#[test]
+fn a_damaged_manifest_is_a_cause_that_names_the_file_and_the_line() {
+    let mut case = Case::complete();
+    case.files.artifact_store.scan.damaged = 1;
+    case.files.artifact_store.scan.repeated = 2;
+    case.files.artifact_store.scan.first_damage = Some("line 21: it is not JSON".to_owned());
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "unproven");
+    let found = cause(&verdict, "artifact_manifest_damaged");
+    assert_eq!(
+        (&found["count"], &found["file"]),
+        (&json!("3"), &json!("manifest.jsonl"))
+    );
+    let message = found["message"].as_str().unwrap();
+    assert!(
+        message.contains("1 line does not read as an artifact record and 2 lines repeat")
+            && message.contains("line 21"),
+        "{message}"
+    );
+}
+
+#[test]
+fn headers_and_cookie_lists_on_no_request_are_a_loss() {
+    let mut case = Case::complete();
+    case.unattributed = Unattributed {
+        blocks: 28,
+        lists: 14,
+    };
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "incomplete");
+    let found = cause(&verdict, "network_headers_unattributed");
+    assert_eq!(
+        (
+            &found["count"],
+            &found["header_blocks"],
+            &found["cookie_lists"]
+        ),
+        (&json!("42"), &json!("28"), &json!("14"))
+    );
+    case.unattributed = Unattributed {
+        blocks: 1,
+        lists: 0,
+    };
+    assert!(
+        message(&case.verdict(), "network_headers_unattributed")
+            .starts_with("1 network header block and 0 cookie lists arrived")
+    );
+}
+
+#[test]
+fn a_named_gap_says_what_its_count_counts() {
+    let told = |reason: &str, count: u64| {
+        let mut case = Case::complete();
+        case.totals.named_gaps = vec![NamedGap {
+            category: "vm".to_owned(),
+            reason: reason.to_owned(),
+            count,
+        }];
+        let verdict = case.verdict();
+        assert_eq!(verdict["verdict"], "incomplete");
+        let found = cause(&verdict, "named_gap");
+        assert_eq!(found["count"], count.to_string());
+        (
+            found["unit"].as_str().unwrap().to_owned(),
+            found["message"].as_str().unwrap().to_owned(),
+        )
+    };
+    for (reason, overflow) in [
+        (
+            "native_wasm_dispatch_budget_incomplete",
+            Some("wasm_dispatch_overflow"),
+        ),
+        (
+            "native_wasm_indirect_site_budget_incomplete",
+            Some("wasm_indirect_overflow"),
+        ),
+        (
+            "native_wasm_indirect_module_backlog",
+            Some("wasm_indirect_overflow"),
+        ),
+        ("native_wasm_execution_budget_incomplete", None),
+        ("native_wasm_dispatch_filtered", None),
+    ] {
+        let (unit, message) = told(reason, 5);
+        assert_eq!(unit, "sampling_windows", "{reason}");
+        assert!(
+            message.contains("5 sampling windows") && !message.contains("records"),
+            "{message}"
+        );
+        assert_eq!(
+            message.contains("omitted_count"),
+            overflow.is_some(),
+            "{message}"
+        );
+        assert!(overflow.is_none_or(|kind| message.contains(kind)));
+    }
+    let (unit, message) = told("native_wasm_dispatch_transport_unavailable", 5);
+    assert_eq!(unit, "records");
+    assert!(message.starts_with("5 vm records were not kept"));
+    let (_, message) = told("native_wasm_module_backlog", 1);
+    assert!(message.starts_with("1 vm record was not kept"), "{message}");
+    assert_eq!(
+        told("native_guest_module_backlog", 2).0,
+        "guest_adapter_configurations"
+    );
+}
+
+#[test]
+fn one_of_a_thing_reads_as_one() {
+    let mut case = Case::complete();
+    case.exclusions = vec![(REUSES, 1)];
+    let mut stop = receiver("stopped", true);
+    stop["streams"] = json!({"opened": 3, "finished": 2, "aborted": 1, "abandoned": 0,
+        "open_at_stop": 0, "dropped_after_refusal": 0});
+    case.files.receiver_stop = Record::Present(stop);
+    let verdict = case.verdict();
+    assert!(message(&verdict, "capture_exclusion").starts_with("1 memory-cache reuse was counted"));
+    let aborted = message(&verdict, "artifact_streams_aborted");
+    assert!(
+        aborted.starts_with("1 stream was aborted by the sender before it finished")
+            && aborted.contains("that artifact is not stored"),
+        "{aborted}"
+    );
+    case.exclusions = vec![(REUSES, 3)];
+    assert!(
+        message(&case.verdict(), "capture_exclusion")
+            .starts_with("3 memory-cache reuses were counted")
+    );
+}

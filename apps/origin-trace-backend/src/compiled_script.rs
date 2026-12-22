@@ -6,6 +6,7 @@
 //! the overlay's encoder; a record any of them refuses is neither decoded nor
 //! counted. Versions 1 and 2 are read as they were written: they have no
 //! outcome, origin or world, which the decoded object says by omitting them.
+//! Version 4 is version 3 for a script Brave's Shields injected (flag bit 8).
 use crate::event_window::unsigned;
 use serde_json::{Value, json};
 
@@ -54,7 +55,9 @@ pub const ORIGINS: [&str; 15] = [
 ];
 /// The largest world ID Blink assigns; a larger one is not a world.
 const MAX_WORLD: u32 = 0x7fff_ffff;
-const FLAGS: [(u32, &str); 8] = [
+/// Brave's Shields injected the script: a version 4 record, and only that one.
+pub const SHIELDS_INJECTED: u32 = 1 << 8;
+const FLAGS: [(u32, &str); 9] = [
     (1 << 0, "lone_surrogates"),
     (1 << 1, "handler_element_scope"),
     (1 << 2, "handler_form_owner_scope"),
@@ -63,6 +66,7 @@ const FLAGS: [(u32, &str); 8] = [
     (1 << 5, "handler_name_truncated"),
     (1 << 6, "error_text"),
     (1 << 7, "text_not_read"),
+    (SHIELDS_INJECTED, "shields_injected"),
 ];
 const HANDLER_FLAGS: u32 = (1 << 6) - 1 - 1;
 const ERROR_TEXT: u32 = 1 << 6;
@@ -173,7 +177,7 @@ pub fn decode(event: &Value) -> Option<Record> {
     let payload: [u8; PAYLOAD_BYTES] = bytes.try_into().ok()?;
     let field = |at, size| le(&payload, at, size);
     let version = field(0, 2);
-    if !(1..=3).contains(&version) || field(2, 2) != PAYLOAD_BYTES as u64 {
+    if !(1..=4).contains(&version) || field(2, 2) != PAYLOAD_BYTES as u64 {
         return None;
     }
     let (kind, retention, outcome, origin) = (payload[4], payload[5], payload[6], payload[7]);
@@ -263,6 +267,8 @@ pub fn decode(event: &Value) -> Option<Record> {
             && (wasm || u64::from(first) + 3 * u64::from(count) > length))
         // An error text goes with a module outcome that has one.
         || (flags & ERROR_TEXT != 0 && !(wasm && (1..=3).contains(&outcome)))
+        || (flags & SHIELDS_INJECTED != 0) != (version == 4)
+        || (flags & SHIELDS_INJECTED != 0 && wasm)
         // An unread text is a script's, and nothing was kept or hashed.
         || (flags & TEXT_NOT_READ != 0 && (wasm || retention != 7))
         // Only a compile that produced a script has a V8 script ID.
@@ -282,7 +288,7 @@ pub fn decode(event: &Value) -> Option<Record> {
         return None;
     }
     Some(Record {
-        version: 3,
+        version: version as u8,
         kind,
         retention,
         outcome,

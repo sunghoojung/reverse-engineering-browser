@@ -48,6 +48,9 @@ async fn backend_map_guesses_the_stack_from_headers_without_values() {
         b"application/json; protocol=h2",
     );
     api["status_code"] = json!(200);
+    // A request Shields refused, and a script Shields ran under the page's URL.
+    let mut refused = event(11, 19, "request_failed", 10, b"blocked_by_shields");
+    refused["error_code"] = json!(-20);
     let events = vec![
         event(1, 17, "request_started", 0, b"GET app.example.test"),
         event(2, 17, "request_target", 1, &target(b"/")),
@@ -64,6 +67,8 @@ async fn backend_map_guesses_the_stack_from_headers_without_values() {
         ),
         api,
         event(9, 18, "request_completed", 7, b""),
+        event(10, 19, "request_started", 0, b"GET ads.example.net"),
+        refused,
     ];
     server.file("events.jsonl", &jsonl(&events));
     let hash = hex::encode(Sha256::digest(block));
@@ -88,10 +93,21 @@ async fn backend_map_guesses_the_stack_from_headers_without_values() {
     };
     server.file(&format!("artifacts/blobs/{script_hash}.bin"), script);
     server.file(&format!("artifacts/blobs/{other_hash}.bin"), other);
+    let injected: &[u8] = b"window.next={version:\"1.2.3\"};";
+    let injected_hash = hex::encode(Sha256::digest(injected));
+    server.file(&format!("artifacts/blobs/{injected_hash}.bin"), injected);
+    let added = |id: &str, origin: &str| {
+        let mut added = script_artifact(id, "app.example.test", &injected_hash, injected);
+        added["capture_origin"] = json!(origin);
+        added["execution_context_id"] = json!("3");
+        added
+    };
     server.file(
         "artifacts/manifest.jsonl",
         format!(
-            "{artifact}\n{}\n{}\n",
+            "{}\n{}\n{artifact}\n{}\n{}\n",
+            added("8", "shields_injected"),
+            added("9", "stack_script"),
             script_artifact("6", "app.example.test", &script_hash, script),
             script_artifact("7", "elsewhere.test", &other_hash, other)
         )
@@ -107,7 +123,7 @@ async fn backend_map_guesses_the_stack_from_headers_without_values() {
         let tag = response.headers()["etag"].to_str().unwrap().to_owned();
         let bytes = assert_contract_response(response, "get", route, 200).await;
         let map: Value = serde_json::from_slice(&bytes).unwrap();
-        if map["coverage"]["complete"] == true && map["coverage"]["rows"] == 2 {
+        if map["coverage"]["complete"] == true && map["coverage"]["rows"] == 3 {
             break (map, tag);
         }
         answers += 1;
@@ -149,6 +165,18 @@ async fn backend_map_guesses_the_stack_from_headers_without_values() {
         json!([{"value": "14.2.3", "count": 1}])
     );
     assert_eq!(map["coverage"]["scripts_read"], 1);
+    assert_eq!(map["coverage"]["shields_scripts_left_out"], 2);
+    assert_eq!(map["coverage"]["shields_blocked_entries"], 1);
+    let har = server.get("/api/requests/har").await;
+    let har = assert_contract_response(har, "get", "/api/requests/har", 200).await;
+    let har: Value = serde_json::from_slice(&har).unwrap();
+    let marks: Vec<&Value> = har["log"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| &entry["_reb"]["shields"])
+        .collect();
+    assert_eq!(json!(marks), json!([null, null, "blocked"]));
     assert_eq!(find("react")["basis"], "implied");
     let cloudflare = find("cloudflare");
     assert_eq!(cloudflare["details"]["pop"][0]["value"], "SJC");

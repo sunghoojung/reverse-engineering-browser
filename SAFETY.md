@@ -243,9 +243,10 @@ it.
   version (`capture_options.shields_lists`). A session the app or an agent
   starts never has them, and a localhost-only session refuses them. With them
   the browser changes what is observed: a blocked script does not run and its
-  request is recorded only as failed, without naming Shields, and Brave edits
-  pages and runs scripts of its own in them, which the evidence stores like
-  the page's own code. `loaded` names the lists Brave compiled; it does not
+  request is recorded as failed, and Brave edits pages and runs scripts of its
+  own in them. A browser with patch `0029` names Shields on the request it
+  refused and on the scripts it ran; an older one stores them like the page's
+  own. `loaded` names the lists Brave compiled; it does not
   say a page was blocked as the official Brave would block it. See
   [filter lists for one session](docs/development/brave-filter-lists.md).
 - Historical captures can include sensitive URLs, headers, bodies and source.

@@ -128,6 +128,12 @@ export async function checkSourceTreeModel(root) {
     assert.match(node(t,value=>value.kind==='frame').title,/top-level document/);
     t.api.sourceTreeView.expandAll();assert(labels(t).includes('strings.js'),'Expand all opens Browser internals');
   }
+  // Code Shields ran carries the page's own URL, and is listed apart from it.
+  {
+    const t=fixture([artifact(1),artifact(2,'https://a.invalid/index.html',{capture_origin:'shields_injected',execution_context_id:'4'})]);
+    t.api.renderSourceTree();
+    same(labels(t),['top','a.invalid','a.invalid','shared/nested','1.js','Added by Shields','a.invalid','index.html']);
+  }
   // Same-named siblings: a query, a session, a frame or the artifact ID tells them apart.
   {
     const t=fixture([artifact(20,'https://a.invalid/app.js?v=1'),artifact(21,'https://a.invalid/app.js?v=2'),

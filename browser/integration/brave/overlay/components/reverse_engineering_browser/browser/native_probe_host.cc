@@ -1011,7 +1011,9 @@ void NativeProbeHost::CaptureGeneratedArtifact(const std::uint16_t kind,
        (capture_origin ==
             static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kCompiledScript) ||
         capture_origin ==
-            static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kDynamicJavaScript))) ||
+            static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kDynamicJavaScript) ||
+        capture_origin ==
+            static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kShieldsInjected))) ||
       kind == static_cast<std::uint16_t>(NativeArtifactKind::kWasm);
   std::function<void()> on_refused;
   std::function<void()> on_stored;

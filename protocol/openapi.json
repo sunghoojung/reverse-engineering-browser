@@ -4521,7 +4521,7 @@
       "get": {
         "operationId": "export_requests_har",
         "summary": "Export the selected Traffic rows as one HAR archive",
-        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote; the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, and complete false with the error when the export stopped after it began. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify; a response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, with no page, or rows with the exact row IDs to export in their order. Through MCP it is a content read, listed only with --allow-content, and a large archive returns a structural summary.",
+        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote, and in _reb.shields whether Brave Shields refused the request (blocked) or answered it in the server's place (replaced); the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, and complete false with the error when the export stopped after it began. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify; a response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, with no page, or rows with the exact row IDs to export in their order. Through MCP it is a content read, listed only with --allow-content, and a large archive returns a structural summary.",
         "tags": [
           "events"
         ],
@@ -15285,7 +15285,10 @@
               "declarations",
               "internal_entries",
               "scripts_read",
-              "scripts_unreadable"
+              "scripts_unreadable",
+              "shields_blocked_entries",
+              "shields_replaced_entries",
+              "shields_scripts_left_out"
             ],
             "properties": {
               "complete": {
@@ -15358,6 +15361,21 @@
               "scripts_unreadable": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "shields_blocked_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Requests Brave Shields refused. They are the page's own and stay in the map, with no response."
+              },
+              "shields_replaced_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Responses Shields made up in the server's place. Only what the page sent is read from them."
+              },
+              "shields_scripts_left_out": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Script artifacts on mapped hosts that hold code Shields ran in the page, which are not read."
               }
             }
           },
@@ -25275,6 +25293,7 @@
           "resource_size",
           "from_cache",
           "from_service_worker",
+          "shields",
           "memory_cache",
           "static_data",
           "race_network",
@@ -25570,6 +25589,18 @@
           "from_service_worker": {
             "type": "boolean",
             "description": "A response_started record, or the renderer's own completion, says a service worker served the response or ended the request without one (protocol/native-network-v3.md)."
+          },
+          "shields": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "blocked",
+              "replaced",
+              null
+            ],
+            "description": "Brave Shields refused the request (blocked), or answered it with a stand-in of their own in place of the server (replaced); null otherwise (protocol/native-network-v3.md)."
           },
           "memory_cache": {
             "type": "boolean",
@@ -43696,7 +43727,8 @@
               "webassembly_embedder_compile",
               "webassembly_imported",
               "webassembly_deserialized",
-              "webassembly_validate"
+              "webassembly_validate",
+              "shields_injected"
             ]
           },
           "kind": {
@@ -50176,7 +50208,7 @@
           "version": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 3
+            "maximum": 4
           },
           "kind": {
             "type": "string",
@@ -50321,7 +50353,8 @@
                 "handler_onerror_signature",
                 "handler_name_truncated",
                 "error_text",
-                "text_not_read"
+                "text_not_read",
+                "shields_injected"
               ]
             }
           },

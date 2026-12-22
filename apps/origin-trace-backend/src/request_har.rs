@@ -271,6 +271,7 @@ pub fn entries(
                     "request_headers": block_state(sent, hop_blocks, "request"),
                     "response_headers": block_state(received, hop_blocks, "response"),
                     "response_body": body_case,
+                    "shields": if final_hop { row["shields"].clone() } else { Value::Null },
                     "credential_values": credentials.name(),
                 },
             });

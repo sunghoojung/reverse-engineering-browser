@@ -107,7 +107,7 @@ function trafficIndexRequest(row, origin) {
     tabLink: row.tab_link ?? null, tabReason: row.tab_reason ?? null, initiatorFrame: row.initiator_frame ?? null, tabLinkLabel: row.tab_link ? globalThis.RebRequestTabs?.linkLabel(row.tab_link) ?? '' : '', target: row.target, host: row.host, urlTruncated: row.url_truncated,
     targetLength: row.target_length, targetMalformed: row.target_malformed,
     firstTimestamp: BigInt(row.first_time_ns), lastTimestamp: BigInt(row.last_time_ns),
-    transferSize: row.transfer_size, resourceSize: row.resource_size, fromCache: row.from_cache,
+    transferSize: row.transfer_size, resourceSize: row.resource_size, fromCache: row.from_cache, shields: row.shields ?? null,
     fromServiceWorker: row.from_service_worker, memoryCache: row.memory_cache === true, staticData: row.static_data === true,
     raceNetwork: row.race_network === true, endLost: row.end_lost === true, watch: trafficIndexWatch(row.watch),
     // Index-only facts: every row's body case, and the row a reuse names with its body.
@@ -200,7 +200,7 @@ function renderTrafficRows(container, requests, options) {
     const time = value => typeof value === 'bigint' ? String(value) : null;
     const key = JSON.stringify([request.path, request.method, request.status, request.time,
       request.type, request.origin, request.hostOnly, request.failed, request.targetKind, request.operation, researcherName,
-      request.tabLinkLabel, request.transferSize, request.resourceSize, request.fromCache, request.fromServiceWorker,
+      request.tabLinkLabel, request.transferSize, request.resourceSize, request.fromCache, request.fromServiceWorker, request.shields,
       request.memoryCache, request.staticData, request.raceNetwork, request.endLost, request.mimeType, request.protocol, trafficWatchText(request.watch),
       request.initiator, trafficInitiatorFrame(request)?.title, request.errorCode, request.loaderObserved, time(request.firstTimestamp), time(request.lastTimestamp),
       time(request.responseTimestamp), scaleKey]);

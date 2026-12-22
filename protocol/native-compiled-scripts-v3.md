@@ -136,7 +136,7 @@ that received no bytes is not reported either: V8 held no module.
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
-| 0 | 2 | payload version, `3` (`1` and `2` in older stores) |
+| 0 | 2 | payload version, `3`, or `4` for a script Shields ran (`1` and `2` in older stores) |
 | 2 | 2 | payload size, `128` |
 | 4 | 1 | kind |
 | 5 | 1 | retention |
@@ -160,6 +160,25 @@ that received no bytes is not reported either: V8 held no module.
 Bytes 6 and 7 were reserved zero in versions 1 and 2, which is why a version 3
 reader and a version 2 reader agree on every older record: a zero outcome and a
 zero origin mean what version 2 meant.
+
+### Code Shields ran (version 4)
+
+Brave's Shields run code of their own in pages: cosmetic filters, the
+scriptlets their lists name, and the small wrappers that put them there, which
+run with no list loaded too. The record of such a script sets flag bit 8
+(`shields_injected`), and only a record with that bit is written as version 4.
+Every other record is still version 3, so older readers lose nothing but the
+records they could not tell apart. Bit 8 is invalid below version 4, version 4
+is invalid without it, and a `wasm_module` record never has it.
+
+The renderer sets the bit while Brave's cosmetic filter handler is running
+script (patch `0029`): for a script of an isolated world, and for an inline
+script of the main world, which is how the handler inserts a scriptlet. A
+microtask that happens to run then is the page's. What Shields' code does
+later is not marked: an `eval` a scriptlet's hook makes, or an isolated world
+compile by Brave's other injectors. `creator_script_id` and `world_id` still
+say where those came from. The source artifact has capture origin 20
+`shields_injected`, and is stored even when the page ran the same text itself.
 
 | Kind | Meaning |
 | ---: | --- |
@@ -343,8 +362,9 @@ those are origin 0 and are kept. The join by SHA-256 to a response artifact
 fails, and is reported as unresolved, when the response was not UTF-8 or had a
 byte order mark. Nothing is inferred from a URL.
 
-Sources are stored as `javascript` artifacts. `eval` and `Function` text uses
-capture origin 2 `dynamic_javascript`; the rest use 14 `compiled_script`.
+Sources are stored as `javascript` artifacts. Code Shields ran uses capture
+origin 20 `shields_injected`; otherwise `eval` and `Function` text uses capture
+origin 2 `dynamic_javascript` and the rest use 14 `compiled_script`.
 
 ### What `duplicate` means
 

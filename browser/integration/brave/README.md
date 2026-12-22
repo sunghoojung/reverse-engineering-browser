@@ -412,6 +412,13 @@ and of every set of bytes it refuses or finds invalid, whether they came from
 `WebAssembly.validate`, streaming, an embedder compile, structured clone or a
 code cache. Each load is a record; the renderer sends the bytes once and
 names later loads of the same bytes `duplicate`.
+
+Brave's Shields run code of their own in pages and refuse requests. Brave patch
+`0029` holds a `NativeShieldsScope` while the cosmetic filter handler runs
+script, so those compiles and their sources say `shields_injected`, and writes
+`blocked_by_shields` on a request the ad-block check refused
+([compiled scripts](../../../protocol/native-compiled-scripts-v3.md#code-shields-ran-version-4),
+[network](../../../protocol/native-network-v3.md#what-shields-did)).
 Renderer hooks perform one inactive atomic check, charge each module to the
 renderer's 256 MiB artifact credit, and send bytes one way to the browser
 process. The browser copies shared

@@ -1681,7 +1681,8 @@ run at once; a third is refused with 429.
   interrupted or is still open keeps its entry with status 0. `_reb.outcome`
   says which: `redirect`, `failed`, `incomplete`, `pending`, `complete`, or
   `unlinked` for a row with no request start to join hops to, such as a
-  memory-cache reuse.
+  memory-cache reuse. `_reb.shields` is `blocked` or `replaced` on the final hop
+  of a request Brave Shields refused or answered themselves.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
   host, and `_reb.url_complete` is false.
@@ -1763,6 +1764,12 @@ reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-
   scripts and for the URLs it names. Such a citation is
   `{artifact_id, sha256}` instead of a row; `coverage.scripts_read` and
   `scripts_unreadable` count them.
+- What Brave Shields added is not read as the site's. A script artifact with
+  capture origin `shields_injected`, and a `stack_script` or
+  `runtime_allocating_script` copy of the same text, is left out and counted in
+  `coverage.shields_scripts_left_out`. A request Shields refused is the page's
+  own and stays, counted in `shields_blocked_entries`; from a stand-in Shields
+  answered with only the request is read (`shields_replaced_entries`).
 - Browser pages (new tab, theme, `chrome:` resources) are not the site's
   traffic: an entry whose URL is not http, https, ws or wss, or whose host-only
   row names no network host, is skipped and counted in

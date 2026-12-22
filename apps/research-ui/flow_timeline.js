@@ -555,7 +555,7 @@ function createFlowTimeline({root, onSelect, onFollow, onPartial, onState = () =
     if (!view) {
       canvas.replaceChildren(); items = new Map();
       setState('empty', 'No tracked calls in this session',
-        counts?.records ? 'The records read hold no drawable call or sample.' : 'Track calls to a function from Sources, then start a new capture. Wasm br_table and call_indirect samples need a rebuilt browser.');
+        counts?.records ? 'The records read hold no drawable call or sample.' : 'Track calls to a function from Sources, then start a new capture. Wasm br_table and call_indirect samples need a rebuilt browser, and a complete recording takes none unless asked: its recording holds those branches.');
       detailText.textContent = ''; detailFollow.hidden = true;
       return;
     }

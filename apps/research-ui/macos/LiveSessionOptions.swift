@@ -27,8 +27,8 @@ struct LiveSessionOptions: Equatable {
   // document is allowed later in the Sources debugger or by an agent.
   var nativeDebugger = false
   // Complete recording (SAFETY.md): the experiment that keeps request content,
-  // request stacks, Wasm dispatch and every Wasm record, and lets the page wait
-  // for room. Off unless chosen, for this session only, like the pausing
+  // request stacks and every step, and lets the page wait for room. It samples
+  // Wasm dispatch only when Every Wasm record asks. Off unless chosen, for this session only, like the pausing
   // debugger: never saved, never read from the app's environment, and dropped
   // by Start Again. It needs Content capture and the options it implies.
   var completeRecording = false
@@ -158,8 +158,8 @@ struct LiveSessionOptions: Equatable {
     }
     // Complete recording keeps these, so a start that turns one off names a
     // recording it could not be.
-    if options.completeRecording, !(options.requestStacks && options.wasmDispatch && options.wasmEveryRecord) {
-      return .failure(Refusal(message: "Complete recording keeps request stacks, Wasm dispatch sampling and every Wasm record, so none of them can be off."))
+    if options.completeRecording, !options.requestStacks {
+      return .failure(Refusal(message: "Complete recording keeps request stacks, so they cannot be off."))
     }
     return .success(options)
   }
@@ -182,7 +182,7 @@ struct LiveSessionOptions: Equatable {
 
   // What complete recording keeps on, whatever was chosen for them
   // (session_panel.js).
-  private static let impliedByComplete = ["request_stacks", "wasm_dispatch", "wasm_every_record"]
+  private static let impliedByComplete = ["request_stacks"]
 
   // What a start leaves as the choice for later sessions. The pausing debugger
   // and complete recording hold for that session only, and so does everything
@@ -252,9 +252,10 @@ struct LiveSessionOptions: Equatable {
     // lesser recording, and its request stacks are strict: a Brave without them
     // refuses the start.
     let stacks = (requestStacks && allows(1280)) || completeRecording
-    // Wasm dispatch needs VM (512) and Artifact (1024).
-    let wasm = (wasmDispatch && allows(1536)) || completeRecording
-    let everyRecord = (wasm && wasmEveryRecord) || completeRecording
+    // Wasm dispatch needs VM (512) and Artifact (1024). A complete recording
+    // holds every branch, so there only "Every Wasm record" asks for samples.
+    let wasm = completeRecording ? wasmEveryRecord : wasmDispatch && allows(1536)
+    let everyRecord = wasm && wasmEveryRecord
     var switches = [
       "REB_FRESH_PROFILE": on(freshProfile),
       "REB_NATIVE_REQUEST_STACKS": on(stacks),

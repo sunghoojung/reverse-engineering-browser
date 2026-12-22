@@ -623,6 +623,33 @@ fn a_module_without_samples_names_the_gap() {
         .map(|gap| gap["reason"].as_str().unwrap())
         .collect();
     assert!(reasons.contains(&"no-dispatch-samples"));
+    // Beside a complete recording's configuration the same gap says why.
+    std::fs::write(
+        fixture
+            .stores
+            .events
+            .with_file_name("capture-configuration-v1.json"),
+        json!({"complete_recording":true,
+            "captures":{"wasm_dispatch":false,"wasm_call_indirect":false}})
+        .to_string(),
+    )
+    .unwrap();
+    let recorded = page(
+        &fixture,
+        &Cursors::default(),
+        &format!("kind=artifact&session_id=7&artifact_id=11&byte_offset={body}"),
+    );
+    let detail = recorded["gaps"]["in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|gap| gap["reason"] == "no-dispatch-samples")
+        .unwrap()["detail"]
+        .clone();
+    assert_eq!(
+        detail,
+        crate::session_completeness::files::SAMPLES_LEFT_TO_RECORDING
+    );
 }
 
 #[test]

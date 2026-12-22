@@ -248,11 +248,13 @@ printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=off; light_recording_state=on'),
     ['--reb-capture-request-content', '--reb-complete-recording', '--reb-recorder-socket=/recorder.sock']);
   const summary = section('if [[ "${complete_recording_state}" == on ]]; then\n  echo "Complete recording: on', 'if [[ "${request_stacks_state}" == browser_unsupported ]]');
-  const say = (state, embedded, light = 'off') => spawnSync(shell, ['-c', `set -eu; ${section('switch_hint() {', 'echo "Origin Trace live session')}
-embedded_session=${embedded}; complete_recording_state=${state}; light_recording_state=${light}; ${summary}`], {encoding:'utf8'});
+  const say = (state, embedded, light = 'off', probes = 0) => spawnSync(shell, ['-c', `set -eu; ${section('switch_hint() {', 'echo "Origin Trace live session')}
+embedded_session=${embedded}; complete_recording_state=${state}; light_recording_state=${light}; native_wasm_dispatch=${probes}; native_wasm_call_indirect=${probes}; ${summary}`], {encoding:'utf8'});
   const on = say('on', 0);
   assert.equal(on.status, 0, on.stderr);
   assert.match(on.stdout, /Complete recording: on for this session; the page runs much slower, a script can notice that, and a busy page can fill the disk\. Only for a target you own or are authorized to test/);
+  assert.match(on.stdout, /^Wasm dispatch sampling: off, because the recording holds every branch\./m);
+  assert.match(say('on', 0, 'off', 1).stdout, /^Wasm dispatch sampling: on, as asked, beside the recording$/m);
   const light = say('off', 0, 'on');
   assert.equal(light.status, 0, light.stderr);
   assert.match(light.stdout, /^Light recording: on for this session; it stores the page's outside inputs and not its steps/);
@@ -892,10 +894,11 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     'without complete recording (REB_COMPLETE_RECORDING=0).';
   const completeScan = file => `-a -q -F -e ${completeName} ${file}`;
   const completeScans = result => result.allScans.filter(line => line.includes(`-e ${completeName}`));
-  // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last
-  // strict, V8's own stream writer, which a Brave without it would leave recording nothing, and the code cache
+  // Its V8 flags are the ones it implies: quiet mode and request stacks, the last strict, and no Wasm dispatch
+  // sampling, because the stream holds every branch. Then V8's own stream writer, which a Brave without it would leave recording nothing, and the code cache
   // source hash, which every V8 defines and which makes a cache check the text.
-  const completeFlags = [...packaged, '--reb-recording', '--reb-request-stacks', '--code-cache-source-hash-sha256'];
+  const completeFlags = ['--reb-ignore-debugger-statements', '--reb-recording', '--reb-request-stacks',
+    '--code-cache-source-hash-sha256'];
   const completeNames = [...allNames, 'reb_request_stacks', 'reb_recording', 'code_cache_source_hash_sha256'];
   const releaseWith = await braveApp({framework: [...completeNames, completeName]});
   const releaseResult = await launchWith(releaseWith.executable, completeSwitches);
@@ -907,6 +910,14 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   refused(releaseRefused, completeCause(releaseWithout.executable));
   assert.deepEqual([...releaseRefused.scans].sort(), completeFlags.map(flag => scanOf(flag, releaseWithout.framework)).sort(),
     'the V8 flags are checked first and the switch last, each in the one file that holds it');
+  // Sampling asked for beside the recording wins, with both probes or the one named.
+  for (const [asked, sampled] of [
+    [{REB_NATIVE_WASM_EVERY_RECORD:'1'}, ['--reb-wasm-br-table-dispatch', '--reb-wasm-call-indirect-dispatch']],
+    [{REB_NATIVE_WASM_DISPATCH:'1'}, ['--reb-wasm-br-table-dispatch']],
+  ]) {
+    accepted(await launchWith(releaseWith.executable, {...completeSwitches, ...asked}), [...completeFlags, ...sampled],
+      releaseWith.framework);
+  }
   // A Brave whose V8 does not define the code cache hash flag is refused for it, by name, though it has the recorder and
   // every other flag: a code cache that is accepted for any text of the same length would run a script other than the
   // text its record digests.
@@ -976,14 +987,13 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   // setting that would narrow it is refused rather than started as a lesser recording.
   const allowlist = join(dirname(releaseWith.executable), 'module-allowlist');
   await writeFile(allowlist, `${'a'.repeat(64)}\n`);
-  const complete = variable => `${prefix}REB_COMPLETE_RECORDING keeps request content, request stacks, Wasm dispatch and ` +
-    `every Wasm record, so it cannot start with ${variable}=0. Leave it unset.`;
+  const complete = variable => `${prefix}REB_COMPLETE_RECORDING keeps request content and request stacks, ` +
+    `so it cannot start with ${variable}=0. Leave it unset.`;
   for (const [options, cause] of [
     [{REB_CAPTURE_REQUEST_CONTENT:'0'}, complete('REB_CAPTURE_REQUEST_CONTENT')],
     [{REB_NATIVE_REQUEST_STACKS:'0'}, complete('REB_NATIVE_REQUEST_STACKS')],
-    [{REB_NATIVE_WASM_DISPATCH:'0'}, complete('REB_NATIVE_WASM_DISPATCH')],
-    [{REB_NATIVE_WASM_CALL_INDIRECT:'0'}, complete('REB_NATIVE_WASM_CALL_INDIRECT')],
-    [{REB_NATIVE_WASM_EVERY_RECORD:'0'}, complete('REB_NATIVE_WASM_EVERY_RECORD')],
+    [{REB_NATIVE_WASM_DISPATCH:'1', REB_NATIVE_WASM_EVERY_RECORD:'0'},
+      `${prefix}Wasm samples beside a complete recording keep every record, so it cannot start with REB_NATIVE_WASM_EVERY_RECORD=0. Leave it unset.`],
     [{REB_NATIVE_WASM_FUNCTION_DENY:'4'}, `${prefix}REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist.`],
     ...[{REB_NATIVE_WASM_FUNCTION_ALLOW:'4'}, {REB_NATIVE_WASM_MODULE_ALLOWLIST:allowlist}].map(options => [options,
       `${prefix}REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist.`]),

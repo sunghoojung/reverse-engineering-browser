@@ -172,12 +172,21 @@ implied_default() {
 # Wasm dispatch samples slow the code they watch many times over, so a light
 # recording, which exists to leave the page near its own speed, has none.
 wasm_default() {
-  if [[ "${light_recording}" == 1 && "${complete_recording}" != 1 ]]; then echo 0; else implied_default 1536; fi
+  if [[ "${light_recording}" == 1 ]]; then echo 0; else mask_default 1536; fi
 }
-# Wasm dispatch needs VM (512) and Artifact (1024).
-native_wasm_dispatch="${native_wasm_dispatch:-$(wasm_default)}"
-native_wasm_call_indirect="${native_wasm_call_indirect:-$(wasm_default)}"
-native_wasm_every_record="${native_wasm_every_record:-$([[ "${complete_recording}" == 1 ]] && echo 1 || echo 0)}"
+# Wasm dispatch needs VM (512) and Artifact (1024). A complete recording holds
+# every branch, so it arms a probe only when one is asked for: by its own
+# switch, by every record, or by a guest adapter, which needs br_table's.
+if [[ "${complete_recording}" == 1 ]]; then
+  complete_probe="$([[ "${native_wasm_every_record}" == 1 ]] && echo 1 || echo 0)"
+  native_wasm_dispatch="${native_wasm_dispatch:-$([[ -n "${native_guest_adapter}" ]] && echo 1 || echo "${complete_probe}")}"
+  native_wasm_call_indirect="${native_wasm_call_indirect:-${complete_probe}}"
+  native_wasm_every_record="${native_wasm_every_record:-$([[ "${native_wasm_dispatch}${native_wasm_call_indirect}" == *1* ]] && echo 1 || echo 0)}"
+else
+  native_wasm_dispatch="${native_wasm_dispatch:-$(wasm_default)}"
+  native_wasm_call_indirect="${native_wasm_call_indirect:-$(wasm_default)}"
+  native_wasm_every_record="${native_wasm_every_record:-0}"
+fi
 # Request stacks need Network (256) and Artifact (1024). The default is dropped,
 # with a launch log line, by a Brave that predates the flag; an explicit 1
 # keeps the strict check, and so does a complete recording, which never starts
@@ -315,8 +324,9 @@ if [[ "${native_wasm_every_record}" == 1 ]] &&
    [[ -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}" ]]; then
   fail_live_session 2 "REB_NATIVE_WASM_EVERY_RECORD keeps every record, so it takes no REB_NATIVE_WASM_SAMPLES_PER_FUNCTION or REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE."
 fi
+# A complete recording arms no probe unasked and refuses these below by name.
 if [[ -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}${native_wasm_function_allow}${native_wasm_function_deny}${native_wasm_module_allowlist}" || "${native_wasm_every_record}" == 1 ]] &&
-   [[ "${native_wasm_dispatch}" != 1 && "${native_wasm_call_indirect}" != 1 ]]; then
+   [[ "${native_wasm_dispatch}" != 1 && "${native_wasm_call_indirect}" != 1 && "${complete_recording}" != 1 ]]; then
   fail_live_session 2 "Wasm sample budget options require REB_NATIVE_WASM_DISPATCH=1 or REB_NATIVE_WASM_CALL_INDIRECT=1."
 fi
 if [[ -n "${native_guest_adapter}" ]]; then
@@ -471,14 +481,14 @@ fi
 if [[ "${complete_recording}" == 1 ]]; then
   recording_mode=complete
   for complete_implied in REB_CAPTURE_REQUEST_CONTENT:"${capture_request_content}" \
-      REB_NATIVE_REQUEST_STACKS:"${native_request_stacks}" \
-      REB_NATIVE_WASM_DISPATCH:"${native_wasm_dispatch}" \
-      REB_NATIVE_WASM_CALL_INDIRECT:"${native_wasm_call_indirect}" \
-      REB_NATIVE_WASM_EVERY_RECORD:"${native_wasm_every_record}"; do
+      REB_NATIVE_REQUEST_STACKS:"${native_request_stacks}"; do
     if [[ "${complete_implied#*:}" != 1 ]]; then
-      fail_live_session 2 "REB_COMPLETE_RECORDING keeps request content, request stacks, Wasm dispatch and every Wasm record, so it cannot start with ${complete_implied%%:*}=0. Leave it unset."
+      fail_live_session 2 "REB_COMPLETE_RECORDING keeps request content and request stacks, so it cannot start with ${complete_implied%%:*}=0. Leave it unset."
     fi
   done
+  if [[ "${native_wasm_dispatch}${native_wasm_call_indirect}" == *1* && "${native_wasm_every_record}" != 1 ]]; then
+    fail_live_session 2 "Wasm samples beside a complete recording keep every record, so it cannot start with REB_NATIVE_WASM_EVERY_RECORD=0. Leave it unset."
+  fi
   if [[ -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}${native_wasm_function_allow}${native_wasm_function_deny}${native_wasm_module_allowlist}" ]]; then
     fail_live_session 2 "REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist."
   fi

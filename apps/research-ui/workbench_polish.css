@@ -219,7 +219,23 @@
 /* The library keeps the 240px it has while empty, so names do not truncate. */
 #screen-analyst .analyst-grid:not([data-state="empty"]) { grid-template-columns: 240px minmax(320px, 1fr) minmax(290px, .8fr); }
 @media (max-width: 1200px) and (min-width: 761px) {
-  #screen-analyst .analyst-grid:not([data-state="empty"]) { grid-template-columns: 240px minmax(0, 1fr); }
+  #screen-analyst .analyst-grid:not([data-state="empty"]) { grid-template-columns: 240px minmax(0, 1fr); grid-auto-rows: minmax(min-content, auto); }
+}
+/* The columns follow the workspace, not the window: beside a docked pane or the
+   Console a wide window leaves the screen narrower than its three columns need. */
+#screen-analyst { container: analyst-screen / inline-size; }
+@container analyst-screen (max-width: 860px) {
+  #screen-analyst .analyst-grid:not([data-state="empty"]) { grid-template-columns: 240px minmax(0, 1fr); grid-auto-rows: minmax(min-content, auto); overflow: auto; }
+  #screen-analyst .analyst-run-pane { grid-column: 2; grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--line); overflow: visible; }
+  #screen-analyst .analyst-grid > .analyst-pane:first-child { grid-row: 1 / 3; }
+}
+@container analyst-screen (max-width: 600px) {
+  /* The screen is the container, so the grid scrolls here, not the screen. */
+  #screen-analyst .analyst-grid:not([data-state="empty"]), #screen-analyst .analyst-grid[data-state="empty"] { display: block; overflow: auto; }
+  #screen-analyst .analyst-pane { min-height: auto; max-height: none; overflow: visible; border-right: 0; border-bottom: 1px solid var(--line); }
+  #screen-analyst .analyst-run-pane { display: grid; grid-template-columns: minmax(0, 1fr); }
+  #screen-analyst .analyst-editor-form { min-height: 560px; }
+  #analyst-content { min-height: 240px; }
 }
 #screen-analyst #analyst-generation::before { content: none; }
 #collection-new-folder-form { border-bottom: 1px solid var(--line); }
@@ -298,7 +314,10 @@
 #screen-analyst .analyst-draft-status[data-kind="dirty"] { color: var(--amber); font: 12px/1.5 var(--sans); }
 
 /* Run pane: the permission choice reads as sentences, the result as evidence. */
-#screen-analyst .analyst-run-pane { gap: 12px; padding: 12px; }
+/* A card clips its own corners, and a scroll box has no automatic minimum, so in
+   a short pane its track would shrink below its content and cut its controls
+   off. Each card keeps its content height and the screen scrolls instead. */
+#screen-analyst .analyst-run-pane { gap: 12px; padding: 12px; grid-auto-rows: minmax(min-content, auto); }
 #screen-analyst .analyst-card { border-color: var(--line-soft); border-radius: 6px; overflow: hidden; }
 #screen-analyst .analyst-card > header { padding: 12px; }
 #screen-analyst details.analyst-card > header { padding-top: 0; }

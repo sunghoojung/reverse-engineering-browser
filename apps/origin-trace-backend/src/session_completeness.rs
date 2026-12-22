@@ -332,8 +332,13 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 "malformed_records",
                 Certainty::Loss,
                 format!(
-                    "{} stored lines are not valid events and are not counted as evidence.",
-                    text(totals.malformed_lines)
+                    "{} and not counted as evidence: {}.",
+                    plural(
+                        totals.malformed_lines,
+                        "stored line is not a valid event",
+                        "stored lines are not valid events"
+                    ),
+                    totals.unreadable.places()
                 ),
             )
             .count(totals.malformed_lines),

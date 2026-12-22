@@ -684,7 +684,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
     summary.textContent = `${(doc.stacks?.occurrences ?? 0).toLocaleString()} stack records · ${crossings.length ? `crossings: ${crossings.join(', ')}` : 'no crossings'}`;
     const notes = [];
     if (doc.coverage?.malformed_records) notes.push(`${doc.coverage.malformed_records.toLocaleString()} malformed ${doc.coverage.malformed_records === 1 ? 'record was' : 'records were'} not folded.`);
-    if (doc.coverage?.index_damage) notes.push(`The event index refused store line ${doc.coverage.index_damage}, which no fold reads.`);
+    if (doc.coverage?.index_damage) notes.push(`${doc.coverage.index_damage}. Nothing from there is in this graph.`);
     if (model.dropped) notes.push(`${model.dropped.toLocaleString()} malformed edges are not drawn.`);
     renderEngine();
     // The status bar names only what this graph is missing; what no graph

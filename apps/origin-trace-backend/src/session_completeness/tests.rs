@@ -109,6 +109,7 @@ fn totals() -> Totals {
         named_gaps: Vec::new(),
         broker_refusals: Vec::new(),
         malformed_lines: 0,
+        unreadable: Default::default(),
         lines: 101,
         duplicate_identities: 0,
     }

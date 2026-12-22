@@ -44,7 +44,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/3";
+const LAYOUT: &str = "reb-request-index-v2/5";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -394,6 +394,15 @@ impl RequestIndex {
             // A read-only evidence directory keeps its old file.
             let _ = self.remove_legacy();
         }
+        let suspected = index_db::suspected();
+        match self.fold_for(slice) {
+            // A damaged index is built again when it is next opened.
+            Err(_) if index_db::suspected() != suspected => self.fold_for(slice),
+            folded => folded,
+        }
+    }
+
+    fn fold_for(&mut self, slice: Duration) -> Result<()> {
         let position = match self.index.open()? {
             Some((mut file, position)) => {
                 self.missing = false;
@@ -403,7 +412,6 @@ impl RequestIndex {
                     u64::MAX,
                     Instant::now() + slice,
                     RECORD_BYTES,
-                    "The evidence store contains an oversized event",
                     &mut Batch::default(),
                 )?
             }
@@ -420,6 +428,7 @@ impl RequestIndex {
                     indexed_to: 0,
                     scanned_to: 0,
                     file_end: 0,
+                    long_line: false,
                     reopened: false,
                 }
             }
@@ -652,7 +661,9 @@ impl RequestIndex {
         let index = json!({
             "epoch": position.epoch, "indexed_end": position.indexed_to.to_string(),
             "store_end": position.file_end.to_string(), "complete": self.is_caught_up(),
-            "malformed_records": self.malformed.to_string(), "reopened": position.reopened,
+            // A last line that is already too long is not folded, yet no record.
+            "malformed_records": (self.malformed + u64::from(position.long_line)).to_string(),
+            "reopened": position.reopened,
             "persisted": self.index.temporary_reason().is_none(),
             "persist_error": self.index.temporary_reason(),
         });

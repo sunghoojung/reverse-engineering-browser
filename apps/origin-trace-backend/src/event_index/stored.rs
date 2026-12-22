@@ -3,7 +3,10 @@
 use super::{Event, Indexes, RECORD_BYTES, duplicate_event, edge, event, indexing, number, tail};
 use crate::{
     error::Result,
-    index_db::{self, SqlResult},
+    index_db::{
+        self, SqlResult,
+        unreadable::{self, NOT_A_RECORD},
+    },
     origin_trace::{self, Reference},
 };
 use rusqlite::{OptionalExtension, params};
@@ -14,7 +17,8 @@ impl Indexes {
     /// The whole stores as one trace reads them, once both indexes are caught
     /// up. A trace over a partial index could end at a predecessor it has not
     /// reached yet, so a store still being indexed past `deadline` is refused
-    /// with how far it got rather than traced.
+    /// with how far it got rather than traced. Lines that cannot be read do
+    /// not refuse it: the trace names them as a gap.
     pub fn trace<'a>(
         &'a mut self,
         artifacts: &'a Path,
@@ -29,15 +33,19 @@ impl Indexes {
             if !position.caught_up(RECORD_BYTES as u64) {
                 return Err(indexing(&position));
             }
-            if let Some(error) = index.damage()? {
-                return Err(error);
-            }
             let tail = tail(&mut file, &position)?;
-            opened.push(Some((file, tail)));
+            if index.unreadable(&position, unreadable::DUPLICATE)?.lines > 0 {
+                return Err(duplicate_event());
+            }
+            let lines = index.unreadable(&position, unreadable::LINE | unreadable::MARKER)?;
+            let tail = tail.map(|line| (line, position.indexed_to, position.file_end));
+            opened.push(Some((file, (tail, lines))));
         }
         let mut opened = opened.into_iter();
-        let (events, event_tail) = opened.next().flatten().unzip();
-        let (edges, edge_tail) = opened.next().flatten().unzip();
+        let (events, event_rest) = opened.next().flatten().unzip();
+        let (edges, edge_rest) = opened.next().flatten().unzip();
+        let (event_tail, mut event_lines) = event_rest.unwrap_or_default();
+        let (edge_tail, mut edge_lines) = edge_rest.unwrap_or_default();
         let mut evidence = StoredEvidence {
             indexes: self,
             events,
@@ -46,18 +54,35 @@ impl Indexes {
             event_tail: None,
             marker_tail: None,
             edge_tail: None,
+            unreadable: Vec::new(),
         };
-        match event_tail.flatten().map(|line| event(&line)).transpose()? {
-            Some(Event::Record(reference, record)) => {
-                if evidence.indexed_event(&reference)?.is_some() {
-                    return Err(duplicate_event());
+        if let Some((line, start, end)) = event_tail {
+            match event(&line) {
+                Ok(Event::Record(reference, record)) => {
+                    if evidence.indexed_event(&reference)?.is_some() {
+                        return Err(duplicate_event());
+                    }
+                    evidence.event_tail = Some((reference, record));
                 }
-                evidence.event_tail = Some((reference, record));
+                Ok(Event::Gap { drop: Ok(drop), .. }) => evidence.marker_tail = drop,
+                Ok(Event::Gap { drop: Err(_), .. }) | Err(_) => {
+                    event_lines.push(start, end, NOT_A_RECORD);
+                }
             }
-            Some(Event::Gap { drop, .. }) => evidence.marker_tail = drop?,
-            None => {}
         }
-        evidence.edge_tail = edge_tail.flatten().map(|line| edge(&line)).transpose()?;
+        if let Some((line, start, end)) = edge_tail {
+            match edge(&line) {
+                Ok(edge) => evidence.edge_tail = Some(edge),
+                Err(_) => edge_lines.push(start, end, NOT_A_RECORD),
+            }
+        }
+        evidence.unreadable = [
+            event_lines.sentence("the event store"),
+            edge_lines.sentence("the origin trace store"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         Ok(evidence)
     }
 }
@@ -72,6 +97,8 @@ pub struct StoredEvidence<'a> {
     event_tail: Option<(Reference, Value)>,
     marker_tail: Option<(String, u32)>,
     edge_tail: Option<(Reference, Value)>,
+    /// A sentence per store with lines that could not be read.
+    unreadable: Vec<String>,
 }
 
 impl StoredEvidence<'_> {
@@ -79,7 +106,7 @@ impl StoredEvidence<'_> {
         let Some(file) = self.events.as_mut() else {
             return Ok(None);
         };
-        // Folding refuses a second record with one identity, so there is at most one.
+        // A trace refuses a store with two records of one identity, so there is at most one.
         Ok(self
             .indexes
             .events
@@ -173,6 +200,9 @@ impl origin_trace::Evidence for StoredEvidence<'_> {
             .as_ref()
             .is_some_and(|(s, p)| s == session && *p == process);
         Ok(indexed.unwrap_or(0) as u64 + u64::from(tail))
+    }
+    fn unreadable(&self) -> &[String] {
+        &self.unreadable
     }
     fn artifact(&mut self, id: &str) -> Result<Option<Value>> {
         match crate::evidence::find_artifact(self.artifacts, id) {

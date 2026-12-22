@@ -383,6 +383,10 @@ pub trait Evidence {
     fn settles(&mut self, session: &str, process: u32) -> Result<Vec<Value>>;
     /// Queue-drop markers recorded in one stream.
     fn drop_markers(&mut self, session: &str, process: u32) -> Result<u64>;
+    /// A sentence for each store with lines that could not be read.
+    fn unreadable(&self) -> &[String] {
+        &[]
+    }
     /// The manifest record of one artifact.
     fn artifact(&mut self, id: &str) -> Result<Option<Value>>;
 }

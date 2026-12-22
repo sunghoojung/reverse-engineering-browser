@@ -591,7 +591,7 @@ fn located_record(
                 }
             },
         )?,
-        None => 0,
+        None => located.unreadable,
     };
     let coverage = event_query::Coverage::located(
         located.indexed_to,

@@ -450,6 +450,18 @@ impl App {
             artifact_lookup: Arc::default(),
             waiters: Arc::new(Semaphore::new(event_query::MAX_WAITERS)),
         });
+        // Every read of an unreadable store fails; the one who started the
+        // backend should not have to find that out from the first of them.
+        for store in [
+            &app.options.store,
+            &app.options.artifacts.join("manifest.jsonl"),
+        ] {
+            if let Err(error) = crate::evidence::regular_file(store)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("{error}");
+            }
+        }
         app.native_console.arm_live_bridge().await;
         // Keeps the disk indexes up with their stores, so a lookup in a long
         // session reads an index instead of building one, and opening stored

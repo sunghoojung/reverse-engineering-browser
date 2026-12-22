@@ -14,6 +14,7 @@ use crate::{
     app::validate_event,
     error::{Error, Result},
     index_db::{self, SqlResult},
+    request_stack,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -50,21 +51,12 @@ fn fold_tab_set(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
 
 fn fold_identity(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
     let payload = event["payload"].as_str().unwrap_or("");
-    // Script IDs are unique per isolate; version 2 names a worker's at byte 80.
-    let Some((isolate, script)) = hex::decode(payload)
+    // Script IDs are unique per isolate. The stack resolver's own decoder names
+    // the isolate, so a payload version it learns is indexed the same way. A
+    // record it refuses names no script and leaves the one stored before it.
+    let Some((isolate, script, _)) = hex::decode(payload)
         .ok()
-        .filter(|bytes| bytes.len() == 128)
-        .map(|bytes| {
-            let isolate = if bytes[0] == 2 {
-                u64::from_le_bytes(bytes[80..88].try_into().unwrap())
-            } else {
-                0
-            };
-            (
-                isolate,
-                u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-            )
-        })
+        .and_then(|bytes| request_stack::decode_identity(&bytes))
     else {
         return Ok(());
     };
@@ -338,7 +330,8 @@ impl Batch {
         start: u64,
         end: u64,
     ) -> Result<()> {
-        if line.iter().all(u8::is_ascii_whitespace) {
+        // Of a line past the limit only the first bytes may be here.
+        if line.len() <= RECORD_BYTES && line.iter().all(u8::is_ascii_whitespace) {
             return Ok(());
         }
         // Only a network record names its category in its bytes. A line that is

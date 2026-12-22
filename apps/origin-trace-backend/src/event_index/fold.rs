@@ -1,11 +1,14 @@
 //! Folding store lines into index rows: event identities, gap totals, the
 //! summary's counts and debugger threads; edges by source; profiles by root.
-use super::{Event, PROFILE_BYTES, damage, duplicate_event, edge, event, number};
+use super::{Event, PROFILE_BYTES, RECORD_BYTES, edge, event, number};
 use crate::{
     broker_refusal::{self, RefusalCount},
-    error::{Error, Result},
+    error::Result,
     event_window,
-    index_db::{self, SqlResult},
+    index_db::{
+        self, SqlResult, leave_out,
+        unreadable::{self, NOT_A_RECORD, TOO_LONG},
+    },
     origin_trace::Reference,
     session_summary,
 };
@@ -161,7 +164,12 @@ impl EventFold {
             if counted {
                 self.sequence(transaction, reference, false)?;
             }
-            return damage(transaction, &duplicate_event());
+            return leave_out(
+                transaction,
+                (start, end),
+                unreadable::DUPLICATE,
+                "it repeats the identity of an earlier record",
+            );
         }
         if counted {
             let after_marker = transaction
@@ -363,7 +371,7 @@ impl index_db::Fold for EventFold {
         start: u64,
         end: u64,
     ) -> Result<()> {
-        if line.iter().all(u8::is_ascii_whitespace) {
+        if blank(line, RECORD_BYTES) {
             return Ok(());
         }
         // The totals skip what the polling window skips: a line that is not a
@@ -373,8 +381,11 @@ impl index_db::Fold for EventFold {
         match event(line) {
             Ok(Event::Record(reference, event)) => {
                 let counted = counted(&event);
-                self.malformed += u64::from(!counted);
-                if counted {
+                if !counted {
+                    self.malformed += 1;
+                    let kind = unreadable::INVALID;
+                    leave_out(transaction, (start, end), kind, NOT_A_RECORD)?;
+                } else {
                     self.summary.record(&event);
                     artifact_ref(transaction, &event)?;
                     thread_record(transaction, &event, start)?;
@@ -396,6 +407,8 @@ impl index_db::Fold for EventFold {
                     budget_gap(transaction, &event, start)?;
                 } else {
                     self.malformed += 1;
+                    let kind = unreadable::INVALID;
+                    leave_out(transaction, (start, end), kind, NOT_A_RECORD)?;
                 }
                 match drop {
                     Ok(Some((session, process))) => {
@@ -410,12 +423,17 @@ impl index_db::Fold for EventFold {
                         Ok(())
                     }
                     Ok(None) => Ok(()),
-                    Err(error) => damage(transaction, &error),
+                    Err(_) => leave_out(
+                        transaction,
+                        (start, end),
+                        unreadable::MARKER,
+                        "its queue-drop marker is malformed",
+                    ),
                 }
             }
-            Err(error) => {
+            Err(_) => {
                 self.malformed += 1;
-                damage(transaction, &error)
+                unread(transaction, line, RECORD_BYTES, start, end)
             }
         }
     }
@@ -490,18 +508,39 @@ impl index_db::Fold for EventFold {
     }
 }
 
+/// A line with nothing on it. A line past the record limit is damage whatever
+/// it holds, and only its first bytes may be here.
+fn blank(line: &[u8], limit: usize) -> bool {
+    line.len() <= limit && line.iter().all(u8::is_ascii_whitespace)
+}
+
+/// Leaves out a line no record was read from.
+fn unread(
+    transaction: &Transaction<'_>,
+    line: &[u8],
+    limit: usize,
+    start: u64,
+    end: u64,
+) -> Result<()> {
+    let reason = if line.len() > limit {
+        TOO_LONG
+    } else {
+        NOT_A_RECORD
+    };
+    leave_out(transaction, (start, end), unreadable::LINE, reason)
+}
+
 pub(super) fn fold_edge(
     transaction: &rusqlite::Transaction<'_>,
     line: &[u8],
     start: u64,
     end: u64,
 ) -> Result<()> {
-    if line.iter().all(u8::is_ascii_whitespace) {
+    if blank(line, RECORD_BYTES) {
         return Ok(());
     }
-    let (source, _) = match edge(line) {
-        Ok(edge) => edge,
-        Err(error) => return damage(transaction, &error),
+    let Ok((source, _)) = edge(line) else {
+        return unread(transaction, line, RECORD_BYTES, start, end);
     };
     transaction
         .prepare_cached(
@@ -519,36 +558,21 @@ pub(super) fn fold_edge(
     Ok(())
 }
 
-pub(super) fn malformed_profile() -> Error {
-    Error::new(
-        500,
-        "The evidence store contains a malformed request signal profile",
-    )
-}
-
-/// Indexes one profile by its request root. A damaged line stops every
-/// lookup, as it did when the newest profiles were read and validated whole.
+/// Indexes one profile by its request root. A lookup that finds no profile
+/// names the lines left out here, since one of them may have held it.
 pub(super) fn fold_profile(
     transaction: &rusqlite::Transaction<'_>,
     line: &[u8],
     start: u64,
     end: u64,
 ) -> Result<()> {
-    if line.iter().all(u8::is_ascii_whitespace) {
+    if blank(line, PROFILE_BYTES) {
         return Ok(());
     }
-    if line.len() > PROFILE_BYTES {
-        return damage(
-            transaction,
-            &Error::new(
-                500,
-                "The evidence store contains an oversized request signal profile",
-            ),
-        );
-    }
-    let Ok(profile) = serde_json::from_slice::<Value>(line) else {
-        return damage(transaction, &malformed_profile());
-    };
+    let profile = (line.len() <= PROFILE_BYTES)
+        .then(|| serde_json::from_slice::<Value>(line).ok())
+        .flatten()
+        .unwrap_or_default();
     let root = &profile["root_event"];
     let (Some(session), Some(request), Some(process), Some(sequence)) = (
         profile["session_id"].as_str(),
@@ -556,7 +580,7 @@ pub(super) fn fold_profile(
         root["process_id"].as_u64(),
         root["sequence_number"].as_str(),
     ) else {
-        return damage(transaction, &malformed_profile());
+        return unread(transaction, line, PROFILE_BYTES, start, end);
     };
     transaction
         .prepare_cached(

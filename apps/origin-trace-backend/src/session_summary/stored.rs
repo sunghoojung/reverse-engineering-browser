@@ -82,6 +82,7 @@ impl Stored {
                 named_gaps: Vec::new(),
                 broker_refusals: Vec::new(),
                 malformed_lines: 0,
+                unreadable: crate::index_db::Unreadable::default(),
                 lines: 0,
                 duplicate_identities: 0,
             },

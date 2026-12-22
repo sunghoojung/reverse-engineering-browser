@@ -184,19 +184,25 @@ async fn cached_artifact_content_revalidates_complete_manifest_and_selection() {
     let response = server.get("/api/artifacts/7/content").await;
     assert_eq!(response.status(), 200);
     assert_eq!(response.bytes().await.unwrap().as_ref(), b"other");
-    // An unrelated duplicate after the selected row still invalidates the lookup.
+    // Damage elsewhere in the manifest, a repeated ID or a line cut off, does
+    // not hide the selected row. A repeated ID alone is refused by name.
     let mut unrelated = first.clone();
     unrelated["artifact_id"] = json!("8");
     server.file(
         "artifacts/manifest.jsonl",
         format!("{second}\n{unrelated}\n{unrelated}\n").as_bytes(),
     );
-    assert_eq!(server.get("/api/artifacts/7/content").await.status(), 500);
+    assert_eq!(server.get("/api/artifacts/7/content").await.status(), 200);
+    let repeated = server.get("/api/artifacts/8/content").await;
+    assert_eq!(repeated.status(), 500);
+    let repeated: Value = repeated.json().await.unwrap();
+    assert_eq!(repeated["code"], "artifact_integrity");
+    assert!(repeated["error"].as_str().unwrap().contains("artifact 8"));
     server.file(
         "artifacts/manifest.jsonl",
         format!("{second}\n{{").as_bytes(),
     );
-    assert_eq!(server.get("/api/artifacts/7/content").await.status(), 500);
+    assert_eq!(server.get("/api/artifacts/7/content").await.status(), 200);
     server.file("artifacts/manifest.jsonl", format!("{second}\n").as_bytes());
     assert_eq!(server.get("/api/artifacts/7/content").await.status(), 200);
 }

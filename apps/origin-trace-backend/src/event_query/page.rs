@@ -61,7 +61,9 @@ impl Page {
 }
 
 /// Reads one page of records from a JSONL store. `visit` parses, validates and
-/// accounts for each record and returns it when the filter selects it.
+/// accounts for each record and returns it when the filter selects it. A line
+/// longer than `max_record` is damage that hides only itself: `visit` gets its
+/// first `max_record + 1` bytes to count, and the lines around it are read.
 pub fn read_page(
     path: &Path,
     cursor: Cursor,
@@ -113,7 +115,7 @@ pub fn read_page(
                     require_boundary(&mut file, length, to)?;
                     to
                 }
-                _ => last_boundary(&mut file, length, max_record)?,
+                _ => last_boundary(&mut file, length)?,
             };
             let (start, exhausted) = backward(&mut file, to, budget, max_record, &mut select)?;
             Page {
@@ -162,12 +164,11 @@ fn require_boundary(file: &mut File, length: u64, offset: u64) -> Result<()> {
 /// still being written and is left for a later read.
 /// It reads back a chunk at a time, so a record bound far above the usual
 /// record does not make every tail read that large.
-pub(super) fn last_boundary(file: &mut File, length: u64, max_record: usize) -> Result<u64> {
-    let floor = length.saturating_sub(max_record as u64 + 1);
+pub(super) fn last_boundary(file: &mut File, length: u64) -> Result<u64> {
     let mut chunk = vec![0; CHUNK];
     let mut end = length;
-    while end > floor {
-        let size = (end - floor).min(CHUNK as u64) as usize;
+    while end > 0 {
+        let size = end.min(CHUNK as u64) as usize;
         let start = end - size as u64;
         file.seek(SeekFrom::Start(start))?;
         file.read_exact(&mut chunk[..size])?;
@@ -176,19 +177,26 @@ pub(super) fn last_boundary(file: &mut File, length: u64, max_record: usize) -> 
         }
         end = start;
     }
-    if floor == 0 { Ok(0) } else { Err(oversized()) }
+    Ok(0)
 }
 
-fn oversized() -> Error {
-    Error::new(500, "The evidence store contains an oversized record")
-}
-
-fn whitespace(line: &[u8]) -> bool {
-    line.iter().all(u8::is_ascii_whitespace)
+/// Hands one line to `visit`: nothing of a blank one, and of one longer than
+/// `max_record` only as much as shows that it is.
+fn visit_line(
+    line: &[u8],
+    max_record: usize,
+    visit: &mut impl FnMut(&[u8]) -> Result<bool>,
+) -> Result<bool> {
+    if line.len() > max_record {
+        return visit(&line[..=max_record]);
+    }
+    Ok(line.iter().all(u8::is_ascii_whitespace) || visit(line)?)
 }
 
 /// Visits complete records in `[from, from + budget)` in file order. Returns
-/// the end of the last record read and whether the budget stopped it.
+/// the end of the last record read and whether the budget stopped it. A line
+/// longer than `max_record` is read to its end whatever the budget: a page
+/// that stopped inside it could not say where the next one starts.
 fn forward(
     file: &mut File,
     length: u64,
@@ -197,35 +205,44 @@ fn forward(
     max_record: usize,
     visit: &mut impl FnMut(&[u8]) -> Result<bool>,
 ) -> Result<(u64, bool)> {
-    let limit = length.min(from.saturating_add(budget));
+    let budget_end = length.min(from.saturating_add(budget));
+    // `buffer` holds the bytes before `read` that belong to no visited line.
     let mut position = from;
     let mut read = from;
     let mut buffer = Vec::new();
-    let mut consumed = 0usize;
+    // The first bytes of a line already too long, whose end is not read yet.
+    let mut long_line: Option<Vec<u8>> = None;
     file.seek(SeekFrom::Start(from))?;
     loop {
+        let mut consumed = 0;
         while let Some(newline) = buffer[consumed..].iter().position(|byte| *byte == b'\n') {
-            let line = &buffer[consumed..consumed + newline];
-            if line.len() > max_record {
-                return Err(oversized());
-            }
-            let more = whitespace(line) || visit(line)?;
-            position += newline as u64 + 1;
-            consumed += newline + 1;
+            let end = consumed + newline;
+            let more = match long_line.take() {
+                Some(prefix) => visit_line(&prefix, max_record, visit)?,
+                None => visit_line(&buffer[consumed..end], max_record, visit)?,
+            };
+            consumed = end + 1;
+            position = read - (buffer.len() - consumed) as u64;
             if !more {
                 return Ok((position, false));
             }
         }
-        if buffer.len() - consumed > max_record {
-            return Err(oversized());
+        buffer.drain(..consumed);
+        if long_line.is_some() {
+            buffer.clear();
+        } else if buffer.len() > max_record {
+            long_line = Some(std::mem::take(&mut buffer));
         }
+        let limit = if long_line.is_some() {
+            length
+        } else {
+            budget_end
+        };
         if read >= limit {
             // At the end of the file, unterminated bytes are a record still
             // being written. Before it, the budget stopped the read.
             return Ok((position, limit < length));
         }
-        buffer.drain(..consumed);
-        consumed = 0;
         let size = (limit - read).min(CHUNK as u64) as usize;
         let start = buffer.len();
         buffer.resize(start + size, 0);
@@ -236,7 +253,9 @@ fn forward(
 
 /// Visits complete records ending at or before `to`, newest first, while their
 /// bytes fit in `budget`. Returns the start of the oldest record read and
-/// whether the budget stopped it. `to` must be a record boundary.
+/// whether the budget stopped it. `to` must be a record boundary. A line
+/// longer than `max_record` that ends at `to` is read whatever the budget, so
+/// that the next page starts before it.
 fn backward(
     file: &mut File,
     to: u64,
@@ -260,10 +279,15 @@ fn backward(
         let start = match found {
             Some(index) => position + index as u64 + 1,
             None if position == 0 => 0,
+            None if body > max_record + 1 => {
+                // Too long to be a record: only its first bytes are kept.
+                position = last_boundary(file, position)?;
+                buffer.resize(max_record + 1, 0);
+                file.seek(SeekFrom::Start(position))?;
+                file.read_exact(&mut buffer)?;
+                position
+            }
             None => {
-                if body > max_record + 1 {
-                    return Err(oversized());
-                }
                 let size = position.min(CHUNK as u64) as usize;
                 position -= size as u64;
                 let mut chunk = vec![0; size];
@@ -274,15 +298,14 @@ fn backward(
                 continue;
             }
         };
-        if to - start > budget {
+        let length = end - start - 1;
+        let first_and_long = end == to && length > max_record as u64;
+        if to - start > budget && !first_and_long {
             return Ok((end, true));
         }
         let from = (start - position) as usize;
-        let line = &buffer[from..from + (end - start) as usize - 1];
-        if line.len() > max_record {
-            return Err(oversized());
-        }
-        let more = whitespace(line) || visit(line)?;
+        let line = &buffer[from..buffer.len().min(from + length as usize)];
+        let more = visit_line(line, max_record, visit)?;
         end = start;
         buffer.truncate(from);
         if !more {

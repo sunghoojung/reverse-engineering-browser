@@ -11,15 +11,17 @@
 //! and the session summary's counts (`session_summary::Fold`), so a summary
 //! covers the whole store by reading a few rows.
 //!
-//! A trace refuses a damaged store as it always refused a damaged window: the
-//! first oversized, malformed or duplicate record is kept as the index's damage
-//! and every trace over that store returns it.
+//! A line that is no record hides only itself. Its byte range is kept
+//! (`index_db::unreadable`), every other record is read, and a trace, a profile
+//! lookup and the session summary name the lines they could not read. A trace
+//! still refuses a store with two records of one identity, since it could not
+//! say which of them it followed.
 //!
 //! A third index maps each request root of the signal store to its newest
 //! request signal profile, so Traffic's Signals finds a profile of any age.
 use crate::{
     error::{Error, Result},
-    index_db::{self, Indexed, Position, SqlResult},
+    index_db::{self, Indexed, Position, SqlResult, Unreadable, unreadable},
     origin_trace::{self, Reference},
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -39,7 +41,7 @@ mod totals;
 #[cfg(test)]
 pub use ends::UnreportedStream;
 pub use ends::{Ends, Problem, ReportedStream, Span, ends};
-use fold::{EventFold, fold_edge, fold_profile, malformed_profile};
+use fold::{EventFold, fold_edge, fold_profile};
 pub(crate) use schema::EVENT_SCHEMA;
 use schema::{EDGE_SCHEMA, EDGES_FORMAT, EVENTS_FORMAT, PROFILE_SCHEMA, PROFILES_FORMAT};
 pub use totals::{Totals, totals};
@@ -131,15 +133,6 @@ fn number(value: &str) -> i64 {
     index_db::key(value.parse().unwrap_or(0))
 }
 
-fn damage(transaction: &rusqlite::Transaction<'_>, error: &Error) -> Result<()> {
-    transaction
-        .prepare_cached("INSERT OR IGNORE INTO damage(id, status, message) VALUES (0, ?1, ?2)")
-        .sql()?
-        .execute(params![error.status, error.message])
-        .sql()?;
-    Ok(())
-}
-
 fn duplicate_event() -> Error {
     Error::bad("Origin trace input contains a duplicate event reference")
 }
@@ -148,16 +141,25 @@ fn duplicate_event() -> Error {
 struct StoreIndex {
     index: Indexed,
     fold: Box<dyn index_db::Fold + Send>,
-    oversized: &'static str,
     /// The longest unterminated tail that can still become a record.
     max_line: usize,
 }
 
 impl StoreIndex {
-    /// Folds appended records until caught up or past `deadline`. Returns the
-    /// store and where the index stands, or None when there is no store.
+    /// Folds appended records until caught up or past `deadline`, which the
+    /// time to open the index does not count against. Returns the store and
+    /// where the index stands, or None when there is no store. A damaged index
+    /// is built again, so what it still held is read from byte 0.
     fn refresh(&mut self, deadline: Instant) -> Result<Option<(File, Position)>> {
-        let Some((mut file, mut position)) = self.index.open()? else {
+        let suspected = index_db::suspected();
+        match self.fold_until(deadline) {
+            Err(_) if index_db::suspected() != suspected => self.fold_until(deadline),
+            folded => folded,
+        }
+    }
+
+    fn fold_until(&mut self, deadline: Instant) -> Result<Option<(File, Position)>> {
+        let Some((mut file, mut position, deadline)) = self.index.open_by(deadline)? else {
             return Ok(None);
         };
         while !position.caught_up(0) && Instant::now() < deadline {
@@ -168,30 +170,20 @@ impl StoreIndex {
                 FOLD_BYTES,
                 deadline,
                 self.max_line,
-                self.oversized,
                 self.fold.as_mut(),
             )?;
-            if position.indexed_to == before {
+            // A long line is read on over several folds, each of which moves
+            // `scanned_to` alone.
+            if position.indexed_to == before && !position.long_line {
                 break;
             }
         }
         Ok(Some((file, position)))
     }
 
-    /// The first damaged record the index has folded, as the error a trace returns.
-    fn damage(&mut self) -> Result<Option<Error>> {
-        let damage: Option<(u16, String)> = self
-            .index
-            .sidecar()
-            .connection()
-            .query_row(
-                "SELECT status, message FROM damage WHERE id = 0",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .sql()?;
-        Ok(damage.map(|(status, message)| Error::new(status, message)))
+    /// The lines of the store the index left out for any of `kinds`.
+    fn unreadable(&mut self, position: &Position, kinds: i64) -> Result<Unreadable> {
+        Unreadable::read(self.index.sidecar().connection(), position, kinds)
     }
 
     fn records(
@@ -200,10 +192,8 @@ impl StoreIndex {
         sql: &str,
         parameters: impl rusqlite::Params,
     ) -> Result<Vec<Value>> {
-        let ranges: Vec<(i64, i64)> = self
-            .index
-            .sidecar()
-            .connection()
+        let connection = self.index.sidecar().connection();
+        let ranges: Vec<(i64, i64)> = connection
             .prepare_cached(sql)
             .sql()?
             .query_map(parameters, |row| Ok((row.get(0)?, row.get(1)?)))
@@ -213,8 +203,9 @@ impl StoreIndex {
         ranges
             .into_iter()
             .map(|(start, end)| {
-                serde_json::from_slice(&index_db::record(file, start, end)?)
-                    .map_err(|_| Error::new(500, "An indexed evidence record changed"))
+                index_db::record(connection, file, start, end, |line| {
+                    serde_json::from_slice(line).ok()
+                })
             })
             .collect()
     }
@@ -235,7 +226,10 @@ fn indexing(position: &Position) -> Error {
 /// appends the newline last, so a line that parses as one object is complete;
 /// anything shorter is a write in progress and is not read yet.
 fn tail(file: &mut File, position: &Position) -> Result<Option<Vec<u8>>> {
-    if position.indexed_to >= position.file_end || !position.caught_up(RECORD_BYTES as u64) {
+    if position.indexed_to >= position.file_end
+        || position.long_line
+        || !position.caught_up(RECORD_BYTES as u64)
+    {
         return Ok(None);
     }
     let bytes = index_db::read_range(file, position.indexed_to, position.file_end)?;
@@ -253,9 +247,11 @@ pub const LOCATE_DEADLINE: Duration = Duration::from_secs(1);
 
 /// Where one record sits: its byte range when the indexed prefix holds it,
 /// and how far that prefix reaches. Absent from a caught-up index is absent
-/// from the store, but for an unterminated record still being written.
+/// from the store, but for an unterminated record still being written and the
+/// lines that could not be read.
 pub struct Located {
     pub range: Option<(u64, u64)>,
+    pub unreadable: u64,
     pub indexed_to: u64,
     pub store_end: u64,
     pub caught_up: bool,
@@ -275,8 +271,8 @@ pub struct FlowRows {
     pub position: Position,
     /// Byte ranges `[start, end)` of the records, the newline included.
     pub rows: Vec<(u64, u64)>,
-    /// The first record the index refused, which no row stands for.
-    pub damage: Option<Error>,
+    /// The lines no row stands for, as a sentence.
+    pub damage: Option<String>,
 }
 
 /// The event and edge indexes of one session's stores.
@@ -292,13 +288,11 @@ impl Indexes {
             events: StoreIndex {
                 index: Indexed::new(store, EVENTS_SUFFIX, EVENTS_FORMAT, EVENT_SCHEMA),
                 fold: Box::<EventFold>::default(),
-                oversized: "The evidence store contains an oversized event",
                 max_line: RECORD_BYTES,
             },
             edges: StoreIndex {
                 index: Indexed::new(trace_store, EDGES_SUFFIX, EDGES_FORMAT, EDGE_SCHEMA),
                 fold: Box::new(fold_edge),
-                oversized: "The evidence store contains an oversized origin trace edge",
                 max_line: RECORD_BYTES,
             },
             profiles: StoreIndex {
@@ -309,7 +303,6 @@ impl Indexes {
                     PROFILE_SCHEMA,
                 ),
                 fold: Box::new(fold_profile),
-                oversized: "The evidence store contains an oversized request signal profile",
                 max_line: PROFILE_BYTES,
             },
         }
@@ -325,16 +318,14 @@ impl Indexes {
     }
 
     /// The newest request signal profile of one request root, from a signal
-    /// store of any length; None when no indexed profile has that root. A
+    /// store of any length; None when no profile has that root, and an error
+    /// that names them when lines that could be it cannot be read. A
     /// root the index has not reached yet past `deadline` is refused with how
     /// far it got, since its profile may sit in the unindexed bytes.
     pub fn signal_profile(&mut self, key: &ProfileKey, deadline: Instant) -> Result<Option<Value>> {
         let Some((mut file, position)) = self.profiles.refresh(deadline)? else {
             return Ok(None);
         };
-        if let Some(error) = self.profiles.damage()? {
-            return Err(error);
-        }
         let range: Option<(i64, i64)> = self
             .profiles
             .index
@@ -367,12 +358,23 @@ impl Indexes {
                     ),
                 ));
             }
-            return Ok(None);
+            // A line that could not be read may be the profile asked for.
+            let unread = self.profiles.unreadable(&position, unreadable::LINE)?;
+            return match unread.sentence("the request signal profiles") {
+                None => Ok(None),
+                Some(lines) => Err(Error::new(
+                    404,
+                    format!(
+                        "No request signal profile matches the selected request. {lines}. The profile may be one of them."
+                    ),
+                )),
+            };
         };
-        let bytes = index_db::record(&mut file, start, end)?;
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|_| malformed_profile())
+        let connection = self.profiles.index.sidecar().connection();
+        index_db::record(connection, &mut file, start, end, |line| {
+            serde_json::from_slice(line).ok()
+        })
+        .map(Some)
     }
 
     /// The event store's gap totals once its index has caught up, folding
@@ -392,7 +394,8 @@ impl Indexes {
     /// Where the record `(session, process, sequence)` sits in an event store
     /// of any length, folding until `deadline`; None when there is no store.
     /// With no session, each session with a stream of `process` is looked up.
-    /// A line the index cannot fold stops it there, and the answer says so.
+    /// An index that cannot be brought up to the store answers from where it
+    /// stands, and says so.
     pub fn locate(
         &mut self,
         session: Option<u64>,
@@ -438,6 +441,7 @@ impl Indexes {
         }
         Ok(Some(Located {
             range,
+            unreadable: Unreadable::read(connection, &position, unreadable::LINE)?.lines,
             indexed_to: position.indexed_to,
             store_end: position.file_end,
             caught_up: !stopped && position.caught_up(RECORD_BYTES as u64),
@@ -447,8 +451,9 @@ impl Indexes {
     /// The event index brought up to the store until `deadline`, for the
     /// session summary and the debugger threads, and where it stands; None
     /// when there is no store.
-    /// Its counts and gap totals describe the same indexed prefix. A record
-    /// the index cannot read stops it there, with that error beside it.
+    /// Its counts and gap totals describe the same indexed prefix. An index
+    /// that cannot be brought up to the store stands where it is, with that
+    /// error beside it.
     pub fn summary_index(&mut self, deadline: Instant) -> Result<Option<SummaryIndex<'_>>> {
         let (position, stopped) = match self.events.refresh(deadline) {
             Ok(None) => return Ok(None),
@@ -478,7 +483,9 @@ impl Indexes {
         let Some((_, position)) = self.events.refresh(deadline)? else {
             return Ok(None);
         };
-        let damage = self.events.damage()?;
+        let kinds = unreadable::LINE | unreadable::DUPLICATE;
+        let lines = self.events.unreadable(&position, kinds)?;
+        let damage = lines.sentence("the event store");
         // `kind = 2` lets SQLite use the partial index, which a bound
         // parameter alone never implies.
         let rows = self

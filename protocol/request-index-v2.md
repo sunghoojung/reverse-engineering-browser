@@ -94,7 +94,7 @@ request content (protocol/native-network-v2.md). Consumers insert them as text.
 | Bound | Value | When reached |
 | --- | --- | --- |
 | Folding per read | 200 ms | `index.complete` is false; the backend's indexer folds the rest in 250 ms slices, so a read waits for the index at most one slice |
-| Record size | 4,096 bytes | Counted in `index.malformed_records` |
+| Record size | 4,096 bytes | A longer line is counted in `index.malformed_records` and hides nothing else |
 | Page | 500 rows | `limit` is clamped; `offset` pages the rest |
 | Tab facet preview | 8 domains | The tab's `domains_truncated`; `facets.domains` with that `tab_id` lists every one |
 
@@ -112,7 +112,9 @@ for a later position.
 
 A record that names `network` and is not valid JSON or fails event validation
 is counted in `index.malformed_records`, and so is any line that is not a whole
-JSON object, since it may have lost those bytes. A complete object without the
+JSON object or is longer than a record, since it may have lost those bytes. The
+rows before and after such a line are served as ever, and the `malformed_lines`
+check of `get_session_summary` names its byte range. A complete object without the
 bytes `network` is not parsed and is not counted: it cannot be told from a
 record of another category.
 
@@ -159,18 +161,35 @@ holds one row per request (the folded row, plus the columns that queries
 filter, sort and count by), the members of each row, the correlation keys, the
 worker tab sets, the script identities, the `script_cookie` byte ranges, the
 indexed byte offset, the store's device and inode, and SHA-256 digests of the
-first and the last 4 KiB before that offset. An index of another row layout is
-rebuilt. A version 1 `<store>.requests-v1` file is removed.
+first and the last 4 KiB before that offset, and the store's length and
+modification time. A script identity is kept per process, isolate and script
+ID, as its record names them (since layout 5; layout 3 kept those of a worker under
+the main isolate, where workers with the same script ID replaced each other). An
+index of another row layout is rebuilt. A version 1 `<store>.requests-v1` file
+is removed.
 
 On every call the backend checks that identity and both digests against the
 store. A truncated, rewritten or replaced store discards the index, rebuilds it
 from byte 0 and changes `index.epoch`, also when the change lands while the
 index is reading the store: the digests it records are those of the bytes it
-indexed, never a later read of the file. A matching index is reopened after a
+indexed, never a later read of the file. So does an edit in place, which keeps
+the length and changes the modification time. An edit that is followed by an
+append before the next call is noticed only when a read reaches a record it
+moved. A matching index is reopened after a
 restart (`index.reopened`), so reopening a session reads only records appended
 since. When the store's directory cannot hold the database, such as read-only
 evidence, the index lives in a private temporary directory for as long as the
-backend runs: `index.persisted` is false and `index.persist_error` says why.
+backend runs: it starts from a copy of the index the folder already has,
+`index.persisted` is false and `index.persist_error` says why.
+
+The index is a cache of the store, so it never stands in the way of it. A file
+that is damaged, cut off or another program's is deleted and built again, when
+it is opened or, for damage that only a later read reaches, before that read is
+answered. The same holds for the other indexes: `<store>.events-v1`,
+`<trace store>.edges-v1`, `<signal store>.profiles-v1` and
+`manifest.jsonl.lookup-v1`. Each can be deleted at any time while no backend
+runs; the next one builds it again.
+
 Capture clear removes the index before it truncates the stores. The index holds
 the same sensitive paths as the store and is never exported.
 

@@ -1,4 +1,4 @@
-"""The five verbs. Each prints short text and leaves what it could not read in `session.missing`."""
+"""The verbs. Each prints short text and leaves what it could not read in `session.missing`."""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ import json
 from pathlib import Path
 import time
 
-from . import bytecode, machine
-from .mcp import Refused
+from . import bytecode, dispatch, machine
+from .mcp import ROOT, Refused
 from .session import Session
 
 
@@ -31,6 +31,7 @@ class Options:
     carry: bool = False
     function: int | None = None
     at: int | None = None
+    out: Path | None = None
 
 
 def _stack(session: Session, row: dict) -> tuple[str, list[dict]]:
@@ -181,13 +182,18 @@ def recipe(session: Session, options: Options) -> None:
     print("guest_adapter:", path)
 
 
+def _chosen(found: list, options: Options) -> list:
+    chosen = [site for site in found if options.function in (None, site.function) and options.at in (None, site.offset)]
+    if found and not chosen:
+        raise Failed(f"no candidate is function {options.function} at byte {options.at}; `scan --rows 99` lists them")
+    return chosen
+
+
 def program(session: Session, options: Options) -> None:
     """The steps folded into loops, then the saved bytecode."""
     table = bytecode.opcode_table(options.opcodes) if options.opcodes else None
     found = machine.sites(session)
-    chosen = [site for site in found if options.function in (None, site.function) and options.at in (None, site.offset)]
-    if found and not chosen:
-        raise Failed(f"no candidate is function {options.function} at byte {options.at}; `scan --rows 99` lists them")
+    chosen = _chosen(found, options)
     if not found:
         session.miss("the handler order", _none(session))
     else:
@@ -217,7 +223,7 @@ def program(session: Session, options: Options) -> None:
     for artifact in session.artifacts("bytecode_buffer"):
         buffers.setdefault(artifact["sha256"], artifact)
     if not buffers:
-        print("no bytecode saved: start a session with guest_adapter set to the recipe")
+        print(NO_PROGRAM)
     for artifact in list(buffers.values())[:options.programs]:
         print(f"bytecode artifact {artifact['artifact_id']}: {artifact['byte_size']} bytes")
         shown = artifact["byte_size"] if table else 200
@@ -233,6 +239,15 @@ def program(session: Session, options: Options) -> None:
     if len(buffers) > options.programs:
         session.miss(f"{len(buffers) - options.programs} more programs", "raise --programs")
 
+
+NO_PROGRAM = """no program bytes saved. To find them:
+  1. `recipe`, then a new session with guest_adapter set to it. It handles one shape only: one byte read
+     at a counter kept in the frame.
+  2. Otherwise follow the value the dispatcher chooses by back to where it is loaded: get_wasm_pseudocode
+     and get_wasm_value_flow of the dispatcher.
+  3. The words may come from a script (search_artifact_text), a response body (get_artifacts
+     kind=response_body) or memory the machine fills as it runs.
+  They may be encrypted with run-time state, so the captured words need not be what the handlers see."""
 
 HOOK = """(() => { if (window.__vmre) return 'already';
  const log = window.__vmre = [], canvas = CanvasRenderingContext2D.prototype, measure = canvas.measureText;
@@ -354,7 +369,30 @@ def builds(session: Session, options: Options) -> None:
                   + (f"; left out: {dict(skipped)}" if skipped else ""))
 
 
-VERBS = {"scan": scan, "recipe": recipe, "program": program, "inputs": inputs, "builds": builds}
+def handlers(session: Session, options: Options) -> None:
+    """Every table slot or br_table arm of one dispatcher, how often it was chosen, and its code."""
+    found = machine.sites(session)
+    if not found:
+        raise Failed(_none(session))
+    site = _chosen(found, options)[0]
+    dispatch.handlers(session, site, found, options.out or _default(site, "handlers"), options.rows)
+
+
+def trace(session: Session, options: Options) -> None:
+    """Slot and function of every choice, in order, with each place where one is missing."""
+    found = machine.sites(session)
+    if not found:
+        raise Failed(_none(session))
+    site = _chosen(found, options)[0]
+    dispatch.trace(session, site, found, options.out or _default(site, "trace"), options.steps)
+
+
+def _default(site: machine.Site, verb: str) -> Path:
+    return ROOT / "build/vmre" / f"{site.sha256[:12]}-f{site.function}-{verb}.txt"
+
+
+VERBS = {"scan": scan, "recipe": recipe, "program": program, "inputs": inputs, "builds": builds,
+         "handlers": handlers, "trace": trace}
 
 
 def run(session: Session, verb: str, options: Options) -> None:

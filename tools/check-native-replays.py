@@ -132,7 +132,7 @@ class Replays:
     def __init__(self, program, scratch, failures=None):
         self.program, self.scratch, self.failures, self.count = program, scratch, failures, 0
 
-    def run(self, recording, name, *extra, global_file=None):
+    def run(self, recording, name, *extra, global_file=None, env=None):
         self.count += 1
         out = self.scratch / f"out-{name}-{self.count}"
         command = [str(self.program), "--recording", str(recording), "--out", str(out),
@@ -147,7 +147,8 @@ class Replays:
         elif name in FLAGS:
             command += ["--v8-flags", FLAGS[name]]
         try:
-            done = subprocess.run(command, capture_output=True, text=True, timeout=300, errors="replace")
+            done = subprocess.run(command, capture_output=True, text=True, timeout=300, errors="replace",
+                                  env=env and {**os.environ, **env})
         except subprocess.TimeoutExpired:
             return {"verdict": "hung", "why": "no answer in 300 s", "out": out}
         answer = {"verdict": VERDICTS.get(done.returncode, f"exit {done.returncode}"), "out": out}
@@ -457,6 +458,26 @@ def check_not_whole(replays, folders, scratch):
     return checked
 
 
+def check_host_zone(replays, folders):
+    """The time zone is the recording's: another one on the host changes nothing."""
+    # A zone no recording is made in, 45 minutes off any whole hour.
+    elsewhere = {"TZ": "Pacific/Chatham"}
+    count = 0
+    for folder in sorted(folders.glob("host-inputs-Replay-*")):
+        words = words_of(folder)
+        if not any(kind == HOST_READ and payload & 0xFF == 6 for _, kind, payload, _ in records(words)):
+            continue
+        answer = replays.run(folder, folder.name, env=elsewhere)
+        if folder.name in REFUSED or words[0] & (1 << 48) - 1 != 1:
+            continue
+        assert answer["verdict"] == matched_as(words), (folder.name, answer["verdict"], answer.get("why"))
+        shutil.rmtree(answer["out"], ignore_errors=True)
+        count += 1
+    assert count, "no recording holds a time zone"
+    print(f"  {count} replays on a host of another time zone", flush=True)
+    return count
+
+
 def check_browser_global(replays, program, folders, scratch):
     """How far the global of a real page is made again, and that programs run on it."""
     dump = json.loads(gzip.decompress(BROWSER_GLOBAL.read_bytes()))
@@ -531,6 +552,7 @@ def main():
                 replays, folders / "host-inputs-Replay-values-handler-table",
                 javascript_recipe(folders / "host-inputs-Replay-values-handler-table", "handler(code);",
                                   ["pc", "acc", "steps", "regs", "frame"]), lambda values: values)),
+            ("host zone", lambda: check_host_zone(replays, folders)),
             ("browser global", lambda: check_browser_global(replays, args.program.resolve(), folders, scratch)),
             # The page logs the bookmark once it has moved past the opcode.
             ("wasm machine", lambda: check_values(

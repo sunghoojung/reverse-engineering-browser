@@ -95,6 +95,10 @@ index, and it checks each range, cast and blob number it takes from a record.
 `buffers_with_unrecorded_writes` counts the buffers the recorder could not
 watch: a value read from one can differ under `matched`.
 
+The locale and the time zone are the recording's, never the host's. A stream
+with no configuration record read no outside input and runs with UTC. A page
+whose locale, time zone or ICU changed while it was recorded is refused.
+
 ## What it refuses
 
 Before running:

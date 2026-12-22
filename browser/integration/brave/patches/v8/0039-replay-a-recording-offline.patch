@@ -1,5 +1,5 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index ea0a5bca..85a3e910 100644
+index ea0a5bca..aae8db93 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -4437,6 +4437,7 @@ v8_header_set("v8_internal_headers") {
@@ -10,7 +10,7 @@ index ea0a5bca..85a3e910 100644
      "src/execution/simulator-base.h",
      "src/execution/simulator.h",
      "src/execution/stack-guard.h",
-@@ -8945,6 +8946,62 @@ if (is_component_build) {
+@@ -8945,6 +8946,65 @@ if (is_component_build) {
    }
  }
  
@@ -47,6 +47,9 @@ index ea0a5bca..85a3e910 100644
 +    ]
 +
 +    public_deps = [ ":v8_for_testing" ]
++    if (v8_enable_i18n_support) {
++      deps = [ "//third_party/icu" ]
++    }
 +  }
 +
 +  v8_executable("reb-replay") {
@@ -5143,10 +5146,10 @@ index 00000000..5da7efb3
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..ed811e50
+index 00000000..7903415a
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,690 @@
+@@ -0,0 +1,727 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5157,6 +5160,7 @@ index 00000000..ed811e50
 +#include <algorithm>
 +#include <bit>
 +#include <cstdlib>
++#include <memory>
 +#include <utility>
 +
 +#include "include/v8-context.h"
@@ -5171,6 +5175,11 @@ index 00000000..ed811e50
 +#if V8_ENABLE_WEBASSEMBLY
 +#include "src/wasm/wasm-reb-recording.h"
 +#endif  // V8_ENABLE_WEBASSEMBLY
++
++#if V8_INTL_SUPPORT
++#include "unicode/timezone.h"
++#include "unicode/unistr.h"
++#endif  // V8_INTL_SUPPORT
 +
 +namespace v8::internal::reb_replay {
 +
@@ -5741,25 +5750,56 @@ index 00000000..ed811e50
 +               " and this program is V8 " + text(kVersion),
 +           0));
 +  }
++  // The locale and the time zone are the recording's, never the host's. A
++  // stream without a configuration read no outside input: it gets UTC.
++  std::vector<std::string> configuration;
++  for (const HostRecord& record : stream_.records) {
++    if (record.kind != reb::kRecordRead || (record.payload & 0xff) != 6) {
++      continue;
++    }
++    std::vector<std::string> cells = Cells(stream_, record);
++    if (configuration.empty()) {
++      configuration = std::move(cells);
++    } else if (cells != configuration) {
++      End(At(Verdict::kRefused,
++             "the locale, time zone or ICU of the page changed while it was "
++             "recorded, and this program plays one of each",
++             record.at));
++    }
++  }
++#if V8_INTL_SUPPORT
++  auto text_of = [&configuration](size_t at) {
++    if (at >= configuration.size()) return std::string();
++    const std::string& cell = configuration[at];
++    if (cell.size() < 2 || cell.front() != '"') return std::string();
++    return cell.substr(1, cell.size() - 2);
++  };
++  const std::string locale = text_of(0);
++  {
++    const std::string name =
++        configuration.empty() ? std::string("Etc/UTC") : text_of(1);
++    const icu::UnicodeString wanted = icu::UnicodeString::fromUTF8(name);
++    std::unique_ptr<icu::TimeZone> zone(icu::TimeZone::createTimeZone(wanted));
++    icu::UnicodeString made;
++    zone->getID(made);
++    if (name.empty() || made != wanted) {
++      End(At(Verdict::kRefused,
++             "this program's ICU does not know the recording's time zone", 0));
++    }
++    icu::TimeZone::adoptDefault(zone.release());
++  }
++#endif  // V8_INTL_SUPPORT
 +  v8::Isolate::CreateParams params;
 +  params.array_buffer_allocator = allocator;
 +  isolate_ = v8::Isolate::New(params);
 +  {
 +    v8::Isolate::Scope isolate_scope(isolate_);
 +    v8::HandleScope scope(isolate_);
-+    for (const HostRecord& record : stream_.records) {
-+      if (record.kind != reb::kRecordRead || (record.payload & 0xff) != 6) {
-+        continue;
-+      }
 +#if V8_INTL_SUPPORT
-+      const std::vector<std::string> cells = Cells(stream_, record);
-+      if (!cells.empty() && cells[0].size() > 2 && cells[0][0] == '"') {
-+        reinterpret_cast<Isolate*>(isolate_)->set_default_locale(
-+            cells[0].substr(1, cells[0].size() - 2));
-+      }
-+#endif  // V8_INTL_SUPPORT
-+      break;
++    if (!locale.empty()) {
++      reinterpret_cast<Isolate*>(isolate_)->set_default_locale(locale);
 +    }
++#endif  // V8_INTL_SUPPORT
 +    replayer_ = std::make_unique<Replayer>(stream_, this);
 +    replayer_->Attach(isolate_);
 +    v8::SetNativeInputSource(isolate_, replayer_.get());

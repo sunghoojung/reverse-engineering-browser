@@ -469,8 +469,9 @@ static_assert(offsetof(NativeWasmIndirectOverflowPayload, reserved1) == 32);
   return true;
 }
 
-// Five seconds from host-call entry. A returning call finishes before it.
-// Reaching it records that the call is still inside; it does not trap.
+// Five seconds from the first sample kept in a host call. A returning call
+// finishes before it. Reaching it records that the call is still inside; it
+// does not trap.
 inline constexpr std::uint64_t kNativeWasmExecutionDeadlineNs = 5'000'000'000ULL;
 // WasmExecutionNudgeDelayNs returns this when this thread has no open call
 // waiting on the deadline. Otherwise it returns the remaining time, or 50ms

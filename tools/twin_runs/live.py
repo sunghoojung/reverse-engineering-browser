@@ -24,7 +24,7 @@ from twin_runs.observation import observe
 
 CONFIGURATIONS = Path(__file__).with_name("configurations.json")
 REPORT = "/twin/report"
-LOOPS = ("plain", "js", "wasm")
+LOOPS = ("plain", "js", "wasm", "calls", "worker")
 REPORT_SECONDS = 180
 # After the report the store must stop growing before the session ends, so a
 # record still in the pipeline is not a difference between two runs.

@@ -485,12 +485,10 @@
         return Array.isArray(state.brokerRefusals) ? state.brokerRefusals : brokerRefusalsFromEvents(state.events);
       }
 
-      // queue_drops weighs each named marker as one (protocol/http-api.md). Those
-      // markers are capture limits in their own category, so take them back out.
+      // Named markers are capture limits in their own category and are not in
+      // queue_drops (protocol/http-api.md).
       function shownQueueDrops() {
-        if (typeof state.queueDrops !== 'bigint') return countReportedQueueDrops(state.events);
-        const named = namedGapTotal(shownNamedGaps());
-        return state.queueDrops > named ? state.queueDrops - named : 0n;
+        return typeof state.queueDrops === 'bigint' ? state.queueDrops : countReportedQueueDrops(state.events);
       }
 
       function eventCountScopeLabel() {

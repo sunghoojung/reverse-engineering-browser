@@ -50,6 +50,17 @@ pub(super) const RECEIVER_REASONS: &[&str] = &[
 const DURABILITY: Kind =
     Kind::Group(&[Field("synced", Kind::Bool), Field("full_sync", Kind::Bool)]);
 
+/// The broker's record from before it counted named gaps apart: every one of
+/// them is also in its `queue_drops`, with the weight of one drop.
+pub(super) const BROKER_SCHEMA_V1: &str = "reb-broker-stop-v1";
+pub(super) const BROKER_SCHEMA: &str = "reb-broker-stop-v2";
+
+/// The counter `BROKER_SCHEMA` adds to `BROKER_STOPPED`.
+pub(super) const BROKER_NAMED_GAPS: &[Field] = &[Field(
+    "counters",
+    Kind::Group(&[Field("named_gaps", Kind::Count)]),
+)];
+
 /// What a broker stop record holds once the broker has stopped.
 pub(super) const BROKER_STOPPED: &[Field] = &[
     Field("clean", Kind::Bool),

@@ -237,7 +237,7 @@ fn tally_counts_named_gaps_drops_and_sequence_holes_in_scope() {
     .unwrap();
     assert!(page.records.is_empty());
     assert_eq!(tally.sequence_gaps(), (2, false));
-    assert_eq!(tally.queue_drops(), (1, false));
+    assert_eq!(tally.queue_drops(), (0, false));
     assert_eq!(tally.named_gaps()[0].reason, "native_guest_sample_limit");
 }
 

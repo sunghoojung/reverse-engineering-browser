@@ -323,7 +323,7 @@ fn gap_totals_match_the_window_over_the_whole_store() {
         (totals.queue_drops, totals.queue_drops_saturated),
         (window.queue_drops, window.queue_drops_saturated)
     );
-    assert_eq!(totals.queue_drops, 6);
+    assert_eq!(totals.queue_drops, 3);
     assert_eq!(totals.named_gaps, window.named_gaps);
     assert_eq!(totals.named_gaps[0].reason, "native_reason_a");
     assert_eq!(totals.named_gaps[0].count, 2);

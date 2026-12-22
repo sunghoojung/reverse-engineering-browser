@@ -228,6 +228,76 @@ differences:
   recording, note the size of `recording/`, and report both: the numbers in the
   contract come from V8's own test build, with no page, no DOM and no recorder.
 
+## Replay it
+
+The [replay tool](../product/replay-tool-v1.md) runs the recorded code of one
+thread again, offline, and says whether it was the same run. It has only ever
+replayed test programs, so the first replay of a page is a check of the tool, and
+its likely answer is not `matched`. Use the owned page above and nothing else.
+
+Build the program from the sources of the browser that recorded. Do it in a
+copy-on-write clone of the browser worktree, so the checkout with the working
+browser is not touched. **These build steps have not been run**: CI compiles the
+program with a standalone V8 on Linux (x64, and arm64 in the simulator), never
+inside Chromium and never for macOS.
+
+```sh
+REPO=/absolute/path/to/this/repository
+WT=/absolute/path/to/the/browser/worktree     # holds src/; no build running in it
+SIDE="$WT-replay"                             # same APFS volume
+BROWSER_OUT=out/Static_arm64                  # the folder the browser was built in
+cp -c -R "$WT" "$SIDE"
+find "$SIDE" -type l -lname "$WT/*"           # must print nothing: such a link leads back
+git -C "$SIDE/src/v8" apply --exclude='test/*' \
+  "$REPO/browser/integration/brave/patches/v8/0039-replay-a-recording-offline.patch"
+mkdir "$SIDE/src/out/Replay"
+cp "$SIDE/src/$BROWSER_OUT/args.gn" "$SIDE/src/out/Replay/"
+```
+
+Patch `0039` applies with or without `0038` once the test files are left out. In
+`out/Replay/args.gn`, keep every argument of the browser. Set only
+`is_component_build=false` (a component build has no `reb-replay` target; change
+the line, or add it) and, if a warning stops the build,
+`treat_warnings_as_errors=false`. `target_cpu`, `is_debug`, `dcheck_always_on`,
+`is_official_build` and every `v8_` argument decide what V8 is compiled, so they
+must stay the browser's. Then:
+
+```sh
+export PATH="$SIDE/src/brave/vendor/depot_tools:$PATH" PYTHONPATH="$SIDE/src/brave/script"
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+cd "$SIDE/src" && ./buildtools/mac/gn/gn gen out/Replay && autoninja -C out/Replay v8:reb-replay
+```
+
+Run it from that folder: V8's snapshot and ICU data lie beside it. A recording
+of a browser without `0038` may be replayed by a program with it, since `0038`
+leaves the full stream as it was (only the flag hash differs, which is reported
+and not compared); the pair has not been tried.
+
+Describe the global of the browser that recorded, pick the stream of the page's
+main thread (the manifest lists each stream's thread and size), and replay it:
+
+```sh
+cd "$REPO"
+node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/reb-shape" --constants
+python3 -c 'import json,sys; [print(s["stream"], s.get("thread_kind"), s["words"]) for s in json.load(open(sys.argv[1]))["streams"]]' "$SESSION/recording/manifest.json"
+python3 tools/replay-recording.py --session "$SESSION" --stream 1 \
+  --program "$SIDE/src/out/Replay/reb-replay" \
+  --global "$HOME/reb-shape/bare.json" --confirm-offline-execution
+```
+
+Write down, from the `replay.json` the last line names:
+
+1. `verdict`. A browser that is closed with its page leaves no `stream_end`, so
+   the best verdict there is `matched_incomplete` (exit 5), with `recording_lacks`
+   saying so. With `left` or `refused`, note the `why`, `word` and `place`. That
+   sentence is the finding: it names the first thing a real page needs that the
+   tool lacks. How far it came is `compared_words` of `recording.words`.
+2. `flag_hash`: when the two differ, the browser ran V8 with flags the replay did
+   not have. Pass them with `--v8-flags`.
+3. `global.problems` and `callbacks_with_more_than_one_function`.
+4. The same page with its script reduced to one line. If that is refused too, the
+   cause is the global or the start of the page and not the program.
+
 ## Clearing a session
 
 `capture clear` (the Fingerprinting screen's Clear, `capture_action` with

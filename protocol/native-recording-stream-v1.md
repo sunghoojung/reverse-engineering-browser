@@ -1539,9 +1539,12 @@ content: `capture clear` removes them once no recorder holds `recorder.lock`
 and refuses, without removing anything, while one does, or when the folder or a
 file in it is a link, another user's or readable by others; the answer says how
 many files and bytes went. The index a reader builds beside the folder
-(`recording-index/`, user-only) holds what the recording held, so the same clear
-removes it as soon as the recording has gone, and a clear that refuses leaves it
-with the recording. Evidence packages never contain either. The recorder stops
+(`recording-index/`, user-only) and the replays of it (`recording-replays/`,
+user-only, [replay tool](../docs/product/replay-tool-v1.md)) hold what the
+recording held, so the same clear removes them as soon as the recording has gone,
+and a clear that refuses leaves them with the recording. A running replay holds
+`recorder.lock` shared, so a clear refuses meanwhile. Evidence packages never
+contain any of these. The recorder stops
 with `disk_full` before it would leave less free disk than the artifact
 receiver's reserve. Over MCP, blobs and input values follow the content
 permission; counts, offsets and function numbers do not need it.

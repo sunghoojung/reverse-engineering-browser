@@ -588,8 +588,8 @@ session.
   `native_debugger_pause_session.cc` did not consult the pending pause
   request the way `OnPaused` does. In its recordings, a reason 5 record with
   0 frames that ends at once (end 6) right after a `pause` came from that
-  request, not from the page. From the next paired Brave build such a stop
-  is reason 4; that has not been run live.
+  request, not from the page. In the v0.6.1 Brave such a stop is reason 4: its
+  live acceptance on 2026-12-22 recorded all six of them so.
 - The Sources debugger sidebar, served by the session's backend and driven in
   a browser: Allow pausing, pause on exceptions, a conditional breakpoint and
   a logpoint from its form, the call stack and frame choice, scopes, a watch,

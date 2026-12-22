@@ -17,6 +17,8 @@ class FakeBackend:
 
     def __init__(self):
         self.rows, self.events = [], []
+        # What each answer says about the request index; the last one repeats.
+        self.index = [{"complete": True, "indexed_end": "9", "store_end": "9"}]
         self.artifacts: dict[str, tuple[dict, bytes]] = {}
         self.answers: dict[tuple[str, str], dict] = {}
         self.summary = {"checks": [], "request_tabs": {"unresolved": "0", "rows": "0"}}
@@ -72,7 +74,8 @@ class FakeBackend:
             chosen = self.rows[offset:min(offset + limit, through)]
             return 200, {"format": "reb-request-index-v2", "total": len(self.rows), "through": through,
                          "offset": offset, "limit": limit, "returned": len(chosen),
-                         "next_offset": offset + limit if offset + limit < through else None, "requests": chosen}
+                         "next_offset": offset + limit if offset + limit < through else None, "requests": chosen,
+                         "index": self.index.pop(0) if len(self.index) > 1 else self.index[0]}
         if path in ("/api/events", "/api/events/wait"):
             types = set(query.get("type", "").split(","))
             found = [event for event in self.events if event["type"] in types

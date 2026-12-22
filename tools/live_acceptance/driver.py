@@ -37,6 +37,7 @@ CONTENT_FLAGS = ["--localhost-only", "--fresh-profile", "--request-content", "--
                  "--wasm-call-indirect"]
 METADATA_DROPS = {"--request-content", "--confirm-sensitive-capture", "--canvas-images"}
 SETTLE_SECONDS = 3
+INDEX_SECONDS = 120
 # A session always turns the probes on, so the inactive path is measured outside one.
 INACTIVE_STEPS = ("launch the same Brave without a session (every probe disabled), serve the pages with "
                   "`check-live-acceptance.py --serve`, and profile the renderer and browser while "
@@ -93,6 +94,12 @@ def build_fixture(areas: list[ModuleType], options: Options) -> Fixture:
     for area in areas:
         area.install(fixture, options)
     return fixture
+
+
+def check_indexed(run: Run) -> None:
+    behind = run.api.wait_indexed(INDEX_SECONDS)
+    if behind:
+        run.report.failed("setup", "request index", behind)
 
 
 def check_context(run: Run) -> None:
@@ -173,6 +180,7 @@ def run_kind(name: str, args: argparse.Namespace, options: Options) -> Report:
             for area in areas:
                 guarded(report, area.ISSUE, f"{area.NAME} drive", lambda area=area: area.drive(run))
             time.sleep(SETTLE_SECONDS)
+            guarded(report, "setup", "request index", lambda: check_indexed(run))
             # A drive may read rows mid-page; verification reads them after every page ran.
             run.forget()
             for area in areas:

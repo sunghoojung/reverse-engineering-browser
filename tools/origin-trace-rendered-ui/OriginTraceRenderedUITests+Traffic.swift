@@ -36,7 +36,8 @@ extension OriginTraceRenderedUITests {
 
   // The time overview sits above the column header and the footer is whole
   // inside the list, with the Console open as with it closed. A list the
-  // Console leaves short puts the overview behind the footer's Time range.
+  // Console leaves short, for its width, puts the overview behind the footer's
+  // Time range.
   @MainActor
   func assertTrafficListInOrder(_ ui: Harness, _ context: String, compact: Bool) async throws {
     try await ui.settle()
@@ -453,7 +454,11 @@ extension OriginTraceRenderedUITests {
       let har = try JSONSerialization.jsonObject(with: Data((pasteboard.string(forType: .string) ?? "").utf8)) as? [String: Any]
       let log = har?["log"] as? [String: Any]
       let entries = log?["entries"] as? [[String: Any]] ?? []
-      XCTAssertEqual((log?["_reb"] as? [String: Any])?["complete"] as? Bool, true, "\(size.name): \(String(describing: log?["_reb"]))")
+      // The archive is whole, and says that no record names a response body.
+      let facts = log?["_reb"] as? [String: Any] ?? [:]
+      XCTAssertTrue(facts["error"] is NSNull, "\(size.name): \(facts)")
+      XCTAssertEqual(facts["complete"] as? Bool, false, "\(size.name): \(facts)")
+      XCTAssertEqual((facts["missing"] as? [[String: Any]])?.map { $0["part"] as? String }, ["response_body"], "\(size.name): \(facts)")
       XCTAssertEqual(entries.count, 1, "\(size.name): one hop, one entry")
       XCTAssertEqual((entries.first?["request"] as? [String: Any])?["method"] as? String, "POST")
       try await ui.key(53, "\u{1B}")

@@ -7,13 +7,13 @@ let windowSizes: [(name: String, width: CGFloat, height: CGFloat)] = [
 ]
 
 final class OriginTraceRenderedUITests: XCTestCase {
-  // Screens checked at the workspace minimums. Beside the Console, VM and
-  // Collection (#594), Flow and Evidence already clip at the default Console
-  // height of a 1180x679 window, so they are left out there. Analyst with a
-  // saved file, which earlier tests leave, clips its run cards in a 1180x679
-  // window with neither open, so it is left out of both.
-  let consoleScreens = ["traffic", "sources", "signals", "backend", "tools"]
-  let dockScreens = ["traffic", "sources", "vm", "signals", "backtrace", "backend", "api-collection", "tools"]
+  // Screens checked at the workspace minimums, beside the Console and beside
+  // the widest dock. Each screen scrolls or wraps where the workspace is short
+  // or narrow (#594, #601). Evidence needs a selected request, so it is judged
+  // apart (assertEvidenceLaysOut). Analyst is judged with a saved file, the
+  // state a researcher reaches (withSavedAnalystFile).
+  let consoleScreens = ["traffic", "sources", "vm", "signals", "backtrace", "backend", "api-collection", "analyst", "tools"]
+  let dockScreens = ["traffic", "sources", "vm", "signals", "backtrace", "backend", "api-collection", "analyst", "tools"]
 
   var reloadStarted = false
 

@@ -54,7 +54,8 @@ class Api:
         self.instance = instance
 
     def _open(self, path: str, data: bytes | None = None, timeout: float = 70):
-        headers = {"x-reb-expected-instance": self.instance}
+        # A reading backend's instance is known only from its first answer.
+        headers = {"x-reb-expected-instance": self.instance} if self.instance else {}
         if data is not None:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(self.endpoint + path, data=data, headers=headers)
@@ -134,6 +135,21 @@ class Api:
             if page["next_offset"] is None:
                 return rows
             offset = page["next_offset"]
+
+    def wait_indexed(self, seconds: float) -> str | None:
+        """Wait until the request index has read the whole event store.
+
+        Rows come from an index that follows the store, and a fast page can
+        write faster than it reads. Returns what is still missing at the end.
+        """
+        deadline = time.monotonic() + seconds
+        while True:
+            index = self.get("/api/requests", limit=1)["index"]
+            if index["complete"]:
+                return None
+            if time.monotonic() >= deadline:
+                return f"the request index is at byte {index['indexed_end']} of {index['store_end']}"
+            time.sleep(0.2)
 
     def events(self, types: str, **filters: object) -> list[dict]:
         found, after = [], "0"

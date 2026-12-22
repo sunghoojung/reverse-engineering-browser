@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Compile real overlay sink/transport/queue against narrow Chromium boundaries.
-# --js-dispatch-threads runs only the JavaScript dispatch thread stress, which
-# `make sanitize` does with REB_PROBE_TEST_SANITIZERS.
+# --js-dispatch-threads runs only the JavaScript dispatch thread stress. `make
+# sanitize` runs every case with REB_PROBE_TEST_SANITIZERS set to the address and
+# undefined behavior sanitizers, and that one case under ThreadSanitizer.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly root
@@ -47,11 +48,17 @@ mkdir -p "$build/v8"
 (cd "$build/v8" && GIT_CEILING_DIRECTORIES="$build" git apply \
   --include='include/v8-native-recording.h' --include='src/execution/reb-recorder.*' \
   "${v8_patches[0]}")
-# The table a skipped Wasm step reads and the scope that names it, the same way.
-v8_patches=("$root"/browser/integration/brave/patches/v8/*-skip-refused-wasm-dispatch.patch)
-(cd "$build/v8" && GIT_CEILING_DIRECTORIES="$build" git apply \
-  --include='include/v8-native-wasm-dispatch.h' --include='src/wasm/reb-wasm-dispatch-skip.*' \
-  "${v8_patches[0]}")
+# The memory a skipped Wasm step reads, the scope that names it and the number
+# of the host call, the same way: one patch adds the files and the next changes
+# them.
+v8_patches=("$root"/browser/integration/brave/patches/v8/*-skip-refused-wasm-dispatch.patch
+  "$root"/browser/integration/brave/patches/v8/*-shrink-wasm-capture-footprint.patch)
+for patch in "${v8_patches[@]}"; do
+  (cd "$build/v8" && GIT_CEILING_DIRECTORIES="$build" git apply \
+    --include='include/v8-native-wasm-dispatch.h' --include='src/wasm/reb-wasm-dispatch-skip.*' \
+    "$patch")
+done
+printf '#include "v8_isolate_stub.h"\n' >"$build/v8/src/execution/isolate.h"
 for header in src/base/macros.h src/base/logging.h src/common/globals.h include/v8config.h; do
   mkdir -p "$build/v8/$(dirname "$header")"
   printf '#include "v8_stubs.h"\n' >"$build/v8/$header"
@@ -70,7 +77,7 @@ v8_flags=(-std=c++20 -O2 -g -pthread -Wall -Wextra -Werror)
 if [[ -n "${REB_PROBE_TEST_SANITIZERS:-}" ]]; then
   v8_flags+=(-O1 "-fsanitize=${REB_PROBE_TEST_SANITIZERS}" -fno-omit-frame-pointer)
 fi
-v8_includes=(-I"$root/tools/native-recorder" -I"$build" -I"$build/v8" -I"$build/v8/include")
+v8_includes=(-I"$fixture" -I"$root/tools/native-recorder" -I"$build" -I"$build/v8" -I"$build/v8/include")
 "${CXX:-c++}" "${v8_flags[@]}" "${v8_includes[@]}" -c \
   "$build/v8/src/execution/reb-recorder.cc" -o "$build/reb-recorder.o"
 "${CXX:-c++}" "${v8_flags[@]}" "${v8_includes[@]}" -c \

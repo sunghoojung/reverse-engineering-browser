@@ -159,7 +159,7 @@ impl Tally {
         event_window::add(
             &mut self.queue_drops,
             &mut self.queue_drops_saturated,
-            event_window::drop_weight(event),
+            event_window::dropped_records(event),
         );
         if let Some(named) = event_window::named_gap(event) {
             match self.named_positions.get(named.as_ref()) {

@@ -135,10 +135,11 @@ void NativeWasmModuleBacklogIsCoalesced() {
   indirect.resolution = reb::NativeWasmIndirectResolution::kResolved;
   assert(reb::IsValidNativeWasmIndirectInput(indirect));
   const auto trap = [&](std::span<const std::uint8_t> module) {
-    sink.NoteWasmHostCallEntered(true, true, 4);
+    EnterWasm();
     sink.ReportWasmTrap(reb::NativeWasmExecutionReason::kSignatureMismatch,
                         reb::NativeWasmExecutionBounds::kNone, true, 4, true, 20, 7, 8,
                         "https://owned.test/indirect.wasm", 9, 10, module);
+    LeaveWasm();
   };
 
   // One record carries `bound`, then the whole credit is in use.
@@ -356,10 +357,11 @@ void NativeWasmCreditReturnsOnEveryRefusal() {
                                   10);
   };
   const auto trap = [&] {
-    sink.NoteWasmHostCallEntered(true, true, 4);
+    EnterWasm();
     sink.ReportWasmTrap(reb::NativeWasmExecutionReason::kSignatureMismatch,
                         reb::NativeWasmExecutionBounds::kNone, true, 4, true, 20, 7, 8,
                         "https://owned.test/indirect.wasm", 9, 10, indirect_module);
+    LeaveWasm();
   };
   // Some credit stays in use, so the free amount is exact, not open.
   HoldArtifactCredit(kCredit - indirect_module.size());

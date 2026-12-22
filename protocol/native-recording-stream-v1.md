@@ -130,7 +130,8 @@ computes a blob's SHA-256; the stream carries no digest of its own.
 ## JavaScript
 
 While recording, JavaScript runs in the Ignition interpreter only, and no
-bytecode comes from a code cache, so every function that runs was generated with
+bytecode comes from a code cache (the launcher starts the browser with
+`--v8-cache-options=none`; V8 itself does not refuse one), so every function that runs was generated with
 its `TraceEnter` bytecode at offset 0 and has one `js_function` record before
 its first entry, and the script it belongs to has one `js_script` record before
 that `js_function`.

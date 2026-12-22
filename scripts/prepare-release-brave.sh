@@ -27,11 +27,11 @@ readonly check_pin_only
 # since its build commit; its name keeps the release it was built for. Replace
 # every PLACEHOLDER before release. tools/write-release-pair.py reads this block
 # too.
-readonly brave_name=Brave-Browser-Development-v0.6.0-macos-arm64
-readonly source_url=https://github.com/sunghoojung/reverse-engineering-browser/releases/download/brave-0.6.0-5d0a797
-readonly brave_sha256=cd3414cb3c79399496589c8ecd10fdb46034bd8f214822330a4a746768254c39
-readonly provenance_sha256=7e4560638a7552df058a1c47896aa0bb7e1ff71933ff43e01c62fc35fb62e66f
-readonly build_source=5d0a79720d4ed034d8a0948762f376ab3f556033
+readonly brave_name=Brave-Browser-Development-v0.6.1-macos-arm64
+readonly source_url=https://github.com/sunghoojung/reverse-engineering-browser/releases/download/brave-0.6.1-bd3cd7e
+readonly brave_sha256=8a0ef7bff89519e94ec2ad1e4f52daae82427507c44090a08c46f50d03bd2adf
+readonly provenance_sha256=8c546a94240d665147f7c1aec8c96ed73c82c291cbf4a733a660c01954be503b
+readonly build_source=bd3cd7ea0ade312cd32b87a09cd9d34c6d689446
 # END reviewed paired browser pin
 
 readonly plist=apps/research-ui/macos/Info.plist

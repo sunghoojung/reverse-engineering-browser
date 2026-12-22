@@ -17,13 +17,15 @@ from typing import Callable
 import urllib.error
 import urllib.request
 
-from live_acceptance import (baseline, bodies, console_tables, cookies, debugger, guest_tables, headers, limits,
-                             metadata, nostacks, reserve, stacks, tabs, tracked, volume, wasm, wasm_every)
+from live_acceptance import (accounts, backlog, baseline, bodies, buffers, console_tables, cookies, debugger, endless,
+                             ends, guest_tables, headers, limits, metadata, modules, nostacks, pausing, posts, recorded,
+                             reserve, stacks, tabs, tracked, volume, wasm, wasm_every, workers)
 from live_acceptance.evidence import Session, StartError, start_session
 from live_acceptance.fixture import Fixture
 from live_acceptance.pages import document
 from live_acceptance.report import Report
 from live_acceptance.run import Options, Run, brotli_encoder
+from live_acceptance.stored import Context
 
 # The step 7 start command of docs/development/paired-release.md. Agent sessions
 # otherwise share one research profile, so each kind takes a fresh one: no
@@ -35,6 +37,7 @@ CONTENT_FLAGS = ["--localhost-only", "--fresh-profile", "--request-content", "--
                  "--wasm-call-indirect"]
 METADATA_DROPS = {"--request-content", "--confirm-sensitive-capture", "--canvas-images"}
 SETTLE_SECONDS = 3
+INDEX_SECONDS = 120
 # A session always turns the probes on, so the inactive path is measured outside one.
 INACTIVE_STEPS = ("launch the same Brave without a session (every probe disabled), serve the pages with "
                   "`check-live-acceptance.py --serve`, and profile the renderer and browser while "
@@ -60,6 +63,8 @@ def tables_arguments(root: Path) -> list[str]:
 
 KINDS = {
     "content": Kind(CONTENT_FLAGS, [baseline, stacks, headers, cookies, bodies, limits, debugger, tabs, wasm], 3600),
+    # Every record keeps its number and its name: the losses the browser had through v0.6.0.
+    "records": Kind(CONTENT_FLAGS, [posts, buffers, modules, endless, backlog], 1800),
     "volume": Kind(CONTENT_FLAGS, [volume], 1800),
     # Every Wasm record is session-wide, so the paced `wasm` area keeps its own session.
     "wasm-every": Kind([*CONTENT_FLAGS, "--wasm-every-record"], [wasm_every], 1800),
@@ -73,6 +78,8 @@ KINDS = {
                        "--request-stacks=false"], [nostacks], 900),
 }
 AREAS = {area.NAME: area for kind in KINDS.values() for area in kind.areas}
+# Areas that start and end sessions of their own, each with a fixture of its own.
+OWN_SESSIONS = {area.NAME: area for area in (ends, workers, accounts, recorded, pausing)}
 
 
 def index_page(areas: list[ModuleType]) -> str:
@@ -87,6 +94,12 @@ def build_fixture(areas: list[ModuleType], options: Options) -> Fixture:
     for area in areas:
         area.install(fixture, options)
     return fixture
+
+
+def check_indexed(run: Run) -> None:
+    behind = run.api.wait_indexed(INDEX_SECONDS)
+    if behind:
+        run.report.failed("setup", "request index", behind)
 
 
 def check_context(run: Run) -> None:
@@ -167,6 +180,7 @@ def run_kind(name: str, args: argparse.Namespace, options: Options) -> Report:
             for area in areas:
                 guarded(report, area.ISSUE, f"{area.NAME} drive", lambda area=area: area.drive(run))
             time.sleep(SETTLE_SECONDS)
+            guarded(report, "setup", "request index", lambda: check_indexed(run))
             # A drive may read rows mid-page; verification reads them after every page ran.
             run.forget()
             for area in areas:
@@ -178,6 +192,22 @@ def run_kind(name: str, args: argparse.Namespace, options: Options) -> Report:
             fixture.stop()
         for note in run.notes:
             print(f"NOTE {note}", flush=True)
+        if keep:
+            print(f"NOTE {name} evidence kept in {keep}", flush=True)
+    print(report.summary(), flush=True)
+    return report
+
+
+def run_own(name: str, args: argparse.Namespace, options: Options) -> Report:
+    """An area that runs its own sessions, after the shared ones."""
+    report = Report(name)
+    print(f"START {name}: sessions of its own", flush=True)
+    keep = args.sessions_root / name if args.sessions_root else None
+    holder = nullcontext(str(keep)) if keep else tempfile.TemporaryDirectory(
+        prefix=f"reb-live-{name}-", ignore_cleanup_errors=True)
+    with holder as root:
+        context = Context(args.reb_api.absolute(), args.brave, Path(root), report, options)
+        guarded(report, OWN_SESSIONS[name].ISSUE, name, lambda: OWN_SESSIONS[name].run(context))
         if keep:
             print(f"NOTE {name} evidence kept in {keep}", flush=True)
     print(report.summary(), flush=True)
@@ -207,7 +237,7 @@ def parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--reb-api", type=Path, default=Path("apps/origin-trace-backend/target/debug/reb-api"))
     parser.add_argument("--brave", default=os.environ.get("REB_BRAVE_BINARY"),
                         help="the Brave Browser Development executable (default: REB_BRAVE_BINARY)")
-    parser.add_argument("--session", choices=[*KINDS, "all"], default="all")
+    parser.add_argument("--session", choices=[*KINDS, *OWN_SESSIONS, "all"], default="all")
     parser.add_argument("--only", type=lambda text: set(text.split(",")), default=set(),
                         help=f"comma-separated areas: {', '.join(AREAS)}")
     parser.add_argument("--sessions-root", type=lambda text: Path(text).absolute(),
@@ -238,8 +268,8 @@ def main(argv: list[str] | None = None) -> int:
     if not args.reb_api.is_file():
         print(f"UNAVAILABLE: no reb-api at {args.reb_api}; run make origin-trace-backend", file=sys.stderr)
         return 2
-    names = list(KINDS) if args.session == "all" else [args.session]
-    reports = [run_kind(name, args, options) for name in names]
+    names = [*KINDS, *([] if args.only else OWN_SESSIONS)] if args.session == "all" else [args.session]
+    reports = [(run_own if name in OWN_SESSIONS else run_kind)(name, args, options) for name in names]
     failed = sum(report.count("FAIL") for report in reports)
     manual = sum(report.count("MANUAL") for report in reports)
     passed = sum(report.count("PASS") for report in reports)

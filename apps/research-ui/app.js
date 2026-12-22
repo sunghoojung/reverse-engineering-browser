@@ -858,6 +858,12 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
             identity: (row, workspace) => RebEvidenceNames.handlerIdentity({workspace, artifact: vmNameArtifact(workspace), row})}
         },
         onChange: renderEvidenceNames,
+        onReachable: ({lost, back}) => {
+          const of = modules => modules.length === 1 ? `Wasm module ${modules[0].slice(0, 12)}…` : `${modules.length} Wasm modules`;
+          if (lost.length) investigationNotice(`The saved names of ${of(lost)} cannot be read: a names file is malformed, from another version or could not be opened. `
+            + 'Names already on screen stay, and new ones are refused until it can be read.', 'unavailable');
+          else investigationNotice(`The saved names of ${of(back)} can be read again.`);
+        },
         catalog: evidenceNameCatalog
       });
       bindRenameControls();

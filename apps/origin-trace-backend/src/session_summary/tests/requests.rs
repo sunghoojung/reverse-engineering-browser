@@ -359,6 +359,86 @@ fn header_refusals_and_missing_final_blocks_are_counted_with_reasons() {
     assert_eq!(late["lists"], "4");
 }
 
+/// The receiver can refuse a body the browser has already read. Its record then
+/// says `captured`, and only the later failure of its artifact names the reserve.
+#[test]
+fn a_body_refused_after_it_was_read_counts_with_the_refused_ones() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let artifacts = root.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let body = |sequence: u64, kind: &str, artifact: u64, state: u8| {
+        let mut payload = vec![0u8; 128];
+        payload[0] = if kind == "request_body" { 2 } else { 3 };
+        payload[if kind == "request_body" { 5 } else { 4 }] = state;
+        let mut event = event(sequence, "network", kind, 5, "");
+        event["artifact_id"] = json!(artifact.to_string());
+        event["payload"] = json!(hex::encode(&payload));
+        event["payload_size"] = json!(128);
+        event.to_string()
+    };
+    let failure = |sequence: u64, artifact: u64, reason: &str| {
+        let mut event = event(sequence, "artifact", "artifact_capture_failed", 5, reason);
+        event["artifact_id"] = json!(artifact.to_string());
+        event.to_string()
+    };
+    let lines = [
+        body(1, "request_body", 21, 1),
+        body(2, "request_body", 22, 1),
+        body(3, "request_body", 23, 1),
+        body(4, "response_body", 24, 1),
+        // Refused in its own record and in a failure too: one body, not two.
+        body(5, "response_body", 25, 13),
+        // Kept.
+        body(6, "response_body", 26, 1),
+        failure(7, 21, "disk_reserve"),
+        failure(8, 22, "disk_reserve"),
+        failure(9, 23, "transfer_failed"),
+        failure(10, 24, "disk_reserve"),
+        failure(11, 25, "disk_reserve"),
+        // A header block's or a script's failure is no body's.
+        failure(12, 27, "disk_reserve"),
+    ];
+    let state = CaptureState {
+        instance_id: "1:2",
+        store: &store,
+        capture_mode: "live",
+        broker_connected: true,
+        capture_stopped: false,
+        artifact_receiver_configured: true,
+        artifact_receiver_connected: true,
+    };
+    let refused = |text: &str| {
+        std::fs::write(&store, text).unwrap();
+        summarize(&store, &artifacts, &state)["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|check| check["code"] == "request_content_not_retained")
+            .map(|check| {
+                ["category", "reason", "count"].map(|name| check[name].as_str().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = [
+        ["request_body", "not_captured_disk_reserve", "2"],
+        ["response_body", "not_captured_disk_reserve", "2"],
+    ];
+    assert_eq!(refused(&(lines.join("\n") + "\n")), expected);
+    // The index joins the two by the artifact, whichever it read first.
+    let mut reversed = lines.to_vec();
+    reversed.reverse();
+    std::fs::remove_file(&store).unwrap();
+    for entry in std::fs::read_dir(root.path()).unwrap() {
+        let path = entry.unwrap().path();
+        if path != artifacts {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+    assert_eq!(refused(&(reversed.join("\n") + "\n")), expected);
+}
+
 #[test]
 fn older_limits_are_named_as_the_recording_browsers_and_the_reserve_as_its_own() {
     let root = tempfile::tempdir().unwrap();

@@ -42,6 +42,7 @@ use meanings::{
     refusal_meaning,
 };
 use refusals::Refusals;
+pub(crate) use refusals::{kept_body, names_disk_reserve};
 use script_sources::ScriptSources;
 use stored::Stored;
 
@@ -374,15 +375,11 @@ pub fn build(
     checks.extend(script_checks);
     let totals = &stored.totals;
     let drops = totals.queue_drops;
-    let named: u64 = totals.named_gaps.iter().map(|gap| gap.count).sum();
-    if drops > named {
+    if drops > 0 {
         checks.push(check(
             "queue_drops",
             "warning",
-            format!(
-                "{} events were dropped by a full queue and are missing from this store.",
-                drops - named
-            ),
+            format!("{drops} events were dropped by a full queue and are missing from this store."),
         ));
     }
     let holes = totals.sequence_gaps;

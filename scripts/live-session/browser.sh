@@ -7,12 +7,15 @@
 # Brave with the native capture switches, the capture provenance record, the
 # Origin Trace window or the embedded handshake, and the pausing debugger socket.
 
+# After a browser that crashed, Brave would open a dialog that asks for crash
+# reports over the page, where neither the page nor an agent can be reached.
 brave_arguments=(
   --user-data-dir="${profile_path}" \
   --disable-background-networking \
   --disable-sync \
   --no-default-browser-check \
   --no-first-run \
+  --hide-crash-restore-bubble \
   --reb-broker-socket="${socket_path}" \
   --reb-artifact-socket="${artifact_socket_path}" \
   --reb-broker-token-file="${token_path}" \
@@ -79,9 +82,11 @@ fi
 # browser process asks the recorder over this socket, with the session's token,
 # for the rings its page processes write to. Only a Brave that preflight found
 # to define the recorder's switch is given either. The switch is the same for
-# both: which of the two V8 writes is the JavaScript flag's to say.
+# both: which of the two V8 writes is the JavaScript flag's to say. Without a code
+# cache no function arrives already numbered: the profile sessions share can hold
+# bytecode an earlier recording compiled, which carries that recording's numbers.
 if [[ "${complete_recording_state:-off}" == on || "${light_recording_state:-off}" == on ]]; then
-  brave_arguments+=(--reb-complete-recording "--reb-recorder-socket=${recorder_socket_path}")
+  brave_arguments+=(--reb-complete-recording "--reb-recorder-socket=${recorder_socket_path}" --v8-cache-options=none)
 fi
 if [[ "${capture_browser_internal}" == 1 ]]; then
   brave_arguments+=(--reb-capture-browser-internal)

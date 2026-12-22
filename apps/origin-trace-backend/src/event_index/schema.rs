@@ -9,8 +9,10 @@
 /// stream is kept, the eleventh their excluded count, the twelfth the lines
 /// folded, the duplicate identities, the artifacts the events name and the
 /// capture exclusions by the stream that carries them, the thirteenth the
-/// digests the compiled script records claim a text for.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/13";
+/// digests the compiled script records claim a text for. The fourteenth
+/// leaves named gaps out of the queue drops, the fifteenth keeps the bodies
+/// recorded as kept that the receiver refused afterwards.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/15";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1";
 
@@ -57,8 +59,13 @@ pub(crate) const EVENT_SCHEMA: &str = "
     -- Every artifact id a valid event names in its header, with whether an
     -- artifact_capture_failed event names it: the other side of the manifest
     -- (protocol/capture-completeness-v1.md). Ids keep their bits (`index_db::key`).
+    -- `body` is the kind of body record that says the artifact holds its bytes
+    -- (session_summary::kept_body), or 0, and `reserve` whether a failure names
+    -- the disk reserve: a row with both is a body refused after it was read.
     CREATE TABLE IF NOT EXISTS artifact_refs(artifact INTEGER PRIMARY KEY,
-        failed INTEGER NOT NULL) WITHOUT ROWID;
+        failed INTEGER NOT NULL, body INTEGER NOT NULL, reserve INTEGER NOT NULL) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS artifact_refs_refused_bodies ON artifact_refs(body)
+        WHERE reserve = 1 AND body != 0;
     -- The capture_exclusion records, by the stream that carries each (`carrier`)
     -- and the process whose requests it counts (`process`): only the browser's
     -- own stream may back an end record's excluded count.

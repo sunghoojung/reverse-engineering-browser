@@ -211,7 +211,7 @@ impl EventWindowCache {
                 let process = unsigned(&event["process_id"]).ok_or_else(malformed)?;
                 let sequence = unsigned(&event["sequence_number"]).ok_or_else(malformed)?;
                 let (drops, named_gap) = if event["type"] == "gap" {
-                    (drop_weight(&event), named_gap(&event))
+                    (dropped_records(&event), named_gap(&event))
                 } else {
                     (0, None)
                 };
@@ -288,9 +288,14 @@ pub(crate) fn unsigned_text(text: &str) -> Option<u64> {
     .then(|| text.parse().ok())
     .flatten()
 }
-// The HTTP contract weighs every non-count marker as one queue drop, so a named
-// marker stays in queue_drops; named_gaps lets a reader take that weight back out.
-pub(crate) fn drop_weight(event: &Value) -> u64 {
+/// The records a gap says a full queue dropped: the count it carries, or one
+/// for a payload that is no count. 0 when it names a reason: a producer's own
+/// omission is in `named_gaps` and is no queue drop. Any category: a renderer
+/// drop takes the category of the last record drained before it.
+pub(crate) fn dropped_records(event: &Value) -> u64 {
+    if event["type"] != "gap" || named_gap(event).is_some() {
+        return 0;
+    }
     event["payload"]
         .as_str()
         .and_then(|text| hex::decode(text).ok())
@@ -298,16 +303,6 @@ pub(crate) fn drop_weight(event: &Value) -> u64 {
         .and_then(|text| unsigned(&Value::String(text)))
         .filter(|count| *count > 0)
         .unwrap_or(1)
-}
-/// The records a gap says a full queue dropped: its drop weight, or 0 when it
-/// is a named reason rather than a loss. Any category: a renderer drop takes
-/// the category of the last record drained before it.
-pub(crate) fn dropped_records(event: &Value) -> u64 {
-    if event["type"] != "gap" || named_gap(event).is_some() {
-        0
-    } else {
-        drop_weight(event)
-    }
 }
 // A lowercase letter, then lowercase letters, digits or underscores. A decimal
 // drop count never matches, nor does page-shaped or truncated text.

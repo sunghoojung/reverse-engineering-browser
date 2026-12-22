@@ -1386,7 +1386,8 @@ browser profile of your own, at
 profile's cache at the same path under `~/Library/Caches`. Cookies, sign-ins,
 site storage and settings carry over from one session to the next, so sign in
 to an authorized target once; only sign in with credentials the authorization
-covers. Evidence stays per session: each session still writes its own folder
+covers. Tabs do not carry over: a session opens its own page and none of an
+earlier session's. Evidence stays per session: each session still writes its own folder
 under `sessions/live/`, and the profile holds no evidence. **Fresh profile**
 in the start panel's **Advanced options** gives one session a new, empty
 profile in its session folder instead and leaves the research profile as it
@@ -1990,9 +1991,7 @@ of still-missing IDs after late arrivals, and queue drops may overlap them.
 A gap whose payload is a producer reason identifier, such as
 `native_wasm_dispatch_budget_incomplete`, is a capture limit in its own category,
 not a queue drop. Both readers list up to 64 such category and reason pairs as
-`named_gaps` with their counts. `queue_drops` keeps its documented weight of one
-per marker, so the UI subtracts the listed markers and reports only numeric gap
-counts as queue drops. A limit marks only the surface for its category: `vm` and
+`named_gaps` with their counts, and neither counts them in `queue_drops`. A limit marks only the surface for its category: `vm` and
 `wasm` limits appear in VM Lab, `network` limits in Traffic, and fingerprint
 categories in Fingerprinting. The configured sampling budgets
 (`native_wasm_dispatch_*budget_incomplete`, `native_wasm_indirect_*budget_incomplete`,
@@ -3959,6 +3958,15 @@ default Console in the smallest window, where the Console has no room to move
 and no divider, and 540 px keeps VM's handler listing and the Sources toolbar
 whole. A dock's divider also runs beside an open Console, whose width it sets.
 Below 1000 px a dock covers the workspace edge and has no divider.
+Where the workspace is shorter or narrower than a screen's controls need, as
+beside the open Console, a screen scrolls or wraps rather than cutting them
+off: VM keeps its finding detail at 424 px (`--vm-detail-floor`) and Evidence
+its observation list at 304 px (`--evidence-layout-floor`) and the workspace
+scrolls, VM's handler listing stacks over the selected handler where its detail
+is under 560 px wide, Flow keeps 200 px for its panes, and Analyst's columns
+follow the workspace width, not the window's. A divider that retires while it
+has keyboard focus (the window shrinks below its range) moves focus to the
+first visible control of the pane it resized, so Tab continues from there.
 The divider shows an accent on hover or keyboard focus; in the workspace gap the
 gap itself is the line until then. Tab to a divider and use
 the arrow keys along its axis; Shift changes the step from 10 to 50 pixels.

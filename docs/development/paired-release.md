@@ -1,15 +1,17 @@
-# Origin Trace + Brave v0.6.0 paired release
+# Origin Trace + Brave v0.6.1 paired release
 
 A paired release publishes Origin Trace together with the exact Brave Browser
-Development build it was accepted with. v0.6.0 pairs the app with a new browser
-built locally from the pinned sources in [`browser/config/`](../../browser/config)
-(Brave `v1.99.57`, Chromium `157.0.8103.79`, V8 15.7) and this repository's
-overlays and patches. It is the first build from these pins, and the first
-compile of every Chromium, Blink and Brave change since v0.5.1; follow the
-[build-day runbook](#build-day-runbook-for-v060). v0.5.1 was the last new browser
-(Brave `v1.95.52`, Chromium `151.0.7922.108`), and v0.5.2 paired it again
-unchanged; see [Reuse an unchanged browser](#reuse-an-unchanged-browser). The
-historical companion-only path is recorded in [companion-release.md](companion-release.md).
+Development build it was accepted with. v0.6.1 pairs the app with a new browser
+built locally from the same pinned sources as v0.6.0 in
+[`browser/config/`](../../browser/config) (Brave `v1.99.57`, Chromium
+`157.0.8103.79`, V8 15.7) and this repository's overlays and patches as they
+are now. The browser inputs changed after the v0.6.0 build commit `5d0a7972`,
+so the v0.6.0 build cannot be paired again; follow the
+[runbook for v0.6.1](#build-runbook-for-v061). v0.6.0 was the first build from
+these pins. v0.5.1 was the last browser from the earlier pins (Brave
+`v1.95.52`, Chromium `151.0.7922.108`), and v0.5.2 paired it again unchanged;
+see [Reuse an unchanged browser](#reuse-an-unchanged-browser). The historical
+companion-only path is recorded in [companion-release.md](companion-release.md).
 
 The browser is not built in clean CI: the
 [standard hosted runner lacks the disk](brave-distribution.md#release-gate).
@@ -18,58 +20,69 @@ notarized and not an official Brave release. CI fetches it from a pinned URL and
 checks it against pinned SHA-256 digests, the browser-input equivalence of the
 build commit and the CDHash its provenance records before anything is published.
 
-## Build-day runbook for v0.6.0
+## Build runbook for v0.6.1
 
-Each compile attempt costs hours, so the steps run in fail-fast order and each
-names the evidence it produces. The examples use `REPO` for a clean clone of this
-repository and `WT` for a new, empty Brave worktree on the build disk:
+Each compile attempt costs hours, so the steps run in fail-fast order. The
+examples use `REPO` for a clean clone of this repository, `WT` for a new, empty
+Brave worktree on the build disk, and `OLD` for the worktree that built v0.6.0:
 
 ```sh
-REPO=/absolute/path/to/reb-v060
-WT=/absolute/path/to/reb-brave-157
+REPO=/absolute/path/to/reb-v061
+WT=/absolute/path/to/reb-brave-157-v061
+OLD=/absolute/path/to/reb-brave-157
 BRAVE="$WT/src/out/Component_arm64/Brave Browser Development.app/Contents/MacOS/Brave Browser Development"
 REB_API="$REPO/apps/origin-trace-backend/target/debug/reb-api"
 ```
 
-### What is known before the build
+### What changed since the v0.6.0 build
 
-Checked without a checkout or compiler in #501:
+The pins did not change, so everything the v0.6.0 build proved about them
+still holds: depot_tools, Brave's own patches, the toolchain and the
+`gn gen` of the overlay targets. No existing patch changed; the stacks only
+gained patches and now hold 29 Brave, 63 Chromium and 43 V8 patches:
 
-- The pins agree: Brave `v1.99.57` names Chromium `157.0.8103.79`, whose `DEPS`
-  names V8 `307108153d1e`; depot_tools `1afcf0756e47` predates the Brave tag.
-- Ordered replay: every pinned file the stacks touch, with Brave's own patches
-  applied first, takes all 24 Brave, 50 Chromium and 22 V8 patches in sync
-  order with plain `git apply`, and they reverse newest first back to that
-  baseline. `sync-browser-integration.sh` itself, run twice on those files,
-  gives the same bytes and then applies nothing. Many `index` lines predate the
-  157 pins; sync never reads them.
-- Every quoted include in the overlay and in patch-added lines resolves at the
-  pins (325 headers). Every upstream name they use exists there. The four
-  overlay mojoms parse with Chromium 157's own parser. Every GN file the stacks
-  change passes the pinned `gn format --dry-run`, and the patched service flag
-  files pass `check-brave-services.py --brave` under the pinned gn.
-- Every object `brave-probe-check` compiles maps to the GN target that builds
-  its source at the pins.
-- Host clang with `-Wunsafe-buffer-usage` and its libc check, over the offline
-  harnesses, finds no raw pointer offset or libc buffer call in integration
-  code without a compiled v0.5.1 precedent; Chromium makes both errors in
-  `brave/`, Blink and content. No overlay or patch code calls a deprecated V8
-  15.7 API.
+- V8 `0027` to `0042`: failed compiles and every Wasm module, one recording
+  stream per isolate, JavaScript and Wasm control flow and the outside inputs
+  of a page's code, the light recording that holds only the inputs, offline
+  replay with `reb-replay`, handlers picked before the call, refused Wasm
+  dispatch steps skipped in generated code, dispatch in worker isolates, a
+  smaller Wasm capture footprint, and the browser's wrappers named as host
+  objects.
+- Chromium `0069` to `0075`: runtime buffers read after Wasm memory growth,
+  compile origins and failures, browser work labelled in recordings, the
+  recording streams per isolate, dispatch in worker realms, Wasm host calls
+  followed by V8's number, and a session that opens its own page only.
+- Brave `0025-flush-native-capture-at-quit` and
+  `0028-flush-native-capture-at-session-end`: the transport flushes and ends
+  every stream when the browser quits or a signal ends it.
+- Overlay changes to the probe sink, transport, host, session, artifact and
+  network sinks and the debugger session, and new overlay files for the
+  recording ring, sink and relay.
 
-None of this is a compile. Overload resolution, templates, `-Werror` warnings,
-Mojo-generated code and Brave's `chromium_src` overrides are first checked by
-step 4.
+All of it was compiled on 2026-12-22 as a component build in a development
+checkout of the same pins, with debug checks on. That browser recorded and
+replayed the seven pages of the
+[complete recording live check](complete-recording-live-check.md) with every
+stream matched. A development checkout is not in a recorded state, so its
+browser is never the candidate.
+
+The distribution build differs from that component build in one argument that
+matters here: `build-brave-distribution.sh` passes `dcheck_always_on:false`, so
+the distributed browser has no Chromium or V8 debug checks. Code that is only
+used in a check must still compile without it, and the first such build finds
+nothing in a compiler cache filled by earlier ones.
 
 ### 1. Fetch the build commit
 
-Build from the merge commit of #501, or a later `main` commit that changes no
-browser input. That commit becomes `build_source`. The release refuses the pair
-if any browser input differs between it and the released commit, so merge
-nothing that touches them until the pin PR in step 8 is merged. The browser
-inputs are exactly what the Brave build reads, listed in `browser_inputs` in
-`prepare-release-brave.sh`: `browser` (pins, overlays and patches), the six
-Brave scripts, and the two patch-stack helpers they import
-(`tools/brave_patch_contract.py` and `tools/check-integrated-brave-state.py`).
+Build from the `main` commit that merges the last compile fix, or from the
+`main` commit after this release preparation if no fix is needed. That commit
+becomes `build_source`. The release refuses the pair if any browser input
+differs between it and the released commit, so merge nothing that touches them
+until the pin PR in step 8 is merged. The browser inputs are exactly what the
+Brave build reads, listed in `browser_inputs` in `prepare-release-brave.sh`:
+`browser` (pins, overlays and patches), the six Brave scripts and the three
+patch-stack helpers they import (`tools/brave_patch_advance.py`,
+`tools/brave_patch_contract.py` and `tools/check-integrated-brave-state.py`).
 `include`, `src`, `protocol`, `services` and the app are not inputs: no overlay
 source or GN target reads them. `make check` compiles the overlay sources
 against `include` and `src` to keep the browser and its consumers compatible.
@@ -85,98 +98,79 @@ git status --short    # prints nothing
 
 ```sh
 uname -m                                          # arm64
-DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -version
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -license check
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun --sdk macosx --show-sdk-version
 node --version                                    # v24.16.0 or later on the 24 line
 corepack pnpm --version                           # 11.11.0 or later
-command -v pnpm                                   # Brave's DEPS hooks run this one
-command -v sccache cargo python3
-df -h "$(dirname "$WT")"                          # at least 150 GiB free; plan for about 350 GiB
-python3 tools/check-brave-services.py            # patch contract only
+command -v pnpm sccache cargo python3
+df -h "$(dirname "$WT")"                          # at least 150 GiB free for the new worktree
 make lint check e2e sanitize                      # this checkout is the one CI saw
 ```
 
-Chromium 157 accepts macOS SDK 15 or newer for a non-official build; Xcode
-26.x is enough. If `corepack pnpm` reports an older pnpm, Corepack is reusing a
-cached version from the `v1.95.52` pin, which accepted 11.9: make Corepack
-provide 11.11.0 or later before step 3, or Brave's `pnpm install` stops.
-Brave's DEPS hooks run the first `pnpm` on `PATH`, not `corepack pnpm`, and
-`brave/vendor/web-discovery-project` pins pnpm 11.25.0. A fixed-version pnpm
-from Nix or Homebrew stops that hook with `This project is configured to use
-11.25.0 of pnpm`. Put a Corepack shim first on `PATH` for the build, which
-follows each project's `packageManager` pin:
+Brave's DEPS hooks run the first `pnpm` on `PATH`, and
+`brave/vendor/web-discovery-project` pins pnpm 11.25.0, so a fixed-version
+pnpm from Nix or Homebrew stops that hook. The v0.6.0 build put a Corepack shim
+first on `PATH`, which follows each project's `packageManager` pin:
 
 ```sh
 corepack enable --install-directory "$PWD/build/corepack-shims" pnpm
 export PATH="$PWD/build/corepack-shims:$PATH" COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 ```
 
-The 350 GiB plan covers the component checkout and output, the later
-`Static_arm64` output, and a second checkout if a fix needs one.
+### 3. Find compile errors in a development checkout
 
-### 3. Initialize a fresh pinned worktree
-
-A checkout from the 151 pins cannot be reused: `adopt` and `advance-patch` do
-not cover a pin change. Keep the old checkout until v0.6.0 is accepted if
-there is room, and start a new one:
+A browser input that changes after the build commit is compiled first in a
+development checkout, long before a fresh one would reach it. Use a clone of a
+checkout from the same pins, for example `OLD` (`cp -Rc` on APFS copies nothing
+until a file changes), and keep `OLD` itself as it is. The clone is not guarded
+and never becomes the candidate. Work from a second worktree of this repository
+at the build commit:
 
 ```sh
+git -C "$REPO" worktree add "$REPO-dev" <build commit>
+cd "$REPO-dev"
+export REB_BRAVE_DIRECTORY=/absolute/path/to/the/clone/src/brave
+make browser-sync                    # overlay, then the three stacks
+make brave-probe-check               # gn gen, then every integration object only
+./scripts/brave-toolchain.sh build   # incremental full browser
+./scripts/build-brave-distribution.sh   # the same inputs without debug checks
+```
+
+The sync never reverses a patch and refuses a stack that is not an applied
+prefix. A new patch that sorts between two applied ones, as Brave
+`0025-flush-native-capture-at-quit` did after `0025-configure-renderers-at-launch`,
+needs the later ones reversed first, newest first, with `git apply -R` in the
+clone.
+
+### 4. Fixing a compile error
+
+Fix it on a branch from the build commit with nothing else in it, iterate in
+`$REPO-dev` until both builds pass, run the repository gate and merge the fix. A fix to a patch reverses that stack's patches from the one it
+changes, as [Fixing a compile error](integrated-brave-build.md#fixing-a-compile-error)
+describes. Each merged fix moves the build commit of step 1 to that merge.
+
+### 5. Build the candidate from a fresh, guarded checkout
+
+The development checkout is no longer in a recorded state, and `adopt` and
+`advance-patch` do not carry new patches or overlay files, so the candidate is
+a fresh `--init` from the build commit in a new worktree:
+
+```sh
+cd "$REPO"
 export REB_BRAVE_WORKTREE="$WT"
 REB_BRAVE_JOBS=<cores> ./scripts/build-integrated-brave.sh --init
 ```
 
-An interrupted run resumes when you repeat the same command.
-
-### 4. Integrated build: where a failure shows first
-
-The wrapper runs, in order, and stops at the first failure:
-
-1. disk reserve, pin and clean-tree checks, then `bootstrap-brave.sh --init`
-   (download and Brave init; the pre-initialization stack is empty at `v1.99.57`);
-2. `make brave-doctor` (depot_tools at its pin);
-3. `sync-browser-integration.sh`: overlay copy and the three stacks. A failure
-   here contradicts the replay above; keep the tree and report the patch;
-4. repository-only native checks (`make demo native-probe-admission-check
-   native-proxy-policy-check`, `./build/reb-event-demo`);
-5. Brave's `--prepare_only` and `components/policy:generate_policy_templates`.
-   This runs `gn gen`, the first evaluation of the overlay `BUILD.gn`, the
-   patched GN files and the mojom targets;
-6. `check-brave-services.py --args` on the generated `args.gn`;
-7. `make brave-foundation-check`: every integration object, then the proxy
-   adapter unit tests, then the generated fingerprint binding checks. This is
-   the first compile of the overlay and the patched upstream sources;
-8. the full component browser build (hours);
-9. `make app-build native-console-check` and the companion signature.
-
-If `brave-foundation-check` stops with `ninja: error: unknown target
-'obj/...o'`, a path in the probe list of `scripts/brave-toolchain.sh` does not
-match this pin: list the real ones with
-`(cd "$WT/src" && buildtools/mac/gn outputs out/Component_arm64 //<dir>:<target>)`
-and fix the list as a tooling-only change (`adopt`).
-
-### 5. Fixing a compile error
-
-Pick the path from the table in
-[Fixing a compile error](integrated-brave-build.md#fixing-a-compile-error): a
-fix to one existing patch-owned file keeps the checkout through `advance-patch`;
-anything else goes through the development loop and ends with a fresh `--init`
-from the merged fix. `adopt` and `advance-patch` compare the two commits, so
-make the fix on a branch from the build commit with nothing else in it.
-Each fix moves the build commit of step 1 to the fixed commit.
-
-None of these has been seen; they are where a first build is most likely to stop:
-
-| If it stops at | The likely fix |
-| --- | --- |
-| Brave's `pnpm install` with a `devEngines` package manager error | pnpm is older than 11.11.0: have Corepack provide a newer one |
-| `gn gen` naming an overlay or patched `BUILD.gn` label | a dependency moved at 157: find its new label and change the overlay `BUILD.gn` or the patch |
-| `gn gen` header-check errors | `CI` is set in the environment, which makes Brave pass `--check`; unset it. The overlay's `*_blink.h` headers belong to no target by design |
-| `-Wunsafe-buffer-usage` or `-Wunsafe-buffer-usage-in-libc-call` in an overlay or patched file | iterator arithmetic on a type without bounded iterators, or a libc buffer call: wrap the expression in `UNSAFE_BUFFERS` (`base/compiler_specific.h`) as the probe sink does, or copy through `base::span` |
-| Mojo-generated code for `cloneable_message.mojom` | a typemap the build uses lacks the `reb_task_origin` getter; the Blink and common traits both have it. (`BeginNavigationParams` keeps its old constructor: its REB field is `[MinVersion=1]` and last, and Mojo emits one constructor per version) |
-| A `chromium_src` override or Brave macro next to a REB hunk | Brave changed the override at `v1.99.57`; only textual replay was checked. Move the REB hunk to the overridden function |
-| The Siso `chromium_src` redirect or the `sccache` patches (Brave 0008 to 0010) | Brave's Siso config changed shape; rebuild without `cc_wrapper` to confirm, then regenerate those patches |
-| The full build, in a file outside the probe list | an indirect include or a template from a changed header; fix it in the development loop and add the file to the probe list |
+An interrupted run resumes when you repeat the same command. The wrapper stops
+at the first failure, in this order: the disk reserve, pin and clean-tree
+checks and Brave's download and init; `make brave-doctor`; the sync of the
+overlay and the three stacks; the repository-only native checks; Brave's
+`--prepare_only` and policy templates (the first `gn gen`); the service flag
+check on `args.gn`; `make brave-foundation-check` (every integration object,
+then the proxy adapter tests); the full component browser build; and
+`make app-build native-console-check` with the companion signature. A failure
+after step 3 passed points at a difference between the two checkouts, not at the
+new inputs.
 
 ### 6. Focused gates on the built browser
 
@@ -193,20 +187,26 @@ REB_BRAVE_BINARY="$BRAVE" make compiled-script-capture-check
 disposable profile, a local fixture, Blink and V8 execution, timeout recovery,
 preview and Unicode limits and teardown. `compiled-script-capture-check` drives
 every way a script reaches V8 through a real session and compares the stored
-sources (#446, #450).
+sources (#446, #450). It reads version 3 `script_compiled` records (#633): a
+syntax error and a blocked `eval` and `new Function` carry their outcome, and
+inline, fetched and timer string scripts their origin.
 
 ### 7. Live acceptance
 
-Every case runs on an owned loopback fixture in a visibly labeled session, per
-[SAFETY.md](../../SAFETY.md). `REB_BRAVE_BINARY="$BRAVE" make live-acceptance-check`
-serves the fixtures in `tools/live_acceptance/`, runs every session below and
-prints PASS, FAIL or the exact MANUAL steps per case
-([tools README](../../tools/README.md#live-acceptance)). The volume cases run in
-their own content session, which moves more than 768 MiB of bodies and
-measures the browser's memory, and the disk reserve case in another whose
-receiver reserve is above the free space. Each session starts in a fresh
-profile, so no case reads an earlier run's HTTP cache or cookies. One content
-session covers most cases:
+Every case runs on a page you own in a visibly labeled session, per
+[SAFETY.md](../../SAFETY.md): an owned loopback fixture, never a public site.
+Each claim in `PENDING_LIVE` in
+[`write-release-pair.py`](../../tools/write-release-pair.py) rests on step 6's
+`compiled-script-capture-check`, on the rerun of the v0.6.0 acceptance or on a
+row of the table below. Run each on the browser from step 5 and keep its
+evidence.
+
+**The v0.6.0 acceptance, again.** `REB_BRAVE_BINARY="$BRAVE" make live-acceptance-check`
+serves the fixtures in `tools/live_acceptance/` and runs its sessions, each in
+a fresh profile, and prints PASS, FAIL, SKIP or the exact MANUAL steps per case.
+The [tools README](../../tools/README.md#live-acceptance) lists what each
+session covers. Run its MANUAL steps by hand. The content start, for the rows
+below that need a session of your own, is:
 
 ```sh
 "$REB_API" session start \
@@ -216,87 +216,65 @@ session covers most cases:
   --brave-binary "$BRAVE" --sessions-root "$(mktemp -d)" \
   --duration-seconds 3600 > session.json
 EP="$(python3 -c 'import json; print(json.load(open("session.json"))["endpoint_file"])')"
-"$REB_API" call get_session_context --read-only --endpoint-file "$EP"
 "$REB_API" call get_session_summary --read-only --endpoint-file "$EP"
+"$REB_API" call get_session_completeness --read-only --endpoint-file "$EP"
 ```
 
-`get_session_context` must report `request_stacks` and promise stacks on. Open
-each fixture page with `session_action` (`open_url`), then read the evidence:
-`get_session_summary` for checks, unresolved tabs and every refusal count;
-`get_requests` for each row's tab and body case;
-`get_request_headers`, `get_request_cookies`, `get_cookie_provenance` and
-`get_request_stack` for one request; `get_events` and `wait_for_events` for
-debugger observations. An agent connected with
-`scripts/reb-api-mcp.sh --endpoint-file "$EP" --permission full` can run the same reads (see the
-[agent cookbook](agent-cookbook.md)). End the session with
+Open each page with `session_action` (`open_url`), read the evidence with
+`get_session_summary`, `get_session_completeness`, `get_events` and the
+recording reads, or connect an agent with
+`scripts/reb-api-mcp.sh --endpoint-file "$EP" --permission full` (see the
+[agent cookbook](agent-cookbook.md)), and end the session with
 `session_action` (`end`, `confirm`).
 
-| Session | Cases | Issue |
+**What the browser PRs since v0.6.0 asked for.** A row that names a session in
+code form is run by `make live-acceptance-check` too, or alone with
+`LIVE_ACCEPTANCE_SESSION=<name>`. The others name their command.
+
+| Session | Check | From |
 | --- | --- | --- |
-| Content session | Baseline: Wasm `br_table` and `call_indirect`, the Canvas readback image, network and fingerprint surfaces | release notes |
-| Content session | A page that times its own `br_table` loop for five seconds: a refused step costs a few nanoseconds, each one-second window keeps its 64 records of that function, and the kept, identity and omitted counts add up to the steps the page made. Compare with `--wasm-every-record`, where every step still costs a call | #657 |
-| Session with `REB_NATIVE_JS_DISPATCH_SITES` naming the workers' own interpreters (arm from a first session's workspaces) | A dedicated worker by URL, blob, data URL and module, a nested one, a script it loads with `importScripts`, a shared and a service worker and a paint and audio worklet each write `js_dispatch_observation` records with their realm, their own `frame_id` and the right owner; two workers of one script count ordinals from 0 apart; a worker ended with `terminate()` in its loop leaves the others recording; the launch line says `js_dispatch_workers=on`; a service worker started fresh, whose script runs its armed site once and compiles nothing more, either records it or writes the `compiled_before_arming` gap | worker dispatch |
-| Content session | Every request on its tab: parser, fetch and XHR loads; `sendBeacon` and keepalive at unload; a removed iframe; dedicated, nested and shared workers (one and two tabs); a service worker's install fetches, passthrough, `respondWith(fetch())`, cache answer and a fetch after its last tab closed; speculation-rules prefetch and prerender; `window.open`, a download and a redirect chain. `get_session_summary` reports zero unresolved | #425 |
-| Content session | Request and response headers equal what the echo server saw and sent across two redirect hops; a 200 KiB response header block kept whole; DevTools opened on the same page shows the same headers as without capture | #427 |
-| Content session | JSON, HTML, fetched and element images, a web font, an audio element, gzip and brotli, chunked and streamed bodies kept with exact bytes and digest; an aborted download, a 304, a redirect and a service-worker answer each carry their reason; 50 parallel responses all kept; a navigation answered from `preloadResponse`; a burst then silence | #428 |
-| Content session | A 150-frame stack through wrappers matches DevTools frame for frame; 5,000-deep recursion keeps 1,024 frames and the omitted count; inline, `eval` and network script frames resolve; `fetch` from a Wasm import shows Wasm frames; an `await` chain shows async frames; one call site's stack is sent once | #429 |
-| Content session | A JS-set cookie and server `Set-Cookie` with SameSite and Secure variants: sent, received and blocked cookies match the server, and the JS write links to its script position | #430 |
-| Content session | An 8 KB GraphQL GET URL; a 5 MiB JSON POST, a multipart upload with a file, a 17 MiB POST and a password form post kept whole with exact bytes and digest, the password form marked `credential_form`; a stream-body `fetch`; 40 parallel scripts all kept | #436 |
-| Volume session (the content start, in a session of its own) | Four 72 MiB POSTs (288 MiB) and six 96 MiB responses (576 MiB) kept whole with the server's digests; a 24 MiB script kept whole as its compiled source; 5,000 small POSTs kept, any the artifact queue refused counted in `get_session_summary`; no budget or truncation named; capture adds less than one body to the browser process's footprint while they pass, against the same page in the same Brave without a session | #428, #436 |
-| Disk reserve session (the content start with `REB_ARTIFACT_DISK_RESERVE_MIB` above the free space) | A request and a response body are `not_captured_disk_reserve`, none is stored, and `get_session_summary` counts them under that reason | #436 |
-| Content session | An agent waits for the next fetch to `/api/x` and reads its stack, the next click handler and its position, and the next CSP violation; then it keeps the rules for the origin, a new tab's top document records from its first script while its same-origin iframe records nothing, and after `unwatch` a new document records nothing | #434 phase 1 |
-| Metadata session (the same start without `--request-content`, `--confirm-sensitive-capture` and `--canvas-images`) | No header, cookie or body value is recorded; an `eval` frame reports `source_not_retained` | #427, #429, #430 |
-| Session with `--request-stacks=false` in place of `--request-stacks` (request stacks are on unless a start turns them off) | No stack walk runs | #429 |
-| Pausing debugger session (the start with `--native-debugger`, or **Pausing debugger (experiment)** in the start panel) | A conditional breakpoint, scopes, step, resume, navigation and idle disarm, the lease deadline, as the contract's [Live verification](../../protocol/native-debugger-pause-v1.md#live-verification) ran them on the v0.6.0 Brave; what remains is in [native-debugger-v1.md](../product/native-debugger-v1.md#acceptance-still-required) | #434 phase 3 |
+| The extracted ZIP of step 8 | Baseline: a fresh session records Wasm `br_table` and `call_indirect`, the Canvas readback image, network and fingerprint surfaces, and the native Console runtime gate passes | release notes |
+| Complete recording and replay | The [complete recording live check](complete-recording-live-check.md): `python3 tools/first-real-recording.py` with `reb-replay` records and replays its seven owned pages (plain, JavaScript VM, Wasm VM, DOM, `fetch`, Worker, iframe), every stream whole and `matched`. Then `recorded`, that guide's session with a second tab: the end line `Recording COMPLETE` with every stream whole, a kind 1 stream for each renderer and one for each Worker, every stream `ended` or `producer_gone` with no discarded word, no `recording_rings_unavailable` gap, `get_session_completeness` judging the recording complete, and a page that stays usable. An older Brave, such as v0.6.0's, must be refused at the start | #627, #628, #630, #636, #639, #643, #645, #646, #676, #686, #692, #702, #703 |
+| `recorded` | `list_recording_streams` reads `complete` with every stream whole and its JavaScript and Wasm coverage bits set; `get_recording_functions` lists the page's JavaScript and Wasm functions with branch counts; `locate_recording_event` finds the page's `fetch` event in its stream; the outside input records are counted, with no kind the reader does not decode. This is the first run of the Liftoff recorder on arm64 hardware | #632, #634, #635, #637 |
+| `ends`: content sessions ended by quitting Brave and with SIGTERM | A `capture_stream_end` record (`get_events` with that type) for the browser stream and every page process; the browser's log says that it delivered its queue to the broker (`REB_TRANSPORT_FLUSH`); `get_session_completeness` names no `browser_end_missing` and no `burned_numbers_unverified` | #629, #631, #702, Brave `0025` and `0028` |
+| `ends`: one with a short `--duration-seconds`, Brave left running, and one with a page process killed with SIGKILL | Every stream ends with a `session_expired` end record before the broker stops; the killed renderer's stream ends with reason `process_exit` and its counts | #629 |
+| `records` | 15 POSTs with bodies leave no sequence gap in `get_session_summary` | #622 |
+| `records` | A page that grows its Wasm memory in its first task stores one final snapshot; the replaced views are named `runtime_buffer_wasm_memory_grown`, and `runtime_buffer_checkpoint_limit` is absent. An `ArrayBuffer` transferred to a worker in the task that made it is `runtime_buffer_detached` | #622 |
+| `records` | One script that makes the same buffer contents several times in a task stores one snapshot; a script named only by a `sourceURL` label keeps its buffers under its script ID and the label is not stored | #626 |
+| `records` | A Wasm loop in one endless task delivers its records while the task runs; ending its process in the middle of the task keeps every record already sent, with its document and tab | #626 |
+| `records`: default Wasm sampling on a page that loads more modules in one task than the 256 MiB credit holds, then runs a hot loop through them | At most one `_module_backlog` named gap of each form per sample window, no `native_wasm_module_backlog`, and no hole in the session's numbers | #572 (#561) |
+| `records` | Invalid Wasm bytes, `WebAssembly.validate` and a second load of a module already loaded each leave a `wasm_module` record with the bytes and the outcome; the invalid bytes keep V8's error text | #633 |
+| `workers`: `REB_NATIVE_JS_DISPATCH_SITES` naming the workers' own interpreters, armed from a first session | A dedicated worker by URL, blob, data URL and module, a nested one, a script it loads with `importScripts`, a shared and a service worker and a paint and audio worklet each write `js_dispatch_observation` records with their realm, their own `frame_id` and the right owner; two workers of one script count ordinals from 0 apart; a worker ended with `terminate()` in its loop leaves the others recording; the launch line says `js_dispatch_workers=on` | #674 |
+| `REB_NATIVE_JS_DISPATCH_SITES` naming a site that a service worker's script runs once at top level, compiling nothing afterwards, with the worker started in a renderer of its own | Not a claim yet: the site either records or writes the `compiled_before_arming` gap. Neither one means the configuration arrives too late, as [#681](https://github.com/sunghoojung/reverse-engineering-browser/issues/681) asks | #681 |
+| `accounts` | A page that times its own `br_table` loop for five seconds: a refused step costs a few nanoseconds, and each one-second window keeps its 64 records of that function. The session then reaches its time limit, a little longer than the loop, and is not ended by hand: the kept, identity and omitted counts add up to the steps the page made. A session ended by hand while a window is open loses that window's omitted count, and a loop that runs into the last 250 ms before the limit has steps nobody counts ([the last window](../../protocol/native-wasm-dispatch-v1.md#the-last-window)). Compare with `--wasm-every-record`, where every step still costs a call | #657, #672, #675 |
+| Twin runs | `python3 tools/check-twin-runs.py --only none,content,no-wasm,default --runs 5 --output DIR` on the owned page. Read the `default` row against `none` and `no-wasm` as [its README](../../tools/twin_runs/README.md#measured-on-the-v061-brave) says: `wasm` and `worker` under 2 ms (119 and 85 on v0.6.0), `calls` at most 10 ms above `no-wasm` (87 on v0.6.0), and the watchful page on its open path in every run | #654, #660, #661, #672 |
+| `accounts`, a paced session with filled Wasm windows | The broker's stop record is `reb-broker-stop-v2` with `queue_drops` 0 and `named_gaps` above 0, and `get_session_summary` has a `named_gap` check and no `queue_drops` check | #660 |
+| `pausing` (the start with `--native-debugger`) | A conditional breakpoint, scopes, step and resume as the contract's [Live verification](../../protocol/native-debugger-pause-v1.md#live-verification) ran them on the v0.6.0 Brave; a `pause` with a busy same-process iframe selected records `debugger_paused` with reason 4, not reason 5 | #576, #625 |
 
-One acceptance item needs a profiler rather than a fixture: "the inactive probe
-path costs one atomic load and allocates nothing" (#425, #427, #434, #436).
-Record how it was measured. The volume session measures the browser process's
-physical footprint (`footprint -p`) itself: first through the same page in the
-same Brave without a session, started with the launcher's arguments that are
-not capture, then in the session, and reports each phase's growth and
-capture's share, the difference. The page waits before each phase while the
-browser rests, and each phase grows from that rest, so no phase is charged
-with another's samples or with memory an earlier one left allocated. Resident
-size would also count pages the allocator freed but had not returned, and
-Brave without a session already keeps hundreds of MiB after the uploads, so
-neither alone measures capture. The uploads are strings: a typed array the
-page built would also be a VM typed-array snapshot, which the browser holds
-against the renderer's 256 MiB artifact credit rather than the in-flight pool.
-
-The pausing debugger runs only in a session started with the "Pausing debugger
-(experiment)" option (`REB_NATIVE_DEBUGGER=1`); only then does the live
-launcher pass `--reb-native-debugger` to Brave
-(`scripts/live-session/browser.sh`) and `--native-debugger-socket` to the
-backend (`scripts/live-session/helpers.sh`), by the policy in
-[native-debugger-v1.md](../product/native-debugger-v1.md#guard-rails). The
-v0.6.0 Brave serves it; its live checks are in the contract's
-[Live verification](../../protocol/native-debugger-pause-v1.md#live-verification).
-
-A Brave built with the recording patches also owes the complete recording
-live check, the start commands and the verdict `Recording COMPLETE (N of N
-streams are whole)` in
-[complete-recording-live-check.md](complete-recording-live-check.md). One built
-with V8 patch `0039` also owes the replay program, from the distribution's output
-folder, since a component build has no such target:
-
-```sh
-cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay
-```
-
-It is not part of the browser or the app bundle. Keep it with the build it came
-from: it refuses a recording of another V8.
+When a row passes, move its claim to `ACCEPTED_LIVE`, rewritten to what the run
+showed, as the v0.6.0 pin did. A row that fails is a browser bug: fix it before
+the pin, or delete the claim and say so in the pin PR.
 
 ### 8. Package, pin and publish
 
 1. Build the distribution from the same checkout, at the same commit
    ([section 1](#1-build-and-package-the-browser)): `build-brave-distribution.sh`,
-   then `package-brave-distribution.sh v0.6.0`.
+   then `package-brave-distribution.sh v0.6.1`.
+   Build the replay program from the same output folder, since a component build
+   has no such target: `cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay`.
+   It is not part of the browser or the app bundle. Keep it with the build it
+   came from: it refuses a recording of another V8.
+   Brave's `ads_internals_ui` reads `bat_ads.mojom.m.js` without depending on
+   the target that writes it, so a first distribution build can stop with
+   `Can't resolve '.../bat_ads.mojom.m.js'`, as the v0.6.1 one did after two
+   hours. That is an order, not a source error: write the file with
+   `autoninja -C out/Static_arm64 gen/brave/components/services/bat_ads/public/interfaces/bat_ads.mojom.m.js`
+   and repeat `build-brave-distribution.sh`, which resumes.
 2. Extract the ZIP, rerun the native Console runtime gate and a short content
    session against the extracted app, and record its identity and provenance
    ([section 2](#2-record-identity-and-provenance)).
 3. Upload the ZIP and provenance to a new prerelease, for example
-   `brave-0.6.0-<short build commit>` ([section 3](#3-host-the-browser-assets)).
+   `brave-0.6.1-<short build commit>` ([section 3](#3-host-the-browser-assets)).
 4. Open the pin pull request ([section 4](#4-fill-the-reviewed-pin)). In the same
    change, move each release note claim in `PENDING_LIVE` in
    [`write-release-pair.py`](../../tools/write-release-pair.py) that step 7
@@ -308,17 +286,11 @@ from: it refuses a recording of another V8.
 
 ### Issue map
 
-| Issue | Closes on |
+| Issue | On v0.6.1 |
 | --- | --- |
-| #439 pins | Steps 3 to 6 passing on this commit, with the build and test logs in the issue |
-| #425 tabs | Step 6, the #425 rows of step 7 and the inactive-path measurement |
-| #427 headers | Step 6, the #427 rows of step 7 including the DevTools comparison |
-| #428 bodies | Step 6, the #428 rows of step 7 and the memory bound |
-| #429 stacks | Step 6, the #429 rows of step 7 and the off-flag case |
-| #430 cookies | Step 6 and the #430 rows of step 7 |
-| #434 debugger | Phase 1: step 6 and its step 7 row. Phase 3: a reviewed launch path and its live cases; it stays open after v0.6.0 |
-| #436 limits | Step 6, the #436 rows of step 7 and the memory bound |
-| #435 tracking | When the issues above close |
+| #561 module backlog flood | Closed when #572 merged; the #572 row of step 7 is its first live proof. Reopen it if the row fails |
+| #434 debugger | The reason 4 case of the debugger row retires one item of [Acceptance still required](../product/native-debugger-v1.md#acceptance-still-required); the issue stays open for the rest |
+| #435 tracking | Stays open while #434 is open |
 
 ## 1. Build and package the browser
 
@@ -328,12 +300,12 @@ that will be recorded as `build_source`:
 ```sh
 REB_BRAVE_DIRECTORY=/absolute/path/to/src/brave ./scripts/build-brave-distribution.sh
 REB_BRAVE_DIRECTORY=/absolute/path/to/src/brave \
-  ./scripts/package-brave-distribution.sh v0.6.0
+  ./scripts/package-brave-distribution.sh v0.6.1
 ```
 
 The packager prints the ZIP's SHA-256. After this, the browser inputs listed in
 [`scripts/prepare-release-brave.sh`](../../scripts/prepare-release-brave.sh)
-(`browser`, the Brave scripts and their two patch-stack helpers) must not
+(`browser`, the Brave scripts and their three patch-stack helpers) must not
 change before the release, or CI refuses the pair.
 
 ## 2. Record identity and provenance
@@ -341,7 +313,7 @@ change before the release, or CI refuses the pair.
 Extract the ZIP into a fresh directory, then read the app's CDHash and version:
 
 ```sh
-zip=build/Brave-Browser-Development-v0.6.0-macos-arm64.zip
+zip=build/Brave-Browser-Development-v0.6.1-macos-arm64.zip
 check="$(mktemp -d)"
 ditto -x -k "$zip" "$check"
 app="$check/Brave Browser Development.app"
@@ -359,7 +331,7 @@ python3 tools/write-brave-provenance.py \
 
 [`write-brave-provenance.py`](../../tools/write-brave-provenance.py) is
 deterministic and offline. It writes
-`Brave-Browser-Development-v0.6.0-macos-arm64.provenance.json` beside the ZIP,
+`Brave-Browser-Development-v0.6.1-macos-arm64.provenance.json` beside the ZIP,
 refuses to replace an existing file, and prints the record's SHA-256. It:
 
 - verifies the ZIP name and SHA-256 and records its size;
@@ -393,7 +365,7 @@ Replace every `PLACEHOLDER` in one change:
 | `build_source` | same block | full build commit; it must stay reachable from `main` |
 
 `brave_name` names the release the browser was built for, here
-`Brave-Browser-Development-v0.6.0-macos-arm64`. It must be the Info.plist
+`Brave-Browser-Development-v0.6.1-macos-arm64`. It must be the Info.plist
 version or an earlier one. While any value is unfinished,
 `./scripts/prepare-release-brave.sh` lists it and exits before any platform,
 network or filesystem work, and `tools/write-release-pair.py` refuses to write
@@ -413,8 +385,9 @@ pinned and the record cannot be rewritten. CI still refuses the pair if any
 browser input differs from `build_source`. Set
 `REVIEWED_BRAVE_TAG` in
 [`publish-release-pair.py`](../../tools/publish-release-pair.py) to that
-browser release; v0.5.2 paired the v0.5.1 build this way. v0.6.0 does not:
-it builds a new browser, so its pin names v0.6.0.
+browser release; v0.5.2 paired the v0.5.1 build this way. v0.6.1 does not:
+its browser inputs changed after the v0.6.0 build, so it builds a new browser
+and its pin names v0.6.1.
 
 ## 5. Validate and publish
 
@@ -431,8 +404,8 @@ native app checks. The pull request runs
 4. `write-release-pair.py`: pair provenance, checksums and release notes.
 
 After merge, manually dispatch `release.yml` with the full `main` commit as
-`source_sha` and `v0.6.0` as `release_tag`, or push the `v0.6.0` tag at that
-commit. Only `v0.6.0` is admitted (`REVIEWED_TAG` in
+`source_sha` and `v0.6.1` as `release_tag`, or push the `v0.6.1` tag at that
+commit. Only `v0.6.1` is admitted (`REVIEWED_TAG` in
 [`publish-release-pair.py`](../../tools/publish-release-pair.py)). The publish
 job creates the tag, uploads the assets to a draft release, verifies the draft's
 remote sizes and digests, and only then publishes it. A draft that fails
@@ -443,10 +416,10 @@ with this exact source and title. It never replaces an existing release, a tag
 at another commit, or anyone else's draft. Every publishing run, manual or tag
 push, shares one concurrency group, so two cannot publish at once.
 
-Release assets: `Origin-Trace-v0.6.0-macos.zip`,
-`Brave-Browser-Development-v0.6.0-macos-arm64.zip`, its `.provenance.json`,
-`Origin-Trace-Brave-v0.6.0.provenance.json` (schema
-`origin-trace-release-pair-v2`) and `SHA256SUMS-v0.6.0.txt`. The release notes
+Release assets: `Origin-Trace-v0.6.1-macos.zip`,
+`Brave-Browser-Development-v0.6.1-macos-arm64.zip`, its `.provenance.json`,
+`Origin-Trace-Brave-v0.6.1.provenance.json` (schema
+`origin-trace-release-pair-v2`) and `SHA256SUMS-v0.6.1.txt`. The release notes
 are generated by `write-release-pair.py`.
 
 ## Live sessions and the browser identity
@@ -467,19 +440,3 @@ resources, survives ZIP extraction and moving the app, and changes with any
 rebuild, so `prepare-release-brave.sh` compares it with the extracted app. The
 release workflow runs the live-session startup XCUITest with an unsigned fake
 browser and the native V8 switches off, because the fake contains no V8.
-
-## Building from current main
-
-The build-day runbook above describes the v0.6.0 build. A build from `main`
-after 2026-12-21 differs in three ways:
-
-- The patch stacks hold 28 Brave, 60 Chromium and 39 V8 patches.
-- `build-brave-distribution.sh` passes `dcheck_always_on:false`, so the
-  distributed browser has no Chromium debug checks. Code that is only used in a
-  check must still compile without it.
-- That argument changes the compiler command lines, so the first such build
-  finds nothing in the compiler cache. Plan for the time of a cold build.
-
-With the compile fixes that followed it, commit `88b2c1eb9` was built as a
-component build on 2026-12-21, in 1 h 34 min, in a development checkout without
-a build receipt. A component build in such a checkout is not a release build.

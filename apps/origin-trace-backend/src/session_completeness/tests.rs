@@ -16,7 +16,7 @@ use crate::{
 use serde_json::{Value, json};
 
 fn broker(state: &str, clean: bool, reason: &str) -> Value {
-    json!({"schema": "reb-broker-stop-v1", "state": state, "clean": clean, "reason": reason,
+    json!({"schema": "reb-broker-stop-v2", "state": state, "clean": clean, "reason": reason,
         "detail": "", "mode": "socket", "session_id": "7", "browser_connected": false,
         "connection": {"authenticated": true, "records_received": 101},
         "drain": {"attempted": true, "completed": true, "kind": "session_end",
@@ -27,7 +27,7 @@ fn broker(state: &str, clean: bool, reason: &str) -> Value {
         "counters": {"accepted": 101, "invalid": 0, "refusals_recorded": 0,
             "category_rejected": 0, "expired": 0, "sequence_gaps": 0,
             "sequence_gaps_saturated": false, "queue_drops": 0, "queue_drops_saturated": false,
-            "sequence_tracking_evictions": 0, "evicted": 0, "stream_ends": 1},
+            "named_gaps": 0, "sequence_tracking_evictions": 0, "evicted": 0, "stream_ends": 1},
         "origin_trace_index": null, "request_signal_index": null})
 }
 
@@ -1010,6 +1010,52 @@ fn a_broker_stop_record_lacking_a_group_or_field_or_holding_a_wrong_type_is_inva
         case.files.broker_stop = Record::Present(stop);
         assert!(has(&case.verdict(), "broker_stop_invalid"));
     }
+}
+
+/// A sampling window that filled is a declared omission. The broker counts it
+/// apart from real drops, and one that did not is read for what it meant.
+#[test]
+fn a_named_gap_is_never_a_broker_queue_drop() {
+    let drops = |stop: Value, named: u64| {
+        let mut case = Case::complete();
+        if named > 0 {
+            case.totals.named_gaps = vec![NamedGap {
+                category: "vm".into(),
+                reason: "native_wasm_dispatch_budget_incomplete".into(),
+                count: named,
+            }];
+        }
+        case.files.broker_stop = Record::Present(stop);
+        let verdict = case.verdict();
+        assert_eq!(has(&verdict, "named_gap"), named > 0, "{verdict:#}");
+        assert!(!has(&verdict, "broker_stop_invalid"), "{verdict:#}");
+        has(&verdict, "broker_queue_drops")
+            .then(|| cause(&verdict, "broker_queue_drops")["count"].clone())
+    };
+    let counted = |schema: &str, queue_drops: u64, named_gaps: Option<u64>| {
+        let mut stop = broker("stopped", true, "stop_signal");
+        stop["schema"] = json!(schema);
+        stop["counters"]["queue_drops"] = json!(queue_drops);
+        match named_gaps {
+            Some(count) => stop["counters"]["named_gaps"] = json!(count),
+            None => {
+                stop["counters"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("named_gaps");
+            }
+        }
+        stop
+    };
+    let (v1, v2) = ("reb-broker-stop-v1", "reb-broker-stop-v2");
+    assert_eq!(drops(counted(v2, 0, Some(3)), 3), None);
+    assert_eq!(drops(counted(v2, 2, Some(3)), 3), Some(json!("2")));
+    assert_eq!(drops(counted(v1, 3, None), 3), None);
+    assert_eq!(drops(counted(v1, 5, None), 3), Some(json!("2")));
+    // The new schema promises the count.
+    let mut case = Case::complete();
+    case.files.broker_stop = Record::Present(counted(v2, 0, None));
+    assert!(has(&case.verdict(), "broker_stop_invalid"));
 }
 
 #[test]

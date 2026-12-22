@@ -24,60 +24,98 @@ PIN_SHAPES = {
     "build_source": r"[0-9a-f]{40}",
 }
 PROVENANCE_SCHEMA = "reb-brave-distribution-provenance-v1"
-# The browser the previous release paired, for the notes' upgrade line.
-PREVIOUS_BROWSER = "Brave v1.95.52 on Chromium 151.0.7922.108"
+# The release before this one and the browser pins it paired, for the notes'
+# heading and browser line. A new build from the same pins is described as a
+# rebuild, not as an upgrade.
+PREVIOUS_RELEASE = "v0.6.0"
+PREVIOUS_PINS = {"brave_core": "v1.99.57", "chromium": "157.0.8103.79"}
 # What the notes may say the new browser build captures. Each claim is behavior
 # a live session on that exact build has to show, so it starts here, pending,
-# and stays out of the notes. The build-day runbook in
+# and stays out of the notes. Step 7 of the runbook in
 # docs/development/paired-release.md runs each one; move a claim to
-# ACCEPTED_LIVE only with that evidence, and delete one that did not hold.
-# A pair is not recorded while any claim is still pending.
-PENDING_LIVE = ()
-ACCEPTED_LIVE = (
+# ACCEPTED_LIVE only with that evidence, rewritten to what the run showed, and
+# delete one that did not hold. A pair is not recorded while any claim is still
+# pending. Claims a previous build showed are not carried over: a claim that
+# must hold again on this build is pending again.
+PENDING_LIVE = (
     "A fresh live session with this build on an owned local fixture recorded Wasm "
     "`br_table` and `call_indirect` observations, the Canvas readback image, network "
     "and fingerprint surfaces, and the native Console runtime check passed on the "
     "extracted ZIP.",
-    "Every script V8 compiles is captured with its source, including `eval`, "
-    "`new Function`, worker and service worker imports, 40 scripts loaded at once "
-    "and a 24 MiB script.",
-    "Request and response headers are recorded natively and whole, credential values "
-    "included, across redirect hops and for a 200 KiB response head. Each request's "
-    "sent, received and blocked cookies match the server, and a `document.cookie` "
-    "write links to its script position.",
-    "Response bodies of any size are kept with the server's exact bytes and digest, "
-    "decoded from gzip and brotli: JSON, HTML, images, fonts, media, chunked and "
-    "streamed bodies, service worker and navigation preload answers, 50 at once, and "
-    "six 96 MiB bodies in one session. A 304, an aborted download and a service worker "
-    "answer each carry that state.",
-    "Full URLs and request bodies are kept whole with no content budget: an 8 KB "
-    "GraphQL GET URL, 5 MiB JSON, multipart and Blob bodies, four 72 MiB bodies, a "
-    "re-sent 307 POST body and 5,000 small POSTs. While 576 MiB of responses passed, "
-    "capture added 32 MiB to the browser's memory.",
-    "Every Traffic request of the content session linked to its browser tab, none "
-    "unresolved of 518: removed iframes, dedicated, nested and shared workers, "
-    "`sendBeacon` and keepalive at unload, service worker installs, caches and "
-    "fetches after their last tab, a service worker with 30 client tabs, redirect "
-    "chains and downloads.",
-    "With request stacks on, a renderer request carries the JavaScript stack that "
-    "started it: all 150 frames through wrappers, the innermost and outermost 512 "
-    "frames of a 5,000-deep recursion with the rest counted, inline, `eval` and "
-    "network script frames at their lines, a fetch from a Wasm import, and the async "
-    "frames of an `await` chain. With stacks off, no stack is walked.",
-    "An agent can wait for the next fetch to a URL and read its stack, the next click "
-    "handler and its position, and the next CSP violation, and can keep those rules "
-    "so a new tab's document is watched before its own scripts run.",
-    "Wasm `br_table` and `call_indirect` are sampled per window by default, with the "
-    "paced remainder named, or kept as every record on request: 760,000 of each for "
-    "760,000 calls, with no gap.",
-    "Tracked JavaScript functions arm past 256 sites: 300 sites and all 900 of their "
-    "calls were recorded with no invocation gap. The native Console kept all 601 "
-    "activity records and 300 child document IDs, and a QuickJS guest under the "
-    "fixture adapter kept every dispatch sample and host parent.",
-    "A Metadata session records no header, cookie or body value. Bodies that the "
-    "receiver's disk reserve refuses are recorded as not captured for that reason "
-    "and counted apart.",
+    "`make live-acceptance-check` ran all seven of its sessions on this build with no "
+    "failed case: native headers and cookies, whole request and response bodies, every "
+    "request on its tab, request stacks, debugger observations, sampled and every-record "
+    "Wasm, tracked sites past 256, and the Metadata and disk reserve sessions.",
+    "`tools/first-real-recording.py` recorded its seven owned pages (plain, JavaScript "
+    "VM, Wasm VM, DOM, `fetch`, Worker and iframe) with every stream whole, and "
+    "`reb-replay`, built from this browser's V8, replayed each page with every stream "
+    "matched word for word.",
+    "A complete recording session on an owned page with a script, a Wasm module, a "
+    "Worker, a `fetch` and a second tab ended with `Recording COMPLETE (N of N streams "
+    "are whole)`: a main thread stream for each renderer and one for each Worker, every "
+    "stream `ended` or `producer_gone` with no discarded word, no "
+    "`recording_rings_unavailable` gap, and `get_session_completeness` judged the "
+    "recording complete. The page stayed usable, only slower.",
+    "Read back, that recording's `list_recording_streams` verdict was `complete` with "
+    "every stream whole and its JavaScript and Wasm coverage bits set, "
+    "`get_recording_functions` listed the page's own JavaScript and Wasm functions with "
+    "their branch counts, and `locate_recording_event` found the event of the page's "
+    "`fetch` at its step in the stream.",
+    "That recording counted the page's calls into the browser and the browser's calls "
+    "into the page as outside input records, with no record kind the reader does not "
+    "decode.",
+    "A content session on an owned page, ended once by quitting Brave and once with "
+    "SIGTERM, stored a `capture_stream_end` record for the browser stream and for every "
+    "page process, its end line said the browser delivered its queue to the broker, and "
+    "`get_session_completeness` named no `browser_end_missing` or "
+    "`burned_numbers_unverified` cause.",
+    "A session whose time limit passed while Brave kept running ended every stream with "
+    "a `session_expired` end record, and a page process killed during a session left its "
+    "stream's end record with reason `process_exit` and its counts.",
+    "15 POSTs with bodies from an owned page in a content session left no sequence gap "
+    "in `get_session_summary`.",
+    "An owned QuickJS debug page that grows its Wasm memory in its first task stored one "
+    "snapshot of the final memory, with the replaced views named "
+    "`runtime_buffer_wasm_memory_grown` and no `runtime_buffer_checkpoint_limit`. An "
+    "`ArrayBuffer` transferred to a worker in the task that made it was named "
+    "`runtime_buffer_detached`.",
+    "A script that made the same buffer contents several times in one task took one "
+    "snapshot of them, and a script named only by a `sourceURL` label kept its buffers "
+    "under its script ID without storing the label.",
+    "On an owned page whose Wasm loop runs in one endless task, the loop's records "
+    "arrived while the task still ran, and closing the tab kept every record already "
+    "sent, with its document and tab.",
+    "On an owned local page that loads many Wasm modules and runs a hot Wasm loop while "
+    "the renderer's 256 MiB artifact credit is in use, the module backlog was named at "
+    "most once per stream per sample window (`native_wasm_dispatch_module_backlog` and "
+    "its indirect and execution forms), no `native_wasm_module_backlog` appeared, and "
+    "`sequence_gaps` did not grow while the loop ran.",
+    "`make compiled-script-capture-check` passed with version 3 `script_compiled` "
+    "records: a syntax error, and an `eval` and a `new Function` that CSP blocks, each "
+    "left a record with its outcome and text, and inline, fetched and timer string "
+    "scripts named their origin.",
+    "On an owned page, invalid Wasm bytes, `WebAssembly.validate` and a second load of a "
+    "module the page already loaded each left a `wasm_module` record with the bytes and "
+    "the outcome, and the invalid bytes kept V8's error text.",
+    "With the interpreters of an owned page's workers armed, dedicated, nested, shared "
+    "and service workers and a paint and an audio worklet each wrote "
+    "`js_dispatch_observation` records with their own realm, frame and owner, two workers "
+    "of one script counted from 0 apart, and a worker terminated in its loop left the "
+    "others recording.",
+    "On an owned page that times itself, five runs per configuration, the default "
+    "capture measured under 2 ms for the page's `br_table` loop and its worker (119 and "
+    "85 ms on v0.6.0), at most 10 ms more than capture without Wasm sampling for its call "
+    "loop, and the page that watches its own timing took its open path in every run.",
+    "A page that times its own `br_table` loop kept 64 records of that function in each "
+    "one-second window, and when the session reached its time limit the kept, identity and "
+    "omitted counts added up to the steps the page made. The broker's stop record counted "
+    "the named gaps apart from queue drops.",
+    "With the pausing debugger on, a conditional breakpoint stopped its document with "
+    "scopes, step and resume, and a Pause requested while a busy same-process iframe was "
+    "selected recorded `debugger_paused` with reason 4, a requested pause, not reason 5, "
+    "the page's own `debugger;`.",
 )
+ACCEPTED_LIVE = ()
 
 
 def digest(path):
@@ -173,14 +211,23 @@ def notes_text(tag, brave_tag, source_sha, run_url, assets, browser):
         )
         accepted = ""
     else:
-        browser_change = (
-            f"- **Browser:** Brave {pins['brave_core']} on Chromium {pins['chromium']}, "
-            f"up from {PREVIOUS_BROWSER}, with this project's overlays and patches "
-            "carried onto it.\n"
-        )
+        if all(pins.get(name) == pin for name, pin in PREVIOUS_PINS.items()):
+            browser_change = (
+                f"- **Browser:** a new build of Brave {pins['brave_core']} on Chromium "
+                f"{pins['chromium']}, the same pins as {PREVIOUS_RELEASE}, with this "
+                "project's overlays and patches as of this release.\n"
+            )
+        else:
+            browser_change = (
+                f"- **Browser:** Brave {pins['brave_core']} on Chromium {pins['chromium']}, "
+                f"up from Brave {PREVIOUS_PINS['brave_core']} on Chromium "
+                f"{PREVIOUS_PINS['chromium']}, with this project's overlays and patches "
+                "carried onto it.\n"
+            )
         validation = (
-            "- Finder automatic launch was not exercised live. The pausing debugger is "
-            "built in but off: nothing in Origin Trace turns it on.\n"
+            "- Finder automatic launch was not exercised live. The pausing debugger and "
+            "complete recording are experiments: a session has them only when its start "
+            "turns them on.\n"
         )
         accepted = "## Checked live on this build\n\n" + (
             "".join(f"- {claim}\n" for claim in ACCEPTED_LIVE) if ACCEPTED_LIVE
@@ -193,27 +240,61 @@ def notes_text(tag, brave_tag, source_sha, run_url, assets, browser):
         f"[Brave Browser Development for Apple silicon]({downloads}/{brave.name}). "
         "Extract the app bundles beside each other, or install Brave Browser "
         "Development in `/Applications`.\n\n"
-        "## Changes since v0.5.2\n\n"
+        f"## Changes since {PREVIOUS_RELEASE}\n\n"
         f"{browser_change}"
-        "- **Traffic, Sources and debugger:** Headers, Payload, Preview, Response and "
-        "Cookies tabs in Traffic; an entropy and kind map, a cross-references dock and "
-        "a debugger sidebar with Threads in Sources; agents can wait on debugger "
-        "observations and Traffic marks watched requests.\n"
-        "- **Flow workspace:** a session flow graph with linked panes and focus mode, and "
-        "Wasm and VM control flow drawn as basic-block graphs.\n"
-        "- **Wasm analysis:** a readable lifted view of one function, toolchain and "
-        "well-known function identification, names that persist across reads, a function "
-        "match between two modules, value flow for one operand or local, and an offline "
-        "run of one function in a stubbed interpreter.\n"
-        "- **In-app agent:** a chat dock that works over the `reb-api` MCP with a Claude or "
-        "ChatGPT API key, or a Claude, ChatGPT or Grok subscription, at one of four "
-        "permission levels.\n"
-        "- **Starting a session:** an in-window start panel replaces the startup alerts "
-        "and picks Content or Metadata capture.\n"
-        "- **No content budgets:** request and response bodies, URLs, scripts and "
-        "headers of any size are kept whole, and Console, analysis and evidence reads "
-        "no longer stop at fixed sizes or counts.\n"
-        "- **Look:** one color system and a Rosé Pine Dawn light theme.\n\n"
+        "- **Page speed:** the browser is built without Chromium's and V8's debug checks, "
+        "and Wasm sampling skips the steps it does not keep in generated code instead of "
+        "calling out for each, so a page runs and times itself much closer to the official "
+        "Brave than in v0.6.0.\n"
+        "- **Complete recording (experiment):** a per-session start option for owned or "
+        "authorized pages, in the start panel, `make live`, `reb-api session start` and "
+        "`start_live_session`. The app ships the recorder that stores every page thread's "
+        "stream on disk and the verifier that checks it when the session ends, and five "
+        "read-only tools (`list_recording_streams`, `get_recording_functions`, "
+        "`get_recording_steps`, `get_recording_site_executions` and "
+        "`locate_recording_event`) read what ran, in what order, and where an event "
+        "happened. From the recording alone, the reader names the dispatcher of an "
+        "interpreter and gives the order of the handlers it picked. It starts only with a "
+        "browser that defines the recording switches.\n"
+        "- **Light recording and replay (experiments):** a light recording keeps only what "
+        "came into the page from outside and leaves V8's compilers on. `reb-replay`, a "
+        "program built from the source, runs the recorded code of a complete recording "
+        "again offline and compares it word by word.\n"
+        "- **JavaScript dispatch:** interpreters in workers and worklets are recorded with "
+        "their own realm, and handlers picked before the call (an aliased call, a self "
+        "call or an `if` ladder) can be armed.\n"
+        "- **Capture completeness:** `get_session_completeness` decides from the stored "
+        "files whether a session is complete, complete with named exclusions, unproven or "
+        "incomplete, and names each cause. An ended session's footer shows the verdict, "
+        "and the status bar's gap total counts only lost evidence, with capture limits "
+        "named beside it.\n"
+        "- **Agents drive the browser:** at Full access, an agent in any MCP client or the "
+        "in-app dock reads the capture browser's tabs, an accessibility snapshot and a "
+        "screenshot, and clicks, types, scrolls and navigates in a session it started "
+        "(`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot` and "
+        "`browser_action`), with no CDP and no page JavaScript.\n"
+        "- **Pausing debugger (experiment):** an explicit per-session start option with a "
+        "Sources sidebar for pausing on exceptions, line, conditional and logpoint "
+        "breakpoints, stepping, the call stack, scopes and watches.\n"
+        "- **Settings:** a Settings window (Command-comma) edits the saved capture "
+        "defaults, holds the one data sharing switch for the in-app agent, and shows the "
+        "profile and browser paths.\n"
+        "- **Analysis:** a backend map guesses a site's hosting, CDN, server, framework and "
+        "services offline from its captured traffic. The Flow graph folds every recorded "
+        "stack and serves its paths on request, VM opcode workspaces keep every row they "
+        "derive, JavaScript arming files of any number of sites are accepted, and many "
+        "agents can name and comment on one module's Wasm functions at once. "
+        "SAFETY.md now allows passive, signed-out observation of public pages the "
+        "researcher names, in a fresh profile.\n"
+        "- **Shields' filter lists:** `REB_BRAVE_COMPONENTS` gives one `make live` session "
+        "the filter lists an ordinary visitor's Brave has, and the session records which "
+        "list was loaded.\n"
+        "- **Fixes:** a browser ended by SIGTERM delivers its capture; Wasm overflow "
+        "offsets past 16 MiB; native probe files checked before "
+        "a session starts instead of hanging it; the first snapshot, click and key press "
+        "of a session; Copy while the agent streams; dock dividers in the workspace gap; "
+        "Traffic in narrow and short windows; the agent dock's Add key button and model "
+        "list; and the live launcher's stop on SIGTERM and SIGINT.\n\n"
         f"{accepted}"
         "## Live sessions\n\n"
         "Opening Origin Trace starts a live session directly with the Brave Browser "
@@ -341,6 +422,8 @@ def main():
             "limits": [
                 "Ad-hoc signing, not Apple notarization",
                 "Brave is a local workstation build, not clean CI or an official Brave release",
+                # The limit the release notes state for a new and for a reused build.
+                "Finder automatic launch was not exercised live" if brave_tag == tag else
                 "Guest-state adapters, JavaScript dispatch sites and Finder automatic "
                 "launch were not exercised live",
                 "Worker/proxy foundations remain dormant",

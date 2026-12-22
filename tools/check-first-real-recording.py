@@ -136,15 +136,15 @@ def check_replay(root):
     row = one(root, browser, *program, expected={1: 1, 2: 1})
     assert row["status"] == "passed" and row["replay"]["state"] == "matched", row
     assert browser.replayed == [2, 3], "the page's streams are those with the most words of each kind"
-    for verdict in ("left", "refused"):
+    for verdict in ("left", "refused", "failed", "matched_incomplete"):
         row = one(root, Browser(root, replays=(verdict, "no value for Node (word 7)")), *program)
         assert row["status"] == "failed" and row["replay"]["state"] == verdict, row
         assert "stream 2: no value for Node (word 7)" in row["replay"]["reason"], row
     mixed = {2: ("matched", ""), 3: ("left", "another word")}
     row = one(root, Browser(root, replays=mixed), *program, expected={1: 1, 2: 1})
     assert row["status"] == "failed" and row["replay"]["reason"] == "stream 3: another word", row
-    row = one(root, Browser(root, replays=("failed", "it crashed")), *program)
-    assert row["status"] == "not run" and "it crashed" in row["reason"], row
+    row = one(root, Browser(root, replays=("not run", "no such program")), *program)
+    assert row["status"] == "not run" and "no such program" in row["reason"], row
     row = one(root, Browser(root), *program, tool=root / "absent.py")
     assert row["status"] == "not run" and row["replay"]["reason"] == "replay tool not present", row
 
@@ -155,20 +155,27 @@ def check_replay_tool_answers(root):
     tool.write_text("import json, os, sys\nfrom pathlib import Path\n"
                     "out = Path(os.environ['OUT'])\nout.mkdir(exist_ok=True)\n"
                     "(out / 'replay.json').write_text(json.dumps({'verdict': os.environ['SAYS'], 'why': 'w',"
-                    " 'word': 12, 'place': 'a.js:1'}))\n"
+                    " 'word': 12, 'place': 'a.js:1', 'recording_lacks': ['the end record']}))\n"
                     "print('a log line')\nprint(out)\nsys.exit(int(os.environ['CODE']))\n")
     options = options_for(root, "--replay-program", "/bin/true")
     options.replay_tool = tool
     browser = frr.Browser(options)
     os.environ["OUT"] = str(root / "replayed")
     for says, code, expected in [("matched", "0", ("matched", "")), ("left", "3", ("left", "w (word 12, a.js:1)")),
-                                 ("refused", "4", ("refused", "w (word 12, a.js:1)"))]:
+                                 ("refused", "4", ("refused", "w (word 12, a.js:1)")),
+                                 ("matched_incomplete", "5", ("matched_incomplete", "the end record"))]:
         os.environ.update(SAYS=says, CODE=code)
         assert browser.replay(root, 1) == expected
     os.environ.update(SAYS="matched", CODE="3")
     assert browser.replay(root, 1)[0] == "failed"
-    os.environ.update(SAYS="matched", CODE="2")
+    os.environ.update(SAYS="matched", CODE="1")
     assert browser.replay(root, 1)[0] == "failed"
+    os.environ.update(SAYS="matched", CODE="2")
+    assert browser.replay(root, 1)[0] == "not run"
+    # The cause of a crash comes before a long stack.
+    tool.write_text("import sys\nprint('The replay failed: Debug check failed')\nprint('frame\\n' * 500)\nsys.exit(1)\n")
+    state, said = browser.replay(root, 1)
+    assert state == "failed" and "Debug check failed" in said, said
 
 
 def check_run_and_report(root):

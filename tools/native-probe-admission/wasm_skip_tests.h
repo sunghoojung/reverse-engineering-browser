@@ -1,22 +1,29 @@
 // Generated code that skips a refused br_table or call_indirect step instead
-// of calling this sink (V8 patch 0037). The table and the scope are the real
-// ones out of that patch; `Step` plays the instructions Liftoff emits. A run
-// with skips must leave the same records, in the same order, as a run whose
-// every step calls.
+// of calling this sink (V8 patches 0037 and 0041). The cells, the windows and
+// the scope are the real ones out of those patches; `SkipStep` plays the
+// instructions Liftoff emits. A run with skips must leave the same records, in
+// the same order, as a run whose every step calls.
 
 struct SkipSite final {
   bool indirect = false;
   std::uint32_t function = 0;
   std::uint32_t offset = 8;
-  std::uint32_t number = 0;  // 0 always calls, as every step did before.
+  // Null always calls, as every step did before.
+  std::shared_ptr<v8::internal::wasm::RebWasmDispatchCell> cell;
 };
-constexpr v8::internal::Address kSkipIsolate = 0x1000;
+std::shared_ptr<v8::internal::wasm::RebWasmDispatchCell> SkipCell() {
+  return std::make_shared<v8::internal::wasm::RebWasmDispatchCell>();
+}
 std::uint64_t skip_calls = 0;
 // Plays a full queue: the browser took nothing.
 bool skip_queue_full = false;
+// Runs before the browser answers for an event of the sink.
+void (*skip_on_event)(const NativeProbeEvent&) = nullptr;
 std::uint64_t skip_drops = 0;
 reb::NativeProbeEmitStatus RecordSkipEvent(const NativeProbeEvent& event,
                                            std::uint64_t generation) noexcept {
+  if (skip_on_event)
+    skip_on_event(event);
   if (skip_queue_full) {
     ++skip_drops;
     return reb::NativeProbeEmitStatus::kQueueFull;
@@ -44,24 +51,36 @@ bool SkipIndirect(const reb::NativeWasmIndirectObservation& observation, std::ui
 constexpr std::array<std::uint8_t, 24> kSkipModule{
     0, 97, 115, 109, 1, 0, 0, 0, 0x0e, 2, 0, 0, 0x0e, 2, 0, 0, 0x11, 0, 0, 0, 0x11, 0, 0, 0};
 
-void SkipStep(const SkipSite& site, const std::uint32_t value) {
-  using Table = v8::internal::wasm::RebWasmDispatchSkipTable;
-  Table& table = site.indirect ? v8::internal::wasm::RebWasmCallIndirectSkips()
-                               : v8::internal::wasm::RebWasmBrTableSkips();
-  if (site.number != 0 &&
-      table.sites[site.number % Table::kSites].load(std::memory_order_relaxed) ==
-          table.shared.window.load(std::memory_order_relaxed) + site.number &&
-      table.owner.load(std::memory_order_relaxed) == kSkipIsolate) {
-    table.shared.skipped.store(table.shared.skipped.load(std::memory_order_relaxed) + 1,
-                               std::memory_order_relaxed);
-    return;
+// The document's isolate, unless the caller plays a worker's: what its callback
+// does is `worker_gap` for this stream and nothing else.
+void SkipStep(const SkipSite& site,
+              const std::uint32_t value,
+              const std::optional<reb::NativeWasmScopeGap> worker_gap = {}) {
+  auto& hooks = v8::internal::Isolate::TryGetCurrent()->reb_wasm_hooks();
+  if (site.cell) {
+    const auto& shared = site.indirect ? hooks.windows->call_indirect : hooks.windows->br_table;
+    const auto window = shared.load(std::memory_order_relaxed);
+    for (const auto& skipped_in : site.cell->skipped_in) {
+      if (skipped_in.load(std::memory_order_relaxed) != window)
+        continue;
+      auto& skipped = site.indirect ? hooks.skipped.call_indirect : hooks.skipped.br_table;
+      skipped.store(skipped.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+      return;
+    }
   }
   ++skip_calls;
   const bool enabled =
       site.indirect ? sink.IsNativeWasmIndirectEnabled() : sink.IsNativeWasmDispatchEnabled();
   if (!enabled)
     return;
-  const v8::internal::wasm::RebWasmDispatchSkipScope scope(table, site.number, kSkipIsolate);
+  using Stream = v8::internal::wasm::RebWasmDispatchStream;
+  const v8::internal::wasm::RebWasmDispatchSkipScope scope(
+      hooks, site.indirect ? Stream::kCallIndirect : Stream::kBrTable, site.cell.get());
+  if (worker_gap) {
+    static_cast<void>(site.indirect ? sink.NoteNativeWasmIndirectScope(*worker_gap)
+                                    : sink.NoteNativeWasmDispatchScope(*worker_gap));
+    return;
+  }
   if (!site.indirect) {
     sink.RecordNativeWasmDispatch(7, 8, "https://owned.test/skip.wasm", kSkipModule, site.function,
                                   site.offset, value, 2, 9, 10);
@@ -82,20 +101,11 @@ void SkipStep(const SkipSite& site, const std::uint32_t value) {
   sink.RecordNativeWasmIndirect(indirect);
 }
 
-// The browser's IO thread: runs the sink's deadline at the time it asked for.
+// The browser's IO thread: runs each of the sink's timers when it is due.
 struct SkipClock final {
-  std::optional<std::int64_t> due;
-  void Advance(const std::int64_t ns) {
+  static void Advance(const std::int64_t ns) {
     base::test_now_ns += ns;
-    if (due && base::test_now_ns.load() >= *due) {
-      base::RunIoTasks();
-      due.reset();
-    }
-  }
-  void NoteTasks() {
-    const std::lock_guard<std::mutex> hold(base::TestIoTaskRunner::lock);
-    if (!due && !base::TestIoTaskRunner::tasks.empty())
-      due = base::test_now_ns.load() + base::test_nanoseconds.load();
+    base::RunIoTasks(/*only_due=*/true);
   }
 };
 
@@ -154,11 +164,10 @@ SkipRun RunSkipWorkload(const reb::NativeWasmSampleBudgetPolicy& policy,
   for (std::uint32_t function = 0; function < kSkipFunctions; ++function) {
     for (const bool indirect : {false, true}) {
       for (std::uint32_t second = 0; second < 2; ++second)
-        sites.push_back({indirect, function, (indirect ? 16U : 8U) + second * 4,
-                         skips ? v8::internal::wasm::AllocateRebWasmDispatchSite() : 0});
+        sites.push_back(
+            {indirect, function, (indirect ? 16U : 8U) + second * 4, skips ? SkipCell() : nullptr});
     }
   }
-  SkipClock clock;
   std::uint64_t state = seed;
   const auto random = [&state] {
     state ^= state << 13;
@@ -180,9 +189,17 @@ SkipRun RunSkipWorkload(const reb::NativeWasmSampleBudgetPolicy& policy,
     skip_queue_full = step > 10'000 && (step + 2'000) % 180'000 < 6'000;
     if (step == 180'000)
       sink.ResetNativeWasmSampleBudgets();
-    clock.Advance(static_cast<std::int64_t>(2'000 + (draw >> 32) % 18'000));
+    // Content that nobody has copied out yet holds the whole credit across
+    // the start of a window, so its first records cannot carry their module,
+    // and comes back inside the window: the same instructions are kept again.
+    if (step % 90'000 == 85'000) {
+      sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+      HoldArtifactCredit(kCredit);
+    }
+    if (step > 90'000 && step % 90'000 == 25'000)
+      sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+    SkipClock::Advance(static_cast<std::int64_t>(2'000 + (draw >> 32) % 18'000));
     SkipStep(sites[site], static_cast<std::uint32_t>(draw >> 40));
-    clock.NoteTasks();
   }
   skip_queue_full = false;
   assert(static_cast<std::uint64_t>(base::test_now_ns.load()) > expires);
@@ -266,8 +283,8 @@ void NativeWasmSkipsEndFromAnotherThread() {
   sink.SetNativeWasmDispatchEmitter(&SkipDispatch);
   sink.SetEmitters(&RecordSkipEvent, &HoldBacklogArtifact, 61, reb::kAllNativeProbeCategoryMask,
                    kForever, false, &BacklogFrame);
-  auto* const skips = v8::GetWasmBrTableDispatchSkips();
-  const auto skipped_before = skips->skipped.load();
+  auto* const window = &v8::GetWasmDispatchWindows(v8::WasmDispatchGroup::kDocument)->br_table;
+  std::uint64_t skipped = 0;
   skip_records.clear();
   skip_records.reserve(1'000'000);
   backlog_events.clear();
@@ -276,17 +293,18 @@ void NativeWasmSkipsEndFromAnotherThread() {
   std::atomic<bool> stop{false};
   std::uint64_t steps = 0;
   std::thread loop([&] {
-    const SkipSite site{false, 0, 8, v8::internal::wasm::AllocateRebWasmDispatchSite()};
+    const SkipSite site{false, 0, 8, SkipCell()};
     while (!stop.load(std::memory_order_relaxed)) {
       SkipStep(site, 1);
       ++steps;
     }
+    skipped = v8::internal::Isolate::TryGetCurrent()->reb_wasm_hooks().skipped.br_table.load();
   });
-  for (unsigned window = 0; window < 200; ++window) {
-    const auto spin = std::chrono::steady_clock::now() + std::chrono::microseconds(window * 5);
+  for (unsigned turn = 0; turn < 200; ++turn) {
+    const auto spin = std::chrono::steady_clock::now() + std::chrono::microseconds(turn * 5);
     while (std::chrono::steady_clock::now() < spin) {
     }
-    if (window % 3 == 0)
+    if (turn % 3 == 0)
       sink.ResetNativeWasmSampleBudgets();
     base::test_now_ns += static_cast<std::int64_t>(reb::kNativeWasmSampleWindowNs);
     base::RunIoTasks();
@@ -294,17 +312,17 @@ void NativeWasmSkipsEndFromAnotherThread() {
   // The clock stands still in a window whose deadline has not passed: skips
   // open. After the deadline of every armed window they are closed for good.
   const auto opened = std::chrono::steady_clock::now() + std::chrono::seconds(20);
-  while (skips->window.load() == 0 && std::chrono::steady_clock::now() < opened)
+  while (window->load() == 0 && std::chrono::steady_clock::now() < opened)
     std::this_thread::yield();
-  assert(skips->window.load() != 0);
+  assert(window->load() != 0);
   base::RunIoTasks();
   // A step that was opening them when the deadline ran closes them itself.
-  while (skips->window.load() != 0 && std::chrono::steady_clock::now() < opened)
+  while (window->load() != 0 && std::chrono::steady_clock::now() < opened)
     std::this_thread::yield();
   stop = true;
   loop.join();
-  assert(skips->window.load() == 0);
-  assert(steps == skip_calls + (skips->skipped.load() - skipped_before));
+  assert(window->load() == 0);
+  assert(steps == skip_calls + skipped);
   sink.SetNativeWasmDispatchEmitter(nullptr);
   sink.SetEmitters(nullptr, nullptr, 0, 0, 0);
   sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
@@ -312,4 +330,215 @@ void NativeWasmSkipsEndFromAnotherThread() {
   base::test_now_ns = saved_now;
   std::cout << "PASS skips end from another thread: " << steps << " steps, " << skip_calls
             << " calls, none skipped past the last deadline\n";
+}
+
+// A session of its own for one short case, on the clock of the test.
+class SkipSession final {
+ public:
+  SkipSession(const std::uint64_t id,
+              const std::uint64_t length_ns,
+              const bool every_record = false) {
+    base::test_now_ns = 100'000'000'000;
+    base::RunIoTasks();
+    sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+    reb::NativeWasmSampleBudgetPolicy policy;
+    if (every_record) {
+      policy.every_record = true;
+    } else {
+      policy.samples_per_function = 4;
+      policy.function_deny_count = 1;
+      policy.function_deny[0] = 2;
+    }
+    sink.SetNativeWasmSampleBudgetPolicy(policy);
+    sink.SetNativeWasmDispatchEmitter(&SkipDispatch);
+    sink.SetNativeWasmIndirectEmitter(&SkipIndirect);
+    sink.SetEmitters(&RecordSkipEvent, &HoldBacklogArtifact, id, reb::kAllNativeProbeCategoryMask,
+                     100'000'000'000 + length_ns, false, &BacklogFrame);
+    backlog_events.clear();
+    skip_records.clear();
+    skip_calls = skip_drops = 0;
+    skip_queue_full = false;
+  }
+  ~SkipSession() {
+    skip_on_event = nullptr;
+    skip_queue_full = false;
+    sink.SetNativeWasmDispatchEmitter(nullptr);
+    sink.SetNativeWasmIndirectEmitter(nullptr);
+    sink.SetEmitters(nullptr, nullptr, 0, 0, 0);
+    sink.SetNativeWasmSampleBudgetPolicy({});
+    sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+    base::RunIoTasks();
+    base::test_now_ns = saved_now_;
+  }
+  static std::vector<std::uint32_t> Omitted() {
+    std::vector<std::uint32_t> counts;
+    for (const auto& event : backlog_events) {
+      if (event.header.type != reb::NativeProbeType::kWasmDispatchOverflow)
+        continue;
+      if (const auto count = ReadDispatchOverflow(event).omitted_count; count != 0)
+        counts.push_back(count);
+    }
+    return counts;
+  }
+  static std::size_t Gaps(const std::string_view reason) {
+    return static_cast<std::size_t>(
+        std::count_if(backlog_events.begin(), backlog_events.end(), [&](const auto& event) {
+          return event.header.type == reb::NativeProbeType::kGap && PayloadText(event) == reason;
+        }));
+  }
+
+ private:
+  const std::int64_t saved_now_ = base::test_now_ns.load();
+};
+constexpr std::uint32_t kKept = 4;  // The cap of a function above.
+constexpr std::uint32_t kRingLimit = static_cast<std::uint32_t>(reb::kWasmOverflowRingLimit);
+
+// The last window of a session that ends at its limit is counted: the count
+// goes out before the limit, after which nothing is admitted.
+void NativeWasmFinalWindowIsCounted() {
+  constexpr std::uint64_t kLength = 2'500'000'000;
+  constexpr auto kLead = reb::NativeProbeSink::kNativeWasmFinalCountLeadNs;
+  constexpr std::uint32_t kSteps = 5'000;
+  for (const bool skips : {false, true}) {
+    const SkipSession session(62, kLength);
+    const SkipSite site{false, 0, 8, skips ? SkipCell() : nullptr};
+    // Into the third window, which the session's limit cuts short.
+    for (unsigned window = 0; window < 3; ++window) {
+      for (std::uint32_t step = 0; step < kSteps; ++step)
+        SkipStep(site, 1);
+      if (window < 2)
+        SkipClock::Advance(1'000'000'000);
+    }
+    assert(SkipSession::Omitted().size() == 2);
+    SkipClock::Advance(static_cast<std::int64_t>(500'000'000 - kLead));
+    assert(!sink.IsNativeWasmDispatchEnabled() && !sink.IsNativeWasmIndirectEnabled());
+    SkipClock::Advance(
+        static_cast<std::int64_t>(reb::NativeProbeSink::kNativeWasmFinalCountSettleNs));
+    const std::vector<std::uint32_t> each(3, kSteps - kKept - kRingLimit);
+    assert(SkipSession::Omitted() == each);
+    // Nothing is left for the disable, which comes after the limit.
+    SkipClock::Advance(static_cast<std::int64_t>(kLead));
+    sink.SetEmitters(nullptr, nullptr, 0, 0, 0);
+    assert(SkipSession::Omitted() == each);
+    if (skips)
+      assert(skip_calls == 3 * (kKept + kRingLimit + 1));
+  }
+  // A session that keeps every record omits none, so it samples to its limit.
+  const SkipSession session(62, kLength, /*every_record=*/true);
+  SkipClock::Advance(static_cast<std::int64_t>(kLength - 1));
+  assert(sink.IsNativeWasmDispatchEnabled() && sink.IsNativeWasmIndirectEnabled());
+  SkipClock::Advance(1);
+  assert(!sink.IsNativeWasmDispatchEnabled() && !sink.IsNativeWasmIndirectEnabled());
+  std::puts("PASS the last Wasm window of a timed session is counted before its limit");
+}
+
+// A step is skipped only when the gap that names its reason is stored. Here
+// the first refusal for a new reason meets a full ring; while the browser
+// still holds that gap, another instruction is refused for the same reason,
+// and then the browser refuses the gap.
+void NativeWasmSkipNeedsARecordedGap() {
+  for (const bool indirect : {false, true}) {
+    const std::uint32_t at = indirect ? 16 : 8;
+    const SkipSession session(63, 10'000'000'000);
+    const SkipSite hot{indirect, 0, at, SkipCell()};
+    const SkipSite denied{indirect, 2, at, SkipCell()};
+    static SkipSite other;
+    other = {indirect, 2, at, SkipCell()};
+    for (std::uint32_t step = 0; step < 1'000; ++step)
+      SkipStep(hot, 1);
+    skip_on_event = [](const NativeProbeEvent& event) {
+      if (event.header.type != reb::NativeProbeType::kGap)
+        return;
+      skip_on_event = nullptr;
+      SkipStep(other, 1);
+      skip_queue_full = true;
+    };
+    SkipStep(denied, 1);
+    assert(skip_on_event == nullptr && skip_drops == 1);
+    skip_queue_full = false;
+    // Nothing has named these executions yet, so the next one still calls, and
+    // is what stores the gap.
+    const auto calls = skip_calls;
+    SkipStep(other, 1);
+    assert(skip_calls == calls + 1);
+    assert(SkipSession::Gaps(indirect ? "native_wasm_indirect_filtered"
+                                      : "native_wasm_dispatch_filtered") == 1);
+    SkipStep(other, 1);
+    assert(skip_calls == calls + 1);
+  }
+  std::puts("PASS no Wasm step is skipped before its gap is stored");
+}
+
+// Skips that no window can claim stay out of every count: those of an
+// execution that read its window just before it closed, and those made between
+// sessions.
+void NativeWasmLateSkipsJoinNoWindow() {
+  const SkipSite site{false, 0, 8, SkipCell()};
+  constexpr std::uint32_t kSteps = 1'000;
+  constexpr std::uint32_t kEach = kSteps - kKept - kRingLimit;
+  auto& skipped = v8::internal::Isolate::TryGetCurrent()->reb_wasm_hooks().skipped.br_table;
+  for (std::uint64_t id = 64; id < 66; ++id) {
+    const SkipSession session(id, 10'000'000'000);
+    for (unsigned window = 0; window < 2; ++window) {
+      for (std::uint32_t step = 0; step < kSteps; ++step)
+        SkipStep(site, 1);
+      SkipClock::Advance(1'000'000'000);
+      // Turns the window over, and is the first of the next one.
+      sink.ResetNativeWasmSampleBudgets();
+      skipped += 500;
+    }
+    assert((SkipSession::Omitted() == std::vector<std::uint32_t>{kEach, kEach}));
+  }
+  std::puts("PASS late skips join no window's count");
+}
+
+// Between sessions no step calls. In a worker or a worklet every step calls
+// until the scope gap that says it is not observed is stored, and none after
+// that for the rest of the session.
+void NativeWasmUnobservedStepsNeverCall() {
+  std::thread([] {
+    using Gap = reb::NativeWasmScopeGap;
+    const SkipSite sites[] = {{false, 0, 8, SkipCell()}, {true, 0, 16, SkipCell()}};
+    const auto steps = [&](const std::uint32_t count, const std::optional<Gap> gap = {}) {
+      const auto before = skip_calls;
+      for (std::uint32_t step = 0; step < count; ++step) {
+        for (const auto& site : sites)
+          SkipStep(site, 1, gap);
+      }
+      return skip_calls - before;
+    };
+    assert(steps(1'000) == 0);
+    for (const Gap gap : {Gap::kWorker, Gap::kWorklet}) {
+      for (std::uint64_t id = 66; id < 68; ++id) {
+        {
+          const SkipSession session(id, 10'000'000'000);
+          skip_queue_full = true;
+          assert(steps(5, gap) == 10);
+          skip_queue_full = false;
+          assert(steps(1'000, gap) == 2);
+          SkipClock::Advance(3'000'000'000);
+          assert(steps(1'000, gap) == 0);
+          assert(skip_records.empty() && backlog_events.size() == 2);
+        }
+        assert(steps(1'000, gap) == 0);
+      }
+    }
+  }).join();
+  // A worker's window is not the document's: in a new window of its own the
+  // document's steps of the same code are records again.
+  const SkipSession session(68, 10'000'000'000);
+  const SkipSite site{false, 0, 8, SkipCell()};
+  for (int step = 0; step < 1'000; ++step)
+    SkipStep(site, 1);
+  SkipClock::Advance(1'000'000'000);
+  std::thread([&] {
+    for (int step = 0; step < 1'000; ++step)
+      SkipStep(site, 1, reb::NativeWasmScopeGap::kWorker);
+  }).join();
+  const auto calls = skip_calls;
+  const auto records = skip_records.size();
+  for (int step = 0; step < 3; ++step)
+    SkipStep(site, 1);
+  assert(skip_calls == calls + 3 && skip_records.size() == records + 3);
+  std::puts("PASS unobserved Wasm steps call nothing");
 }

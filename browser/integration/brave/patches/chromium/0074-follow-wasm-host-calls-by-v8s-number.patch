@@ -1,0 +1,89 @@
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+index 402117d..c263860 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+@@ -443,6 +443,9 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
+   sink.RecordCompiledScript(compiled);
+ }
+ 
++// Defined with the deadline of the execution outcomes below.
++void ArmWasmDeadline() noexcept;
++
+ bool NativeWasmCallIndirectDispatchEnabled() {
+   // V8 calls this before frame walking or creating handles.
+   return reb::NativeProbeSink::Get().IsNativeWasmIndirectEnabled();
+@@ -516,6 +519,7 @@ void CaptureWasmCallIndirectDispatch(
+   observation.module_bytes =
+       UNSAFE_BUFFERS(base::span(module_bytes, module_size));
+   sink.RecordNativeWasmIndirect(observation);
++  ArmWasmDeadline();
+ }
+ 
+ bool NativeWasmBrTableDispatchEnabled() {
+@@ -583,6 +587,7 @@ void CaptureWasmBrTableDispatch(v8::Local<v8::Context> context,
+       document_token.GetLowForSerialization(),
+       static_cast<std::uint8_t>(caller), caller_function_index,
+       /*caller_observed=*/true);
++  ArmWasmDeadline();
+ }
+ 
+ // Epoch invalidation reaches isolates not entered during configuration.
+@@ -1174,10 +1179,6 @@ std::uint8_t PollNativeWasmExecution() {
+       reb::NativeProbeSink::Get().PollWasmExecutionHeartbeat());
+ }
+ 
+-bool NativeWasmExecutionEnabled() {
+-  return reb::NativeProbeSink::Get().IsNativeWasmExecutionEnabled();
+-}
+-
+ // Main isolate only. A worker isolate is not process-lifetime, so a delayed
+ // task must not keep its pointer. RequestInterrupt is not
+ // TerminateExecution. One posted task is enough: a later call reschedules
+@@ -1220,27 +1221,13 @@ void FireWasmDeadline() noexcept {
+   RequestMainIsolateStackCheck();
+ }
+ 
+-void ArmWasmDeadlineNudge() { PostWasmDeadline(base::Seconds(5)); }
+-
+-void NoteWasmExecutionEntered(bool outermost,
+-                              bool function_known,
+-                              std::uint32_t function_index) {
+-  if (!reb::NativeProbeSink::Get().NoteWasmHostCallEntered(
+-          outermost, function_known, function_index)) {
+-    return;
+-  }
+-  if (v8::Isolate::GetCurrent() ==
+-      g_reb_main_wasm_isolate.load(std::memory_order_acquire)) {
+-    ArmWasmDeadlineNudge();
+-  }
+-}
+-
+-void NoteWasmExecutionExited(bool tail) {
+-  auto& sink = reb::NativeProbeSink::Get();
+-  if (tail) {
+-    sink.NoteWasmTailCall();
+-  } else {
+-    sink.NoteWasmHostCallReturned();
++// Runs after a sample of a document's Wasm, so on the main isolate. The
++// deadline counts from the first sample of the host call: V8 counts the calls
++// in generated code and tells nobody that one began. A task that is already
++// posted finds this call when it fires.
++void ArmWasmDeadline() noexcept {
++  if (!g_reb_wasm_deadline_posted.load(std::memory_order_acquire)) {
++    ReconsiderWasmDeadline(nullptr, nullptr);
+   }
+ }
+ 
+@@ -2461,10 +2448,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
+       NativeWasmGuestDispatcherFunction);
+   reb::NativeProbeSink::Get().SetNativeWasmGuestRuntime(CurrentNativeWasmGuest,
+                                                         ResetNativeWasmGuest);
+-  isolate->SetWasmExecutionCallbacks(
+-      NoteWasmExecutionEntered, NoteWasmExecutionExited,
+-      PollNativeWasmExecution, CaptureWasmExecutionTrap,
+-      NativeWasmExecutionEnabled);
++  isolate->SetWasmExecutionCallbacks(PollNativeWasmExecution,
++                                     CaptureWasmExecutionTrap);
+   // Every isolate, a worker's included, arms the same sites from its own
+   // copy, and does nothing until a configuration names some.
+   v8::JsDispatchCallbacks js_dispatch;

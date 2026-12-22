@@ -5665,10 +5665,10 @@ index 00000000..67fa392a
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..e9d04409
+index 00000000..985beb0e
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,891 @@
+@@ -0,0 +1,894 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6484,7 +6484,10 @@ index 00000000..e9d04409
 +    v8::HandleScope scope(isolate_);
 +#if V8_INTL_SUPPORT
 +    if (!locale.empty()) {
-+      reinterpret_cast<Isolate*>(isolate_)->set_default_locale(locale);
++      // The new isolate has already read the host's, for its own thread.
++      Isolate* const replaying = reinterpret_cast<Isolate*>(isolate_);
++      replaying->ResetDefaultLocale();
++      replaying->set_default_locale(locale);
 +    }
 +#endif  // V8_INTL_SUPPORT
 +    replayer_ = std::make_unique<Replayer>(stream_, this);

@@ -1386,7 +1386,8 @@ browser profile of your own, at
 profile's cache at the same path under `~/Library/Caches`. Cookies, sign-ins,
 site storage and settings carry over from one session to the next, so sign in
 to an authorized target once; only sign in with credentials the authorization
-covers. Evidence stays per session: each session still writes its own folder
+covers. Tabs do not carry over: a session opens its own page and none of an
+earlier session's. Evidence stays per session: each session still writes its own folder
 under `sessions/live/`, and the profile holds no evidence. **Fresh profile**
 in the start panel's **Advanced options** gives one session a new, empty
 profile in its session folder instead and leaves the research profile as it
@@ -1990,9 +1991,7 @@ of still-missing IDs after late arrivals, and queue drops may overlap them.
 A gap whose payload is a producer reason identifier, such as
 `native_wasm_dispatch_budget_incomplete`, is a capture limit in its own category,
 not a queue drop. Both readers list up to 64 such category and reason pairs as
-`named_gaps` with their counts. `queue_drops` keeps its documented weight of one
-per marker, so the UI subtracts the listed markers and reports only numeric gap
-counts as queue drops. A limit marks only the surface for its category: `vm` and
+`named_gaps` with their counts, and neither counts them in `queue_drops`. A limit marks only the surface for its category: `vm` and
 `wasm` limits appear in VM Lab, `network` limits in Traffic, and fingerprint
 categories in Fingerprinting. The configured sampling budgets
 (`native_wasm_dispatch_*budget_incomplete`, `native_wasm_indirect_*budget_incomplete`,

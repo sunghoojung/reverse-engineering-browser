@@ -280,11 +280,11 @@ history (see [the browser README](../../browser/README.md)).
 stack is empty at `v1.99.57`.
 
 These pins moved from Brave `v1.95.52` (Chromium `151.0.7922.108`) in #439 by
-file-level replay of every patch, without an initialized checkout. No browser
-has been built from them yet. A pin change needs a fresh pinned checkout and
-full build; `adopt` and `advance-patch` do not cover it. The
-[v0.6.0 build-day runbook](paired-release.md#build-day-runbook-for-v060) orders that
-first build and its acceptance.
+file-level replay of every patch, without an initialized checkout, and the
+v0.6.0 Brave was the first build from them. A pin change needs a fresh pinned
+checkout and full build; `adopt` and `advance-patch` do not cover it. The
+[v0.6.1 runbook](paired-release.md#build-runbook-for-v061) orders the next build
+from the same pins and its acceptance.
 
 A full browser build does **not** compile the proxy preparation-only targets by
 itself. Do not add proxy dependencies to `:browser` or activate dormant worker

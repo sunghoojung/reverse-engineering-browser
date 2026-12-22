@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "reb/broker_refusal.hpp"
@@ -390,6 +391,28 @@ int main() {
     Expect(reb::SetInlinePayload(event, payload), "bounded malformed count payload");
     Expect(Accept(invalid_payload, event), "gap record envelope remains valid");
     Expect(invalid_payload.Stats().queue_drops == 1, "noncanonical drop count weighs one");
+  }
+  // A reason is an omission its producer declares, in a count of its own. The
+  // backend's `named_gap` reads the same payloads the same way.
+  for (const auto& [payload, truncated, named] :
+       {std::tuple{std::string_view("native_wasm_dispatch_budget_incomplete"), false, true},
+        std::tuple{std::string_view("a"), false, true},
+        std::tuple{std::string_view("native_wasm_dispatch_budget_incomplete"), true, false},
+        std::tuple{std::string_view("Native_reason"), false, false},
+        std::tuple{std::string_view("native reason"), false, false},
+        std::tuple{std::string_view("_reason"), false, false},
+        std::tuple{std::string_view("7_reason"), false, false}}) {
+    reb::EventBroker reasons(1);
+    reb::EventRecord event = Make(reb::EventCategory::kVm, reb::EventType::kGap, 1);
+    if (truncated) {
+      const std::string longer = std::string(payload) + std::string(reb::kInlinePayloadSize, 'x');
+      reb::SetInlinePayloadPrefix(event, longer);
+    } else {
+      Expect(reb::SetInlinePayload(event, payload), "reason payload");
+    }
+    Expect(Accept(reasons, event), "reason gap ingest");
+    Expect(reasons.Stats().named_gaps == (named ? 1U : 0U), "a named gap has its own count");
+    Expect(reasons.Stats().queue_drops == (named ? 0U : 1U), "a named gap is no queue drop");
   }
   reb::EventBroker saturating(1);
   reb::EventRecord maximum = Make(reb::EventCategory::kWebGl, reb::EventType::kGap, 1);

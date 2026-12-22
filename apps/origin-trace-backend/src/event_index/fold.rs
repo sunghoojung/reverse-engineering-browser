@@ -124,7 +124,7 @@ impl EventFold {
         event_window::add(
             &mut self.drops,
             &mut self.drops_saturated,
-            event_window::drop_weight(event),
+            event_window::dropped_records(event),
         );
         if let Some(named) = event_window::named_gap(event) {
             match self.named.iter_mut().find(|(pair, _)| *pair == *named) {

@@ -62,14 +62,19 @@ took with a gap, as refused Wasm dispatch and call_indirect records do; and
 that a module verdict overwritten in the 256-entry ring is detected and resent.
 
 Skipped Wasm steps (`wasm_skip_tests.h`) run the sink against the real skip
-table and scope of V8 patch `0037`, taken out of the patch, with a few lines
-that play the instructions Liftoff emits. The same 400,000 pseudo-random steps
+cells, windows and scope of V8 patches `0037` and `0041`, taken out of the
+patches, with a few lines that play the instructions Liftoff emits. The same 400,000 pseudo-random steps
 over 96 sites run once with every step calling and once with skips, for four
 budget policies and three seeds, through window turnovers, a reset, a queue that
-is full over a window's start and the session's end. The records, gaps,
+is full over a window's start, artifact credit that is short over a window's
+start and comes back inside it, and the session's end. The records, gaps,
 identities and omitted counts must be equal in order, bytes, sequence and time.
 A second case ends the skips from another thread while the loop runs; none may
-stay open past the last deadline, and each step is a call or a skip.
+stay open past the last deadline, and each step is a call or a skip. The others
+check that a timed session's last omitted count is published before its limit,
+that no step is skipped before the gap that names it is stored, that skips no
+window can claim join no window's count, and that steps between sessions, and
+those of a worker or worklet once its scope gap is stored, call nothing.
 
 Wasm module backlog cases (`wasm_backlog_tests.h`, issue #561) hold the whole
 256 MiB artifact credit while 100,000 `br_table`, `call_indirect` and trap

@@ -2,8 +2,9 @@
 //! wall-clock deadline, and classifying how the run ended into a status and
 //! phase.
 use super::{
-    FUEL_SLICE, MAX_MEMORIES, MAX_TABLES, PAGE,
+    FUEL_SLICE, MAX_MEMORIES, MAX_OBSERVED_BYTES, MAX_TABLES, PAGE, digest,
     host::{HostState, ImportFunction, ImportTrapReason, Limiter, Plan, stub_call},
+    observe::{Observed, hook, install},
     request::{Limits, MemoryRead, Request, Typed, decode_hex},
     rewrite::{Scan, rewrite, scan},
     values::{encode, same, signature, type_name, value, values_match, zero},
@@ -11,7 +12,6 @@ use super::{
 use crate::error::{Error, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     ops::Range,
     time::{Duration, Instant},
@@ -34,6 +34,7 @@ pub enum Status {
     CallDepthExceeded,
     MemoryLimit,
     TableLimit,
+    ObservationLimit,
     InstantiationFailed,
     MemoryWriteOutOfBounds,
 }
@@ -141,6 +142,17 @@ fn drive(
                 step = call.resume(&mut *store, outputs);
             }
             Ok(ResumableCall::HostTrap(_)) if store.data().deadline_hit => return Some(deadline()),
+            Ok(ResumableCall::HostTrap(_))
+                if store.data().observed.as_ref().is_some_and(|rows| rows.full) =>
+            {
+                return Some(Outcome::new(
+                    Status::ObservationLimit,
+                    phase,
+                    format!(
+                        "The observed rows reached the {MAX_OBSERVED_BYTES} bytes a run keeps, so it stopped; every row before that is whole. Observe fewer sites or less memory"
+                    ),
+                ));
+            }
             Ok(ResumableCall::HostTrap(_)) => {
                 let message = match store.data().trapped {
                     Some((index, reason)) => {
@@ -248,7 +260,18 @@ pub(super) fn execute(
 ) -> Result<(Value, Option<Vec<u8>>)> {
     let facts = scan(bytes)?;
     let selected = select(request, &facts)?;
-    let (executable, aliases) = rewrite(bytes, &facts, selected.index, request.run_start)?;
+    let hooked = request
+        .observe
+        .as_ref()
+        .map(|observe| hook(bytes, &facts, observe))
+        .transpose()?;
+    let (executable, aliases) = rewrite(
+        bytes,
+        &facts,
+        selected.index,
+        request.run_start,
+        hooked.as_ref(),
+    )?;
     let mut config = Config::default();
     // Module::new validates every body, which is linear and small in memory.
     // A body is translated on its first call instead of up front: eager
@@ -337,7 +360,8 @@ pub(super) fn execute(
         HostState {
             limiter: Limiter {
                 memory_bytes: (limits.memory_pages * PAGE) as usize,
-                table_elements: limits.table_elements as usize,
+                // One more for the table of the hook, which is not the module's.
+                table_elements: limits.table_elements as usize + usize::from(hooked.is_some()),
                 ..Limiter::default()
             },
             functions,
@@ -346,6 +370,7 @@ pub(super) fn execute(
             trapped: None,
             deadline,
             deadline_hit: false,
+            observed: None,
         },
     );
     store.limiter(|state| &mut state.limiter);
@@ -473,6 +498,15 @@ pub(super) fn execute(
                 .memory
                 .as_ref()
                 .and_then(|name| instance.get_memory(&store, name));
+            if let (Some(name), Some(observe)) = (&aliases.hook, &request.observe) {
+                let table = instance
+                    .get_table(&store, name)
+                    .ok_or_else(|| Error::new(500, "WASM run hook alias is missing"))?;
+                install(&mut store, &table)?;
+                let held = memory.as_ref().map(|memory| memory.data_size(&store));
+                store.data_mut().observed =
+                    Some(Observed::new(observe, aliases.memory.clone().zip(held))?);
+            }
             if let Some(name) = &aliases.start {
                 let start = instance
                     .get_func(&store, name)
@@ -534,7 +568,7 @@ pub(super) fn execute(
             let (status, sha256) = match (data, covered(read)) {
                 (None, _) => ("no_memory", None),
                 (Some(_), None) => ("out_of_bounds", None),
-                (Some(_), Some(bytes)) => ("read", Some(hex::encode(Sha256::digest(bytes)))),
+                (Some(_), Some(bytes)) => ("read", Some(digest(bytes))),
             };
             json!({"offset":read.offset,"length":read.length,"status":status,"sha256":sha256})
         })
@@ -553,7 +587,10 @@ pub(super) fn execute(
             _ => merged.push((start, end)),
         }
     }
-    let snapshot = data.filter(|_| !merged.is_empty()).map(|data| {
+    let observed = store.data().observed.as_ref();
+    let kept = observed.is_some_and(|rows| !rows.rows().is_empty());
+    let snapshot = (!merged.is_empty() || kept).then(|| {
+        let data = data.unwrap_or_default();
         let mut bytes = Vec::new();
         let ranges = merged
             .iter()
@@ -563,8 +600,18 @@ pub(super) fn execute(
                 json!({"offset":start,"length":end - start,"at":at})
             })
             .collect::<Vec<_>>();
-        (ranges, bytes)
+        // The observed rows follow the memory, as one more read.
+        let at = bytes.len();
+        bytes.extend_from_slice(observed.map_or(&[], Observed::rows));
+        (ranges, bytes, at)
     });
+    let observed = observed
+        .zip(hooked.as_ref())
+        .zip(request.observe.as_ref())
+        .map(|((rows, hooked), observe)| {
+            let at = snapshot.as_ref().map_or(0, |(_, _, at)| *at);
+            rows.record(hooked, observe, request.memory_reads.len(), at)
+        });
     let expectation = request.expect.as_ref().map(|expect| {
         let results_match = expect.results.as_ref().map(|expected| {
             results.as_ref().is_some_and(|actual: &Vec<Typed>| {
@@ -586,8 +633,8 @@ pub(super) fn execute(
             && outcome.status == Status::Returned;
         json!({"results_match":results_match,"memory":memory,"all_match":all})
     });
-    let memory_snapshot = snapshot.as_ref().map(|(ranges, bytes)| {
-        json!({"sha256":hex::encode(Sha256::digest(bytes)),"byte_size":bytes.len(),"ranges":ranges})
+    let memory_snapshot = snapshot.as_ref().map(|(ranges, bytes, _)| {
+        json!({"sha256":digest(bytes),"byte_size":bytes.len(),"ranges":ranges})
     });
     let state = store.data();
     let consumed = budget.granted - store.get_fuel().unwrap_or(0);
@@ -638,10 +685,11 @@ pub(super) fn execute(
         "memory_pages_after": memory.as_ref().map(|m| m.size(&store)),
         "memory_reads": reads,
         "memory_snapshot": memory_snapshot,
+        "observed": observed,
         "expectation": expectation,
-        "executed_module_sha256": hex::encode(Sha256::digest(&executable)),
+        "executed_module_sha256": digest(&executable),
     });
-    Ok((record, snapshot.map(|(_, bytes)| bytes)))
+    Ok((record, snapshot.map(|(_, bytes, _)| bytes)))
 }
 
 fn memory_failure(error: &wasmi::Error, store: &Store<HostState>, label: &str) -> Outcome {

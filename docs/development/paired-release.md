@@ -38,30 +38,39 @@ REB_API="$REPO/apps/origin-trace-backend/target/debug/reb-api"
 
 The pins did not change, so everything the v0.6.0 build proved about them
 still holds: depot_tools, Brave's own patches, the toolchain and the
-`gn gen` of the overlay targets. What has not been compiled is every browser
-input since `5d0a7972`. No existing patch changed; the stacks only gained
-patches:
+`gn gen` of the overlay targets. No existing patch changed; the stacks only
+gained patches and now hold 29 Brave, 62 Chromium and 43 V8 patches:
 
-- V8 `0027` to `0031`: failed compiles and every Wasm module, one recording
-  stream per isolate, JavaScript control flow, Wasm control flow in Liftoff
-  and the outside inputs of a page's code. They compile and their `RebNative*`
-  tests pass in the standalone V8 jobs, for x64 and for arm64 in V8's
-  simulator (#638), not in a browser and not on arm64 hardware;
-- Chromium `0069` to `0072`: runtime buffers read after Wasm memory growth,
-  compile origins and failures, browser work labelled in recordings and the
-  recording streams per isolate. Only replayed on the pinned files;
-- Brave `0025-flush-native-capture-at-quit`: the transport flushes and ends
-  every stream when the browser quits. Only replayed;
-- overlay changes to the probe sink, transport, host, session, artifact and
+- V8 `0027` to `0042`: failed compiles and every Wasm module, one recording
+  stream per isolate, JavaScript and Wasm control flow and the outside inputs
+  of a page's code, the light recording that holds only the inputs, offline
+  replay with `reb-replay`, handlers picked before the call, refused Wasm
+  dispatch steps skipped in generated code, dispatch in worker isolates, a
+  smaller Wasm capture footprint, and the browser's wrappers named as host
+  objects.
+- Chromium `0069` to `0074`: runtime buffers read after Wasm memory growth,
+  compile origins and failures, browser work labelled in recordings, the
+  recording streams per isolate, dispatch in worker realms, and Wasm host calls
+  followed by V8's number.
+- Brave `0025-flush-native-capture-at-quit` and
+  `0028-flush-native-capture-at-session-end`: the transport flushes and ends
+  every stream when the browser quits or a signal ends it.
+- Overlay changes to the probe sink, transport, host, session, artifact and
   network sinks and the debugger session, and new overlay files for the
-  recording ring, sink and relay. `make check` compiles and runs them against
-  stand-ins of the pinned types, never against Chromium.
+  recording ring, sink and relay.
 
-A Chromium compile is therefore the first check of overload resolution,
-templates, `-Werror` warnings, Mojo-generated code (the new
-`GrantRecordingRings` and `RequestRecordingRings` messages and the `file`
-handle in `native_probe_transport.mojom`) and Chromium's unsafe-buffer rules
-in all of them.
+All of it was compiled on 2026-12-22 as a component build in a development
+checkout of the same pins, with debug checks on. That browser recorded and
+replayed the seven pages of the
+[complete recording live check](complete-recording-live-check.md) with every
+stream matched. A development checkout is not in a recorded state, so its
+browser is never the candidate.
+
+The distribution build differs from that component build in one argument that
+matters here: `build-brave-distribution.sh` passes `dcheck_always_on:false`, so
+the distributed browser has no Chromium or V8 debug checks. Code that is only
+used in a check must still compile without it, and the first such build finds
+nothing in a compiler cache filled by earlier ones.
 
 ### 1. Fetch the build commit
 
@@ -108,47 +117,35 @@ corepack enable --install-directory "$PWD/build/corepack-shims" pnpm
 export PATH="$PWD/build/corepack-shims:$PATH" COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 ```
 
-### 3. Find compile errors on the v0.6.0 checkout
+### 3. Find compile errors in a development checkout
 
-The pins are the same, so `OLD` and its `out/Component_arm64` can serve the
-[development loop](integrated-brave-build.md#fixing-a-compile-error): an
-incremental build there finds compile errors in the new inputs long before a
-fresh checkout would. It is not guarded and never becomes the candidate. Work
-from a second worktree of this repository at the build commit:
+A browser input that changes after the build commit is compiled first in a
+development checkout, long before a fresh one would reach it. Use a clone of a
+checkout from the same pins, for example `OLD` (`cp -Rc` on APFS copies nothing
+until a file changes), and keep `OLD` itself as it is. The clone is not guarded
+and never becomes the candidate. Work from a second worktree of this repository
+at the build commit:
 
 ```sh
 git -C "$REPO" worktree add "$REPO-dev" <build commit>
 cd "$REPO-dev"
-export REB_BRAVE_DIRECTORY="$OLD/src/brave"
-```
-
-Chromium `0069` to `0072` and V8 `0027` to `0031` sort after every patch `OLD`
-has applied, so the sync appends them. The new Brave patch
-`0025-flush-native-capture-at-quit.patch` does not: it sorts after
-`0025-configure-renderers-at-launch.patch` and before
-`0026-gate-inactive-proxy-request-capture.patch` and
-`0027-hold-requests-for-body-reads.patch`, which `OLD` already has applied. The
-sync never reverses a patch and refuses a stack that is not an applied prefix,
-so reverse those two first, newest first, then sync:
-
-```sh
-for patch in 0027-hold-requests-for-body-reads.patch 0026-gate-inactive-proxy-request-capture.patch; do
-  git -C "$REB_BRAVE_DIRECTORY" apply -R "browser/integration/brave/patches/$patch" ||
-    { echo "stopped at $patch; inspect $REB_BRAVE_DIRECTORY"; break; }
-done
-make browser-sync              # overlay, then Brave 0025 to 0027, Chromium 0069 to 0072, V8 0027 to 0031
-make brave-probe-check         # gn gen, then every integration object only
+export REB_BRAVE_DIRECTORY=/absolute/path/to/the/clone/src/brave
+make browser-sync                    # overlay, then the three stacks
+make brave-probe-check               # gn gen, then every integration object only
 ./scripts/brave-toolchain.sh build   # incremental full browser
+./scripts/build-brave-distribution.sh   # the same inputs without debug checks
 ```
 
-Add the `sccache` overrides from [fast-browser-builds.md](fast-browser-builds.md)
-to `OLD`'s `out/Component_arm64/args.gn` to make repeated compiles cheap.
+The sync never reverses a patch and refuses a stack that is not an applied
+prefix. A new patch that sorts between two applied ones, as Brave
+`0025-flush-native-capture-at-quit` did after `0025-configure-renderers-at-launch`,
+needs the later ones reversed first, newest first, with `git apply -R` in the
+clone.
 
 ### 4. Fixing a compile error
 
 Fix it on a branch from the build commit with nothing else in it, iterate in
-`$REPO-dev` until `brave-toolchain.sh build` passes, run the repository gate and
-merge the fix. A fix to a patch reverses that stack's patches from the one it
+`$REPO-dev` until both builds pass, run the repository gate and merge the fix. A fix to a patch reverses that stack's patches from the one it
 changes, as [Fixing a compile error](integrated-brave-build.md#fixing-a-compile-error)
 describes. Each merged fix moves the build commit of step 1 to that merge.
 
@@ -170,11 +167,10 @@ checks and Brave's download and init; `make brave-doctor`; the sync of the
 overlay and the three stacks; the repository-only native checks; Brave's
 `--prepare_only` and policy templates (the first `gn gen`); the service flag
 check on `args.gn`; `make brave-foundation-check` (every integration object,
-the first compile of the overlay); the full component browser build; and
+then the proxy adapter tests); the full component browser build; and
 `make app-build native-console-check` with the companion signature. A failure
-after step 3 passed on `OLD` points at a difference between the two checkouts,
-not at the new inputs. Keep `OLD` until v0.6.1 is accepted, then delete the
-development worktree.
+after step 3 passed points at a difference between the two checkouts, not at the
+new inputs.
 
 ### 6. Focused gates on the built browser
 
@@ -200,8 +196,10 @@ inline, fetched and timer string scripts their origin.
 Every case runs on a page you own in a visibly labeled session, per
 [SAFETY.md](../../SAFETY.md): an owned loopback fixture, never a public site.
 Each claim in `PENDING_LIVE` in
-[`write-release-pair.py`](../../tools/write-release-pair.py) is one of the
-rows below; run each on the browser from step 5 and keep its evidence.
+[`write-release-pair.py`](../../tools/write-release-pair.py) rests on step 6's
+`compiled-script-capture-check`, on the rerun of the v0.6.0 acceptance or on a
+row of the table below. Run each on the browser from step 5 and keep its
+evidence.
 
 **The v0.6.0 acceptance, again.** `REB_BRAVE_BINARY="$BRAVE" make live-acceptance-check`
 serves the fixtures in `tools/live_acceptance/` and runs its seven sessions
@@ -236,9 +234,9 @@ recording reads, or connect an agent with
 | Session | Check | From |
 | --- | --- | --- |
 | The extracted ZIP of step 8 | Baseline: a fresh session records Wasm `br_table` and `call_indirect`, the Canvas readback image, network and fingerprint surfaces, and the native Console runtime gate passes | release notes |
-| Complete recording | The whole [complete recording live check](complete-recording-live-check.md) on an owned page with a script, a Wasm module, a Worker, a `fetch` and a second tab: the end line `Recording COMPLETE (N of N streams are whole)`, a kind 1 stream for each renderer and one for each Worker, every stream `ended` or `producer_gone` with no discarded word, no `recording_rings_unavailable` gap, `get_session_completeness` judging the recording complete, and a page that stays usable. An older Brave, such as v0.6.0's, must be refused at the start | #627, #628, #630, #636, #639, #643, #645, #646 |
+| Complete recording and replay | The [complete recording live check](complete-recording-live-check.md): `python3 tools/first-real-recording.py` with `reb-replay` records and replays its seven owned pages (plain, JavaScript VM, Wasm VM, DOM, `fetch`, Worker, iframe), every stream whole and `matched`. Then the same guide's session with a second tab: the end line `Recording COMPLETE (N of N streams are whole)`, a kind 1 stream for each renderer and one for each Worker, every stream `ended` or `producer_gone` with no discarded word, no `recording_rings_unavailable` gap, `get_session_completeness` judging the recording complete, and a page that stays usable. An older Brave, such as v0.6.0's, must be refused at the start | #627, #628, #630, #636, #639, #643, #645, #646, #676, #686, #692, #702, #703 |
 | The same recording | `list_recording_streams` reads `complete` with every stream whole and its JavaScript and Wasm coverage bits set; `get_recording_functions` lists the page's JavaScript and Wasm functions with branch counts; `locate_recording_event` finds the page's `fetch` event in its stream; the outside input records are counted, with no kind the reader does not decode. This is the first run of the Liftoff recorder on arm64 hardware | #632, #634, #635, #637 |
-| Content session, ended by quitting Brave | A `capture_stream_end` record (`get_events` with that type) for the browser stream and every page process; the end line says the browser delivered its queue to the broker at quit (`REB_TRANSPORT_FLUSH`); `get_session_completeness` names no `browser_end_missing` and no `burned_numbers_unverified` | #629, #631, Brave `0025` |
+| Content session, ended by quitting Brave and a second one ended with SIGTERM | A `capture_stream_end` record (`get_events` with that type) for the browser stream and every page process; the end line says the browser delivered its queue to the broker at quit (`REB_TRANSPORT_FLUSH`); `get_session_completeness` names no `browser_end_missing` and no `burned_numbers_unverified` | #629, #631, #702, Brave `0025` and `0028` |
 | Content session with a short `--duration-seconds`, Brave left running; a second one with a renderer killed (`kill -9` on its process ID) | Every stream ends with a `session_expired` end record before the broker stops; the killed renderer's stream ends with reason `process_exit` and its counts | #629 |
 | Content session | 15 POSTs with bodies leave no sequence gap in `get_session_summary` | #622 |
 | Content session | A QuickJS-style page that grows its Wasm memory in its first task stores one final snapshot; the replaced views are named `runtime_buffer_wasm_memory_grown`, and `runtime_buffer_checkpoint_limit` is absent. An `ArrayBuffer` transferred to a worker in the task that made it is `runtime_buffer_detached` | #622 |
@@ -246,6 +244,10 @@ recording reads, or connect an agent with
 | Content session | A Wasm loop in one endless task delivers its records while the task runs; closing the tab keeps every record already sent, with its document and tab | #626 |
 | Content session, default Wasm sampling, on an owned local page that loads many Wasm modules and runs a hot Wasm loop (for example a locally served Pyodide console; not `pyodide.org`) | After a minute, at most one `_module_backlog` named gap per stream per sample window, no `native_wasm_module_backlog`, `sequence_gaps` not growing, and `events.jsonl` in megabytes | #572 (#561) |
 | Content session | Invalid Wasm bytes, `WebAssembly.validate` and a second load of a module already loaded each leave a `wasm_module` record with the bytes and the outcome; the invalid bytes keep V8's error text | #633 |
+| Session with `REB_NATIVE_JS_DISPATCH_SITES` naming the workers' own interpreters (arm from a first session's workspaces) | A dedicated worker by URL, blob, data URL and module, a nested one, a script it loads with `importScripts`, a shared and a service worker and a paint and audio worklet each write `js_dispatch_observation` records with their realm, their own `frame_id` and the right owner; two workers of one script count ordinals from 0 apart; a worker ended with `terminate()` in its loop leaves the others recording; the launch line says `js_dispatch_workers=on`; a service worker started fresh, whose script runs its armed site once and compiles nothing more, either records it or writes the `compiled_before_arming` gap | #674, #681 |
+| Content session | A page that times its own `br_table` loop for five seconds: a refused step costs a few nanoseconds, and each one-second window keeps its 64 records of that function. Then let the session reach its time limit, with `--duration-seconds` a little longer than the loop, and do not end it by hand: the kept, identity and omitted counts add up to the steps the page made. A session ended by hand while a window is open loses that window's omitted count, and a loop that runs into the last 250 ms before the limit has steps nobody counts ([the last window](../../protocol/native-wasm-dispatch-v1.md#the-last-window)). Compare with `--wasm-every-record`, where every step still costs a call | #657, #672, #675 |
+| Twin runs | `python3 tools/check-twin-runs.py --only none,content,no-wasm,default --runs 5 --output DIR` on the owned page. Read the `default` row against `none` and `no-wasm` as [its README](../../tools/twin_runs/README.md#on-the-next-brave-build) says: `wasm` and `worker` under 2 ms (119 and 85 on v0.6.0), `calls` at most 10 ms above `no-wasm` (87 on v0.6.0), and the watchful page on its open path in every run | #654, #660, #661, #672 |
+| Any paced session with a filled Wasm window | The broker's stop record is `reb-broker-stop-v2` with `queue_drops` 0 and `named_gaps` above 0, and `get_session_summary` has a `named_gap` check and no `queue_drops` check | #660 |
 | Pausing debugger session (the start with `--native-debugger`) | A conditional breakpoint, scopes, step and resume as the contract's [Live verification](../../protocol/native-debugger-pause-v1.md#live-verification) ran them on the v0.6.0 Brave; a `pause` with a busy same-process iframe selected records `debugger_paused` with reason 4, not reason 5 | #576, #625 |
 
 When a row passes, move its claim to `ACCEPTED_LIVE`, rewritten to what the run
@@ -257,6 +259,10 @@ the pin, or delete the claim and say so in the pin PR.
 1. Build the distribution from the same checkout, at the same commit
    ([section 1](#1-build-and-package-the-browser)): `build-brave-distribution.sh`,
    then `package-brave-distribution.sh v0.6.1`.
+   Build the replay program from the same output folder, since a component build
+   has no such target: `cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay`.
+   It is not part of the browser or the app bundle. Keep it with the build it
+   came from: it refuses a recording of another V8.
 2. Extract the ZIP, rerun the native Console runtime gate and a short content
    session against the extracted app, and record its identity and provenance
    ([section 2](#2-record-identity-and-provenance)).

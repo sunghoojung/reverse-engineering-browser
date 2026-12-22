@@ -48,6 +48,8 @@ with the owner of the data first.
    few. The answer has the handlers and how often each was chosen.
 5. `get_recording_functions` with `kind: wasm`. Functions the handlers call
    again and again, which are not handlers, are the helpers (push, pop, fetch).
+   `python3 tools/vmre.py trace --endpoint-file FILE` writes the order they ran
+   in, and says when samples are missing ([vmre](../../tools/vmre_kit/README.md)).
 6. Order the work: dispatcher, helpers, handlers by use, then handlers in the
    dispatcher's table that never ran, then the rest of the module.
 
@@ -66,7 +68,11 @@ addresses of its counter, stack pointer and stop flag, the scratch words its
 helpers use, and the functions of its table. `inspect_wasm` with
 `sections=element` lists those, the ones that never ran included: each
 `element_item` row has `table`, `slot` and `target_function_index`
-([element segments](../../protocol/wasm-inspection-v2.md#element-segments)). The others wait for that note, because no handler can be read without it.
+([element segments](../../protocol/wasm-inspection-v2.md#element-segments)).
+`python3 tools/vmre.py handlers --endpoint-file FILE --permission full --out F`
+puts all of them in one file: slot, function, count and code. Read that once
+instead of one `get_wasm_pseudocode` call for each. The others wait for that
+note, because no handler can be read without it.
 
 **Claim** up to three functions in one `wasm_annotation_action`
 `set_wasm_annotations`, each entry with `expected_comment` set to the text you

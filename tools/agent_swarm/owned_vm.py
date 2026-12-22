@@ -167,14 +167,14 @@ def _filler(rng: random.Random, size: int) -> bytes:
     return bytes(asm.b)
 
 
-def _module(bodies: list[bytes], table: list[int], exports: dict[str, int]) -> bytes:
-    """A plain core module: every function is () -> () with four i32 locals."""
+def _module(bodies: list[bytes], table: list[int], exports: dict[str, int], empty: int = 0) -> bytes:
+    """A plain core module: every function is () -> () with four i32 locals. `empty` slots follow the table."""
     vec, uleb, section, name = wasmmod.vec, wasmmod.uleb, wasmmod.section, wasmmod.name
     out = b"\0asm\1\0\0\0"
     out += section(1, vec([bytes([0x60, 0, 0])]))
     out += section(2, vec([name("page") + name("report") + bytes([0]) + uleb(0)]))
     out += section(3, vec([uleb(0)] * len(bodies)))
-    out += section(4, vec([bytes([0x70, 0]) + uleb(len(table))]))
+    out += section(4, vec([bytes([0x70, 0]) + uleb(len(table) + empty)]))
     out += section(5, vec([bytes([0]) + uleb(1)]))
     out += section(7, vec([name(text) + bytes([0]) + uleb(index) for text, index in exports.items()]
                           + [name("memory") + bytes([2, 0])]))

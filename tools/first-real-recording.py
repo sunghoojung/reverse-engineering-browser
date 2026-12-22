@@ -16,6 +16,9 @@ again; giving the program is the confirmation that tool asks for.
 
 A case passes only if the page answered in both sessions with the same fixed
 result, the recording is complete and every replay that was asked for matched.
+With --light the second session is a light recording, which holds the page's
+outside inputs and no steps. It passes when nothing failed and every input is
+held. No replay is tried: reb-replay does not play such a stream yet.
 Exit code 0: every selected case passed. 1: a case failed. 2: none failed, but a
 case could not run. The session folders of failed cases are kept.
 """
@@ -342,8 +345,15 @@ def page_problem(run, seconds):
     return None
 
 
-def judge_recording(completeness, listing, expected):
-    """(state, reason): complete only if the stored verdict and the decoder say so."""
+def judge_recording(completeness, listing, expected, light=False):
+    """(state, reason): complete only if the stored verdict and the decoder say so.
+
+    A light recording never says complete, since its steps are not recorded: at
+    its best the verifier calls it inputs only, the decoder finds every input
+    held, and the state here is "inputs held". One that says complete holds steps
+    nobody asked for.
+    """
+    word = "inputs_only" if light else "complete"
     recording = completeness.get("recording") or {}
     summary = listing.get("recording") or {}
     causes = [cause["message"] for cause in completeness.get("causes", [])
@@ -352,9 +362,9 @@ def judge_recording(completeness, listing, expected):
         return "unproven", "; ".join(causes) or "the session holds no recording"
     if recording.get("state") != "judged":
         return "unproven", "; ".join(causes) or f"the recording is {recording.get('state', 'not judged')}"
-    if recording.get("complete") is not True or causes:
-        return "not complete", "; ".join(causes) or "the verifier's report says it is not complete"
-    if summary.get("complete") is not True:
+    if recording.get(word) is not True or causes:
+        return "not complete", "; ".join(causes) or f"the verifier's report does not say {word}"
+    if summary.get("verdict") != ("inputs_complete" if light else "complete"):
         reasons = summary.get("reasons") or []
         state = "unproven" if summary.get("verdict") == "pending" else "not complete"
         return state, "; ".join(reasons) or f"the decoder's verdict is {summary.get('verdict')}"
@@ -365,7 +375,11 @@ def judge_recording(completeness, listing, expected):
         found = sum(1 for s in listing["streams"] if s.get("thread_kind") == kind)
         if found < count:
             return "not complete", f"{found} streams of a {KINDS[kind]} where the page has {count}"
-    return "complete", ""
+    return GOOD[light], ""
+
+
+# The one state of a recording a case passes with, without and with --light.
+GOOD = {False: "complete", True: "inputs held"}
 
 
 def page_streams(listing, expected):
@@ -424,13 +438,13 @@ def run_case(browser, server, name, page, expected, folder, options):
             row["reason"] = "; ".join(problems + [recorded["end_problem"]])
             return row
         completeness, listing = browser.read(folder / "recorded", directory)
-        state, why = judge_recording(completeness, listing, expected)
+        state, why = judge_recording(completeness, listing, expected, options.light)
         row["recording"] = {"state": state, "reason": why}
         row["session_verdict"] = completeness.get("verdict")
         row["streams"] = listing.get("streams", [])
         if (directory / "recording").is_dir():
             row["size"] = folder_bytes(directory / "recording")
-        if state != "complete":
+        if state != GOOD[options.light]:
             problems.append(f"the recording is {state}")
         missing = replay_case(browser, directory, listing, expected, options, row, problems)
         row["reason"] = "; ".join(problems + ([missing] if missing else []))
@@ -440,6 +454,7 @@ def run_case(browser, server, name, page, expected, folder, options):
     return row
 
 
+LIGHT_NOT_PLAYED = "a light recording is not played yet"
 # A replay that fails is a finding like the others: its session is kept.
 REPLAY_PROBLEMS = {"left": "the replay left the recording", "refused": "the replay refused",
                    "failed": "the replay failed", "matched_incomplete": "the replay matched a recording that is not whole"}
@@ -447,6 +462,9 @@ REPLAY_PROBLEMS = {"left": "the replay left the recording", "refused": "the repl
 
 def replay_case(browser, directory, listing, expected, options, row, problems):
     """Fills row["replay"]; returns why an asked replay could not run."""
+    if options.light:
+        row["replay"]["reason"] = LIGHT_NOT_PLAYED
+        return None
     if not options.replay_program:
         row["replay"]["reason"] = "no --replay-program"
         return None
@@ -511,7 +529,9 @@ def report_text(rows, options):
         lines += ["", f"{', '.join(cases)}: {reason}"]
     passed = sum(row["status"] == "passed" for row in rows)
     lines += ["", f"{passed} of {len(rows)} selected cases passed."]
-    if not options.replay_program:
+    if options.light:
+        lines.append(f"Replay was NOT checked: {LIGHT_NOT_PLAYED}.")
+    elif not options.replay_program:
         lines.append("Replay was NOT checked: give --replay-program.")
     return "\n".join(lines)
 

@@ -54,7 +54,8 @@ class Api:
         self.instance = instance
 
     def _open(self, path: str, data: bytes | None = None, timeout: float = 70):
-        headers = {"x-reb-expected-instance": self.instance}
+        # A reading backend's instance is known only from its first answer.
+        headers = {"x-reb-expected-instance": self.instance} if self.instance else {}
         if data is not None:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(self.endpoint + path, data=data, headers=headers)

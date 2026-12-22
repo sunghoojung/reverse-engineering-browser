@@ -36,7 +36,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 15;
+const VERSION: i64 = 16;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())

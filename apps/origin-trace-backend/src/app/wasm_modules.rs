@@ -4,7 +4,7 @@
 
 use super::{
     App, CancelOnDrop, Query,
-    response::{etag_json, tagged_json},
+    response::{etag_json, tagged_json_read_at},
 };
 use crate::{
     error::{Error, Result},
@@ -189,7 +189,7 @@ impl App {
                 ),
             })
             .await?;
-        Ok(tagged_json(&document, headers, ""))
+        Ok(tagged_json_read_at(document, headers))
     }
     /// The readable lift is built as text, like the graph documents, and
     /// recomputed per window so nothing retains a whole function's lines.

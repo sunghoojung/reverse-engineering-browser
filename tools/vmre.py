@@ -40,6 +40,8 @@ def main() -> int:
     parser.add_argument("--opcodes", type=Path, help="a header of DEF(name, size, pops, pushes, format) lines")
     parser.add_argument("--characters", type=int, default=4000, help="how much of the folded steps to print")
     parser.add_argument("--steps", type=int, default=20_000, help="how many steps to read")
+    parser.add_argument("--function", type=int, help="program: the function whose steps to print")
+    parser.add_argument("--at", type=int, help="program: the byte offset of the choice, when a function has several")
     parser.add_argument("--programs", type=int, default=12, help="how many programs to print")
     parser.add_argument("--requests", type=int, default=2000, help="how many requests of each method scan reads")
     parser.add_argument("--rows", type=int, default=8, help="how many paths, bodies and interpreters scan prints")
@@ -55,7 +57,7 @@ def main() -> int:
         return 2
     endpoint = ["--endpoint-file", args.endpoint_file] if args.endpoint_file else ["--base-url", args.base_url]
     options = Options(args.recipes.resolve(), args.opcodes, args.characters, args.steps, args.programs, args.requests,
-                      args.rows, args.seconds, args.confirm_page_code, args.carry)
+                      args.rows, args.seconds, args.confirm_page_code, args.carry, args.function, args.at)
     try:
         with Client(args.reb_api, endpoint, ["--permission", args.permission]) as client:
             session = Session(client, set(args.authorized))

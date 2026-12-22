@@ -105,6 +105,69 @@ pub(super) fn include_components(spec: &Value, detail: &mut Value) -> Result<(),
     detail["components"] = components;
     Ok(())
 }
+/// The description as text, with what a caller needs to make the call before the
+/// response and error schemas, which run to tens of thousands of characters.
+pub(super) fn describe_text(detail: &Value) -> Result<String, serde_json::Error> {
+    const FIRST: [&str; 7] = [
+        "operationId",
+        "method",
+        "path",
+        "parameters",
+        "requestBody",
+        "summary",
+        "description",
+    ];
+    const LAST: [&str; 2] = ["responses", "components"];
+    let Some(fields) = detail.as_object() else {
+        return serde_json::to_string_pretty(detail);
+    };
+    let first = FIRST
+        .iter()
+        .filter(|key| fields.contains_key(**key))
+        .copied();
+    let middle = fields
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !FIRST.contains(key) && !LAST.contains(key));
+    let last = LAST
+        .iter()
+        .filter(|key| fields.contains_key(**key))
+        .copied();
+    let entries = first
+        .chain(middle)
+        .chain(last)
+        .map(|key| {
+            let value = serde_json::to_string_pretty(&fields[key])?;
+            Ok(format!(
+                "  {}: {}",
+                Value::from(key),
+                value.replace('\n', "\n  ")
+            ))
+        })
+        .collect::<Result<Vec<_>, serde_json::Error>>()?;
+    Ok(format!("{{\n{}\n}}", entries.join(",\n")))
+}
+
+/// Names the missing parameter and every parameter the operation takes, so a
+/// caller who used an answer's field name can correct it at once.
+pub(super) fn missing_parameter(definition: &Value, missing: &str) -> String {
+    let taken = definition["parameters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|parameter| {
+            let name = parameter["name"].as_str()?;
+            Some(if parameter["required"] == true {
+                format!("{name} (required)")
+            } else {
+                name.to_owned()
+            })
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("Missing parameter: \"{missing}\". The parameters are: {taken}")
+}
+
 pub(super) fn describe(
     spec: &Value,
     operation: &Operation,

@@ -1,0 +1,128 @@
+# VM benchmark
+
+How well does an agent with our tools take apart a virtual machine in a page?
+Eight small programs of ours run in machines, most of them made by other
+people's tools. A solver gets a stored session and hands back one file. The
+score is the same for every solver.
+
+```sh
+W=$(mktemp -d)                                                  # outside the repository
+python3 tools/vm-benchmark.py fetch --deps "$W/deps"            # pinned downloads
+python3 tools/vm-benchmark.py build --deps "$W/deps" --out "$W/pages"
+python3 tools/vm-benchmark.py capture all --pages "$W/pages" --out "$W/out"
+python3 tools/vm-benchmark.py kit c2 --captures "$W/out" --to "$W/kit-c2"   # one folder a solver
+python3 tools/vm-benchmark.py score answer.json --captures "$W/out/records"
+make vm-benchmark-check                                         # no browser, network or download
+```
+
+`capture` needs `make all` and a debug backend build. It takes
+`--brave PATH.app` (default: `~/reb-v0.6.0`), and `--complete-recording` for a
+build that has the recorder. It starts each session with a new profile, a
+scratch `HOME`, `--localhost-only` and no viewer window, ends it, and removes
+everything but the stored evidence, the page and a record of what was captured.
+Capture again after changing the browser; the answers do not change.
+
+`kit` makes a folder that holds the named captures, `reb-api`, the backend,
+`vmre` and a brief that names only that folder, so a solver never needs the
+repository. Give each solver its own, with one case: c2 and c7 run the same
+program. Keeping out of the repository is still a rule for the solver and not a
+sandbox, so check its commands afterwards.
+
+## Cases
+
+| Case | Machine | Program | What makes it hard |
+| --- | --- | --- | --- |
+| c1 | js-virtualizer, machine readable | checksum | The easy one: handler names are in the source. The program is bytes |
+| c2 | js-virtualizer, machine obfuscated | cipher | 380 KB of obfuscated machine, names gone, opcode numbers shuffled |
+| c3 | js-virtualizer, machine obfuscated | cipher | The same program as c2 with another opcode order |
+| c4 | js-virtualizer, machine obfuscated | reads `hardwareConcurrency` | As c2, and the result depends on the browser |
+| c5 | Lua 5.4 in Wasm | string check | Stripped bytecode in a compiled interpreter |
+| c6 | Lua 5.4 in Wasm | loop with a branch | As c5 |
+| c7 | Lua 5.4 in Wasm | cipher | The same program as c2 on another machine |
+| c8 | our own (`agent_swarm/owned_vm.py`) | loop | Control: handlers in a table among 160 unrelated functions |
+
+The program of each case is in `programs/`; the answers are in `answers/`, made
+by `build` from those programs and the tools' own opcode tables and chunks.
+`build --write-answers` rewrites them; without it, `build` reports a difference.
+
+## Evidence with the v0.6.0 Brave
+
+That build has no complete recording and none of the newer JavaScript probes.
+
+| Cases | What the stored session holds |
+| --- | --- |
+| c1 to c4 | The scripts, the request and its body, request stacks, the decoded program bytes (`atob`); c4 also the property read. No record of which handler ran |
+| c5 to c7 | The scripts, the module, the request and its body, every `br_table` and `call_indirect` choice |
+| c8 | The same without `br_table` choices: it dispatches by `call_indirect` |
+
+## The score
+
+`score` prints the cases the answer file holds and their total, and says how
+many of the cases that is; `--all` counts every case, unanswered ones as blank.
+Each prints:
+
+1. **Handlers**: right, wrong and blank out of those the program ran. The score
+   is (right - wrong) / all, so blank is 0 and confidently wrong is -1.
+2. **Program**: the same, over 24 inputs the solver never saw.
+3. **Capture**: whether the solver's trust call matches the recorder's verdict.
+   `not measurable yet` where the browser cannot record.
+
+## Baseline
+
+One pilot on 2026-12-21: three solvers of one model at medium effort, one case
+each, v0.6.0 Brave, a kit folder, no command seen to leave it.
+
+| Case | Handlers right of those run | Program | Time the solver estimated |
+| --- | --- | --- | --- |
+| c8 | 13/13 | 24/24 | 5 to 10 minutes |
+| c5 | 16/16, after the key was fixed to leave out the `JMP` it could not see | 24/24 | 3 to 4 minutes |
+| c2 | 17/17, after `host_call` was accepted for a call that only reaches the browser | 24/24 | 3 minutes |
+
+**These cases are too easy to show whether a tool change helps.** The c2 solver
+read the handler names from the obfuscated machine's own decrypted string table,
+and the c5 solver knew Lua's opcode numbers. The times are the solvers' own
+estimates, not measured. It is one run of each, so it says nothing about spread.
+
+## What it cannot judge
+
+- **The dispatcher's place and the instruction listing.** Both are in the
+  answers, for a person, and are not scored. In the obfuscated machines the
+  dispatcher is not located. For Lua it is luaV_execute's `br_table`.
+- **Recognition against analysis.** Lua's opcode order and js-virtualizer's
+  source are public. A model that knows them scores without working them out.
+  c2 and c3 shuffle the numbers, Lua does not.
+- **Whether a handler ran.** js-virtualizer and our machine are traced. For Lua it
+  is every instruction in the compiled program, less those a successful run
+  skips.
+- **How the program was recovered.** The 4,000 character limit and the sandbox
+  stop a pasted machine, not a hand written small interpreter with the bytes in
+  it. Read the answer before believing a high program score.
+- **Partial understanding.** One wrong constant makes the whole program wrong.
+- **A check.** c5 asks half accepted and half refused inputs, so "always no"
+  scores 0.
+
+## Third-party tools
+
+Nothing of theirs is committed. `fetch` installs them from the lock file in
+`deps/` (every package with its SHA-512) with install scripts off, into a folder
+outside the repository. `build` runs them under Node's permission model, with
+write access to that folder and the output only, and no network on Node 25 or
+newer.
+
+| Name | Version | License | Source |
+| --- | --- | --- | --- |
+| js-virtualizer | 1.0.2 | MIT | https://github.com/aesthetic0001/js-virtualizer |
+| js-confuser (its obfuscation pass) | 2.1.3 | MIT | https://github.com/MichaelXF/js-confuser |
+| wasmoon (Lua 5.4 in Wasm) | 1.16.0 | MIT | https://github.com/ceifa/wasmoon |
+| Lua `lopnames.h` | 5.4.8, SHA-256 `4f18ddae...629ae` | MIT | https://www.lua.org/ftp/ |
+
+The other locked packages are their dependencies (MIT, BSD-2-Clause,
+BSD-3-Clause, ISC).
+
+Three changes to their output, so it runs in a page: the deflate layer around
+js-virtualizer's program bytes is removed (a browser has no synchronous
+inflate), `Buffer` and `require` are given as globals, and Lua source is
+compiled to stripped bytecode before the page is made.
+
+QuickJS was left out: the packaged builds do not give the compiled bytecode, so
+the answers could not be generated from the tool.

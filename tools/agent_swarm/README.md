@@ -25,9 +25,11 @@ The run fails when any of these does not hold:
 - every write was stored or refused with a reason, and none got lost;
 - no reader saw a name without its comment, or an older state after a newer one;
 - a carry copied only text somebody wrote;
+- a read that started after a write was confirmed saw it (one client counts on
+  one function, two others read it 8 times after each of 25 counts);
 - afterwards all reads finish, no lock is held and no temporary file is left. Before
   that, 60 slow reads are hung up in the middle, so one that keeps its reader
-  permit shows. A reader that sometimes serves old data shows only sometimes.
+  permit shows.
 
 Measured on an Apple M4 with a release build, four minutes each, 1,552 functions written: 8
 clients made 171,613 calls (714 a second), 32 made 340,363 (1,414 a second). No
@@ -56,7 +58,7 @@ caught, and no right note was rejected.
 | Captured bytes pasted into a note | 3 | the whole-line match |
 | Wrong byte range | 1 | the citation check |
 | Pasted credential | 1 | the store |
-| Worker dies with a claim | 1 | the lead gives it back |
+| Worker dies with a claim | 1 | the lead gives it back once it is old |
 | Worker writes after its claim was given away | 1 | the store refuses the note, and no name was written |
 
 All 18 were caught in each of the nine runs measured below, no right note was

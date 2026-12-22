@@ -39,7 +39,7 @@ else
 $(error REB_RUST_TEST_RUNNER must be cargo or nextest, not $(REB_RUST_TEST_RUNNER))
 endif
 
-check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check
+check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check vm-benchmark-check
 	$(RUST_SUITE) apps/origin-trace-backend/Cargo.toml
 	$(if $(RUST_DOCTESTS),$(RUST_DOCTESTS) apps/origin-trace-backend/Cargo.toml)
 	$(RUST_SUITE) apps/deobfuscator-worker/Cargo.toml
@@ -92,6 +92,11 @@ wasm-flow-check:
 # vmre kit, all on owned modules. The long load needs a release build and about
 # nine minutes; docs/development/agent-swarm-playbook.md has the steps it plays.
 SWARM_TARGET = $(or $(CARGO_TARGET_DIR),apps/origin-trace-backend/target)
+# Scorer tests and corpus integrity. No browser, network or downloaded tool.
+.PHONY: vm-benchmark-check
+vm-benchmark-check:
+	python3 tools/check-vm-benchmark-test.py
+
 .PHONY: agent-swarm-check agent-swarm-stress
 agent-swarm-check: origin-trace-backend
 	python3 tools/check-agent-swarm-test.py

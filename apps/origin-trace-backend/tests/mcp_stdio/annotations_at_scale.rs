@@ -175,10 +175,10 @@ fn eight_agents_name_five_thousand_functions_without_losing_a_write() {
             assert_eq!(row["analyst_name"], name(function));
             if function.is_multiple_of(COMMENTED) {
                 assert_eq!(row["analyst_comment"], comment(function));
-                assert_eq!(
-                    row["instructions"],
-                    json!([{"offset": offsets[&function], "analyst_comment": "first instruction"}])
-                );
+                let step = &row["instructions"][0];
+                assert_eq!(step["offset"], offsets[&function]);
+                assert_eq!(step["analyst_comment"], "first instruction");
+                assert!(step["updated_at_ms"].is_u64(), "{step}");
             } else {
                 assert!(row.get("analyst_comment").is_none());
             }

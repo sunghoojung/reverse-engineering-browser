@@ -47,6 +47,9 @@ REFUSED = {
     # V8 tells the embedder of an unhandled rejection, and no record says which
     # object of the page that hands over.
     "host-inputs-DetachingABufferIsARecord": "acted in the middle of page code",
+    # Its test hands the page objects of templates it makes itself, and no dump
+    # of a global has their interfaces.
+    "host-inputs-EmbedderObjectsWithoutEmbedderFieldsAreHostObjects": "a host object of class HTMLElement",
     # Its valve is a kilobyte too, for the strings the page is given.
     "host-inputs-LongStringsTheValve": "did not keep a value the page is about to get",
     "host-inputs-NearHeapLimitAnswerIsRecorded": "a question of kind 17",

@@ -1,6 +1,7 @@
 //! One HTTP request to the loopback API, shared by `reb-api call` and the MCP
 //! tools: the response read within its limits, and errors reduced to known
 //! fields.
+use super::catalog::missing_parameter;
 use super::endpoint::root_url;
 use serde_json::{Value, json};
 use std::{
@@ -184,7 +185,8 @@ pub(super) async fn exchange(
         if parameter["required"] == true
             && !params.contains_key(parameter["name"].as_str().unwrap())
         {
-            return Err(format!("Missing parameter: {}", parameter["name"]).into());
+            let name = parameter["name"].as_str().unwrap_or("");
+            return Err(missing_parameter(definition, name).into());
         }
     }
     let mut headers = Vec::new();

@@ -2604,7 +2604,7 @@
       "get": {
         "operationId": "get_events",
         "summary": "Read native events, optionally filtered and paged",
-        "description": "Without filters this is the Origin Trace UI polling window: the newest events of the last 64 MiB plus an independent network window. Its gap and drop counts cover the whole store once the event index has caught up (event_window scope store), and the windows then end where the index does; read older events with before=event_window.next_before. With any filter or cursor it scans complete records from the cursor (default: newest first), returns up to limit matches unchanged, and adds a query object with next_before and next_after cursors. Filters combine with AND. Gap fields then describe only the scanned byte range, and network_events is empty: select network records with category=network. Network requests: request_body (22) gives each body's length, type and digest, and request_target (23) the path and query only when the session retains request content; response_body (33), in those sessions only, says whether each response body was retained, partial, refused or never observed, names its response_body artifact and joins its response_started parent; select one request with request_id. request_headers (30) and response_headers (31) summarize each header block in those sessions; read them with get_request_headers. Invocation sites: js_invocation_start (24), js_invocation_settle (25) and js_invocation_request (26) give armed calls and the requests made inside them. Each also includes js_invocation beside the hex (JsInvocationDecode): status decoded with kind start, settle or request, never a value digest; status invalid has no fields. wasm_execution_outcome (27) records a trap or that an instrumented Wasm call is still executing. A sample refused by a function, module, call-site, or a full one-second stream window is wasm_dispatch_overflow (28) or wasm_indirect_overflow (29): a compact identity, not a full observation. Payloads stay hex. wasm_dispatch_observation and wasm_indirect_observation also include wasm_observation beside that hex, decoded without an opcode workspace. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. callee_function_index is 0 unless resolution is resolved. status invalid carries no fields. Version 1 decodes as not observed. Any other payload version is invalid with no fields, not a version-2 prefix. The record is protocol 3, category vm, and flags 0.  wasm_dispatch_overflow and wasm_indirect_overflow include wasm_overflow beside that hex. status decoded names kind identity or omitted. An identity names ring_index, function_index, and module_byte_offset, plus selector and arm_count, or table_index, slot, and resolution. An omitted record names omitted_count and no site. status invalid carries no fields. With any filter or cursor, debugger observations, request_watch_match (40) through dom_mutation (45), include debugger_observation beside that hex (DebuggerObservationDecode); the unfiltered polling window does not. status decoded carries the fields get_native_debugger lists, site (the listener, timer callback or throw site, resolved to the retained script's url, line, column and function name, or a reason with its raw script_id and position; every site in up to 4 scripts per page, newest records first, the rest deferred with source_limit until the same cursor is read again) and stack_read, the exact arguments of get_request_stack (stack_read_operation) for its stack; status invalid has no fields. Unknown parameters are rejected. Use a small limit through MCP and page with query.next_before.",
+        "description": "Without filters this is the Origin Trace UI polling window: the newest events of the last 64 MiB plus an independent network window. Its gap and drop counts cover the whole store once the event index has caught up (event_window scope store), and the windows then end where the index does; read older events with before=event_window.next_before. With any filter or cursor it scans complete records from the cursor (default: newest first), returns up to limit matches unchanged, and adds a query object with next_before and next_after cursors. Filters combine with AND. Gap fields then describe only the scanned byte range (a sequence number stored outside it counts as absent, so sequence_gaps there is not a loss count), and network_events is empty: select network records with category=network. Network requests: request_body (22) gives each body's length, type and digest, and request_target (23) the path and query only when the session retains request content; response_body (33), in those sessions only, says whether each response body was retained, partial, refused or never observed, names its response_body artifact and joins its response_started parent; select one request with request_id. request_headers (30) and response_headers (31) summarize each header block in those sessions; read them with get_request_headers. Invocation sites: js_invocation_start (24), js_invocation_settle (25) and js_invocation_request (26) give armed calls and the requests made inside them. Each also includes js_invocation beside the hex (JsInvocationDecode): status decoded with kind start, settle or request, never a value digest; status invalid has no fields. wasm_execution_outcome (27) records a trap or that an instrumented Wasm call is still executing. A sample refused by a function, module, call-site, or a full one-second stream window is wasm_dispatch_overflow (28) or wasm_indirect_overflow (29): a compact identity, not a full observation. Payloads stay hex. wasm_dispatch_observation and wasm_indirect_observation also include wasm_observation beside that hex, decoded without an opcode workspace. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. callee_function_index is 0 unless resolution is resolved. status invalid carries no fields. Version 1 decodes as not observed. Any other payload version is invalid with no fields, not a version-2 prefix. The record is protocol 3, category vm, and flags 0.  wasm_dispatch_overflow and wasm_indirect_overflow include wasm_overflow beside that hex. status decoded names kind identity or omitted. An identity names ring_index, function_index, and module_byte_offset, plus selector and arm_count, or table_index, slot, and resolution. An omitted record names omitted_count and no site. status invalid carries no fields. With any filter or cursor, debugger observations, request_watch_match (40) through dom_mutation (45), include debugger_observation beside that hex (DebuggerObservationDecode); the unfiltered polling window does not. status decoded carries the fields get_native_debugger lists, site (the listener, timer callback or throw site, resolved to the retained script's url, line, column and function name, or a reason with its raw script_id and position; every site in up to 4 scripts per page, newest records first, the rest deferred with source_limit until the same cursor is read again) and stack_read, the exact arguments of get_request_stack (stack_read_operation) for its stack; status invalid has no fields. Unknown parameters are rejected. Use a small limit through MCP and page with query.next_before.",
         "tags": [
           "events"
         ],
@@ -6777,7 +6777,7 @@
       "get": {
         "operationId": "get_wasm_annotations",
         "summary": "Read the researcher names and comments of a Wasm module",
-        "description": "One module's researcher names and comments in function order, in pages: name it with artifact_id (each row then carries the body's byte range and the module's own name) or sha256. filter picks annotated functions (default), named, unnamed (defined functions without a researcher name, which needs artifact_id) or commented. total counts what the filter admits and next_after continues. With neither ID, lists every module that has annotations. Every answer has an ETag and answers If-None-Match with 304 while unchanged. Researcher text is interpretation, not evidence. See protocol/wasm-annotations-v1.md.",
+        "description": "One module's researcher names and comments in function order, in pages: name it with artifact_id (each row then carries the body's byte range and the module's own name) or sha256. filter picks annotated functions (default), named, unnamed (defined functions without a researcher name, which needs artifact_id) or commented. total counts what the filter admits and next_after continues. With neither ID, lists every module that has annotations. Every answer has an ETag and answers If-None-Match with 304 while unchanged. Researcher text is interpretation, not evidence. See protocol/wasm-annotations-v1.md. Each text carries when it was last written and, after a carry, the module it was copied from; read_at_ms is the backend's clock.",
         "tags": [
           "artifacts"
         ],
@@ -8859,7 +8859,7 @@
       "get": {
         "operationId": "inspect_wasm",
         "summary": "Inspect a captured WebAssembly module",
-        "description": "Inert decoding of a hash-verified core WASM artifact of any size, read as a window of rows. Never executes the module. The first request indexes where every section, entry run and function body's rows begin and keeps that index by module SHA-256 and section request; a window decodes only the units it shows, so every row of a module is reachable with row_offset, or with byte_offset at the row for an original byte. row_window names the window and total_rows; next_offset continues. The optional sections filter decodes rows for only the named sections. coverage names what was analyzed, excluded and left opaque, and a filtered document is never decoded. decoded does not assert type validity or runtime behavior. A request that goes away stops the decode and is answered 499. search_wasm_inspection finds text in every row. Researcher names (protocol/wasm-annotations-v1.md, keyed by module SHA-256 and function index) appear as analyst_name on function, import, declaration and start rows and as target_analyst_name beside target_function_index on call, return_call and ref.func rows, with the module's names in analyst_names (get_wasm_annotations pages the rest). analyst_comment is the researcher's comment on that function or instruction. Captured text is unchanged.",
+        "description": "Inert decoding of a hash-verified core WASM artifact of any size, read as a window of rows. Never executes the module. The first request indexes where every section, entry run and function body's rows begin and keeps that index by module SHA-256 and section request; a window decodes only the units it shows, so every row of a module is reachable with row_offset, or with byte_offset at the row for an original byte. row_window names the window and total_rows; next_offset continues. The optional sections filter decodes rows for only the named sections. coverage names what was analyzed, excluded and left opaque, and a filtered document is never decoded. decoded does not assert type validity or runtime behavior. A request that goes away stops the decode and is answered 499. search_wasm_inspection finds text in every row. Researcher names (protocol/wasm-annotations-v1.md, keyed by module SHA-256 and function index) appear as analyst_name on function, import, declaration and start rows and as target_analyst_name beside target_function_index on call, return_call and ref.func rows, with the module's names in analyst_names (get_wasm_annotations pages the rest). analyst_comment is the researcher's comment on that function or instruction. Captured text is unchanged. sections=element lists every element segment as an element row followed by one element_item row for each item, with its table, slot and function, so handlers that never ran are listed; a slot that depends on an imported global is null.",
         "tags": [
           "artifacts"
         ],
@@ -25030,7 +25030,7 @@
           },
           "sequence_gaps": {
             "$ref": "#/components/schemas/Uint64String",
-            "description": "Count of absent sequence IDs between observed minimum and maximum per session/process within event_window scope, including gap markers. Late arrivals close holes; duplicate IDs do not create gaps. Unknown prefixes and tails are not counted. Scope store counts the whole store."
+            "description": "Count of absent sequence IDs between observed minimum and maximum per session/process within event_window scope, including gap markers. Late arrivals close holes; duplicate IDs do not create gaps. Unknown prefixes and tails are not counted. Scope store counts the whole store. Scope bounded_range counts only between the lowest and highest numbers in the bytes this read scanned: records are not stored in number order, so a number stored outside that range counts as absent. A bounded_range value is not a loss count; get_session_summary counts the whole session."
           },
           "sequence_gaps_saturated": {
             "type": "boolean"
@@ -32093,9 +32093,43 @@
                         "type": "string",
                         "minLength": 1,
                         "maxLength": 4096
+                      },
+                      "updated_at_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "When this comment was last written; absent for one saved before the store kept the time."
+                      },
+                      "carried_from": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$",
+                        "description": "The module a carry copied this comment from, until the next write."
                       }
                     }
                   }
+                },
+                "name_updated_at_ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "When the name was last written; absent for one saved before the store kept the time."
+                },
+                "name_carried_from": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$",
+                  "description": "The module a carry copied the name from, until the next write."
+                },
+                "comment_updated_at_ms": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "When the function's comment was last written."
+                },
+                "comment_carried_from": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$",
+                  "description": "The module a carry copied the function's comment from, until the next write."
+                },
+                "instruction_marks_omitted": {
+                  "const": true,
+                  "description": "The marks of this row's instruction comments were left out to keep the row within one page."
                 }
               }
             }
@@ -32108,6 +32142,11 @@
             "minimum": 0,
             "maximum": 4294967295,
             "description": "Pass as after for the next page; null at the end."
+          },
+          "read_at_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The backend's clock at this read, to tell how old the times are. Not covered by the ETag."
           },
           "notice": {
             "type": "string"
@@ -36528,6 +36567,7 @@
                     "instruction",
                     "data",
                     "element",
+                    "element_item",
                     "custom"
                   ]
                 },
@@ -36573,6 +36613,78 @@
                   "minLength": 1,
                   "maxLength": 80,
                   "description": "Researcher name of target_function_index. Researcher name from the local annotation store, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+                },
+                "segment": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The element segment's index, on element and element_item rows."
+                },
+                "table": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "The table of an active segment, on element and element_item rows; null for a passive or declared one."
+                },
+                "mode": {
+                  "enum": [
+                    "active",
+                    "passive",
+                    "declared"
+                  ],
+                  "description": "On element rows."
+                },
+                "placement": {
+                  "enum": [
+                    "placed",
+                    "relative",
+                    "unresolved",
+                    "out-of-range",
+                    "unreached",
+                    "passive",
+                    "declared"
+                  ],
+                  "description": "On element rows: whether the segment's slots are resolved, and why not."
+                },
+                "offset": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "On element rows: the evaluated constant offset, or null."
+                },
+                "offset_global": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The imported global a relative offset reads."
+                },
+                "items": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "On element rows: the segment's item count."
+                },
+                "item": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "On element_item rows: the item's place in the segment."
+                },
+                "slot": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "On element_item rows: the table slot the module's bytes place the item in; null when it is not resolved. Later segments, table instructions and the host can change a slot."
+                },
+                "holds": {
+                  "enum": [
+                    "function",
+                    "null",
+                    "not_resolved"
+                  ],
+                  "description": "On element_item rows: what the item puts in the slot. A function is named by target_function_index."
                 }
               }
             },

@@ -1596,7 +1596,9 @@ the start of the store) and
 pass the cursor on to continue. A record without its newline is still being
 written and is not returned until it is complete. `event_window.scope` is
 `bounded_range` unless the read covered the whole store. Gap fields describe
-only the scanned range. `network_events` is empty: select network records with
+only the scanned range. Records are not stored in sequence order, so a number
+stored outside that range counts as absent: `sequence_gaps` there is not a loss
+count. The session summary and the completeness record count the whole store. `network_events` is empty: select network records with
 `category=network`.
 
 Cursors are byte offsets of record boundaries in this backend's store. An offset

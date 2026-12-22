@@ -697,6 +697,14 @@ wasm_annotation_action {"body": {"action": "carry_wasm_annotations", "artifact_i
 
 `copied` and `skipped` count entries by kind and reason; `skipped_functions`
 lists what to look at by hand. Nothing the new build already has is replaced.
+A copied entry shows `name_carried_from`, `comment_carried_from` or
+`carried_from` in `get_wasm_annotations` until somebody writes it again.
+
+To list the functions a module's tables hold, the ones no run chose included:
+
+```text
+inspect_wasm {"artifact_id": "9", "sections": "element"}
+```
 
 ## 27. Run one Wasm function offline against test vectors
 

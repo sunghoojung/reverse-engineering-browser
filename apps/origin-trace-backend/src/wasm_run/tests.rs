@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use wasmi::Val;
 
+mod observe;
 mod store;
 mod values;
 
@@ -264,17 +265,17 @@ fn the_rewrite_keeps_the_original_and_adds_only_private_exports() {
     let bytes = module(&fixture("loops.wat"));
     let facts = scan(&bytes).unwrap();
     assert!(facts.start.is_some());
-    let (rewritten, aliases) = rewrite(&bytes, &facts, 1, false).unwrap();
+    let (rewritten, aliases) = rewrite(&bytes, &facts, 1, false, None).unwrap();
     let again = scan(&rewritten).unwrap();
     assert_eq!(again.start, None);
     assert!(aliases.start.is_none());
     // The target only: this module has no memory and the start was not asked for.
     assert_eq!(again.exports.len(), facts.exports.len() + 1);
-    let (_, aliases) = rewrite(&bytes, &facts, 1, true).unwrap();
+    let (_, aliases) = rewrite(&bytes, &facts, 1, true, None).unwrap();
     assert!(aliases.start.is_some());
     let none = module("(module (func) (func (result i32) i32.const 1))");
     let facts = scan(&none).unwrap();
-    let (rewritten, _) = rewrite(&none, &facts, 1, false).unwrap();
+    let (rewritten, _) = rewrite(&none, &facts, 1, false, None).unwrap();
     assert_eq!(scan(&rewritten).unwrap().exports.len(), 1);
 }
 
@@ -437,6 +438,7 @@ fn an_import_call_after_the_deadline_ends_the_run() {
         trapped: None,
         deadline: Instant::now() - Duration::from_millis(1),
         deadline_hit: false,
+        observed: None,
     };
     let mut results = [Val::I32(0)];
     assert!(stub_call(&mut state, 0, &[], &mut results).is_err());

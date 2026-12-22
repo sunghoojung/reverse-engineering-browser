@@ -70,6 +70,15 @@ pub struct Expect {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memory: Vec<ExpectedMemory>,
 }
+/// Instructions to observe, each by the byte of the module it begins at, and
+/// the regions of memory 0 to keep every time the run reaches one.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Observe {
+    pub sites: Vec<u64>,
+    #[serde(default)]
+    pub memory: Vec<MemoryRead>,
+}
 /// Field order is fixed, so the serialized request (without the confirmation)
 /// is a stable input to `inputs_digest`.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -95,6 +104,8 @@ pub struct Request {
     pub limits: LimitRequest,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<Expect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observe: Option<Observe>,
     #[serde(default, skip_serializing)]
     pub confirm_offline_execution: Option<bool>,
 }
@@ -186,6 +197,14 @@ impl Request {
         }
         if request.memory_reads.iter().any(|r| r.length == 0) {
             return Err(Error::bad("A memory read length must be positive"));
+        }
+        if let Some(observe) = &request.observe {
+            if observe.sites.is_empty() {
+                return Err(Error::bad("observe names at least one site"));
+            }
+            if observe.memory.iter().any(|region| region.length == 0) {
+                return Err(Error::bad("An observed memory length must be positive"));
+            }
         }
         if let Some(expect) = &request.expect {
             for item in expect.results.iter().flatten() {

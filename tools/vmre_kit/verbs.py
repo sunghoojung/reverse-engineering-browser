@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from pathlib import Path
 import time
 
-from . import bytecode, dispatch, machine
+from . import bytecode, machine, programs, report, rerun as offline
 from .mcp import ROOT, Refused
 from .session import Session
 
@@ -29,9 +29,11 @@ class Options:
     seconds: float = 7
     confirm_page_code: bool = False
     carry: bool = False
-    function: int | None = None
+    function: str | None = None
     at: int | None = None
     out: Path | None = None
+    confirm_offline_execution: bool = False
+    inputs: offline.Inputs = field(default_factory=offline.Inputs)
 
 
 def _stack(session: Session, row: dict) -> tuple[str, list[dict]]:
@@ -73,6 +75,10 @@ def _shown(items: list, options: Options, what: str) -> list:
     return items[:options.rows]
 
 
+RECORD = """next: record every choice, then run this again. Only on a page you own or are authorized to test:
+  start_live_session {"url": "...", "complete_recording": true}, cookbook recipe 34"""
+
+
 def _none(session: Session) -> str:
     if session.recorded:
         return ("the recording shows no interpreter so far; see what was not read" if session.missing
@@ -91,10 +97,8 @@ HOLDS = (("dynamic_javascript", "code compiled from a string"), ("bytecode_buffe
 
 def _looked_at(session: Session) -> None:
     """When nothing can be judged: what was read, what is not observed, and where one could be."""
-    print(f"  looked at: {session.streams} recording streams, {session.samples} Wasm br_table and call_indirect samples")
-    armed = session.count("js_dispatch_observation")
-    print(f"  JavaScript: {armed} dispatch records, which these verbs do not read" if armed else
-          "  JavaScript: not observed. Its dispatch is sampled only at sites armed with js_dispatch_sites")
+    print(f"  looked at: {session.streams} recording streams, {session.samples} Wasm br_table and call_indirect samples, "
+          f"{session.count('js_dispatch_observation')} JavaScript dispatch records")
     kinds: dict[str, list[dict]] = {}
     for artifact in session.everything():
         kinds.setdefault(artifact["kind"], []).append(artifact)
@@ -103,6 +107,25 @@ def _looked_at(session: Session) -> None:
         if found:
             shown = ", ".join(f"{a['artifact_id']} ({a['byte_size']} bytes)" for a in found[-4:])
             print(f"  could hold one: {len(found)} {kind}, {why}; newest artifacts {shown}")
+    print(RECORD)
+    places = _armable(session)
+    if places:
+        print("  or, for JavaScript without a recording, pass js_dispatch_sites: the text at js_dispatch_arming.file of one of these\n"
+              "  workspaces of get_vm_opcode_workspace: "
+              + ", ".join(f"interpreter_artifact_id {artifact} ({count} places)" for artifact, count in places[:8])
+              + (f" and {len(places) - 8} more" if len(places) > 8 else ""))
+
+
+def _armable(session: Session) -> list[tuple[str, int]]:
+    """Scripts whose text shows where they choose a handler, so that a new session can watch those places."""
+    if "get_vm_opcode_workspace" not in session.client.tools:
+        return []
+    try:
+        workspaces = session.client.call("get_vm_opcode_workspace")["workspaces"]
+    except Refused:
+        return []           # it only adds a second way to go on
+    return [(one["interpreter_artifact_id"], len(one["js_dispatch_arming"]["sites"])) for one in workspaces
+            if (one.get("js_dispatch_arming") or {}).get("sites")]
 
 
 def recipe_path(options: Options, sha256: str) -> Path:
@@ -132,24 +155,36 @@ def scan(session: Session, options: Options) -> None:
     else:
         print(f"{'no interpreter' if session.recorded else 'interpreters not judged'}: {_none(session)}")
         if not session.recorded:
+            session.miss("whether the page runs an interpreter", _none(session))
             _looked_at(session)
-    for site in _shown(found, options, "interpreters"):
-        names = session.names(site.artifact) if site.artifact else {}
+    threads = Counter(site.key for site in found if site.stream)
+    once = list({site.key: site for site in reversed(found)}.values())[::-1]
+    for site in _shown(once, options, "interpreters"):
+        names = session.names(site.artifact) if site.artifact and site.kind == "wasm" else {}
         note = f" ({names[site.function]})" if site.function in names else ""
-        print(f"  {site.label}{note} of artifact {site.artifact or '(module not stored)'}: "
+        what = "script artifact" if site.kind == "js" else "artifact"
+        print(f"  {site.label}{note} of {what} {site.artifact or '(not stored)'}: "
               f"{site.executions} steps, {site.handlers} handlers, from {site.source}{'' if site.whole else ', partial'}"
-              + (", by call_indirect" if site.indirect else ""))
+              + (", by call_indirect" if site.indirect else "")
+              + (f", in {threads[site.key]} threads, the counts are of one" if threads[site.key] > 1 else "")
+              + (f"; probably no interpreter: {site.aside}" if site.aside else ""))
     if found:
-        print("their steps in order: `program`, or `program --function N --at BYTE` for another of them")
-    switch = next((site for site in found if not site.indirect), None)
+        first = found[0]
+        where = f"--function {'js:' if first.kind == 'js' else ''}{first.function} --at {first.offset}"
+        if first.evidence:
+            where = f"--at {first.offset}"
+        print(f"next: `handlers` for what each handler does, then `program`. Both take the first of these; {where} names it")
+    switch = next((site for site in found if site.kind == "wasm" and not site.indirect and not site.aside
+                   and site.form != "call"), None)
     if switch:
         path = recipe_path(options, switch.sha256)
-        print(f"guest_adapter: {path}" if path.is_file() else "no guest_adapter for this module yet: run `recipe`")
+        print(f"guest_adapter: {path}" if path.is_file() else
+              "no guest_adapter for this module yet: `recipe` makes one, if the program's bytes were not saved")
 
 
 def recipe(session: Session, options: Options) -> None:
     """Writes the guest_adapter file that lets the next session save the program's bytes."""
-    found = next(((site, how) for site in [s for s in machine.sites(session) if not s.indirect][:12]
+    found = next(((site, how) for site in [s for s in machine.sites(session) if s.kind == "wasm" and not s.indirect][:12]
                   if (how := machine.fetch(session, site)) is not None), None)
     if not found:
         raise Failed("no interpreter here reads one byte at a counter kept in its frame"
@@ -182,62 +217,90 @@ def recipe(session: Session, options: Options) -> None:
     print("guest_adapter:", path)
 
 
-def _chosen(found: list, options: Options) -> list:
-    chosen = [site for site in found if options.function in (None, site.function) and options.at in (None, site.offset)]
+def _chosen(session: Session, options: Options) -> tuple[machine.Site | None, list]:
+    """The candidate that `--function` and `--at` name, or the first, and all of them."""
+    found = machine.sites(session)
+    chosen = [site for site in found if site.is_at(options.function, options.at)]
     if found and not chosen:
-        raise Failed(f"no candidate is function {options.function} at byte {options.at}; `scan --rows 99` lists them")
-    return chosen
+        raise Failed(f"no candidate is function {options.function} at {options.at}; `scan --rows 99` lists them")
+    others = {site.key: site for site in chosen[1:] if site.key != chosen[0].key}
+    if options.function is not None and others:
+        print(f"{chosen[0].label.split(' at ')[0]} also chooses at", ", ".join(str(site.offset) for site in others.values())
+              + "; pick one with --at")
+    return (chosen[0] if chosen else None), found
+
+
+def _built(session: Session, options: Options, code: bool = True) -> report.Machine:
+    site, found = _chosen(session, options)
+    if site is None:
+        raise Failed(_none(session) + ("" if session.recorded else ". `scan` says what the session holds and what to do"))
+    return report.build(session, site, found, options.steps, code)
+
+
+def handlers(session: Session, options: Options) -> None:
+    """Every handler of one dispatcher, how often it was chosen, its code, and the code of what it calls."""
+    built = _built(session, options)
+    if built.site.kind == "js":
+        programs.find(session, built)       # the program shows the numbers that the source does not say, or hides
+    report.handlers(session, built, options.out or _default(built.site, "handlers"), options.rows)
+
+
+def trace(session: Session, options: Options) -> None:
+    """Every choice in order, with each place where one is missing."""
+    built = _built(session, options, session.shows_content)     # an order needs no code
+    if built.site.kind == "js" and not session.shows_content:
+        session.miss("the number that selected each handler", "this permission level withholds the script")
+    report.trace(session, built, options.out or _default(built.site, "trace"), options.steps)
 
 
 def program(session: Session, options: Options) -> None:
-    """The steps folded into loops, then the saved bytecode."""
+    """The program with its operands where its numbers were captured, and the steps folded into loops."""
     table = bytecode.opcode_table(options.opcodes) if options.opcodes else None
-    found = machine.sites(session)
-    chosen = _chosen(found, options)
-    if not found:
+    site, found = _chosen(session, options)
+    placed = False
+    if site is None:
         session.miss("the handler order", _none(session))
+        if not session.recorded:
+            print(RECORD)
     else:
-        site = chosen[0]
-        if options.function is not None and len(chosen) > 1:
-            print("function", site.function, "also chooses at bytes",
-                  ", ".join(str(other.offset) for other in chosen[1:]) + "; pick one with --at")
-        runs, whole = machine.steps(session, site, options.steps)
-        if table and site.stream is None and site.entries == len(table):
-            runs = [[table[int(step)][0] if int(step) < len(table) else step for step in run] for run in runs]
-        print(f"{site.label}: {sum(map(len, runs))} steps in {len(runs)} runs, from {site.source}, "
-              + ("all of them" if whole else "NOT all of them"))
-        if whole and len(runs) > 1:
-            print("every run is the same" if all(run == runs[0] for run in runs) else "the runs differ")
-        print("  most used:", machine.histogram(runs[0]))
-        text = " ".join(bytecode.fold(runs[0]))
-        print("  " + text[:options.characters] + (f" ... ({len(text)} characters; raise --characters)"
-                                                  if len(text) > options.characters else ""))
-        if site.indirect:
-            print("  table slots:", ", ".join(
-                f"{callee if isinstance(callee, str) else f'f{callee}'}={'/'.join(map(str, sorted(at)))}"
-                for callee, at in list(site.slots.items())[:40]))
-        elif site.stream is None:
-            note = machine.selector_note(session, site)
-            print("  the steps are the br_table's raw selector" + (f"; {note}" if note else ""))
-    buffers: dict[str, dict] = {}
-    for artifact in session.artifacts("bytecode_buffer"):
-        buffers.setdefault(artifact["sha256"], artifact)
-    if not buffers:
+        built = report.build(session, site, found, options.steps)
+        placed = report.program(session, built, options.out or _default(site, "program"), options.characters, table)
+    saved = programs.saved_buffers(session)
+    likely = [one for one in saved if not one.aside]
+    if site and not likely and not placed:
         print(NO_PROGRAM)
-    for artifact in list(buffers.values())[:options.programs]:
-        print(f"bytecode artifact {artifact['artifact_id']}: {artifact['byte_size']} bytes")
-        shown = artifact["byte_size"] if table else 200
-        text = session.content("captured bytecode", artifact["artifact_id"], "hex", artifact["byte_size"], shown)
-        if text is None:
+    for one in likely[:options.programs]:
+        print(f"bytecode artifact {one.artifact['artifact_id']}: {one.artifact['byte_size']} bytes")
+        if one.data is None:
             continue
-        code = bytes.fromhex(text)
         if table is None:
-            print("  " + code.hex(" ") + (" ..." if len(code) < artifact["byte_size"] else ""))
+            print("  " + one.data[:200].hex(" ") + (" ..." if len(one.data) > 200 else ""))
             continue
-        listing, stopped = bytecode.disassemble(code, table)
+        listing, stopped = bytecode.disassemble(one.data, table)
         print("\n".join(listing) + (f"\n  STOPPED: {stopped}" if stopped else ""))
-    if len(buffers) > options.programs:
-        session.miss(f"{len(buffers) - options.programs} more programs", "raise --programs")
+    aside = [f"{one.artifact['artifact_id']} ({one.artifact['byte_size']} bytes, {one.aside})" for one in saved if one.aside]
+    if aside:
+        print("saved buffers that are no program: " + ", ".join(aside))
+    if len(likely) > options.programs:
+        session.miss(f"{len(likely) - options.programs} more programs", "raise --programs")
+
+
+def rerun(session: Session, options: Options) -> None:
+    """Runs a Wasm machine once more, offline, to print a program that the machine decrypts as it runs."""
+    if not {"run_wasm_function", "get_wasm_run_memory"} <= session.client.tools:
+        raise Failed("this permission level cannot run captured code offline; it needs --permission full")
+    built = _built(session, options)
+    if built.site.kind != "wasm":
+        raise Failed("only a Wasm module can be run again offline; `program` reads what a script holds")
+    how = offline.reads(session, built)
+    if how is None:
+        raise Failed("this machine does not keep its counter and the word it read last at fixed places in memory, which is the "
+                     "one shape `rerun` knows. Name the instructions and the memory to watch yourself: `observe` of "
+                     "run_wasm_function (cookbook recipe 27)")
+    if not options.confirm_offline_execution:
+        raise Failed("this runs the captured module in the backend's interpreter, with no page, network or clock; pass "
+                     "--confirm-offline-execution when that is authorized")
+    report.ran_again(session, built, how, options.inputs, options.out or _default(built.site, "rerun"), options.characters)
 
 
 NO_PROGRAM = """no program bytes saved. To find them:
@@ -369,30 +432,13 @@ def builds(session: Session, options: Options) -> None:
                   + (f"; left out: {dict(skipped)}" if skipped else ""))
 
 
-def handlers(session: Session, options: Options) -> None:
-    """Every table slot or br_table arm of one dispatcher, how often it was chosen, and its code."""
-    found = machine.sites(session)
-    if not found:
-        raise Failed(_none(session))
-    site = _chosen(found, options)[0]
-    dispatch.handlers(session, site, found, options.out or _default(site, "handlers"), options.rows)
-
-
-def trace(session: Session, options: Options) -> None:
-    """Slot and function of every choice, in order, with each place where one is missing."""
-    found = machine.sites(session)
-    if not found:
-        raise Failed(_none(session))
-    site = _chosen(found, options)[0]
-    dispatch.trace(session, site, found, options.out or _default(site, "trace"), options.steps)
-
-
 def _default(site: machine.Site, verb: str) -> Path:
-    return ROOT / "build/vmre" / f"{site.sha256[:12]}-f{site.function}-{verb}.txt"
+    where = f"f{site.function}" if site.kind == "wasm" else f"js{site.function or site.offset}"
+    return ROOT / "build/vmre" / f"{site.sha256[:12]}-{where}-{verb}.txt"
 
 
 VERBS = {"scan": scan, "recipe": recipe, "program": program, "inputs": inputs, "builds": builds,
-         "handlers": handlers, "trace": trace}
+         "handlers": handlers, "trace": trace, "rerun": rerun}
 
 
 def run(session: Session, verb: str, options: Options) -> None:

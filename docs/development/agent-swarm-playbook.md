@@ -36,20 +36,51 @@ has the numbers.
 Content access sends captured code to that agent's model provider. Agree on that
 with the owner of the data first.
 
+## The short way first
+
+For one interpreter, three commands often give the whole answer, and a swarm is
+only needed to name many handlers. An agent with a shell and Full access runs:
+
+```sh
+python3 tools/vmre.py scan     --endpoint-file FILE --permission full
+python3 tools/vmre.py handlers --endpoint-file FILE --permission full
+python3 tools/vmre.py program  --endpoint-file FILE --permission full
+```
+
+`scan` finds the interpreter, in JavaScript or in Wasm. `handlers` writes one file
+with every handler: the number that selects it, how often it ran or that it never
+did, its code, and the code of the functions it calls. `program` writes the guest
+program with its operands and jumps. Then read the code of each handler that ran
+and say in a word what it does; that is the only part left to you. Exit status 0
+means the answer is whole, and 3 comes with a `NOT READ:` line for each thing that
+is missing and what to do about it ([vmre](../../tools/vmre_kit/README.md)).
+
+- **The program is decrypted as it runs.** `program` says so and prints the
+  `rerun` command to use.
+- **The machine has a new layout on each load.** Run `handlers` on both sessions
+  and match handlers by their code, not by their number or position.
+- **What did not run.** `never chosen` lists positions of the program and
+  handlers that this input did not reach. A claim about them rests on code alone.
+
+The rest of this page is for a Wasm module with too many handlers for one agent.
+For JavaScript the notes of step 2 have no board: Wasm annotations hold no script.
+
 ## 1. Lead: survey and split
 
 1. `get_session_context`, then `get_session_summary`: the right session, and
    what is missing from it.
 2. `get_artifacts` with `kind: wasm`. Keep one artifact ID for each `sha256`.
-3. `list_recording_streams`. If the verdict is not `complete`, say so in every
-   brief: counts are then a lower bound.
+3. `list_recording_streams`. If `recording.verdict` is not `complete`, say so in
+   every brief: counts are then a lower bound.
 4. `get_recording_dispatchers` with the `stream`. It ranks places that choose
    between many handlers. It is a ranking, not a verdict, so look at the first
    few. The answer has the handlers and how often each was chosen.
 5. `get_recording_functions` with `kind: wasm`. Functions the handlers call
    again and again, which are not handlers, are the helpers (push, pop, fetch).
    `python3 tools/vmre.py trace --endpoint-file FILE` writes the order they ran
-   in, and says when samples are missing ([vmre](../../tools/vmre_kit/README.md)).
+   in, and says when samples are missing. It needs no content access.
+   `get_wasm_annotations` with `filter: unnamed` pages through every function that
+   has no name yet, with its `byte_offset` and `byte_end`, however large the module.
 6. Order the work: dispatcher, helpers, handlers by use, then handlers in the
    dispatcher's table that never ran, then the rest of the module.
 
@@ -70,9 +101,10 @@ helpers use, and the functions of its table. `inspect_wasm` with
 `element_item` row has `table`, `slot` and `target_function_index`
 ([element segments](../../protocol/wasm-inspection-v2.md#element-segments)).
 `python3 tools/vmre.py handlers --endpoint-file FILE --permission full --out F`
-puts all of them in one file: slot, function, count and code. Read that once
-instead of one `get_wasm_pseudocode` call for each. The others wait for that
-note, because no handler can be read without it.
+puts all of them in one file: slot, opcode, function, count and code, then the
+helpers with the handlers that call each. For a `br_table` it has every arm with
+its code. Read that once instead of one `get_wasm_pseudocode` call for each. The
+others wait for that note, because no handler can be read without it.
 
 **Claim** up to three functions in one `wasm_annotation_action`
 `set_wasm_annotations`, each entry with `expected_comment` set to the text you

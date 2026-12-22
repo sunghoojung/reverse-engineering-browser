@@ -1,7 +1,11 @@
 //! The module before compilation: one scan for the facts a run needs and the
-//! bounds it enforces, then the rewrite that drops the start section and adds
-//! private exports, copying every other section verbatim.
-use super::{MAX_CONST_OPERATORS, MAX_ELEMENT_ITEMS};
+//! bounds it enforces, then the rewrite that drops the start section, adds
+//! private exports and, for an observed run, the hook before each named
+//! instruction, copying every other section verbatim.
+use super::{
+    MAX_CONST_OPERATORS, MAX_ELEMENT_ITEMS,
+    observe::{HOOK_TABLE, HOOK_TYPE, Hooked, parameters},
+};
 use crate::error::{Error, Result};
 use std::ops::Range;
 use wasmparser::{ExternalKind, Parser, Payload, TypeRef};
@@ -23,6 +27,11 @@ pub(super) struct Scan {
     pub(super) exports: Vec<(String, ExternalKind, u32)>,
     pub(super) start: Option<u32>,
     pub(super) bodies: Vec<Range<usize>>,
+    /// Function types, and for each defined function how many parameters.
+    pub(super) types: u32,
+    pub(super) parameters: Vec<u32>,
+    /// Tables whose elements are numbered with 64 bits.
+    pub(super) wide_tables: Vec<u32>,
     sections: Vec<(u8, Range<usize>, Range<usize>)>,
 }
 
@@ -50,6 +59,7 @@ pub(super) fn scan(bytes: &[u8]) -> Result<Scan> {
     let mut facts = Scan::default();
     let mut previous_end = 8usize;
     let mut ended = false;
+    let mut takes = Vec::new();
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.map_err(bad)?;
         if let Some((id, range)) = payload.as_section() {
@@ -66,22 +76,46 @@ pub(super) fn scan(bytes: &[u8]) -> Result<Scan> {
                     ));
                 }
             }
+            Payload::TypeSection(reader) => {
+                for group in reader {
+                    takes.extend(group.map_err(bad)?.types().map(parameters));
+                }
+                facts.types = takes.len() as u32;
+            }
             Payload::ImportSection(reader) => {
                 for import in reader {
                     match import.map_err(bad)?.ty {
                         TypeRef::Func(_) => facts.imported_functions += 1,
                         TypeRef::Memory(_) => facts.memories += 1,
-                        TypeRef::Table(_) => facts.tables += 1,
+                        TypeRef::Table(table) => {
+                            if table.table64 {
+                                facts.wide_tables.push(facts.tables);
+                            }
+                            facts.tables += 1;
+                        }
                         _ => {}
                     }
                 }
             }
-            Payload::FunctionSection(reader) => facts.defined_functions = reader.count(),
+            Payload::FunctionSection(reader) => {
+                facts.defined_functions = reader.count();
+                for ty in reader {
+                    let ty = ty.map_err(bad)? as usize;
+                    // An index past the types is refused when the module is validated.
+                    facts
+                        .parameters
+                        .push(takes.get(ty).copied().unwrap_or_default());
+                }
+            }
             Payload::MemorySection(reader) => facts.memories += reader.count(),
             Payload::TableSection(reader) => {
-                facts.tables += reader.count();
                 for table in reader {
-                    if let wasmparser::TableInit::Expr(expr) = table.map_err(bad)?.init {
+                    let table = table.map_err(bad)?;
+                    if table.ty.table64 {
+                        facts.wide_tables.push(facts.tables);
+                    }
+                    facts.tables += 1;
+                    if let wasmparser::TableInit::Expr(expr) = table.init {
                         constant(&expr, "table initializer")?;
                     }
                 }
@@ -147,7 +181,7 @@ pub(super) fn scan(bytes: &[u8]) -> Result<Scan> {
     Ok(facts)
 }
 
-fn leb(mut value: u64, out: &mut Vec<u8>) {
+pub(super) fn leb(mut value: u64, out: &mut Vec<u8>) {
     loop {
         let byte = (value & 0x7f) as u8;
         value >>= 7;
@@ -195,6 +229,8 @@ pub(super) struct Aliases {
     pub(super) target: String,
     pub(super) start: Option<String>,
     pub(super) memory: Option<String>,
+    /// The table that holds the hook of an observed run.
+    pub(super) hook: Option<String>,
 }
 
 fn alias(base: &str, taken: &[(String, ExternalKind, u32)], chosen: &[String]) -> String {
@@ -207,82 +243,87 @@ fn alias(base: &str, taken: &[(String, ExternalKind, u32)], chosen: &[String]) -
 
 /// The execution copy: the start section dropped, and private export names
 /// for the target, the start function (only when the request runs it) and
-/// memory 0. Every other byte is copied from the original.
+/// memory 0. An observed run also gets the hook's type and table after the
+/// module's own, and the code section that calls it. Every other byte is
+/// copied from the original.
 pub(super) fn rewrite(
     bytes: &[u8],
     facts: &Scan,
     target: u32,
     run_start: bool,
+    hooked: Option<&Hooked>,
 ) -> Result<(Vec<u8>, Aliases)> {
     let mut chosen = Vec::new();
-    let target_name = alias("\u{1}reb.run.target", &facts.exports, &chosen);
-    chosen.push(target_name.clone());
-    let mut entries: Vec<(String, u8, u32)> = vec![(target_name.clone(), 0, target)];
-    let start = match (run_start, facts.start) {
-        (true, Some(index)) => {
-            let name = alias("\u{1}reb.run.start", &facts.exports, &chosen);
-            chosen.push(name.clone());
-            entries.push((name.clone(), 0, index));
-            Some(name)
-        }
-        _ => None,
-    };
-    let memory = (facts.memories > 0).then(|| {
-        let name = alias("\u{1}reb.run.memory", &facts.exports, &chosen);
-        entries.push((name.clone(), 2, 0));
+    let mut entries: Vec<(String, u8, u32)> = Vec::new();
+    let mut add = |base: &str, kind: u8, index: u32| {
+        let name = alias(base, &facts.exports, &chosen);
+        chosen.push(name.clone());
+        entries.push((name.clone(), kind, index));
         name
-    });
-    let mut added = Vec::new();
+    };
+    let aliases = Aliases {
+        target: add("\u{1}reb.run.target", 0, target),
+        start: facts
+            .start
+            .filter(|_| run_start)
+            .map(|index| add("\u{1}reb.run.start", 0, index)),
+        memory: (facts.memories > 0).then(|| add("\u{1}reb.run.memory", 2, 0)),
+        hook: hooked.map(|_| add("\u{1}reb.run.hook", 1, facts.tables)),
+    };
+    let mut exports = Vec::new();
     for (name, kind, index) in &entries {
-        leb(name.len() as u64, &mut added);
-        added.extend_from_slice(name.as_bytes());
-        added.push(*kind);
-        leb(u64::from(*index), &mut added);
+        leb(name.len() as u64, &mut exports);
+        exports.extend_from_slice(name.as_bytes());
+        exports.push(*kind);
+        leb(u64::from(*index), &mut exports);
     }
-    let section = |payload: &[u8], out: &mut Vec<u8>| {
-        out.push(7);
+    // Entries to add at the end of a section, in the order of the sections.
+    let mut pending = vec![(7u8, entries.len() as u64, exports)];
+    if hooked.is_some() {
+        pending.insert(0, (4, 1, HOOK_TABLE.to_vec()));
+        pending.insert(0, (1, 1, HOOK_TYPE.to_vec()));
+    }
+    let section = |id: u8, payload: &[u8], out: &mut Vec<u8>| {
+        out.push(id);
         leb(payload.len() as u64, out);
         out.extend_from_slice(payload);
     };
+    let fresh = |(id, count, added): (u8, u64, Vec<u8>), out: &mut Vec<u8>| {
+        let mut payload = Vec::new();
+        leb(count, &mut payload);
+        payload.extend_from_slice(&added);
+        section(id, &payload, out);
+    };
     let mut out = bytes[..8].to_vec();
-    let mut placed = false;
     for (id, span, payload) in &facts.sections {
         if *id == 8 {
             continue;
         }
-        if *id == 7 {
+        while pending
+            .first()
+            .is_some_and(|(first, _, _)| rank(*id) > rank(*first))
+        {
+            fresh(pending.remove(0), &mut out);
+        }
+        if let Some((_, more, added)) = pending.first().filter(|(first, _, _)| first == id) {
             let raw = &bytes[payload.clone()];
             let (count, width) = read_leb(raw)
-                .ok_or_else(|| Error::protocol("WASM run module export count is malformed"))?;
+                .ok_or_else(|| Error::protocol("WASM run module section count is malformed"))?;
             let mut rewritten = Vec::new();
-            leb(count + entries.len() as u64, &mut rewritten);
+            leb(count + more, &mut rewritten);
             rewritten.extend_from_slice(&raw[width..]);
-            rewritten.extend_from_slice(&added);
-            section(&rewritten, &mut out);
-            placed = true;
+            rewritten.extend_from_slice(added);
+            section(*id, &rewritten, &mut out);
+            pending.remove(0);
             continue;
         }
-        if !placed && rank(*id) > rank(7) {
-            let mut fresh = Vec::new();
-            leb(entries.len() as u64, &mut fresh);
-            fresh.extend_from_slice(&added);
-            section(&fresh, &mut out);
-            placed = true;
+        match hooked {
+            Some(hooked) if *id == 10 => section(10, &hooked.code, &mut out),
+            _ => out.extend_from_slice(&bytes[span.clone()]),
         }
-        out.extend_from_slice(&bytes[span.clone()]);
     }
-    if !placed {
-        let mut fresh = Vec::new();
-        leb(entries.len() as u64, &mut fresh);
-        fresh.extend_from_slice(&added);
-        section(&fresh, &mut out);
+    for added in pending {
+        fresh(added, &mut out);
     }
-    Ok((
-        out,
-        Aliases {
-            target: target_name,
-            start,
-            memory,
-        },
-    ))
+    Ok((out, aliases))
 }

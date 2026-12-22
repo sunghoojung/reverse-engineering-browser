@@ -622,6 +622,17 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
     let mut sites = Vec::new();
     let mut refused = Vec::new();
     for site in candidates {
+        let entry = |anchor: u32, shape: &str, key: &SourceKey| {
+            json!({
+                "anchor_offset": anchor,
+                "artifact_id": artifact["artifact_id"],
+                "artifact_sha256": artifact["sha256"],
+                "byte_offset": site.byte_offset,
+                "shape": shape,
+                "source_length": key.length,
+                "source_sha256": hex::encode(key.sha256),
+            })
+        };
         let anchors = positions
             .by_ref()
             .take(site.anchors.len())
@@ -633,21 +644,22 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
             (_, _, Some(anchors)) if anchors.is_empty() => {
                 site.refusal.as_deref().unwrap_or(ANCHOR_UNRESOLVED)
             }
+            (Some(key), Some(shape), Some(anchors)) if site.arming_withheld.is_some() => {
+                // Not armed by itself. The entry is listed so that a reader
+                // who knows this is an interpreter can arm it by hand.
+                refused.push(json!({
+                    "byte_offset": site.byte_offset,
+                    "instruction": site.instruction,
+                    "reason": site.arming_withheld,
+                    "site": entry(anchors[0], shape, key),
+                }));
+                continue;
+            }
             (_, _, Some(anchors)) if sites.len() + anchors.len() > SITE_LIMIT => {
                 "js-dispatch-site-limit"
             }
             (Some(key), Some(shape), Some(anchors)) => {
-                sites.extend(anchors.into_iter().map(|anchor| {
-                    json!({
-                        "anchor_offset": anchor,
-                        "artifact_id": artifact["artifact_id"],
-                        "artifact_sha256": artifact["sha256"],
-                        "byte_offset": site.byte_offset,
-                        "shape": shape,
-                        "source_length": key.length,
-                        "source_sha256": hex::encode(key.sha256),
-                    })
-                }));
+                sites.extend(anchors.into_iter().map(|anchor| entry(anchor, shape, key)));
                 continue;
             }
         };

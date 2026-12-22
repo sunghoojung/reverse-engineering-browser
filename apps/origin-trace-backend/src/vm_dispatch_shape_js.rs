@@ -14,12 +14,12 @@ use std::{
 
 #[path = "vm_dispatch_shape_js/index.rs"]
 mod index;
-#[path = "vm_dispatch_shape_js/ladder.rs"]
-mod ladder;
 #[path = "vm_dispatch_shape_js/parse.rs"]
 mod parse;
 #[path = "vm_dispatch_shape_js/trace.rs"]
 mod trace;
+#[path = "vm_dispatch_shape_js/walk.rs"]
+mod walk;
 #[path = "vm_dispatch_shape_js/worker.rs"]
 mod worker;
 

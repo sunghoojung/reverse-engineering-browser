@@ -594,8 +594,13 @@ arm (the record's one-byte slot), or
 `js-dispatch-source-not-utf8`. `omitted_refused_count` is always 0; earlier
 revisions listed 64 refused sites and counted the rest there. An if ladder that
 may be ordinary code over a buffer is not a candidate and is listed there too,
-with its [`js-dispatch-ladder-*` reason](vm-dispatch-classification-v1.md#if-ladders);
-a workspace with only such sites carries `js_dispatch_arming` with no sites. The file is served by `get_vm_opcode_workspace`;
+with its [`js-dispatch-ladder-*` reason](vm-dispatch-classification-v1.md#if-ladders).
+Since producer 2.24.0 a `switch` candidate over an array walked like ordinary
+data is listed there with a
+[`js-dispatch-switch-*` reason](vm-dispatch-classification-v1.md#switches-over-a-buffer)
+and its site entry, for arming by hand.
+A workspace with only such ladders and switches carries `js_dispatch_arming`
+with no sites. The file is served by `get_vm_opcode_workspace`;
 for example `reb-api get_vm_opcode_workspace` piped to
 `jq -r '.workspaces[] | select(.interpreter_artifact_id == "12") | .js_dispatch_arming.file'`
 writes it for `REB_NATIVE_JS_DISPATCH_SITES`. Exporting arms nothing.

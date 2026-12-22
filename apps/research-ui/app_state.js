@@ -126,6 +126,8 @@
         trafficRowMenu: null,
         trafficRowMenuOpener: null,
         trafficCopyTimer: 0,
+        // The notice shown is about a copy, so the next copy replaces it.
+        trafficCopyNotice: false,
         // Written only by setEventConnection(); broker and eventFailureKind
         // are its projections for existing readers.
         connection: 'connecting',

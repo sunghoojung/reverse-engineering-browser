@@ -4521,7 +4521,7 @@
       "get": {
         "operationId": "export_requests_har",
         "summary": "Export the selected Traffic rows as one HAR archive",
-        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote; the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, and complete false with the error when the export stopped after it began. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify; a response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, with no page, or rows with the exact row IDs to export in their order. Through MCP it is a content read, listed only with --allow-content, and a large archive returns a structural summary.",
+        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote; the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, what entries miss by part and reason (missing, incomplete_entries), the error when the export stopped after it began, and complete, true only when nothing is missing, no error ended it and the index had read the whole store. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify, a script or Wasm response from the source artifact it created; each entry's _reb.request_body and response_body give the body's state, so no body reads apart from a body that was not captured, and _reb.missing names every part the entry lacks and why. A response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, with no page, or rows with the exact row IDs to export in their order. Through MCP it is a content read, listed only with --allow-content, and a large archive returns a structural summary.",
         "tags": [
           "events"
         ],
@@ -25837,6 +25837,8 @@
                   "entries",
                   "outcomes",
                   "index",
+                  "incomplete_entries",
+                  "missing",
                   "credential_values"
                 ],
                 "properties": {
@@ -25844,13 +25846,45 @@
                     "const": "reb-request-har-v1"
                   },
                   "complete": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Nothing is missing: every selected row was written, no entry lacks anything and the index had read the whole store."
                   },
                   "error": {
                     "type": [
                       "string",
                       "null"
-                    ]
+                    ],
+                    "description": "Why the export stopped before its last row, else null."
+                  },
+                  "incomplete_entries": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Entries whose _reb.missing is not empty."
+                  },
+                  "missing": {
+                    "type": "array",
+                    "description": "Entries that lack a part, counted by part and reason.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "part",
+                        "reason",
+                        "entries"
+                      ],
+                      "properties": {
+                        "part": {
+                          "$ref": "#/components/schemas/RequestHarPart"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "entries": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
                   },
                   "rows": {
                     "type": "integer",
@@ -25898,6 +25932,15 @@
             }
           }
         }
+      },
+      "RequestHarPart": {
+        "enum": [
+          "url",
+          "request_headers",
+          "request_body",
+          "response_headers",
+          "response_body"
+        ]
       },
       "RequestHarEntry": {
         "type": "object",
@@ -26146,6 +26189,10 @@
                   },
                   "encoding": {
                     "const": "base64"
+                  },
+                  "comment": {
+                    "type": "string",
+                    "description": "Why the text is absent or stops early."
                   }
                 }
               },
@@ -26190,7 +26237,12 @@
               "hops",
               "outcome",
               "monotonic_time_ns",
-              "url_complete"
+              "url_complete",
+              "request_body",
+              "request_body_artifact_id",
+              "response_body",
+              "response_body_artifact_id",
+              "missing"
             ],
             "properties": {
               "row_id": {
@@ -26220,6 +26272,71 @@
               "url_complete": {
                 "type": "boolean",
                 "description": "false when the URL is a host or a target prefix: the session kept no request content, or no verified full-target artifact."
+              },
+              "request_body": {
+                "enum": [
+                  "no_body",
+                  "empty",
+                  "metadata_only",
+                  "captured",
+                  "captured_truncated",
+                  "not_captured_body_kind",
+                  "not_captured_artifact_unavailable",
+                  "not_captured_transfer_refused",
+                  "not_captured_url",
+                  "not_captured_session_budget",
+                  "not_captured_credential_form",
+                  "not_captured_read_incomplete",
+                  "not_captured_disk_reserve",
+                  "no_record",
+                  "malformed"
+                ],
+                "description": "The request body's state: its request_body record's, no_record without one, or malformed. A hop whose redirect dropped the body has no_body."
+              },
+              "request_body_hop": {
+                "const": 0,
+                "description": "On a later hop that sent the body again: the hop whose record it is."
+              },
+              "request_body_artifact_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "response_body": {
+                "type": "string",
+                "description": "The final response's body case, as in get_requests; redirected on a redirect hop, whose body the network stack discards."
+              },
+              "response_body_artifact_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The response_body artifact, or the source artifact of a script or Wasm response."
+              },
+              "missing": {
+                "type": "array",
+                "description": "What the entry does not hold as it was on the wire (protocol/http-api.md, Request HAR export). Empty when nothing is missing.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "part",
+                    "reason"
+                  ],
+                  "properties": {
+                    "part": {
+                      "$ref": "#/components/schemas/RequestHarPart"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "artifact_id": {
+                      "type": "string",
+                      "description": "The artifact with what was kept of the part."
+                    }
+                  }
+                }
               },
               "credential_values": {
                 "enum": [

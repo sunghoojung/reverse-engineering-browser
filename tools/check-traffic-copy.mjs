@@ -5,7 +5,9 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {createServer} from 'node:http';
+import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import {runInNewContext} from 'node:vm';
 
 const require = createRequire(import.meta.url);
 const {trafficCurl, trafficFetch, trafficCopyGaps, trafficHarEntry, trafficClipboardWrite} = require('../apps/research-ui/traffic_copy.js');
@@ -71,21 +73,58 @@ const get = {_reb: {hop: 0}, request: {method: 'GET', url: `${origin}/plain`, he
 assert.equal(trafficCurl(get), `curl '${origin}/plain' \\\n  -H 'Accept: */*'`);
 for (const sent of await run(get)) assert.deepEqual([sent.method, sent.body.length], ['GET', 0]);
 
+// Bodies pages really send: a JSON body with quotes and newlines, a multipart
+// form with CRLF framing, a NUL inside otherwise plain text, a body past what
+// one shell argument may hold, and one the page sent without a type.
+const boundary = '----WebKitFormBoundaryabc123';
+const bodies = [
+  ['application/json', '{"a":"it\'s \\"q\\"","b":"l1\\nl2"}\n\n'],
+  ['application/x-www-form-urlencoded', "q=it%27s&note='a'%0A&empty="],
+  [`multipart/form-data; boundary=${boundary}`,
+    `--${boundary}\r\nContent-Disposition: form-data; name="n"\r\n\r\nline 1\r\nit's "2"\r\n--${boundary}--\r\n`],
+  ['text/plain;charset=UTF-8', 'before\u0000after\u001b[0m é 漢 🙂\u0000'],
+  ['application/json', JSON.stringify(Array.from({length: 42000}, (_, index) => index))],
+  ['text/plain', '@not-a-file'],
+  [null, 'untyped & "quoted"\n']
+];
+for (const [type, text] of bodies) {
+  const entry = {_reb: {hop: 0, missing: []}, request: {method: 'POST', url: `${origin}/body`,
+    headers: type === null ? [] : [header('Content-Type', type)], postData: {mimeType: type ?? '', text, _reb_state: 'captured'}}};
+  for (const [index, sent] of (await run(entry)).entries()) {
+    const via = `${type} by ${index ? 'fetch' : 'curl'}`;
+    assert.equal(Buffer.compare(sent.body, Buffer.from(text)), 0, `${via}: the body arrives byte for byte`);
+    assert.equal(sent.headers['content-type'], type ?? undefined, `${via}: the type is the captured one`);
+  }
+}
+// An empty header is sent empty, and brackets in a URL are not a curl range.
+const literal = {_reb: {hop: 0}, request: {method: 'GET', url: `${origin}/list?ids[]=1&set={a,b}`, headers: [header('X-Empty', '')]}};
+{
+  received.length = 0;
+  await shell(trafficCurl(literal));
+  assert.deepEqual(received.map(sent => [sent.url, sent.headers['x-empty']]), [['/list?ids[]=1&set={a,b}', '']]);
+}
+
 // Bytes that are not text go through the shell's base64 decoder into stdin.
 const bytes = Buffer.from([0, 1, 2, 255, 254, 10, 13, 39, 34]);
 const binary = {_reb: {hop: 0}, request: {method: 'POST', url: `${origin}/upload`, headers: [header('Content-Type', 'application/octet-stream')],
   postData: {mimeType: 'application/octet-stream', text: '', _reb_base64: bytes.toString('base64'), _reb_state: 'complete'}}};
 for (const sent of await run(binary)) assert.deepEqual(sent.body, bytes, 'binary bodies arrive byte for byte');
 
-// What a copy cannot carry is said, not hidden.
+// What a copy cannot carry is said, not hidden: the hop names it in _reb.missing.
 assert.deepEqual(trafficCopyGaps(put), []);
-const missing = {_reb: {hop: 0, url_complete: false}, request: {method: 'POST', url: `${origin}/cut`,
-  headers: [header('Authorization', '', {_reb_withheld: true, _reb_value_bytes: 12})], postData: {mimeType: '', text: '', _reb_state: 'not_captured'}}};
-assert.deepEqual(trafficCopyGaps(missing), ['credential values were withheld', 'the body was not retained whole (not captured), so the copy sends none', 'the URL is not the whole captured target']);
+const missing = {_reb: {hop: 0, url_complete: false, request_body: 'not_captured_body_kind', missing: [
+  {part: 'url', reason: 'target_cut'}, {part: 'request_headers', reason: 'credential_values_withheld'},
+  {part: 'response_headers', reason: 'credential_values_withheld'}, {part: 'request_body', reason: 'not_captured_body_kind'},
+  {part: 'response_body', reason: 'pending'}]}, request: {method: 'POST', url: `${origin}/cut`,
+  headers: [header('Authorization', '', {_reb_withheld: true, _reb_value_bytes: 12})], postData: {mimeType: '', text: '', _reb_state: 'not_captured_body_kind'}}};
+assert.deepEqual(trafficCopyGaps(missing), ['its URL is not whole', 'credential values were withheld',
+  'it sends no body (not captured: body kind)'], 'only what the request lacks concerns a copy');
 assert.doesNotMatch(trafficCurl(missing), /Authorization/, 'a withheld value is not copied as an empty header');
-assert.deepEqual(trafficCopyGaps({_reb: {hop: 0}, request: {method: 'GET', url: origin, headers: [], postData: {text: '', _reb_state: 'no_body'}}}), []);
-assert.deepEqual(trafficCopyGaps({_reb: {hop: 0}, request: {method: 'POST', url: origin, headers: [], postData: {text: '', _reb_state: 'captured'}}}),
-  ['the captured body could not be read, so the copy sends none']);
+const gapsOf = (part, reason) => trafficCopyGaps({_reb: {hop: 0, missing: [{part, reason}]}, request: {method: 'POST', url: origin, headers: []}});
+assert.deepEqual(gapsOf('request_body', 'artifact_mismatch'), ['it sends no body (its stored bytes fail their SHA-256 check)']);
+// No postData at all: the case that used to copy an empty POST in silence.
+assert.deepEqual(gapsOf('request_body', 'no_record'), ['it sends no body (none was recorded)']);
+assert.deepEqual(gapsOf('request_headers', 'network_block_not_reported'), ['its headers are the browser\'s, not the ones the network sent']);
 
 // The row's first hop, read from the backend with credential values asked for.
 const answers = [];
@@ -95,6 +134,9 @@ assert.equal((await trafficHarEntry('R 7', fetcher)).request.url, get.request.ur
 assert.deepEqual(answers.at(-1), ['/api/requests/har?rows=R+7&credential_values=1', 'no-store']);
 next = {ok: true, status: 200, json: async () => ({log: {entries: [{_reb: {outcome: 'unlinked'}, request: get.request}], _reb: {complete: true}}})};
 assert.equal((await trafficHarEntry('R8', fetcher))._reb.outcome, 'unlinked', 'an unlinked row is its own single entry');
+// An archive that misses something still has the row; the entry says what.
+next = {ok: true, status: 200, json: async () => ({log: {entries: [missing], _reb: {complete: false, error: null}}})};
+assert.equal((await trafficHarEntry('R8', fetcher)).request.url, missing.request.url);
 next = {ok: true, status: 200, json: async () => ({log: {entries: [], _reb: {complete: false, error: 'the store was replaced'}}})};
 await assert.rejects(trafficHarEntry('R9', fetcher), /the store was replaced/);
 next = {ok: false, status: 404, json: async () => ({error: 'No request row has ID R9'})};
@@ -120,5 +162,25 @@ refuse = true;
 await assert.rejects(trafficClipboardWrite(Promise.resolve('curl https://refused.test')), {name: 'NotAllowedError'});
 assert.deepEqual(written, ['curl https://copied.test'], 'a failed or refused write puts nothing on the clipboard');
 
+// The row menu opens the notice for a copy that lacks something: closed, it
+// would read as a whole copy. A whole one says nothing unless that notice is up.
+const notices = [], button = {};
+let copied = missing;
+const rowActions = runInNewContext(readFileSync(new URL('../apps/research-ui/traffic_selection.js', import.meta.url), 'utf8') + '\n;trafficRowActions', {
+  state: {requests: [{id: 'R8', method: 'POST', path: missing.request.url}], sessionMode: 'live'}, elements: {requestCopyUrl: button},
+  trafficIndexActive: () => true, clearTimeout: () => {}, setTimeout: () => 0,
+  trafficClipboardWrite: text => text, trafficHarEntry: async () => copied, trafficCurl, trafficFetch, trafficCopyGaps,
+  investigationNotice: (...notice) => notices.push(notice)
+});
+const copyCurl = () => rowActions('R8').find(action => action.label === 'Copy as cURL').run();
+await copyCurl();
+assert.deepEqual(notices.splice(0), [['Copied the cURL command, but its URL is not whole, and credential values were withheld, and it sends no body (not captured: body kind).', 'unavailable']]);
+copied = put;
+await copyCurl();
+assert.equal(button.textContent, 'Copied');
+assert.deepEqual(notices.splice(0), [['Copied the cURL command.']], 'a whole copy replaces the notice about the last one');
+await copyCurl();
+assert.deepEqual(notices, []);
+
 server.close();
-console.log('PASS Copy as cURL and Copy as fetch send the captured method, URL, headers and text or binary body as captured, leave framing to the client, report withheld values, unretained bodies and partial URLs, read the row\'s first hop, and report why a clipboard write failed');
+console.log('PASS Copy as cURL and Copy as fetch send the captured method, URL, headers and text or binary body as captured, leave framing to the client, send JSON, form, multipart, NUL, large and untyped bodies byte for byte, report withheld values, unretained bodies and partial URLs, read the row\'s first hop, open a notice for a copy that lacks something, and report why a clipboard write failed');

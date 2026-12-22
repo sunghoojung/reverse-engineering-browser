@@ -131,8 +131,9 @@ final class ClientProjectExportSmoke: NSObject {
                        "filesystem failure did not return the expected rejection")
         } else if next == .harSave {
           let value = outcome["value"] as? [String: Any]
-          self.require(fulfilled && value?["status"] as? String == "saved" && value?["complete"] as? Bool == true
-            && value?["entries"] as? Int == 1, "wrong HAR save result: \(outcome)")
+          // The store's request has no header or body record, so its entry lacks them and says so.
+          self.require(fulfilled && value?["status"] as? String == "saved" && value?["complete"] as? Bool == false
+            && value?["error"] == nil && value?["incomplete_entries"] as? Int == 1 && value?["entries"] as? Int == 1, "wrong HAR save result: \(outcome)")
         } else {
           let status = (outcome["value"] as? [String: Any])?["status"] as? String
           self.require(fulfilled && status == (next == .cancel ? "canceled" : "saved"), "wrong save result")
@@ -245,7 +246,7 @@ final class ClientProjectExportSmoke: NSObject {
       case .harSave:
         let archive = (try JSONSerialization.jsonObject(with: Data(contentsOf: destination)) as? [String: Any])?["log"] as? [String: Any]
         let entries = archive?["entries"] as? [[String: Any]]
-        require(reply == "saved" && (archive?["_reb"] as? [String: Any])?["complete"] as? Bool == true
+        require(reply == "saved" && (archive?["_reb"] as? [String: Any])?["error"] is NSNull
           && entries?.count == 1 && (entries?.first?["request"] as? [String: Any])?["method"] as? String == "GET",
           "the saved HAR is not the store's one request")
         require(children == [filename], "the HAR save left a staged or unexpected file")

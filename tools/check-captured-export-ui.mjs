@@ -154,12 +154,15 @@ for(const native of [false,true]){
   if(native)assert.deepEqual({...h.harSaves.at(-1)},{format:'reb-request-har-save-v1',query:withheld,filename:'requests.credentials-withheld.har'});
   else{assert.equal(h.hrefs.at(-1),'/api/requests/har?'+withheld);assert.equal(h.filenames.at(-1),'requests.credentials-withheld.har');}
   if(native){h.setHarResult({status:'saved',complete:false,entries:1,error:'the store was replaced'});await f.submit.click();assert.match(f.status.textContent,/incomplete: the store was replaced/);assert.equal(f.status.dataset.kind,'error');
+    // A whole archive whose entries lack something is saved, and says how many.
+    h.setHarResult({status:'saved',complete:false,entries:3,incomplete_entries:2});await f.submit.click();assert.match(f.status.textContent,/Saved 3 HAR entries locally\. 2 entries lack something/);assert.notEqual(f.status.dataset.kind,'error');
     h.setHarResult({status:'canceled'});await f.submit.click();assert.match(f.status.textContent,/canceled/);h.setHarResult({status:'saved',complete:true,entries:1});}
   h.set('scope','selected');h.set('policy','raw');assert(!f.destination.querySelector('[value="copy"]').disabled);h.set('destination','copy');
   await f.submit.click();assert.equal(h.fetches.at(-1),'/api/requests/har?rows=R7&credential_values=1');assert.match(h.clips.at(-1),/"complete":true/);assert.match(f.status.textContent,/Copied locally/);
   const copies=h.clips.length;
   h.setHarAnswer({status:200,body:{log:{entries:[],_reb:{complete:false,error:'the row could not be read'}}}});await f.submit.click();assert.equal(h.clips.length,copies);assert.match(f.status.textContent,/the row could not be read/);
-  h.setHarAnswer({status:404,body:{error:'No request row has ID R7'}});await f.submit.click();assert.equal(h.clips.length,copies);assert.match(f.status.textContent,/No request row has ID R7/);
+  h.setHarAnswer({status:200,body:{log:{entries:[{}],_reb:{complete:false,error:null,incomplete_entries:1}}}});await f.submit.click();assert.equal(h.clips.length,copies+1);assert.match(f.status.textContent,/Copied locally\. 1 entry lacks something/);
+  h.setHarAnswer({status:404,body:{error:'No request row has ID R7'}});await f.submit.click();assert.equal(h.clips.length,copies+1);assert.match(f.status.textContent,/No request row has ID R7/);
   h.setHarAnswer({status:200,body:{log:{entries:[{}],_reb:{complete:true}}}});
   h.set('scope','list');assert.equal(f.destination.value,'save','The list moves the destination back to a file');
   h.workflow.close();

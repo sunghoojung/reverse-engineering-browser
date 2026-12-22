@@ -174,6 +174,7 @@ impl App {
                             store: &options.store,
                             artifacts: &options.artifacts,
                             credentials: request_headers::Credentials::Returned,
+                            source_bodies: false,
                         },
                         |row, entries| {
                             map.add_row(row, entries);
@@ -546,6 +547,7 @@ impl App {
                     store: &options.store,
                     artifacts: &options.artifacts,
                     credentials,
+                    source_bodies: true,
                 },
             );
         });

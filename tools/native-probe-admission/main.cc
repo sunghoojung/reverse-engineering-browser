@@ -2977,6 +2977,7 @@ int main(int argc, char** argv) {
   Run<&WasmModuleOriginsFitOnlyModules>();
   Run<&WasmModuleReportWhileDisabledRecordsNothing>();
   Run<&CompiledScriptUndeliveredTextIsMarkedAndSentAgain>();
+  Run<&CompiledScriptShieldsInjectionIsNamed>();
   Run<&CompiledScriptScopeNamesTheOrigin>();
   Run<&CompiledScriptCallbackCopiesTheScope>();
   Run<&CompiledScriptDisabledRecordsNothing>();

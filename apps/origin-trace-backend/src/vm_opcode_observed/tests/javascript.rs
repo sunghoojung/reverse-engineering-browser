@@ -286,7 +286,9 @@ fn native_javascript_claims_are_site_scoped_and_nesting_links_through_the_parent
             .any(|row| row["reason"] == "native-js-observation-unmatched"
                 && row["observed_records"] == 1)
     );
-    // The arming export names both interpreter sites, not the router.
+    // The arming export names the inner interpreter, not the router. The
+    // outer switch has no operand or jump, so it is listed with its entry to
+    // be armed by hand, as its rows above were.
     let arming = &workspace["js_dispatch_arming"];
     let anchors = arming["sites"]
         .as_array()
@@ -294,7 +296,7 @@ fn native_javascript_claims_are_site_scoped_and_nesting_links_through_the_parent
         .iter()
         .map(|site| site["anchor_offset"].as_u64().unwrap() as usize)
         .collect::<Vec<_>>();
-    assert_eq!(anchors, [inner, outer]);
+    assert_eq!(anchors, [inner]);
     let file = arming["file"].as_str().unwrap();
     let key = crate::vm_opcode::native_js::source_key(TWO_LEVEL.as_bytes()).unwrap();
     assert!(file.starts_with(&format!(
@@ -307,7 +309,23 @@ fn native_javascript_claims_are_site_scoped_and_nesting_links_through_the_parent
         hex::encode(key.sha256)
     )));
     assert!(file.ends_with("],\"version\":1}"));
-    assert_eq!(arming["refused"], json!([]));
+    assert_eq!(
+        arming["refused"],
+        json!([{
+            "byte_offset": outer,
+            "instruction": "switch",
+            "reason": "js-dispatch-switch-walks-in-order",
+            "site": {
+                "anchor_offset": outer,
+                "artifact_id": "1",
+                "artifact_sha256": hex::encode(Sha256::digest(TWO_LEVEL.as_bytes())),
+                "byte_offset": outer,
+                "shape": "switch",
+                "source_length": key.length,
+                "source_sha256": hex::encode(key.sha256),
+            },
+        }])
+    );
 }
 
 /// More nested guests, inner opcodes, and intervening events than
@@ -381,7 +399,7 @@ fn native_javascript_nesting_keeps_every_guest_opcode_and_window() {
 /// rest refused at that limit.
 #[test]
 fn a_full_javascript_arming_export_is_accepted_whole() {
-    let source = (0..=crate::vm_opcode::native_js::SITE_LIMIT - 2)
+    let source = (0..=crate::vm_opcode::native_js::SITE_LIMIT - 1)
         .map(|n| format!("function more{n}(p){{var pc=0;while(pc<p.length){{switch(p[pc++]){{case 0:pc+=1;break;case 1:return pc;}}}}}}"))
         .fold(TWO_LEVEL.to_owned(), |text, more| text + &more);
     let root = tempfile::tempdir().unwrap();
@@ -393,8 +411,17 @@ fn a_full_javascript_arming_export_is_accepted_whole() {
         crate::vm_opcode::native_js::SITE_LIMIT
     );
     let refused = arming["refused"].as_array().unwrap();
-    assert_eq!(refused.len(), 1);
-    assert_eq!(refused[0]["reason"], "js-dispatch-site-limit");
+    // The withheld outer switch of the first script takes no slot.
+    assert_eq!(
+        refused
+            .iter()
+            .map(|row| row["reason"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "js-dispatch-switch-walks-in-order",
+            "js-dispatch-site-limit"
+        ]
+    );
     let file = arming["file"].as_str().unwrap();
     assert!(
         (64 * 1024..128 * 1024).contains(&file.len()),
@@ -741,4 +768,43 @@ fn a_read_inside_its_own_call_leaves_a_document_the_viewer_accepts() {
         "js-dispatch-shape-unobservable"
     );
     assert!(ui_accepts(&document(root.path())));
+}
+
+/// The workspace of an armed text names the contexts that compiled it and say
+/// nothing about one of its sites.
+#[test]
+fn an_armed_workspace_names_the_contexts_that_stayed_quiet() {
+    use crate::js_dispatch_quiet::tests::{arm, compiled, place};
+    let (outer, inner, _) = two_level_sites();
+    let root = tempfile::tempdir().unwrap();
+    let source = artifact(root.path(), 1, "javascript", TWO_LEVEL.as_bytes(), 0, 0);
+    let scoped = |mut row: Value| {
+        row["session_id"] = json!("41");
+        row
+    };
+    let store = root.path().join("events.jsonl");
+    let bytes = TWO_LEVEL.as_bytes();
+    arm(
+        &store,
+        &[
+            (TWO_LEVEL, bytes, utf16(TWO_LEVEL, outer)),
+            (TWO_LEVEL, bytes, utf16(TWO_LEVEL, inner)),
+        ],
+    );
+    let events = [
+        js_row(TWO_LEVEL, 10, outer, false, Some(10), None, 1, 0, 1),
+        scoped(compiled(11, TWO_LEVEL, place(43, 5, 1))),
+        scoped(compiled(12, TWO_LEVEL, place(77, 6, 2))),
+    ];
+    let workspace = analyze(root.path(), std::slice::from_ref(&source), &events);
+    let omissions = workspace["coverage"]["omissions"].as_array().unwrap();
+    let quiet = omissions
+        .iter()
+        .find(|omission| omission["reason"] == "native-js-dispatch-quiet")
+        .unwrap();
+    let detail = quiet["detail"].as_str().unwrap();
+    assert!(
+        detail.ends_with(" document 43 site 1, worker or worklet 77 sites 0 1"),
+        "{detail}"
+    );
 }

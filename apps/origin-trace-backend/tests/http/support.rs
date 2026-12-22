@@ -113,6 +113,9 @@ impl Server {
             child,
             root,
             url,
+            // Far above what any read of a test's fixtures takes, so it
+            // only ends a hung backend. A read whose work grows with a large
+            // fixture sets its own timeout.
             client: reqwest::Client::builder()
                 .no_proxy()
                 .timeout(Duration::from_secs(30))
@@ -127,12 +130,56 @@ impl Server {
             .await
             .unwrap()
     }
+    /// Waits until the request index has read the whole event store, or
+    /// refuses it, with the server's own `wait_ms`. A large store takes longer on a busy machine,
+    /// so there is no limit on the whole wait: it fails when the index has not
+    /// moved for two minutes, longer than a loaded runner has ever held one
+    /// fold, which only a hang or a lost record would do.
+    pub(crate) async fn wait_for_index(&self) {
+        const STALL: Duration = Duration::from_secs(120);
+        let mut indexed = String::new();
+        let mut moved = Instant::now();
+        loop {
+            // The server ends its wait after 10 s and reports how far it got;
+            // the client allows the answer itself the stall bound.
+            let response = self
+                .client
+                .get(format!("{}/api/requests?limit=1&wait_ms=10000", self.url))
+                .timeout(STALL)
+                .send()
+                .await
+                .unwrap();
+            // An index that refuses its store, as for an oversized line, never
+            // will read it: the caller's own reads say what that means.
+            if response.status() != 200 {
+                return;
+            }
+            let answer: Value = response.json().await.unwrap();
+            let index = &answer["index"];
+            if index["complete"] == true && index["wait"]["timed_out"] == false {
+                return;
+            }
+            let end = index["indexed_end"].as_str().unwrap();
+            if end != indexed {
+                indexed = end.to_owned();
+                moved = Instant::now();
+            }
+            assert!(
+                moved.elapsed() < STALL,
+                "the request index stopped moving: {index}"
+            );
+        }
+    }
     /// Reads `path` until `ready` accepts the answer. A read brings the
     /// backend's indexes up to the store for a bounded time and then answers
     /// from what is indexed, saying so, while the background indexer reads the
     /// rest. A test of the final answer waits for it here instead of racing
-    /// that bound on a loaded machine.
+    /// that bound on a loaded machine. The request index, whose work grows
+    /// with the store, is waited for first; the 60 s after it covers only the
+    /// other indexes of a small fixture, which the backend advances each
+    /// second.
     pub(crate) async fn wait_until(&self, path: &str, ready: impl Fn(&Value) -> bool) {
+        self.wait_for_index().await;
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let answer: Value = self.get(path).await.json().await.unwrap();

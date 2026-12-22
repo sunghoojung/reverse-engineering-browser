@@ -160,6 +160,10 @@ readonly profile_release_wait_seconds=10
 # The first look runs under the traps too, so a signal during it exits 143 or
 # 130 as one during the wait does.
 trap_preflight_signals
+# The wait here and the one for another launcher's claim (shields-lists.sh)
+# share these seconds, so together they leave a start most of the 60 seconds
+# the app gives it.
+profile_waited_seconds=0
 if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; then
   echo "Waiting for the Brave that holds ${profile_path} (PID ${profile_holder_pid}) to close."
   profile_release_deadline=$((SECONDS + profile_release_wait_seconds))
@@ -170,7 +174,9 @@ if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; t
     sleep 0.2 &
     wait "$!"
   done
+  profile_waited_seconds=$((SECONDS - profile_release_deadline + profile_release_wait_seconds))
 fi
+readonly profile_waited_seconds
 trap - TERM INT
 
 # The project V8 flags are assembled before any helper starts, so a build that

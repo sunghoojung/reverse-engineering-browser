@@ -46,6 +46,7 @@ Rows also carry what the lifecycle records hold beyond the row model:
 | --- | --- |
 | `transfer_size`, `resource_size` | The last terminal record's `encoded_data_length` and `decoded_body_length`; null when negative or absent |
 | `from_cache`, `from_service_worker` | `response_started` flags 2 and 4, or those flags on a renderer `request_completed` or `request_failed` ([requests answered in the renderer](native-network-v3.md#requests-answered-in-the-renderer)) |
+| `shields` | `blocked` for a `request_failed` with payload `blocked_by_shields` and error -20, `replaced` for a `response_started` payload `synthetic_shields; mime`, else null ([what Shields did](native-network-v3.md#what-shields-did)) |
 | `memory_cache`, `static_data` | The row is a `memory_cache_reuse` record, and its static-data flag ([native network v3](native-network-v3.md#memory-cache-reuse)) |
 | `race_network` | A renderer `request_completed` or `request_failed` with flag 4 (`from_service_worker`) on a row that also has browser records: a service worker race route, whose response the worker or the network may have answered (the records do not say which). Its `failed`, `interrupted`, `status` and `error_code` are that completion's, what the page received, not the browser records' network attempt ([service worker ends](native-network-v3.md#service-worker-ends-without-a-response)) |
 | `status` | As `requestsFromEvents`: the HTTP status, else `failed`, `incomplete` or `pending`; a `memory_cache_reuse` row with no HTTP status (an MHTML archive resource, which carries none) is `finished`, because the load completed |
@@ -100,6 +101,15 @@ request content (protocol/native-network-v2.md). Consumers insert them as text.
 
 None of these drops a row. A store indexed for the first time answers with the
 rows indexed so far and `index.complete` false until the indexer reaches its end.
+`wait_ms` waits for that on the server
+([Session request index](http-api.md#session-request-index)). The 200 ms and
+250 ms slices start once the index database is open, so opening or creating it
+on a busy machine does not use them up.
+
+Answers built from the index (the backend map's cache and the header, cookie and
+provenance ETags) are keyed by the epoch and byte position the index had reached,
+besides the stores, so an answer read while the index was behind is never served
+for a later position.
 
 A record that names `network` and is not valid JSON or fails event validation
 is counted in `index.malformed_records`, and so is any line that is not a whole

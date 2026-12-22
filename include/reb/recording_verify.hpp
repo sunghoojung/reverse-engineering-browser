@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "reb/recording_format.hpp"
+#include "reb/recording_inputs.hpp"
 
 namespace reb::recording {
 
@@ -30,12 +31,17 @@ struct StreamVerdict final {
   // At most a few per stream, each starting with the condition it breaks.
   std::vector<std::string> failures;
 
+  // What the stream says it did not keep. Empty when it holds every input.
+  NotHeldMarks not_held;
+
   // Conditions 1 to 4 hold for what the stream says it holds.
   [[nodiscard]] bool sound() const noexcept {
     return condition[1] && condition[2] && condition[3] && condition[4];
   }
   // The same, and what it holds is the control flow: never a light stream.
   [[nodiscard]] bool whole() const noexcept { return sound() && !light; }
+  // Decides a light recording only, which is nothing but its inputs.
+  [[nodiscard]] bool inputs_held() const noexcept { return !light || not_held.empty(); }
 };
 
 struct VerifyReport final {
@@ -58,9 +64,9 @@ struct VerifyReport final {
   // Every stream whole and nothing missing from the recording as a whole.
   [[nodiscard]] bool complete() const noexcept;
   [[nodiscard]] std::uint64_t light_streams() const noexcept;
-  // Nothing missing and every stream sound, with at least one light stream: the
-  // outside inputs are recorded and the steps are not. Whether a value was
-  // marked as not held is for the decoder to say, which does not run here.
+  // Nothing missing, every stream sound and none of them marked as not holding
+  // an input, with at least one light stream: the outside inputs are recorded
+  // and the steps are not.
   [[nodiscard]] bool inputs_only() const noexcept;
 
  private:

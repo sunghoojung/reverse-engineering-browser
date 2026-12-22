@@ -325,11 +325,16 @@
         for (const site of arming.sites) {
           panel.append(textElement('p', 'vm-effect-detail', `${site.shape} · byte ${site.byte_offset} · UTF-16 anchor ${site.anchor_offset}`));
         }
+        if (arming.file !== null) panel.append(textElement('pre', 'vm-effect-detail vm-evidence-audit', arming.file));
         for (const row of arming.refused) {
           panel.append(textElement('p', 'vm-effect-detail', `Not armed: ${row.instruction} at byte ${row.byte_offset} (${row.reason})`));
+          if (row.site) {
+            panel.append(textElement('p', 'vm-effect-detail', arming.file === null ? 'This may be an ordinary loop over data. If it is an interpreter, save this as the site file:'
+              : 'This may be an ordinary loop over data. If it is an interpreter, add this entry to the sites of the file above:'),
+              textElement('pre', 'vm-effect-detail vm-evidence-audit', vmCanonicalJson({sites: [row.site], version: 1})));
+          }
         }
         if (arming.omitted_refused_count) panel.append(textElement('p', 'vm-workspace-notice', `${arming.omitted_refused_count} more refused sites were not listed by the earlier detector that produced this document.`));
-        if (arming.file !== null) panel.append(textElement('pre', 'vm-effect-detail vm-evidence-audit', arming.file));
       }
 
       function renderVmJavaScriptNestedGuests(workspace, panel) {

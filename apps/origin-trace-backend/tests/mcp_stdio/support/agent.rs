@@ -190,6 +190,10 @@ wait "$backend"
         self.sessions.join(id)
     }
 
+    pub(crate) fn home(&self) -> &std::path::Path {
+        &self.home
+    }
+
     pub(crate) fn agent_sessions(&self) -> std::path::PathBuf {
         self.home.join(".config/origin-trace/agent-sessions")
     }

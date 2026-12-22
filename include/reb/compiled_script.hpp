@@ -14,6 +14,8 @@ namespace reb {
 // Version 3 names how a compile ended, where it came from and which realm and
 // request it belongs to. Versions 1 and 2 stay readable.
 inline constexpr std::uint16_t kCompiledScriptPayloadVersion = 3;
+// Version 3 plus flag bit 8; written only by a record that has that bit.
+inline constexpr std::uint16_t kCompiledScriptShieldsPayloadVersion = 4;
 // Version 1 only: a longer source was not hashed.
 inline constexpr std::uint64_t kCompiledScriptMaxSourceBytes = 16ULL * 1024ULL * 1024ULL;
 // The handler attribute name field, NUL padded.
@@ -108,7 +110,9 @@ inline constexpr std::uint32_t kCompiledScriptFlagErrorText = 1U << 6;
 // left out. Only with retention unavailable and no digest, and `source_length`
 // then counts UTF-16 code units, the one thing known without reading.
 inline constexpr std::uint32_t kCompiledScriptFlagTextNotRead = 1U << 7;
-inline constexpr std::uint32_t kCompiledScriptKnownFlags = (1U << 8) - 1U;
+// A script Brave's Shields injected into the page; version 4 records only.
+inline constexpr std::uint32_t kCompiledScriptFlagShieldsInjected = 1U << 8;
+inline constexpr std::uint32_t kCompiledScriptKnownFlags = (1U << 9) - 1U;
 inline constexpr std::uint32_t kCompiledScriptHandlerFlags =
     ((1U << 6) - 1U) & ~kCompiledScriptFlagLoneSurrogates;
 // Blink's world IDs are never negative; a larger value is not a world.
@@ -222,7 +226,9 @@ struct CompiledScriptPayload final {
   const bool digest_is_zero =
       std::all_of(value.source_sha256.begin(), value.source_sha256.end(), zero);
   const bool limited = value.protocol_version == 1;
-  const bool v3 = value.protocol_version == kCompiledScriptPayloadVersion;
+  const bool v3 = value.protocol_version == kCompiledScriptPayloadVersion ||
+                  value.protocol_version == kCompiledScriptShieldsPayloadVersion;
+  const bool shields = (value.flags & kCompiledScriptFlagShieldsInjected) != 0;
   const bool retention_known =
       limited ? value.retention >= 1 && value.retention <= 7
               : value.retention >= 1 && value.retention <= 8 &&
@@ -235,7 +241,8 @@ struct CompiledScriptPayload final {
       too_large     ? value.source_length > kCompiledScriptMaxSourceBytes && digest_is_zero
       : unavailable ? digest_is_zero
                     : source_is_hashed;
-  if (!(value.protocol_version >= 1 && value.protocol_version <= kCompiledScriptPayloadVersion) ||
+  if (!(value.protocol_version >= 1 &&
+        value.protocol_version <= kCompiledScriptShieldsPayloadVersion) ||
       value.payload_size != 128 || value.kind < 1 ||
       value.kind > static_cast<std::uint8_t>(CompiledScriptKind::kWasmModule) || !retention_known ||
       !source_valid || value.execution_context_id == 0) {
@@ -309,6 +316,9 @@ struct CompiledScriptPayload final {
          value.origin <= static_cast<std::uint8_t>(CompiledScriptOrigin::kWasmValidate) &&
          origin_matches_kind && (!generated || value.origin == 0) && surrogates_fit &&
          world_known &&
+         // Version 4 is exactly a record of a script Shields injected.
+         (shields == (value.protocol_version == kCompiledScriptShieldsPayloadVersion)) &&
+         (!shields || !wasm) &&
          // A module's text is bytes and has no lone surrogates; its error text
          // belongs to an outcome that has one.
          (!wasm || !surrogates) &&

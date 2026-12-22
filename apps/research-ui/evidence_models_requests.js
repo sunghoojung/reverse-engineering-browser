@@ -309,8 +309,13 @@
             (event.flags & 4) !== 0 && event.initiator_process_id === 0 && !browserContextToken(event)
             ? {failed: event.type === 'request_failed', code: numericStatus, errorCode: event.error_code}
             : previous?.workerAnswer ?? null;
+          const shields = versioned && event.type === 'response_started' && payload.startsWith('synthetic_shields; ')
+            ? 'replaced'
+            : event.protocol_version >= 3 && event.type === 'request_failed' && event.error_code === -20 &&
+              payload === 'blocked_by_shields' ? 'blocked' : previous?.shields ?? null;
           requests.set(id, {
             id,
+            shields,
             path: updatesTarget ? target.value : previous?.path ?? 'Unidentified network event',
             method: updatesTarget && target.method ? target.method : previous?.method ?? 'EVENT',
             status,

@@ -187,7 +187,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/15`) folds each record
+remains refused. The event index (`reb-event-index-v1/16`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 
@@ -740,16 +740,23 @@ the table above holds for it: a stream that is cut, a renderer with no ring or a
 report of another recording costs the same verdict, because one lost input makes a
 replay impossible. Three things differ.
 
-- The verifier never calls a light recording complete. When every stream is sound
-  and at least one is light its report says `inputs_only: true`, `complete: false`
-  and gives no reason, and the verdict adds `recording_steps_not_recorded`, an
-  exclusion. The best verdict of such a session is therefore
-  `complete_with_named_exclusions`, never `complete`. The cause says that the steps
-  were not recorded; the qualifier says that conditions 1 to 4 were checked.
-- The verdict does not say that every input value is held, and the cause and the
-  qualifier both say that it does not. The verifier does not decode the stream;
-  `list_recording_streams` does, and only its `inputs_complete` says so. A light
-  recording with a value marked as not kept reads here like one without.
+- The verifier never calls a light recording complete. When every stream is
+  sound, none marks an input as not kept and at least one is light, its report
+  says `inputs_only: true`, `complete: false` and gives no reason, and the
+  verdict adds `recording_steps_not_recorded`, an exclusion. The best verdict of
+  such a session is therefore `complete_with_named_exclusions`, never
+  `complete`, with the qualifier `recording checked by conditions 1 to 4 of its
+  contract and for inputs marked as not kept, not by the decoder`.
+- The verdict judges the inputs. The verifier looks for every mark of
+  [When a stream holds every input](native-recording-stream-v1.md#coverage-and-what-is-not-recorded)
+  in a light stream. A stream with one makes the recording `incomplete`
+  (`recording_incomplete`, loss), and the cause names the stream, its thread and
+  process, and for each mark what was not kept, how often, in which kind of
+  record and at which word, for example `2 content_not_described in
+  host_entity, first at word 37021`. A report that has no `inputs_checked`
+  comes from an earlier verifier: the answer says `inputs_checked: false`, and
+  the cause and qualifier say that the inputs were not judged and name
+  `list_recording_streams`.
 - A light session whose recording holds steps was recorded by a browser that did
   something else than it was asked. Its state is `of_another_mode` and the cause
   `configuration_contradicts_store` (unproven), and `recording_steps_not_recorded`
@@ -884,6 +891,7 @@ purpose, each with the reason:
 | A manifest entry no event names | An artifact an analyzer wrote or one whose event was refused is still stored, so an entry nothing names is not a loss. |
 | An artifact's byte size or SHA-256 in an event against the manifest's | The events that carry them are the receiver's acknowledgment of the same store the manifest holds; `verify=contents` hashes the blobs against the manifest. |
 | The texts a `script_compiled` record claims (retention 1 to 3) against the stored sources | A record names a text by digest, not by artifact id, so the artifact ids the events name cannot see it. The summary's `script_sources` join compares the digests and reports `script_text_missing`. Every way the renderer or the browser does not keep a text is also an `artifact_capture_failed` reason (`compiled_script_source_backlog`, `compiled_script_source_not_delivered`, `complete_recording_credit_wait_expired`, `wasm_bytes_too_large_to_copy`, `wasm_module_backlog`, `wasm_error_text_backlog`, `wasm_error_text_not_delivered`), which is a loss here and is counted once for each marker, so a text lost with no marker at all is seen by the summary and not by the verdict. |
+| Whether an armed JavaScript dispatch site that left no record ran | A context that compiled it and says nothing is named by the summary's `js_dispatch_sites_quiet` check ([quiet sites](native-js-dispatch-v1.md#quiet-sites)). It is not a loss, so it does not change the verdict. |
 | Wall-clock times (the broker's against the browser's) | They are different clock domains (the browser's steady clock against the broker's time ticks), so a difference is not evidence of anything. |
 
 A pair that stays out must not change a verdict by omission: where a number is

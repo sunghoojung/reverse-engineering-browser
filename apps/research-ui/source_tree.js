@@ -10,6 +10,7 @@ const SOURCE_TREE_GROUPS = Object.freeze([
   ['workers', 'Workers', 'worker', 'Loaded outside a frame: workers, worklets and requests no frame made'],
   ['dynamic', 'Dynamic (eval / new Function)', 'dynamic', 'Code compiled from strings at run time'],
   ['wasm', 'WebAssembly', 'wasm-group', 'Modules compiled from bytes, and guest artifacts read from them'],
+  ['shields', 'Added by Shields', 'shields', 'Code Brave Shields ran in the page. The page did not send it.'],
   ['extensions', 'Extensions', 'extension', 'Extension pages and scripts, by extension ID'],
   ['internal', 'Browser internals', 'internal', 'Browser pages recorded by older sessions']
 ]);
@@ -18,7 +19,7 @@ const SOURCE_TREE_INTERNAL_SCHEMES = new Set(['chrome:', 'chrome-untrusted:', 'c
 const SOURCE_TREE_DOCUMENT_ORIGINS = new Set([
   'dynamic_javascript', 'webassembly_compile', 'webassembly_module', 'webassembly_instantiate',
   'webassembly_streaming', 'webassembly_embedder_compile', 'webassembly_imported',
-  'webassembly_deserialized', 'webassembly_validate'
+  'webassembly_deserialized', 'webassembly_validate', 'shields_injected'
 ]);
 // Content sessions retain the HTML of a navigation as a response body with the frame's ID.
 function sourceTreeDocumentArtifact(source) {
@@ -52,6 +53,7 @@ function sourceTreeOriginLabel(origin) {
 }
 
 function sourceTreePlace(source, url) {
+  if (source.capture_origin === 'shields_injected') return 'shields';
   if (url.scheme === 'chrome-extension:') return 'extensions';
   if (SOURCE_TREE_INTERNAL_SCHEMES.has(url.scheme)) return 'internal';
   if (source.capture_origin === 'dynamic_javascript') return 'dynamic';

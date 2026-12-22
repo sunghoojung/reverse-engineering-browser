@@ -510,12 +510,19 @@ it saves are what the launch pass reads. **Settings…** must follow About with
 Command-comma. Command-comma, routed through the main menu as AppKit does once
 the key window declines it, must open Settings as the key window with its
 first control focused and drawing its focus ring, and the note that a running
-session keeps its choices. Tab must reach every control in order and wrap, and
-Shift-Tab must go back. Space on Extension traffic must save it in the capture
-defaults, and the start panel must then start from it. Promise stacks must
+session keeps its choices. Command-1 to Command-4 choose the panes. In each
+pane Tab must reach every control in order and wrap, and Shift-Tab must go
+back. Space on Extension traffic must save it in the capture
+defaults, and the start panel must then start from it. Agents: the level and
+client choose the connection text, which names the bundled `OriginTraceAPI`,
+and Copy puts it on the pasteboard. Browser: both permissions read granted or
+not, with the scope note; their buttons are not pressed. Appearance: Light in
+Settings and the sidebar's button change one setting, and System follows a
+window appearance standing in for macOS. Promise stacks must
 turn request stacks on. The menu item must bring Settings forward again, and
-Escape and Command-W must close it. Screenshots: `settings-open` and
-`settings-option-focused`.
+Escape and Command-W must close it. Screenshots: `settings-open`,
+`settings-option-focused`, `settings-agents-connect`, `settings-browser` and
+`settings-appearance-light`.
 
 `testLaunchThenSettingsShowSavedChoices` runs in the launch pass after
 `testLaunchStartsWithoutStartPanel`, in the freshly launched app. The driver

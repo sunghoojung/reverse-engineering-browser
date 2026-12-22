@@ -55,6 +55,7 @@
       function copyTrafficIndexFacts(request, indexed) {
         if (!indexed) return;
         if (indexed.endLost) markTrafficEndLost(request);
+        if (indexed.shields) request.shields = indexed.shields;
         // A watch match's rule, where no decode came with the record (the
         // stored-evidence window's own event window carries none).
         if (indexed.watch && (!request.watch || request.watch.ruleRead === false)) request.watch = indexed.watch;
@@ -80,7 +81,7 @@
       // redraws the strip and the inspector, as the table already follows it.
       function trafficIndexFactsKey(request) {
         return request ? JSON.stringify([request.endLost, request.status, request.indexChecked, request.tabIds, request.tabLink,
-          request.extensionId, request.tabReason, request.responseBodyIndex, request.memoryCacheSourceRow, request.watch]) : null;
+          request.extensionId, request.tabReason, request.shields, request.responseBodyIndex, request.memoryCacheSourceRow, request.watch]) : null;
       }
 
       // Each index answer, first or later, reaches the rows retained for

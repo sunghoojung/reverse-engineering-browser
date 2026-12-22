@@ -427,7 +427,7 @@ if [[ "${localhost_only}" != 0 && "${localhost_only}" != 1 ]]; then
   fail_live_session 2 "REB_LOCALHOST_ONLY must be 0 or 1."
 fi
 if [[ -n "${brave_components}" && ( "${brave_components}" != /* || ! -d "${brave_components}" ) ]]; then
-  fail_live_session 2 "REB_BRAVE_COMPONENTS must name an absolute folder of Brave's filter lists."
+  fail_live_session 2 "REB_BRAVE_COMPONENTS must name an absolute folder of Brave's filter lists, and ${brave_components} is not one. Prepare it first (docs/development/brave-filter-lists.md), or leave the lists off."
 fi
 # A localhost-only session answers for its own fixtures, not for a visitor.
 if [[ -n "${brave_components}" && "${localhost_only}" == 1 ]]; then

@@ -265,6 +265,7 @@
       .session-mode[data-kind="demo"] { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 60%, var(--line)); }
       .session-mode[data-kind="preview"] { color: var(--faint); }
       .session-mode[data-kind="content"] { color: var(--amber); }
+      .session-mode[data-kind="lists"]:not([data-state="off"]) { color: var(--amber); }
       .session-mode[data-kind="complete"] { color: var(--amber); border-color: color-mix(in srgb, var(--amber) 60%, var(--line)); }
 
 

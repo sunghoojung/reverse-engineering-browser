@@ -1656,7 +1656,8 @@ def a_light_recording_is_never_complete(tools, folder):
     recording = verdict["recording"]
     assert (recording["light_recording"], recording["state"], recording["complete"],
             recording["inputs_only"], recording["whole_streams"]) == (True, "judged", False, True, "0"), recording
-    assert "whether every input value was held is not in this verdict" in verdict["qualifier"], verdict
+    assert verdict["qualifier"].endswith("for inputs marked as not kept, not by the decoder"), verdict
+    assert recording["inputs_checked"] is True, recording
 
     # A lost input makes a replay impossible, so it is a loss as in a complete recording.
     assert verify_recording(tools, session, browser_status=browser_status(session, announces_failed=1)) == 1

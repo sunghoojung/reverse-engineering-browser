@@ -194,6 +194,26 @@ pub(super) fn mime_class(mime: &str) -> &'static str {
         _ => "other",
     }
 }
+/// What Shields did to a request: the proxy's refusal names them, as does the
+/// response they answer with in the server's place.
+pub(super) fn shields_outcome(
+    kind: &str,
+    version: u64,
+    payload: &str,
+    event: &Value,
+) -> Option<&'static str> {
+    match kind {
+        "request_failed"
+            if version >= 3
+                && number(&event["error_code"]) == -20
+                && payload == "blocked_by_shields" =>
+        {
+            Some("blocked")
+        }
+        "response_started" if payload.starts_with("synthetic_shields; ") => Some("replaced"),
+        _ => None,
+    }
+}
 /// `response_started` payload: `mime; protocol=alpn`, or `synthetic_shields; mime`.
 pub(super) fn response_metadata(payload: &str) -> (Option<String>, Option<String>) {
     let (text, synthetic) = match payload.strip_prefix("synthetic_shields; ") {

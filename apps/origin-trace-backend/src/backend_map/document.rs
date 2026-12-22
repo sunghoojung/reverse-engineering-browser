@@ -412,12 +412,16 @@ impl Map {
                 "internal_entries": coverage.internal,
                 "scripts_read": coverage.scripts_read,
                 "scripts_unreadable": coverage.scripts_unreadable,
+                "shields_blocked_entries": coverage.shields_blocked,
+                "shields_replaced_entries": coverage.shields_replaced,
+                "shields_scripts_left_out": coverage.shields_scripts,
             },
             "limitations": [
                 "Every finding is a guess from what the front end received: a header, cookie name, host, path or body shape can be set by any server, removed by a proxy, or come from a CDN in front of a different origin. Confidence adds the reviewed weights of distinct signals and is not a probability.",
                 "Only captured traffic is read. A Metadata-only session has hosts but no paths, headers, remote addresses or bodies, and a response the HTTP cache or a service worker answered may carry no network headers.",
                 "Credential header values and cookie values are never read; cookies are matched by name only. A captured token is returned only when it is a short plain token; whole header values are not returned.",
                 "Remote address attribution uses the provider ranges retrieved on the date given; ranges change, and an address outside them is not evidence of another provider.",
+                "Scripts Brave Shields ran in the page are not read. A request Shields refused stays, since the page made it; a stand-in Shields answered with is not read as the server's response.",
                 "First party means the approximate site (no public suffix list) of the session's top-level documents.",
             ],
         })

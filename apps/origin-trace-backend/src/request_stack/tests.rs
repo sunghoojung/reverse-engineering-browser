@@ -119,7 +119,7 @@ fn caught_up(index: &Mutex<RequestIndex>) {
     for _ in 0..4 {
         index
             .blocking_lock()
-            .refresh(std::time::Instant::now() + std::time::Duration::from_secs(60))
+            .refresh(std::time::Duration::from_secs(60))
             .unwrap();
     }
 }

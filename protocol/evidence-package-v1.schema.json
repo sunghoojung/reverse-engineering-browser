@@ -800,7 +800,8 @@
             "webassembly_embedder_compile",
             "webassembly_imported",
             "webassembly_deserialized",
-            "webassembly_validate"
+            "webassembly_validate",
+            "shields_injected"
           ]
         },
         "kind": {

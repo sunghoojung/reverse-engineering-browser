@@ -340,7 +340,7 @@ enum LiveSessionFailureChecks {
     // a start message checked for exactly the known names as booleans, and
     // launcher switches that are exactly the choice wherever the mask allows.
     let optionDefaults = LiveSessionOptions.defaults
-    precondition(!optionDefaults.freshProfile && optionDefaults.requestStacks && !optionDefaults.promiseStacks
+    precondition(!optionDefaults.freshProfile && !optionDefaults.shieldsLists && optionDefaults.requestStacks && !optionDefaults.promiseStacks
       && optionDefaults.wasmDispatch && !optionDefaults.wasmEveryRecord && optionDefaults.ignoreDebuggerStatements && optionDefaults.canvasImages
       && optionDefaults.invocationDigests && optionDefaults.documentStart && !optionDefaults.browserInternal
       && !optionDefaults.extensionTraffic && !optionDefaults.nativeDebugger && !optionDefaults.completeRecording,
@@ -370,11 +370,13 @@ enum LiveSessionFailureChecks {
     // everything is one the researcher chose; every other choice round trips.
     var allOnSaved = allOn
     allOnSaved.freshProfile = false
+    allOnSaved.shieldsLists = false
     allOnSaved.nativeDebugger = false
     precondition(everyOn.stored["fresh_profile"] == nil && everyOn.stored["native_debugger"] == nil
       && everyOn.stored["complete_recording"] == nil
       && LiveSessionOptions(stored: everyOn.stored) == allOnSaved
       && LiveSessionOptions(stored: ["fresh_profile": yes]) == optionDefaults
+      && LiveSessionOptions(stored: ["shields_lists": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["native_debugger": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["complete_recording": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["wasm_dispatch": NSNumber(value: 0), "later": yes]) == optionDefaults,
@@ -385,10 +387,10 @@ enum LiveSessionFailureChecks {
     // Settings holds every option but the per-session ones, which an open panel
     // keeps when Settings sends new defaults, and which Settings never lists.
     let perSession = optionDefaults.panelState.filter { ($0.value as? [String: Any])?["saved"] as? Bool == false }.keys
-    let perSessionKeys = ["fresh_profile", "native_debugger", "complete_recording"]
+    let perSessionKeys = ["fresh_profile", "shields_lists", "native_debugger", "complete_recording"]
     precondition(Set(perSession) == Set(perSessionKeys)
       && !LiveSessionOptions.savedDescriptors.contains { perSessionKeys.contains($0.key) }
-      && LiveSessionOptions.savedDescriptors.count == LiveSessionOptions.keys.count - 3, "per-session options")
+      && LiveSessionOptions.savedDescriptors.count == LiveSessionOptions.keys.count - 4, "per-session options")
     // Each environment switch seeds its option, and outranks a saved choice.
     var seeded = optionDefaults
     seeded.freshProfile = true
@@ -504,6 +506,13 @@ enum LiveSessionFailureChecks {
       && chosenDefaults["REB_COMPLETE_RECORDING"] == "0",
       "the panel's options replace inherited switches")
     precondition(chosenDefaults["REB_BRAVE_COMPONENTS"] == nil, "a make live session's filter lists reach a session the app starts")
+    var listsOn = optionDefaults
+    listsOn.shieldsLists = true
+    let listsEnvironment = panelEnvironment.merging(["HOME": "/owned home"]) { _, b in b }
+    precondition(LiveSessionCoordinator.captureDefaults(
+      environment: listsEnvironment, content: LiveCaptureContent.resolve(environment: listsEnvironment, mode: .metadata, modeChosen: true),
+      options: listsOn)["REB_BRAVE_COMPONENTS"] == "/owned home/.config/origin-trace/shields-lists/default",
+      "the panel's filter lists come from the one folder it offers")
     // A complete recording start carries request content in Content mode and
     // the full set in the environment the launcher reads, whatever is inherited.
     let completeEnvironment = ["REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "8", "REB_NATIVE_REQUEST_STACKS": "0"]
@@ -628,6 +637,24 @@ enum LiveSessionFailureChecks {
       let read = SavedSettings.read(settingsStore)
       precondition(!read.settings.dataSharing && read.problem == problem, "unusable settings \(text)")
     }
+    // The appearance: Dark unless chosen and then absent from the file, kept
+    // beside sharing, and an unknown value named without touching sharing.
+    precondition(SavedSettings().appearance == .dark, "appearance is Dark until chosen")
+    try! SavedSettings(dataSharing: true, appearance: .system).write(to: settingsStore)
+    precondition(SavedSettings.read(settingsStore).settings == SavedSettings(dataSharing: true, appearance: .system)
+      && SavedSettings.appearanceProblem(settingsStore) == nil, "appearance round trip")
+    try! SavedSettings(dataSharing: true).write(to: settingsStore)
+    let plain = try! JSONSerialization.jsonObject(with: Data(contentsOf: settingsStore)) as! [String: Any]
+    precondition(plain.count == 2, "Dark is not written")
+    try! "{\"version\":1,\"data_sharing\":true,\"appearance\":\"sepia\"}".write(to: settingsStore, atomically: true, encoding: .utf8)
+    precondition(SavedSettings.read(settingsStore).settings == SavedSettings(dataSharing: true)
+      && SavedSettings.appearanceProblem(settingsStore) == "its appearance is not system, light or dark", "unknown appearance")
+    let appearanceStore = PreferencesStore(environment: ["REB_SETTINGS_STORE": settingsStore.path], applicationSupport: preferenceFolder)
+    precondition(appearanceStore.appearanceProblem != nil, "the store names the unusable appearance")
+    appearanceStore.saveAppearance(.light)
+    try! appearanceStore.saveDataSharing(false)
+    precondition(appearanceStore.appearanceProblem == nil && appearanceStore.appearanceSaveError == nil
+      && SavedSettings.read(settingsStore).settings == SavedSettings(appearance: .light), "sharing and appearance keep each other")
     precondition(SavedSettings.storeURL(environment: ["REB_SETTINGS_STORE": "/a/s.json"], applicationSupport: preferenceFolder).path == "/a/s.json"
       && SavedSettings.storeURL(environment: [:], applicationSupport: preferenceFolder).lastPathComponent == SavedSettings.fileName, "settings location")
 

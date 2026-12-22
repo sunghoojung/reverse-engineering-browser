@@ -230,7 +230,7 @@ assert(!/limit|budget/i.test(text()), 'a failed session names no limit');
 // The session options: native's values beside their defaults, the browser
 // profile and Advanced options, a dependency kept in step, and every option
 // sent with Start. The profile folder is native text.
-const optionValues = {fresh_profile: false, invocation_digests: true, request_stacks: true, promise_stacks: false,
+const optionValues = {fresh_profile: false, shields_lists: false, invocation_digests: true, request_stacks: true, promise_stacks: false,
   wasm_dispatch: true, wasm_every_record: false, ignore_debugger_statements: true, native_debugger: false, complete_recording: false,
   document_start: true, canvas_images: true, browser_internal: false, extension_traffic: false};
 const options = (changes = {}) => Object.fromEntries(Object.entries(optionValues)
@@ -260,7 +260,7 @@ assert.equal(disclosure.getAttribute('aria-controls'), 'session-panel-advanced-o
 assert(panel.querySelector('#session-panel-advanced-options'));
 assert(!/REB_/.test(text()), 'the options name no environment variable');
 assert.deepEqual([...panel.querySelectorAll('#session-panel-advanced-options input')].map(box => [box.id, box.checked]), [
-  ['session-panel-option-request-stacks', true], ['session-panel-option-promise-stacks', false],
+  ['session-panel-option-shields-lists', false], ['session-panel-option-request-stacks', true], ['session-panel-option-promise-stacks', false],
   ['session-panel-option-wasm-dispatch', true], ['session-panel-option-wasm-every-record', false],
   ['session-panel-option-ignore-debugger-statements', true], ['session-panel-option-native-debugger', false],
   ['session-panel-option-complete-recording', false], ['session-panel-option-document-start', true], ['session-panel-option-canvas-images', true],
@@ -362,7 +362,7 @@ assert.deepEqual(startOptions.at(-1), {...optionValues, browser_internal: true},
 // what changed, and keeps Advanced options as it was. Start names the
 // revision it showed, which native compares.
 const perSession = changes => Object.fromEntries(Object.entries(options(changes)).map(([key, value]) =>
-  [key, {...value, saved: !['fresh_profile', 'native_debugger', 'complete_recording'].includes(key)}]));
+  [key, {...value, saved: !['fresh_profile', 'shields_lists', 'native_debugger', 'complete_recording'].includes(key)}]));
 push({panel: 'hidden'});
 push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(), defaults: 4}));
 panel.querySelector('#session-panel-advanced').click();
@@ -503,6 +503,24 @@ answer = () => ({ok: true});
   assert.equal(label.textContent, 'Light recording');
   assert.match(label.title, /not the steps the code takes/);
   assert(label.getAttribute('aria-label').startsWith('Light recording.'));
+  // Shields' filter lists, as the context says them. A session without the
+  // record is not said to have been without lists.
+  const lists = document.getElementById('session-lists');
+  for (const [shields_lists, expected, state] of [
+    [{state: 'off'}, 'Filter lists off', 'off'],
+    [{state: 'loaded', default_list_version: '1.0.24557'}, 'Filter lists 1.0.24557', 'on'],
+    [{state: 'not_confirmed', default_list_version: '1.0.24557'}, 'Filter lists not confirmed', 'unconfirmed'],
+    [{state: 'loading', default_list_version: '1.0.24557'}, 'Filter lists not confirmed', 'unconfirmed'],
+    [{state: 'unknown'}, null], [{state: 'toString'}, null], [undefined, null],
+  ]) {
+    answerWith({ok: true, json: async () => ({capture_options: {shields_lists}})});
+    await read();
+    assert.equal(lists.hidden, expected === null, JSON.stringify(shields_lists));
+    if (expected === null) continue;
+    assert.equal(lists.textContent, expected);
+    assert.equal(lists.dataset.state, state);
+    assert(lists.getAttribute('aria-label').startsWith(`${expected}. `));
+  }
   context.location.protocol = protocol;
 }
 
@@ -676,6 +694,21 @@ console.log('PASS session panel: states from native as the answers to the pageâ€
   + 'Start with the page selection, a refused choice kept on screen, starting, unavailable and ended states with Retry and Continue Offline, '
   + 'Content naming the disk reserve and no size or media choice, a start that names only its mode, and no content limit left in the app or launcher '
   + '(offline DOM model; rendered layout, focus and the real bridge are in the rendered harness)');
+// Settings shows each saved option with the panel's own sentence.
+{
+  const read = path => readFileSync(new URL(`../apps/research-ui/${path}`, import.meta.url), 'utf8');
+  const swift = read('macos/LiveSessionOptions.swift');
+  const start = swift.indexOf('static let details');
+  const table = swift.slice(start, swift.indexOf('\n  ]\n', start)).replace(/"\n\s*\+ "/g, '');
+  const settings = Object.fromEntries([...table.matchAll(/^ {4}"(\w+)": "(.*)",$/gm)].map(([, key, words]) => [key, words]));
+  const saved = [...swift.matchAll(/^ {4}\("(\w+)", \\\.\w+, "REB_/gm)].map(([, key]) => key).filter(key => key !== 'fresh_profile');
+  assert.deepEqual(Object.keys(settings).sort(), saved.sort(), 'Settings explains every saved option');
+  const source = read('session_panel.js');
+  for (const [key, words] of Object.entries(settings)) {
+    assert(source.includes(`key: '${key}'`) && source.includes(`detail: '${words}'`), `Settings and the start panel say the same of ${key}`);
+  }
+}
+
 console.log('PASS session panel options: the profile choice with the research profile folder as text, Advanced options collapsed '
   + 'with a changed count, native values and defaults, the promise-stack dependency, Canvas images only for Content, every option sent '
   + 'with Start, and an ended session with Review Session and Start Again, neutral when the researcher ended it (offline DOM model)');

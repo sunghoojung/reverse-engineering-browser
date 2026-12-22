@@ -3,7 +3,7 @@
 // and profiles, stopped by its first helper, so no browser starts.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises';
+import {access, chmod, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises';
 import {spawn, spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -65,11 +65,12 @@ try {
     return JSON.parse(await readFile(files.at(-1).file, 'utf8')).shields_lists;
   };
   const off = {state:'off', default_list_version:null, default_list_sha256:null, components:0};
+  const catalogText = enabled => JSON.stringify([{default_enabled:enabled, list_text_component:{component_id:defaultList}}]);
   const prepare = async (path, version, text) => {
     await put(join(path, defaultList, version, 'manifest.json'), '{}');
     await put(join(path, defaultList, version, 'list.txt'), text);
     await put(join(path, catalog, '1.0.3', 'manifest.json'), '{}');
-    await put(join(path, catalog, '1.0.3', 'list_catalog.json'), '[]');
+    await put(join(path, catalog, '1.0.3', 'list_catalog.json'), catalogText(true));
     await put(join(path, otherList, '1.0.7', 'manifest.json'), '{}');
   };
   const lists = at('prepared lists');
@@ -104,7 +105,7 @@ try {
     assert.equal(await exists(join(profile, otherList)), false);
     assert.deepEqual(await recorded(), off);
   }
-  assert.deepEqual((await readdir(profile)).filter(name => name.includes('origin-trace')), [], 'nothing of a launch stays behind');
+  assert.deepEqual((await readdir(profile)).filter(name => name.includes('origin-trace') && !name.startsWith('.origin-trace-launch.')), [], 'nothing of a launch stays behind but its released claim');
   console.log('PASS filter lists: the profile holds exactly the prepared version, and a session without lists, localhost-only too, finds none on a used profile');
 
   // A read-only prepared folder does not make the profile read-only, and a read-only tree an older start left is removed.
@@ -157,13 +158,13 @@ try {
   await writeFile(names, `${defaultList}\n${otherList}`);
   started(launch(plain));
   assert.equal(await exists(join(linked, otherList)), false);
-  const claim = join(linked, '.origin-trace-launch');
+  for (const name of await readdir(linked)) if (name.startsWith('.origin-trace-launch')) await rm(join(linked, name));
+  const claim = join(linked, '.origin-trace-launch.3');
   await mkdir(claim);
-  stops(plain, /\.origin-trace-launch is not a link a live session made/);
+  stops(plain, /\.origin-trace-launch\.3 is not a link a live session made/);
   assert.deepEqual(await readdir(claim), []);
   await rm(claim, {recursive:true});
   started(launch(plain));
-  await assert.rejects(lstat(claim), {code:'ENOENT'});
   console.log('PASS filter lists: links and stray entries in the profile are refused or repaired, and nothing outside it is touched');
 
   // A folder that would block nothing is refused before anything starts, and names what it lacks.
@@ -190,11 +191,19 @@ try {
   await mkdir(join(uncataloged, catalog, '1.0.3'), {recursive:true});
   await writeFile(join(uncataloged, catalog, '1.0.3/manifest.json'), '{}');
   refused({REB_BRAVE_COMPONENTS:uncataloged}, /does not hold Brave's catalog of filter lists/);
+  // Brave compiles the other lists and reports them, so a disabled default list would read as loaded.
+  const disabled = at('disabled');
+  await prepare(disabled, '1.0.10', 'a');
+  for (const text of [catalogText(false), '[]', 'not a catalog']) {
+    await writeFile(join(disabled, catalog, '1.0.3/list_catalog.json'), text);
+    refused({REB_BRAVE_COMPONENTS:disabled}, /catalog that does not enable Brave's default filter list/);
+  }
   refused({REB_BRAVE_COMPONENTS:'relative'}, /must name an absolute folder/);
   refused({REB_BRAVE_COMPONENTS:at('missing')}, /must name an absolute folder/);
   refused({...withLists, REB_LOCALHOST_ONLY:'1'}, /takes no filter lists/);
   console.log('PASS filter lists: an empty, damaged, ambiguous or missing folder is refused before any helper');
 
+  const claims = async directory => (await readdir(directory)).filter(name => name.startsWith('.origin-trace-launch'));
   // Two first starts on one profile at one moment: the second waits for the first, and neither fails over its files.
   const start = settings => new Promise(resolve => {
     const [argv, spawning] = options(settings);
@@ -208,14 +217,24 @@ try {
     const fresh = {...withLists, REB_BRAVE_PROFILE:at(`shared-${round}`)};
     for (const result of await Promise.all([start(fresh), start(fresh)])) started(result);
     assert.deepEqual(await readdir(join(fresh.REB_BRAVE_PROFILE, defaultList)), ['1.0.10']);
-    assert.equal(await exists(join(fresh.REB_BRAVE_PROFILE, '.origin-trace-launch')), false);
+    const [left] = await claims(fresh.REB_BRAVE_PROFILE);
+    assert.equal(await readlink(join(fresh.REB_BRAVE_PROFILE, left)).catch(() => 'free'), 'free');
   }
-  // A claim whose launcher is gone does not hold the profile, and a live one is named.
-  await symlink('999999', join(profile, '.origin-trace-launch'));
+  // A claim is its launcher's PID and start time. One whose launcher is gone does not hold the profile,
+  // whatever now runs under its PID, and a live one is named.
+  const identity = pid => `${pid}@${spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)],
+    {encoding:'utf8', env:{LC_ALL:'C', TZ:'UTC0'}}).stdout.replace(/\n+$/, '')}`;
+  const claimAs = async (directory, holder) => {
+    const numbers = (await claims(directory)).map(name => Number(name.split('.').at(-1)));
+    await symlink(holder, join(directory, `.origin-trace-launch.${Math.max(0, ...numbers) + 1}`));
+  };
+  await claimAs(profile, '999999@gone');
   started(launch(withLists));
   const other = spawn(shell, ['-c', 'while :; do sleep 0.2; done', 'run-live-session.sh'], {stdio:'ignore'});
   try {
-    await symlink(String(other.pid), join(profile, '.origin-trace-launch'));
+    await claimAs(profile, `${other.pid}@another start`);
+    started(launch(withLists));
+    await claimAs(profile, identity(other.pid));
     const held = launch(withLists);
     assert.equal(held.status, 1);
     assert.match(held.stderr, new RegExp(`Another live session \\(PID ${other.pid}\\) uses the browser profile`));
@@ -223,29 +242,84 @@ try {
   } finally {
     other.kill('SIGKILL');
   }
+  // Four starts at once on a dead claim: one at a time holds the profile.
+  const claimLibrary = at('claim.sh');
+  await writeFile(claimLibrary, section('# One launch at a time holds a profile', '# Remove a file or folder of the profile'));
+  const holder = `set -u; fail_live_session() { echo "$2" >&2; exit "$1"; }; profile_path="$2"; profile_release_wait_seconds=30
+source "$1"; claim_profile || exit 1
+if mkdir "$2.held" 2>/dev/null; then sleep 0.05; rmdir "$2.held"; else exit 9; fi
+release_profile`;
+  const contend = profilePath => new Promise(resolve => spawn(shell, ['-c', holder, 'run-live-session.sh', claimLibrary, profilePath],
+    {stdio:'ignore'}).on('close', resolve));
+  for (let round = 0; round < 50; round += 1) {
+    const contended = at(`contended-${round}`);
+    await mkdir(contended);
+    await claimAs(contended, '999999@gone');
+    assert.deepEqual(await Promise.all([1, 2, 3, 4].map(() => contend(contended))), [0, 0, 0, 0], `round ${round}`);
+    assert.equal((await claims(contended)).length, 1, 'one released claim stays, so no number is made twice');
+  }
   console.log('PASS filter lists: launches on one profile take turns, a dead claim is dropped, and a held profile names its session');
+
+  // A launcher stopped while it copies takes its copy with it, and what a killed one's copy still writes
+  // into the profile does not stop the next start.
+  const large = at('large lists');
+  await prepare(large, '1.0.10', '||synthetic.test^\n');
+  const slow = at('slow');
+  await mkdir(slow);
+  // Stands in for a long copy: it goes on writing into its destination until it is stopped.
+  await writeFile(join(slow, 'cp'), `#!/bin/sh\neval "into=\\\${$#}"\necho $$ > '${at('copying')}'\ni=0\nwhile [ $i -lt 3000 ]; do : > "$into/f$i" 2>/dev/null; i=$((i+1)); done\nsleep 30\n`);
+  await chmod(join(slow, 'cp'), 0o755);
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    const interrupted = at(`interrupted-${signal}`);
+    const settings = {REB_BRAVE_PROFILE:interrupted, REB_BRAVE_COMPONENTS:large};
+    await rm(at('copying'), {force:true});
+    const [argv, spawning] = options({...settings, PATH:`${slow}:${process.env.PATH}`});
+    const child = spawn(shell, argv, {...spawning, stdio:'ignore'});
+    const ended = new Promise(resolve => child.on('close', resolve));
+    while (!(await readFile(at('copying'), 'utf8').catch(() => '')).endsWith('\n')) await new Promise(done => setTimeout(done, 20));
+    const copy = Number(await readFile(at('copying'), 'utf8'));
+    child.kill(signal);
+    await ended;
+    const running = () => { try { process.kill(copy, 0); return true; } catch { return false; } };
+    try {
+      if (signal === 'SIGTERM') assert.equal(running(), false, 'the copy ends with its launcher');
+      started(launch(settings));
+      assert.deepEqual(await readdir(join(interrupted, defaultList)), ['1.0.10']);
+    } finally {
+      if (running()) process.kill(copy, 'SIGKILL');
+    }
+  }
+  console.log('PASS filter lists: a stopped or killed launcher leaves a profile the next start can use');
+
+  // The two waits for the profile share their seconds.
+  assert.match(launcher, /profile_release_wait_seconds - \$\{profile_waited_seconds:-0\}/, 'the two profile waits share their seconds');
 
   // Only the lists Brave compiled in this session make it "loaded".
   const wait = section('if [[ "${shields_lists_state:-off}" == loading ]]; then\n  shields_lists_state=not_confirmed', '# This launch never opens a DevTools');
   const record = section('# Record whether Brave loaded the lists', 'broker_pid=""');
   const summary = section('case "${shields_lists_state}" in', 'if [[ "${capture_canvas_images}" == 1 ]]; then\n  echo "Canvas');
-  const answer = async compiledNow => {
+  const answer = async (compiledNow, second) => {
     await rm(dirname(compiled), {recursive:true, force:true});
     if (compiledNow) await put(compiled, 'compiled');
     await writeFile(at('configuration'), '{"shields_lists": {\n    "state": "loading",\n    "components": 2\n  }}');
     const result = spawnSync(shell, ['-c', `set -euo pipefail; brave_pid=$$; embedded_session=0; shields_lists_state=loading
 shields_lists_version=1.0.10; profile_path="$1"; capture_configuration_path="$2"; capture_configuration_temporary="$2.tmp"
 ${record}
-${wait.replace('SECONDS + 30', 'SECONDS + 1')}
+SECONDS=${second}
+${wait}
+((SECONDS <= ${second} + 5)) || { echo "waited until second \${SECONDS}" >&2; exit 1; }
 ${summary}`, 'sh', profile, at('configuration')], {encoding:'utf8'});
     assert.equal(result.status, 0, result.stderr);
     return [JSON.parse(await readFile(at('configuration'), 'utf8')).shields_lists.state, result.stdout];
   };
-  const [loaded, says] = await answer(true);
-  assert.equal(loaded, 'loaded');
+  // The app gives up on a start after 60 seconds. However late the launch comes
+  // to this wait, it is over by second 50, and it looks at least once.
+  for (const second of [0, 49, 55]) assert.equal((await answer(true, second))[0], 'loaded', `${second}`);
+  const [, says] = await answer(true, 0);
   assert.match(says, /^Shields filter lists: on, default list 1\.0\.10;/);
-  const [unconfirmed, doubts] = await answer(false);
+  const [unconfirmed, doubts] = await answer(false, 49);
   assert.equal(unconfirmed, 'not_confirmed');
+  assert.equal((await answer(false, 55))[0], 'not_confirmed');
   assert.match(doubts, /^Shields filter lists: not confirmed;/);
   assert.doesNotMatch(launcher, /as (?:in )?the official Brave/);
   // The updater never reaches Brave's server, with lists or without.

@@ -45,10 +45,11 @@ pub(super) fn summary(disk: &Disk) -> RecordingSummary {
             "the reader and reb-recording-verify disagree: {summary:#?}\n{}",
             String::from_utf8_lossy(&out.stdout)
         );
-        // The verifier does not read the inputs, so what it calls inputs only
-        // the reader may still refuse for a value that was not held.
-        assert!(
-            summary.verdict != "inputs_complete" || code == 3,
+        // Both judge the inputs of a light recording: the reader by decoding,
+        // the verifier by the marks alone.
+        assert_eq!(
+            summary.verdict == "inputs_complete",
+            code == 3,
             "the reader and reb-recording-verify disagree: {summary:#?}\n{}",
             String::from_utf8_lossy(&out.stdout)
         );

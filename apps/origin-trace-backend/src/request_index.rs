@@ -44,7 +44,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/3";
+const LAYOUT: &str = "reb-request-index-v2/4";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -195,6 +195,9 @@ struct Row {
     decoded: Option<i64>,
     cache: bool,
     worker_served: bool,
+    /// Shields refused the request (`blocked`) or answered it themselves
+    /// (`replaced`); protocol/native-network-v3.md.
+    shields: Option<String>,
     /// A `memory_cache_reuse` row (protocol/native-network-v3.md) and its
     /// static-data flag.
     memory_cache: bool,
@@ -385,9 +388,11 @@ impl RequestIndex {
         }
     }
 
-    /// Folds what the store gained until `deadline`; the background indexer
-    /// folds the rest. A rewritten or replaced store rebuilds from byte 0.
-    pub fn refresh(&mut self, deadline: Instant) -> Result<()> {
+    /// Folds what the store gained for `slice`; the background indexer folds
+    /// the rest. A rewritten or replaced store rebuilds from byte 0. The slice
+    /// starts once the index is open, so a slow first open on a busy machine
+    /// cannot use it up and answer with nothing folded.
+    pub fn refresh(&mut self, slice: Duration) -> Result<()> {
         if !self.legacy_removed {
             // A read-only evidence directory keeps its old file.
             let _ = self.remove_legacy();
@@ -399,7 +404,7 @@ impl RequestIndex {
                     &mut file,
                     &position,
                     u64::MAX,
-                    deadline,
+                    Instant::now() + slice,
                     RECORD_BYTES,
                     "The evidence store contains an oversized event",
                     &mut Batch::default(),
@@ -447,8 +452,8 @@ impl RequestIndex {
         Ok(())
     }
 
-    fn read(&mut self) -> Result<()> {
-        self.refresh(Instant::now() + READ_FOLD)
+    pub fn read(&mut self) -> Result<()> {
+        self.refresh(READ_FOLD)
     }
 
     /// Whether the index has folded every complete record in the store, as of
@@ -521,10 +526,19 @@ impl RequestIndex {
             .map_or((0, 0), |position| (position.indexed_to, position.file_end))
     }
 
+    /// What an answer derived from the index is cached and tagged under. It
+    /// names how far the index had read, not only that it was caught up: an
+    /// index caught up with an empty store and one caught up with a long one
+    /// must never share a tag, or the answer read between them is served for
+    /// as long as the store stays the same.
     pub fn progress_marker(&self) -> String {
         match &self.position {
-            Some(_) if self.is_caught_up() => "caught-up".to_owned(),
-            Some(position) => position.indexed_to.to_string(),
+            Some(position) => format!(
+                "{}:{}:{}",
+                position.epoch,
+                position.indexed_to,
+                self.is_caught_up()
+            ),
             None => "unopened".to_owned(),
         }
     }

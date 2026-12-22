@@ -29,10 +29,15 @@
     "inline_json_limit_bytes": 131072,
     "page": {
       "extension": "x-reb-mcp-page",
-      "description": "An operation that lists x-reb-mcp-page.parameters is paged: when its result exceeds inline_json_limit_bytes compact or pretty-printed, reb-api mcp halves each listed parameter (from the value given, or the parameter's schema default) and sends the request again, until the result fits or every parameter is 1; only then does the structural summary apply. The result's request or offset fields say which page was returned, and its next_* offsets continue it. An operation may also map query parameters to result fields under x-reb-mcp-page.pin: each smaller page is asked with each such parameter set to that field of the result it replaces, when the value is valid against the parameter's schema, so it continues the same document instead of asking for a new one (a browser snapshot is walked once, not once per round). The provider itself never cuts a document to fit a transport."
+      "description": "An operation that lists x-reb-mcp-page.parameters is paged. When its result is over inline_json_limit_bytes as compact JSON, reb-api mcp lowers each listed parameter (from the value given, else x-reb-mcp-defaults, else the parameter's schema default) in proportion to the result's size, at least by half, and sends the request again, until the result fits or every parameter is 1. A result over 64 MiB, which is not read to its end, is lowered the same way. Every paged result carries mcp_page: limits, the page parameters it was read with; lowered_from, the ones asked for when they were higher; and next, the whole arguments of the next page, or null at the last row. next follows x-reb-mcp-page.next, a list of rules of which the first that continues is used: when compares result fields, given as JSON pointers, with values; more needs at least one of its fields to be true; cursor maps query parameters to the result fields that hold their next value, where a * step stands for the first row that has one; end gives a list that has ended its total, so that a page of several lists does not repeat it; set gives a parameter a fixed value. An operation may also map query parameters to result fields under pin: each smaller or later page is asked with that field of the result it follows, when the value is valid against the parameter's schema, so it continues the same document instead of asking for a new one (a browser snapshot is walked once, not once per page). drop names parameters that only found the first page, such as byte_offset. The provider itself never cuts a document to fit a transport."
+    },
+    "defaults": {
+      "extension": "x-reb-mcp-defaults",
+      "description": "Arguments the projection sends when a call leaves them out, shown as the default in its input schema. The HTTP API keeps its own defaults, which are whole answers for the local UI."
     },
     "binary_inline": false,
     "oversized_json": "structural_summary",
+    "oversized_json_description": "A result still over inline_json_limit_bytes once every page parameter is 1, or of an operation without one, is cut instead: mcp_projection structural_summary with bytes, limit, sha256, next_step, the arguments it was read with, mcp_page when it is paged, and document, the start of the result. In document a cut list is {count, scalar_counts, rows, part}, a cut object {keys, entries, part} and a cut text {bytes, text, part}. Every GET and every read-only POST takes a part argument that no request carries: with the same arguments and a part such as /results@50, the projection reads the operation again and returns the rows, entries, text or value from there, with offset, total, returned and next_part, null at the end. sha256 is of the whole result, so a part whose sha256 differs belongs to a changed answer. A call with effects is not repeated and its cut result names no part. Cut results and parts omit content below --allow-content, whatever other flags the connection has.",
     "summary_string_chars": 160,
     "protocols": [
       "2024-11-05",
@@ -103,7 +108,7 @@
         "search_artifact_text",
         "export_requests_har"
       ],
-      "description": "Credential header values, cookie values and received Set-Cookie lines, and the header blocks and cookie lists that hold them, are returned only when a request passes credential_values=1. The projection never lists that parameter in a tool's input schema, so a model cannot ask for it, and passes credential_values=1 on these operations with --allow-content, which --permission full implies. Below Full access they stay withheld. A header document larger than the inline limit returns a structural summary; get_artifact_text then reads each block or list it names by artifact_id in bounded pages."
+      "description": "Credential header values, cookie values and received Set-Cookie lines, and the header blocks and cookie lists that hold them, are returned only when a request passes credential_values=1. The projection never lists that parameter in a tool's input schema, so a model cannot ask for it, and passes credential_values=1 on these operations with --allow-content, which --permission full implies. Below Full access they stay withheld. A header document larger than the inline limit is cut to its start and read on in parts; get_artifact_text also reads each block or list it names by artifact_id in bounded pages."
     },
     "page_text": {
       "flag": "--allow-content",
@@ -167,7 +172,7 @@
         "export_requests_har",
         "get_browser_screenshot"
       ],
-      "description": "Operations whose purpose is captured content (source, bytecode, disassembly and request and response bodies) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted below the inline limit. Larger documents still return a structural summary, so content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit, and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, so without --allow-content it is refused before any request."
+      "description": "Operations whose purpose is captured content (source, bytecode, disassembly and request and response bodies) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted. Larger content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit (view=text for the text alone), and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, so without --allow-content it is refused before any request."
     },
     "session_start": {
       "tool": "start_live_session",
@@ -1812,7 +1817,7 @@
       "get": {
         "operationId": "get_cookie_provenance",
         "summary": "get cookie provenance",
-        "description": "What touched one cookie name in a session (\"Cookies\" in protocol/native-network-v3.md): the document.cookie and Cookie Store API calls that wrote or read it anywhere in the session, with frame, count, script frame and stack digest, which the request index locates (script_coverage says whether every call was read); and, from every cookie list of the session's indexed requests, also located by the index and each distinct list read once, the responses that set it, with attributes and block reasons, and the requests that sent it. coverage.complete is false while the index is still catching up with the store, so an absent response or request is then unknown. Each distinct script position resolves to source once. A sent cookie names the script writes whose value SHA-256 equals its own. Values are withheld with their length and SHA-256 unless credential_values=1, which reb-api mcp passes only with --allow-content (--permission full). A script record keeps 24 name bytes, so a longer name matches by length and prefix. A document.cookie read names each cookie it returned, at most 360 per read; read_coverage counts the reads that may hold the name without naming it.",
+        "description": "What touched one cookie name in a session (\"Cookies\" in protocol/native-network-v3.md): the document.cookie and Cookie Store API calls that wrote or read it anywhere in the session, with frame, count, script frame and stack digest, which the request index locates (script_coverage says whether every call was read); and, from every cookie list of the session's indexed requests, also located by the index and each distinct list read once, the responses that set it, with attributes and block reasons, and the requests that sent it. coverage.complete is false while the index is still catching up with the store, so an absent response or request is then unknown. Each distinct script position resolves to source once. A sent cookie names the script writes whose value SHA-256 equals its own. Values are withheld with their length and SHA-256 unless credential_values=1, which reb-api mcp passes only with --allow-content (--permission full). A script record keeps 24 name bytes, so a longer name matches by length and prefix. set_by, script and sent_with are whole unless offset or limit asks for a page of each. A document.cookie read names each cookie it returned, at most 360 per read; read_coverage counts the reads that may hold the name without naming it.",
         "tags": [
           "request-cookies"
         ],
@@ -1931,8 +1936,45 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Rows to skip in each of set_by, script and sent_with. With offset or limit the answer is one page, and its page member says each list's total and the next_offset, null once every list has ended. Without both it is whole.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows of each of set_by, script and sent_with in the page, 500 when only offset is given. reb-api mcp asks for 200 at a time unless told otherwise.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
           }
         ],
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/page/next_offset"
+              }
+            }
+          ]
+        },
+        "x-reb-mcp-defaults": {
+          "limit": 200
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -2193,6 +2235,24 @@
             }
           }
         ],
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "pin": {
+            "generation": "generation"
+          },
+          "next": [
+            {
+              "cursor": {
+                "cursor": "/next_cursor"
+              }
+            }
+          ]
+        },
+        "x-reb-mcp-defaults": {
+          "limit": 1000
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -2378,6 +2438,21 @@
             }
           }
         ],
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "pin": {
+            "generation": "generation"
+          },
+          "next": [
+            {
+              "cursor": {
+                "cursor": "/next_cursor"
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -2604,7 +2679,7 @@
       "get": {
         "operationId": "get_events",
         "summary": "Read native events, optionally filtered and paged",
-        "description": "Without filters this is the Origin Trace UI polling window: the newest events of the last 64 MiB plus an independent network window. Its gap and drop counts cover the whole store once the event index has caught up (event_window scope store), and the windows then end where the index does; read older events with before=event_window.next_before. With any filter or cursor it scans complete records from the cursor (default: newest first), returns up to limit matches unchanged, and adds a query object with next_before and next_after cursors. Filters combine with AND. Gap fields then describe only the scanned byte range (a sequence number stored outside it counts as absent, so sequence_gaps there is not a loss count), and network_events is empty: select network records with category=network. Network requests: request_body (22) gives each body's length, type and digest, and request_target (23) the path and query only when the session retains request content; response_body (33), in those sessions only, says whether each response body was retained, partial, refused or never observed, names its response_body artifact and joins its response_started parent; select one request with request_id. request_headers (30) and response_headers (31) summarize each header block in those sessions; read them with get_request_headers. Invocation sites: js_invocation_start (24), js_invocation_settle (25) and js_invocation_request (26) give armed calls and the requests made inside them. Each also includes js_invocation beside the hex (JsInvocationDecode): status decoded with kind start, settle or request, never a value digest; status invalid has no fields. wasm_execution_outcome (27) records a trap or that an instrumented Wasm call is still executing. A sample refused by a function, module, call-site, or a full one-second stream window is wasm_dispatch_overflow (28) or wasm_indirect_overflow (29): a compact identity, not a full observation. Payloads stay hex. wasm_dispatch_observation and wasm_indirect_observation also include wasm_observation beside that hex, decoded without an opcode workspace. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. callee_function_index is 0 unless resolution is resolved. status invalid carries no fields. Version 1 decodes as not observed. Any other payload version is invalid with no fields, not a version-2 prefix. The record is protocol 3, category vm, and flags 0.  wasm_dispatch_overflow and wasm_indirect_overflow include wasm_overflow beside that hex. status decoded names kind identity or omitted. An identity names ring_index, function_index, and module_byte_offset, plus selector and arm_count, or table_index, slot, and resolution. An omitted record names omitted_count and no site. status invalid carries no fields. With any filter or cursor, debugger observations, request_watch_match (40) through dom_mutation (45), include debugger_observation beside that hex (DebuggerObservationDecode); the unfiltered polling window does not. status decoded carries the fields get_native_debugger lists, site (the listener, timer callback or throw site, resolved to the retained script's url, line, column and function name, or a reason with its raw script_id and position; every site in up to 4 scripts per page, newest records first, the rest deferred with source_limit until the same cursor is read again) and stack_read, the exact arguments of get_request_stack (stack_read_operation) for its stack; status invalid has no fields. Unknown parameters are rejected. Use a small limit through MCP and page with query.next_before.",
+        "description": "Without filters this is the Origin Trace UI polling window: the newest events of the last 64 MiB plus an independent network window. Its gap and drop counts cover the whole store once the event index has caught up (event_window scope store), and the windows then end where the index does; read older events with before=event_window.next_before. With any filter or cursor it scans complete records from the cursor (default: newest first), returns up to limit matches unchanged, and adds a query object with next_before and next_after cursors. Filters combine with AND. Gap fields then describe only the scanned byte range (a sequence number stored outside it counts as absent, so sequence_gaps there is not a loss count), and network_events is empty: select network records with category=network. Network requests: request_body (22) gives each body's length, type and digest, and request_target (23) the path and query only when the session retains request content; response_body (33), in those sessions only, says whether each response body was retained, partial, refused or never observed, names its response_body artifact and joins its response_started parent; select one request with request_id. request_headers (30) and response_headers (31) summarize each header block in those sessions; read them with get_request_headers. Invocation sites: js_invocation_start (24), js_invocation_settle (25) and js_invocation_request (26) give armed calls and the requests made inside them. Each also includes js_invocation beside the hex (JsInvocationDecode): status decoded with kind start, settle or request, never a value digest; status invalid has no fields. wasm_execution_outcome (27) records a trap or that an instrumented Wasm call is still executing. A sample refused by a function, module, call-site, or a full one-second stream window is wasm_dispatch_overflow (28) or wasm_indirect_overflow (29): a compact identity, not a full observation. Payloads stay hex. wasm_dispatch_observation and wasm_indirect_observation also include wasm_observation beside that hex, decoded without an opcode workspace. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. callee_function_index is 0 unless resolution is resolved. status invalid carries no fields. Version 1 decodes as not observed. Any other payload version is invalid with no fields, not a version-2 prefix. The record is protocol 3, category vm, and flags 0.  wasm_dispatch_overflow and wasm_indirect_overflow include wasm_overflow beside that hex. status decoded names kind identity or omitted. An identity names ring_index, function_index, and module_byte_offset, plus selector and arm_count, or table_index, slot, and resolution. An omitted record names omitted_count and no site. status invalid carries no fields. With any filter or cursor, debugger observations, request_watch_match (40) through dom_mutation (45), include debugger_observation beside that hex (DebuggerObservationDecode); the unfiltered polling window does not. status decoded carries the fields get_native_debugger lists, site (the listener, timer callback or throw site, resolved to the retained script's url, line, column and function name, or a reason with its raw script_id and position; every site in up to 4 scripts per page, newest records first, the rest deferred with source_limit until the same cursor is read again) and stack_read, the exact arguments of get_request_stack (stack_read_operation) for its stack; status invalid has no fields. Unknown parameters are rejected. Page with query.next_before or query.next_after.",
         "tags": [
           "events"
         ],
@@ -2830,6 +2905,38 @@
             }
           }
         ],
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "when": {
+                "/query/direction": "forward"
+              },
+              "more": [
+                "/query/limited",
+                "/query/budget_exhausted"
+              ],
+              "cursor": {
+                "after": "/query/next_after"
+              }
+            },
+            {
+              "when": {
+                "/query/direction": "backward"
+              },
+              "cursor": {
+                "before": "/query/next_before"
+              }
+            },
+            {
+              "cursor": {
+                "before": "/event_window/next_before"
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -2863,7 +2970,7 @@
       "get": {
         "operationId": "get_requests",
         "summary": "Page through every network request of the session",
-        "description": "One row per request of the whole session, from an on-disk index the backend folds incrementally from the event store and keeps beside it (protocol/request-index-v2.md), so counts, filters, search and paging cover every request of the session with no row limit. A row is a Traffic row: method, path (URL path and query only when the session retained request content, else the host), status, type, time, tab, domain and the root event that get_origin_trace takes. Default order is capture order, oldest first. Page with offset and limit; pass a previous answer's through to keep paging the same requests, and since to count rows added after it. total and matching are exact for the indexed bytes; index.complete is false while a large store is still being indexed in the background, and index counts unreadable records. Read one request's records with get_events: for each member pass its session_id, process_id and request_id with category=network, after=first_offset and limit set to that member's records. Each row also carries the recorded transfer and resource sizes, MIME type, protocol, initiator class and response time; the answer adds the matching sizes, hidden_internal and a 120-bucket start timeline. Unknown parameters are rejected. Use a small limit, such as 50, through MCP.",
+        "description": "One row per request of the whole session, from an on-disk index the backend folds incrementally from the event store and keeps beside it (protocol/request-index-v2.md), so counts, filters, search and paging cover every request of the session with no row limit. A row is a Traffic row: method, path (URL path and query only when the session retained request content, else the host), status, type, time, tab, domain and the root event that get_origin_trace takes. Default order is capture order, oldest first. Page with offset and limit; pass a previous answer's through to keep paging the same requests, and since to count rows added after it. total and matching are exact for the indexed bytes; index.complete is false while a large store is still being indexed in the background, and index counts unreadable records. Read one request's records with get_events: for each member pass its session_id, process_id and request_id with category=network, after=first_offset and limit set to that member's records. Each row also carries the recorded transfer and resource sizes, MIME type, protocol, initiator class and response time; the answer adds the matching sizes, hidden_internal and a 120-bucket start timeline. Unknown parameters are rejected.",
         "tags": [
           "events"
         ],
@@ -3167,6 +3274,21 @@
               }
             }
           }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "pin": {
+            "through": "through"
+          },
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next_offset"
+              }
+            }
+          ]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -4521,7 +4643,7 @@
       "get": {
         "operationId": "export_requests_har",
         "summary": "Export the selected Traffic rows as one HAR archive",
-        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote; the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, and complete false with the error when the export stopped after it began. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify; a response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, with no page, or rows with the exact row IDs to export in their order. Through MCP it is a content read, listed only with --allow-content, and a large archive returns a structural summary.",
+        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote; the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, and complete false with the error when the export stopped after it began. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify; a response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, or rows with the exact row IDs to export in their order. It is whole unless offset or limit asks for a page of rows; through, from _reb.index, keeps the pages on the same requests. A page also ends before the row that would take it past 116 KiB, and a row that failed is named by error and skipped by next_offset. Through MCP it is a content read, listed only with --allow-content, and is read in pages.",
         "tags": [
           "events"
         ],
@@ -4730,6 +4852,28 @@
               ],
               "default": "0"
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Rows to skip in the request rows the filters select, each with every entry of its hops. With offset or limit the answer is one page, and its page member says each list's total and the next_offset, null once every list has ended. Without both it is whole.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows of the request rows the filters select, each with every entry of its hops in the page, 500 when only offset is given. reb-api mcp asks for 50 at a time unless told otherwise.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
           }
         ],
         "responses": {
@@ -4807,6 +4951,24 @@
               }
             }
           }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/log/_reb/page/next_offset"
+              }
+            }
+          ],
+          "pin": {
+            "through": "/log/_reb/index/through"
+          }
+        },
+        "x-reb-mcp-defaults": {
+          "limit": 50
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -5048,6 +5210,25 @@
             }
           }
         },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "when": {
+                "/query/direction": "forward"
+              },
+              "more": [
+                "/query/limited",
+                "/query/budget_exhausted"
+              ],
+              "cursor": {
+                "after": "/query/next_after"
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -5268,6 +5449,33 @@
             }
           }
         ],
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "when": {
+                "/query/direction": "forward"
+              },
+              "more": [
+                "/query/limited",
+                "/query/budget_exhausted"
+              ],
+              "cursor": {
+                "after": "/query/next_after"
+              }
+            },
+            {
+              "when": {
+                "/query/direction": "backward"
+              },
+              "cursor": {
+                "before": "/query/next_before"
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -5301,7 +5509,7 @@
       "get": {
         "operationId": "get_vm_analysis",
         "summary": "get vm analysis",
-        "description": "May calculate and write local analysis cache even on GET. Lists every analyzed artifact: the full document is streamed from the published canonical bytes, so a long session's read costs no more memory than a short one's. view=findings lists only failed results and candidate or likely-vm tiers and counts the rest in results_view. Optional exact native request projection requires request_id, session_id, root_process_id and root_sequence_number together, or all four omitted. It selects only an explicit request-start to response-start to acknowledged captured response-body chain; absent or ambiguous linkage yields no matching results, never a URL/time/CDP heuristic or frame-correlation fallback. runtime_context counts frame records as correlation, not causation. A 304 check happens after loading analysis; the full selector and the view are included in the ETag.",
+        "description": "May calculate and write local analysis cache even on GET. Lists every analyzed artifact: the full document is streamed from the published canonical bytes, so a long session's read costs no more memory than a short one's. With offset and limit it is one page of results. view=findings lists only failed results and candidate or likely-vm tiers and counts the rest in results_view. Optional exact native request projection requires request_id, session_id, root_process_id and root_sequence_number together, or all four omitted. It selects only an explicit request-start to response-start to acknowledged captured response-body chain; absent or ambiguous linkage yields no matching results, never a URL/time/CDP heuristic or frame-correlation fallback. runtime_context counts frame records as correlation, not causation. The analysis goes on when its reader leaves and is kept for the next one, so with wait_ms a read of a long session answers 202 with its progress and is repeated until it is done. A 304 check happens after loading analysis; the full selector and the view are included in the ETag.",
         "tags": [
           "analysis"
         ],
@@ -5325,6 +5533,16 @@
               "ETag": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The analysis is still running and goes on without this request. Only a request with wait_ms gets this answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmAnalysisRunning"
                 }
               }
             }
@@ -5444,8 +5662,58 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Rows to skip in results. With offset or limit the answer is one page, and its page member says each list's total and the next_offset, null once every list has ended. Without both it is whole.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows of results in the page, 500 when only offset is given. reb-api mcp asks for 100 at a time unless told otherwise.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Longest wait in milliseconds, at most 60000. An analysis that takes longer answers 202 with how far it is, goes on, and is kept for the next request. Without it the request waits until the analysis is done.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            }
           }
         ],
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/page/next_offset"
+              }
+            }
+          ]
+        },
+        "x-reb-mcp-defaults": {
+          "limit": 100,
+          "wait_ms": 10000
+        },
+        "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -5483,7 +5751,7 @@
               "symbol": "App::vm_analysis_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
+              "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
               "symbol": "analysis_input_signature"
             }
           ]
@@ -5497,7 +5765,7 @@
       "get": {
         "operationId": "get_vm_opcode_workspace",
         "summary": "get VM opcode workspace",
-        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. A 304 check happens after loading analysis.",
+        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. The analysis goes on when its reader leaves and is kept for the next one, so with wait_ms a read of a long session answers 202 with its progress and is repeated until it is done. A 304 check happens after loading analysis.",
         "tags": [
           "analysis"
         ],
@@ -5521,6 +5789,16 @@
               "ETag": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The analysis is still running and goes on without this request. Only a request with wait_ms gets this answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmAnalysisRunning"
                 }
               }
             }
@@ -5582,8 +5860,23 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Longest wait in milliseconds, at most 60000. An analysis that takes longer answers 202 with how far it is, goes on, and is kept for the next request. Without it the request waits until the analysis is done.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            }
           }
         ],
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-mcp-defaults": {
+          "wait_ms": 10000
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -5625,7 +5918,7 @@
               "symbol": "App::opcode_workspace_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
+              "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
               "symbol": "analysis_input_signature"
             }
           ]
@@ -5851,6 +6144,18 @@
           }
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next_offset"
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -6017,6 +6322,21 @@
           }
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
+        "x-reb-mcp-page": {
+          "parameters": [
+            "length"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next_offset"
+              }
+            }
+          ]
+        },
+        "x-reb-mcp-defaults": {
+          "length": 65536
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -6833,7 +7153,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Functions in the page. A page also stops at 116 KiB. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page).",
+            "description": "Functions in the page. A page also stops at 116 KiB. A page parameter: reb-api mcp lowers it until the result fits the inline limit (x-reb-mcp-page).",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -6938,6 +7258,13 @@
         "x-reb-mcp-page": {
           "parameters": [
             "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "after": "/next_after"
+              }
+            }
           ]
         },
         "x-source": "apps/origin-trace-backend/src/wasm_annotations/listing.rs",
@@ -7143,7 +7470,7 @@
       "get": {
         "operationId": "get_wasm_functions",
         "summary": "List a captured WebAssembly module's functions",
-        "description": "Inert function list for a hash-verified core WASM artifact: each defined function's index, byte range and type index, without decoding an instruction. Names come from the name section, then exports, as escaped single-line text. Every defined function is listed; a partial status and omissions say when the module's sections could not be read to the end. Researcher names of this module's functions are listed separately in analyst_names as [index, name] pairs, beside the captured names; past one page, next_after continues in get_wasm_annotations.",
+        "description": "Inert function list for a hash-verified core WASM artifact: each defined function's index, byte range and type index, without decoding an instruction. Names come from the name section, then exports, as escaped single-line text. Every defined function is listed, or a page of them with offset and limit; a partial status and omissions say when the module's sections could not be read to the end. Researcher names of this module's functions are listed separately in analyst_names as [index, name] pairs, beside the captured names; past one page, next_after continues in get_wasm_annotations.",
         "tags": [
           "artifacts"
         ],
@@ -7156,6 +7483,28 @@
               "type": "string",
               "pattern": "^[1-9][0-9]*$",
               "description": "Canonical nonzero unsigned 64-bit artifact ID"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Rows to skip in functions. With offset or limit the answer is one page, and its page member says each list's total and the next_offset, null once every list has ended. Without both it is whole.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows of functions in the page, 500 when only offset is given. reb-api mcp asks for 2000 at a time unless told otherwise.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
             }
           }
         ],
@@ -7241,6 +7590,21 @@
             }
           }
         },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/page/next_offset"
+              }
+            }
+          ]
+        },
+        "x-reb-mcp-defaults": {
+          "limit": 2000
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -7276,7 +7640,7 @@
       "get": {
         "operationId": "get_wasm_function_graph",
         "summary": "Basic blocks for one WebAssembly function",
-        "description": "Declared static control flow for one defined function of a hash-verified core WASM artifact. Blocks and edges come from the same decoder as inspect_wasm; every edge carries a kind and an unresolved target stays labeled with a null destination. complete is always false: reachable here is not observed execution and the drawing is not a proof. Every block, edge and row is returned, for a body up to the 7,654,321-byte limit web engines enforce, and the document streams once the function has decoded. Exception edges run from each instruction that may throw to the handlers that may catch it; a throw no clause certainly catches is also an unresolved edge. A partial status with omissions names a label that points past the frames. Never executes the module. The function's researcher name is analyst_name and its module's names are analyst_names, so a call row's target index resolves; its researcher comments are analyst_comments.",
+        "description": "Declared static control flow for one defined function of a hash-verified core WASM artifact. Blocks and edges come from the same decoder as inspect_wasm; every edge carries a kind and an unresolved target stays labeled with a null destination. complete is always false: reachable here is not observed execution and the drawing is not a proof. Every block, edge and row is returned, or a page of each with offset and limit, for a body up to the 7,654,321-byte limit web engines enforce, and the document streams once the function has decoded. Exception edges run from each instruction that may throw to the handlers that may catch it; a throw no clause certainly catches is also an unresolved edge. A partial status with omissions names a label that points past the frames. Never executes the module. The function's researcher name is analyst_name and its module's names are analyst_names, so a call row's target index resolves; its researcher comments are analyst_comments.",
         "tags": [
           "artifacts"
         ],
@@ -7299,6 +7663,28 @@
             "schema": {
               "type": "integer",
               "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Rows to skip in each of blocks, edges and rows. With offset or limit the answer is one page, and its page member says each list's total and the next_offset, null once every list has ended. Without both it is whole.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows of each of blocks, edges and rows in the page, 500 when only offset is given. reb-api mcp asks for 1000 at a time unless told otherwise.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
               "maximum": 4294967295
             }
           }
@@ -7384,6 +7770,21 @@
               }
             }
           }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/page/next_offset"
+              }
+            }
+          ]
+        },
+        "x-reb-mcp-defaults": {
+          "limit": 1000
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -7531,7 +7932,7 @@
             "name": "node_limit",
             "in": "query",
             "required": false,
-            "description": "Nodes in the page, at least 1. Default 256. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page).",
+            "description": "Nodes in the page, at least 1. Default 256. A page parameter: reb-api mcp lowers it until the result fits the inline limit (x-reb-mcp-page).",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -7553,7 +7954,7 @@
             "name": "source_limit",
             "in": "query",
             "required": false,
-            "description": "Sources in the page, at least 1. Default 100. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page).",
+            "description": "Sources in the page, at least 1. Default 100. A page parameter: reb-api mcp lowers it until the result fits the inline limit (x-reb-mcp-page).",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -7612,7 +8013,7 @@
             "name": "sink_limit",
             "in": "query",
             "required": false,
-            "description": "Sinks in the page, at least 1. Default 100. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page).",
+            "description": "Sinks in the page, at least 1. Default 100. A page parameter: reb-api mcp lowers it until the result fits the inline limit (x-reb-mcp-page).",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -7671,7 +8072,7 @@
             "name": "join_limit",
             "in": "query",
             "required": false,
-            "description": "Incoming entries listed for each join of the page, at least 1. Default 64. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page).",
+            "description": "Incoming entries listed for each join of the page, at least 1. Default 64. A page parameter: reb-api mcp lowers it until the result fits the inline limit (x-reb-mcp-page).",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -7757,6 +8158,28 @@
             "source_limit",
             "sink_limit",
             "join_limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "join_offset": "/joins/*/next_incoming_offset"
+              }
+            },
+            {
+              "cursor": {
+                "node_offset": "/next_node_offset",
+                "source_offset": "/sources/next_offset",
+                "sink_offset": "/sinks/next_offset"
+              },
+              "end": {
+                "node_offset": "/node_count",
+                "source_offset": "/sources/filtered_count",
+                "sink_offset": "/sinks/filtered_count"
+              },
+              "set": {
+                "join_offset": 0
+              }
+            }
           ]
         },
         "x-reb-execution": {
@@ -7851,7 +8274,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Sites in the page, at least 1. Default 100. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page).",
+            "description": "Sites in the page, at least 1. Default 100. A page parameter: reb-api mcp lowers it until the result fits the inline limit (x-reb-mcp-page).",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -7934,6 +8357,13 @@
         "x-reb-mcp-page": {
           "parameters": [
             "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next_offset"
+              }
+            }
           ]
         },
         "x-reb-execution": {
@@ -8119,6 +8549,18 @@
             }
           }
         },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "row_limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "row_offset": "/row_window/next_offset"
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -8174,12 +8616,23 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Runs to return, 1 to 64, default 1. Through reb-api mcp a listing larger than the inline limit is asked for again with half the limit; one record larger than it, such as one that echoes large memory writes, returns a structural summary. Memory a run read is read in pages with get_wasm_run_memory.",
+            "description": "Runs to return, 1 to 64, default 1. next_offset continues. Memory a run read is read in pages with get_wasm_run_memory.",
             "schema": {
               "type": "integer",
               "minimum": 1,
               "maximum": 64,
               "default": 1
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Runs to skip, newest first. Default 0; next_offset continues.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           }
         ],
@@ -8228,6 +8681,13 @@
         "x-reb-mcp-page": {
           "parameters": [
             "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next_offset"
+              }
+            }
           ]
         },
         "x-source": "apps/origin-trace-backend/src/wasm_run.rs",
@@ -8512,6 +8972,13 @@
         "x-reb-mcp-page": {
           "parameters": [
             "length"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "start": "/next_start"
+              }
+            }
           ]
         },
         "x-source": "apps/origin-trace-backend/src/wasm_run.rs",
@@ -8655,6 +9122,18 @@
             }
           }
         },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "row_limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "row_offset": "/functions/suggestion_window/next_offset"
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -8694,7 +9173,7 @@
       "get": {
         "operationId": "get_wasm_pseudocode",
         "summary": "Readable lifted listing of one WebAssembly function",
-        "description": "A readable lift of one defined function of a hash-verified core WASM artifact: the operand stack is simulated with declared effects and instructions fold into nested expressions (l3 = i32.load(l1, offset 8) + 1), calls by name, if/else, loops, br_table as a switch and call_indirect with its type and table. Every instruction is owned by exactly one line, checked on each lift, and every line carries the original module byte ranges it covers. Folding keeps calls, memory, globals, traps and branches in byte order, and local writes in order with calls and throws a handler in the same function can catch. What the lift does not model stays the raw instruction text on a fallback line, counted by reason in fallbacks. Names come only from the name section, exports and imports. text is captured content and is omitted below --allow-content; line structure, ranges, counts, the nesting summary and callee names are returned at every level. Lines are paged with line_offset and line_limit; window.next_line_offset continues. A module or function that does not validate gets a named 422 error instead of a listing. Never executes the module.",
+        "description": "A readable lift of one defined function of a hash-verified core WASM artifact: the operand stack is simulated with declared effects and instructions fold into nested expressions (l3 = i32.load(l1, offset 8) + 1), calls by name, if/else, loops, br_table as a switch and call_indirect with its type and table. Every instruction is owned by exactly one line, checked on each lift, and every line carries the original module byte ranges it covers. Folding keeps calls, memory, globals, traps and branches in byte order, and local writes in order with calls and throws a handler in the same function can catch. What the lift does not model stays the raw instruction text on a fallback line, counted by reason in fallbacks. Names come only from the name section, exports and imports. text is captured content and is omitted below --allow-content; line structure, ranges, counts, the nesting summary and callee names are returned at every level. Lines are paged with line_offset and line_limit; window.next_line_offset continues. byte_offset finds the function and line that hold a module byte, and view=text returns the listing without the per-line structure. A module or function that does not validate gets a named 422 error instead of a listing. Never executes the module.",
         "tags": [
           "artifacts"
         ],
@@ -8712,8 +9191,8 @@
           {
             "name": "function",
             "in": "query",
-            "required": true,
-            "description": "Function index, including imported function numbering. An imported or undefined index returns 404.",
+            "required": false,
+            "description": "Function index, including imported function numbering. Give exactly one of function and byte_offset. An imported or undefined index returns 404.",
             "schema": {
               "type": "integer",
               "minimum": 0,
@@ -8742,6 +9221,29 @@
               "maximum": 2000,
               "default": 400
             }
+          },
+          {
+            "name": "byte_offset",
+            "in": "query",
+            "required": false,
+            "description": "A byte offset in the module instead of function: lists the function whose body holds it, from the line that owns it, which window.byte_line repeats. Not with line_offset; page on with function_index and window.next_line_offset. 404 when no body holds the byte.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "description": "text returns the listing text with the function's identity and coverage alone, without line ranges, frames and callees, which are several times its size.",
+            "schema": {
+              "enum": [
+                "text"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -8750,7 +9252,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WasmPseudocode"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/WasmPseudocode"
+                    },
+                    {
+                      "$ref": "#/components/schemas/WasmPseudocodeText"
+                    }
+                  ]
                 }
               }
             }
@@ -8815,6 +9324,25 @@
               }
             }
           }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "line_limit"
+          ],
+          "pin": {
+            "function": "function_index",
+            "line_offset": "/window/line_offset"
+          },
+          "drop": [
+            "byte_offset"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "line_offset": "/window/next_line_offset"
+              }
+            }
+          ]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -8900,7 +9428,7 @@
             "name": "row_limit",
             "in": "query",
             "required": false,
-            "description": "Rows in the window, 1 to 2048. The window also stops at 98,304 bytes of serialized rows, before researcher names and comments join them; row_window.next_offset continues. Default 2048. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page), so long comments make a shorter page and never a summary.",
+            "description": "Rows in the window, 1 to 2048. The window also stops at 98,304 bytes of serialized rows, before researcher names and comments join them; row_window.next_offset continues. Default 2048. A page parameter: reb-api mcp lowers it until the result fits the inline limit (x-reb-mcp-page).",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -9004,6 +9532,19 @@
         "x-reb-mcp-page": {
           "parameters": [
             "row_limit"
+          ],
+          "pin": {
+            "row_offset": "/row_window/offset"
+          },
+          "drop": [
+            "byte_offset"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "row_offset": "/row_window/next_offset"
+              }
+            }
           ]
         },
         "x-reb-execution": {
@@ -9182,6 +9723,18 @@
           }
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
+        "x-reb-mcp-page": {
+          "parameters": [
+            "match_limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "match_offset": "/match_window/next_offset"
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -9593,6 +10146,18 @@
           }
         },
         "x-source": "apps/origin-trace-backend/src/native_debugger.rs",
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "before": "/observations_query/next_before"
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -10411,7 +10976,14 @@
           ],
           "pin": {
             "snapshot_id": "snapshot_id"
-          }
+          },
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next_offset"
+              }
+            }
+          ]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -11762,6 +12334,21 @@
             }
           }
         ],
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next_offset"
+              }
+            }
+          ]
+        },
+        "x-reb-mcp-defaults": {
+          "limit": "100"
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -11967,6 +12554,22 @@
               }
             }
           }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "line_count"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "start_line": "/window/next_start_line"
+              }
+            }
+          ]
+        },
+        "x-reb-mcp-defaults": {
+          "start_line": "1",
+          "line_count": "2000"
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -13472,6 +14075,24 @@
           }
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "pin": {
+            "snapshot": "snapshot"
+          },
+          "next": [
+            {
+              "cursor": {
+                "offset": [
+                  "/pages/in/next_offset",
+                  "/pages/out/next_offset"
+                ]
+              }
+            }
+          ]
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -13509,7 +14130,7 @@
       "get": {
         "operationId": "get_vm_host_links",
         "summary": "Read host-event links to retained guest dispatch positions",
-        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. A 304 check happens after loading analysis. state=unknown, reason=dispatch-samples-unavailable, and guest_position null means no dispatch samples were retained. That is static-only correlation for the shared session, navigation, and frame, not an empty workspace and not a guest program counter. Rows list host events whose direct parent is a VM record; frame_host_records and attributed_host_records count the rest, and events_filter lists them through get_events.",
+        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. The analysis goes on when its reader leaves and is kept for the next one, so with wait_ms a read of a long session answers 202 with its progress and is repeated until it is done. A 304 check happens after loading analysis. state=unknown, reason=dispatch-samples-unavailable, and guest_position null means no dispatch samples were retained. That is static-only correlation for the shared session, navigation, and frame, not an empty workspace and not a guest program counter. Rows list host events whose direct parent is a VM record; frame_host_records and attributed_host_records count the rest, and events_filter lists them through get_events.",
         "tags": [
           "analysis"
         ],
@@ -13533,6 +14154,16 @@
               "ETag": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The analysis is still running and goes on without this request. Only a request with wait_ms gets this answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmAnalysisRunning"
                 }
               }
             }
@@ -13585,6 +14216,23 @@
           }
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
+        "parameters": [
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Longest wait in milliseconds, at most 60000. An analysis that takes longer answers 202 with how far it is, goes on, and is kept for the next request. Without it the request waits until the analysis is done.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            }
+          }
+        ],
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-mcp-defaults": {
+          "wait_ms": 10000
+        },
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -13626,7 +14274,7 @@
               "symbol": "App::host_links_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
+              "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
               "symbol": "analysis_input_signature"
             }
           ]
@@ -17610,6 +18258,9 @@
             "items": {
               "$ref": "#/components/schemas/NonzeroUint64String"
             }
+          },
+          "page": {
+            "$ref": "#/components/schemas/ListPage"
           }
         }
       },
@@ -18171,6 +18822,10 @@
               "cdp-attached",
               "unknown"
             ]
+          },
+          "store_changed": {
+            "const": true,
+            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are."
           }
         },
         "$defs": {
@@ -22906,6 +23561,13 @@
               }
             },
             "description": "Optional view metadata outside the stored document digest, present in producer 1.11.0 and later when a read asks for view=findings. results then lists only failed results and those with a candidate or likely-vm tier, and omitted_results counts the tier-none results left out. The full document, or the selection without the view, lists them. summary still counts every result of the document or selection."
+          },
+          "page": {
+            "$ref": "#/components/schemas/ListPage"
+          },
+          "store_changed": {
+            "const": true,
+            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are."
           }
         },
         "$defs": {
@@ -25892,6 +26554,9 @@
                       "returned",
                       "withheld"
                     ]
+                  },
+                  "page": {
+                    "$ref": "#/components/schemas/ListPage"
                   }
                 }
               }
@@ -31309,6 +31974,9 @@
           },
           "analyst_names": {
             "$ref": "#/components/schemas/WasmAnalystNames"
+          },
+          "page": {
+            "$ref": "#/components/schemas/ListPage"
           }
         }
       },
@@ -33195,6 +33863,11 @@
                   "null"
                 ],
                 "minimum": 0
+              },
+              "byte_line": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "With byte_offset: the line that owns that byte."
               }
             }
           },
@@ -33452,6 +34125,9 @@
           },
           "analyst_comments": {
             "$ref": "#/components/schemas/WasmFunctionComments"
+          },
+          "page": {
+            "$ref": "#/components/schemas/ListPage"
           }
         }
       },
@@ -36175,6 +36851,18 @@
             "items": {
               "$ref": "#/components/schemas/WasmRun"
             }
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The offset of the next page, null when no older run is left."
           }
         }
       },
@@ -45224,6 +45912,14 @@
               "$ref": "#/components/schemas/JavaScriptSourceBinding"
             },
             "description": "On an operations page, the binding each exact target in the page names and the filter's binding, so the page is readable without the whole binding table. Empty on other tables."
+          },
+          "next_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The offset of the next page, null at the last row."
           }
         },
         "description": "One page of rows from an admitted source facts report. IDs are positions in the report's tables and are stable for the same bytes and region."
@@ -45347,6 +46043,14 @@
                   "line_count": {
                     "type": "integer",
                     "minimum": 0
+                  },
+                  "next_start_line": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 1,
+                    "description": "The start_line of the next window, null at the last line."
                   }
                 }
               }
@@ -49326,6 +50030,14 @@
             "items": {
               "$ref": "#/components/schemas/XrefRow"
             }
+          },
+          "next_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The offset that continues this direction, null at its last row."
           }
         }
       },
@@ -49471,6 +50183,10 @@
           "document_digest": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
+          },
+          "store_changed": {
+            "const": true,
+            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are."
           }
         },
         "$defs": {
@@ -55661,6 +56377,276 @@
             "minLength": 1,
             "maxLength": 80,
             "description": "Researcher name from the local annotation store, keyed by module SHA-256 and function index. Interpretation, not evidence; present only when a name exists."
+          }
+        }
+      },
+      "ListPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Which rows of the answer's lists this page holds. offset and limit apply to each list.",
+        "required": [
+          "offset",
+          "limit",
+          "totals",
+          "next_offset"
+        ],
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "totals": {
+            "type": "object",
+            "description": "The rows of each whole list.",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "next_offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "The offset of the next page, null once every list has ended."
+          }
+        }
+      },
+      "VmAnalysisRunning": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "progress",
+          "next_step"
+        ],
+        "properties": {
+          "status": {
+            "const": "running"
+          },
+          "progress": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "phase",
+              "phases",
+              "unit",
+              "done",
+              "total",
+              "elapsed_ms"
+            ],
+            "properties": {
+              "phase": {
+                "enum": [
+                  "artifact_manifest",
+                  "events",
+                  "conflicting_events",
+                  "artifacts",
+                  "documents"
+                ],
+                "description": "The part that runs now. conflicting_events is a second read of the event store, only when records of one identity disagree."
+              },
+              "phases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Every part, in order."
+              },
+              "unit": {
+                "enum": [
+                  "bytes",
+                  "artifacts",
+                  "documents"
+                ],
+                "description": "What done and total of this part count."
+              },
+              "done": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Since the analysis started, whichever request started it."
+              }
+            }
+          },
+          "next_step": {
+            "type": "string"
+          }
+        }
+      },
+      "WasmPseudocodeText": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "The text view of WasmPseudocode: the same window of the same lift, without the members that describe its lines.",
+        "required": [
+          "schema",
+          "artifact_id",
+          "sha256",
+          "function_index",
+          "name",
+          "byte_offset",
+          "byte_end",
+          "evidence",
+          "status",
+          "line_count",
+          "fallback_count",
+          "text",
+          "window",
+          "truncation",
+          "omissions"
+        ],
+        "properties": {
+          "schema": {
+            "const": "wasm-pseudocode-text-v1"
+          },
+          "artifact_id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "function_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "description": "Display name: the name section, an export, an import's module.field, then f<index>. A name that is not a plain identifier, or that looks like a lift variable, is quoted. A name longer than 96 bytes keeps its start and end around ... and is followed by #<function index>."
+          },
+          "analyst_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "description": "Researcher name of this function from the local annotation store (protocol/wasm-annotations-v1.md), beside the module-supplied name. Interpretation, not evidence; present only when a name exists. The loopback route joins it; the native route and the CLI do not."
+          },
+          "analyst_comments": {
+            "$ref": "#/components/schemas/WasmFunctionComments"
+          },
+          "byte_offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "byte_end": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "evidence": {
+            "const": "static_lift"
+          },
+          "status": {
+            "enum": [
+              "complete",
+              "partial"
+            ],
+            "description": "complete when no limit stopped the lift and every decoded instruction of the body is owned by exactly one line, as checked on each lift (unowned_instructions and repeated_instructions are zero); otherwise partial. Fallback lines do not make a lift partial."
+          },
+          "line_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fallback_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string",
+            "description": "The window's lines, one per newline-terminated row, indented by depth. Captured content: omitted below --allow-content."
+          },
+          "window": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "line_offset",
+              "line_limit",
+              "lines",
+              "next_line_offset"
+            ],
+            "properties": {
+              "line_offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "line_limit": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "lines": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "next_line_offset": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "byte_line": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "With byte_offset: the line that owns that byte."
+              }
+            }
+          },
+          "truncation": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "instructions",
+              "lines",
+              "deadline",
+              "clipped_lines",
+              "window_bytes",
+              "frames",
+              "merged_ranges"
+            ],
+            "properties": {
+              "instructions": {
+                "type": "boolean"
+              },
+              "lines": {
+                "type": "boolean"
+              },
+              "deadline": {
+                "type": "boolean"
+              },
+              "clipped_lines": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "window_bytes": {
+                "type": "boolean"
+              },
+              "frames": {
+                "type": "boolean"
+              },
+              "merged_ranges": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Lines in the window whose byte ranges passed 64; their 64th range is a span covering every later one, which also covers bytes other lines own."
+              }
+            }
+          },
+          "omissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       }

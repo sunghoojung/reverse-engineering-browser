@@ -6,10 +6,13 @@ use super::content::{
     omit_content_fields, paused_value_keys, policy_keys, researcher_text_key, source_format_body,
 };
 use super::listing::binary_response;
-use super::paging::{MAX_PAGE_ROUNDS, oversized, pin_pages, shrunk_pages};
-use super::results::{image_policy, project_completed, project_image, tool_message};
-use super::schema::{input_schema, schema_violation};
-use super::{Connection, Operation, missing_parameter, projection, read_only_eligible};
+use super::paging::{MAX_PAGE_ROUNDS, Pages, narrowing};
+use super::results::{
+    image_policy, inline, project_completed, project_document, project_image, tool_message,
+};
+use super::schema::{PART, defaults, input_schema, reads_parts, schema_violation};
+use super::summary::{CutCall, compact_len, read_part};
+use super::{Connection, Operation, Projection, missing_parameter, projection, read_only_eligible};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -128,6 +131,12 @@ pub(super) async fn call_tool(
             true,
         );
     }
+    let part = reads_parts(spec, definition)
+        .then(|| call_params.remove(PART))
+        .flatten();
+    for (parameter, value) in defaults(definition) {
+        call_params.entry(parameter).or_insert(value);
+    }
     // Credential header and cookie values, and page text beyond control
     // names, go to the provider only at Full access.
     if allow_content {
@@ -155,12 +164,14 @@ pub(super) async fn call_tool(
             true,
         );
     }
-    // A paged operation whose result would not be inlined is asked again
-    // with its page parameters halved, until the result fits or no page can
-    // shrink further; the structural summary is the last resort.
+    let pages = Pages::of(spec, definition, &projection.page_extension);
+    let limit = projection.inline_limit;
+    // A paged operation whose answer would not be inlined is asked again for
+    // smaller pages until one fits or no page can shrink further. A part is
+    // read from the answer to the arguments as given, so it asks once.
     let mut rounds = 0usize;
-    let completed = loop {
-        let mut completed = match super::exchange(super::ExchangeRequest {
+    let document = loop {
+        let completed = match super::exchange(super::ExchangeRequest {
             method,
             path,
             definition,
@@ -181,106 +192,146 @@ pub(super) async fn call_tool(
         if let Some(error) = super::ignored_filters(definition, &call_params, &completed, None) {
             return tool_message(error, true);
         }
-        if name == "get_source_format"
-            && !allow_content
-            && completed.status == 200
-            && !completed.unreadable
-            && source_format_body(&completed.bytes)
-        {
-            return tool_message(SOURCE_FORMAT_BODY_REFUSED, true);
-        }
-        if name == "get_session_context" && completed.status == 200 && !completed.unreadable {
-            let value = serde_json::from_slice::<Value>(&completed.bytes);
-            if let Ok(mut value) = value
-                && value.is_object()
-            {
-                value["endpoint"] = json!(base.trim_end_matches('/'));
-                value["allow_effects"] = json!(allow_effects);
-                value["effects_admission"] = json!(if allow_effects {
-                    "effects_exposed_not_authorized"
-                } else {
-                    "read_only_projection"
-                });
-                value["mcp_admission"] = json!({
-                    "permission": admission.permission,
-                    "effects": allow_effects,
-                    "session_start": admission.allow_session_start,
-                    "content_reads": allow_content,
-                    "content_omitted": omit_content,
-                });
-                completed.bytes = serde_json::to_vec(&value).expect("session context JSON");
-            }
-        }
-        // Values read out of a paused page, and the page-derived names they are
-        // keyed by, are gated on content admission itself rather than on the omit
-        // flag: `--allow-effects` alone sets neither flag, and without this the
-        // raw-flag path would hand a model exactly what `--permission full` is
-        // required for.
-        let page_keys = paused_value_keys(spec, name);
-        let omit_page_values = !allow_content && !page_keys.is_empty();
-        if (omit_content || omit_page_values)
-            && completed.status == 200
-            && !completed.unreadable
-            && let Ok(value) = serde_json::from_slice::<Value>(&completed.bytes)
-        {
-            let omitted = omit_content_fields(
-                &value,
-                None,
-                projection.summary_string_chars,
-                &page_keys,
-                researcher_text_key(spec, name),
-                omit_content,
-            );
-            completed.bytes = serde_json::to_vec(&omitted).expect("omitted content JSON");
-        }
-        // Values a captured module computed, and digests of its memory, are
-        // admitted with content itself, like paused values above.
-        let run_keys = policy_keys(spec, "run_values", name);
-        if !allow_content
-            && !run_keys.is_empty()
-            && completed.status == 200
-            && !completed.unreadable
-            && let Ok(value) = serde_json::from_slice::<Value>(&completed.bytes)
-        {
-            completed.bytes =
-                serde_json::to_vec(&drop_keys(&value, &run_keys)).expect("run values JSON");
-        }
         rounds += 1;
-        if completed.status == 200
-            && !completed.unreadable
-            && rounds < MAX_PAGE_ROUNDS
-            && oversized(&completed.bytes, projection.inline_limit)
-            && let Some(mut shrunk) =
-                shrunk_pages(&projection.page_extension, definition, &call_params)
+        let smaller = pages.filter(|_| part.is_none() && rounds < MAX_PAGE_ROUNDS);
+        if completed.too_large
+            && let Some(shrunk) = smaller
+                .and_then(|pages| pages.shrunk(&call_params, super::MEMORY_RESPONSE_BYTES, limit))
         {
-            pin_pages(
-                spec,
-                &projection.page_extension,
-                definition,
-                &completed.bytes,
-                &mut shrunk,
-            );
             call_params = shrunk;
             continue;
         }
-        break completed;
+        if completed.too_large
+            && let Some(skipped) = smaller
+                .zip(arguments.as_object())
+                .and_then(|(pages, given)| pages.past_row(given, &call_params))
+        {
+            let mut result = inline(skipped, limit);
+            result["isError"] = json!(true);
+            return result;
+        }
+        if completed.status != 200 || completed.unreadable {
+            return project_completed(spec, &completed, limit);
+        }
+        if name == "get_source_format" && !allow_content && source_format_body(&completed.bytes) {
+            return tool_message(SOURCE_FORMAT_BODY_REFUSED, true);
+        }
+        let document = match serde_json::from_slice::<Value>(&completed.bytes) {
+            Ok(document) => document,
+            Err(error) => return tool_message(error.to_string(), true),
+        };
+        let document = admitted_document(spec, name, connection, document, &projection);
+        if let Some(pages) = smaller
+            && let size = compact_len(&document)
+            && size > limit
+            && let Some(mut shrunk) = pages.shrunk(&call_params, size, limit)
+        {
+            pages.pin(&document, &mut shrunk);
+            call_params = shrunk;
+            continue;
+        }
+        break document;
     };
     // A screenshot is projected as an image before the inline limit applies;
     // it is admitted only with content, as content_reads lists it.
-    if allow_content
-        && completed.status == 200
-        && !completed.unreadable
-        && let Some(policy) = image_policy(spec, name)
-    {
-        return project_image(&completed.bytes, &policy, projection.inline_limit);
+    if allow_content && let Some(policy) = image_policy(spec, name) {
+        return project_image(document, &policy, limit);
     }
-    project_completed(
-        spec,
-        completed.status,
-        &completed.headers,
-        &completed.bytes,
-        completed.unreadable,
-        projection.inline_limit,
-        projection.summary_string_chars,
+    // Only a result that is cut or read in parts leaves the content rule of an
+    // inlined one, so there it holds whatever flags the connection has.
+    let omitted = |document: Value| {
+        if allow_content || omit_content {
+            return document;
+        }
+        omit_content_fields(
+            &document,
+            None,
+            projection.summary_string_chars,
+            &[],
+            researcher_text_key(spec, name),
+            true,
+        )
+    };
+    if let Some(part) = part {
+        return match read_part(&omitted(document), limit, &part) {
+            Ok(part) => inline(part, limit),
+            Err(error) => tool_message(error, true),
+        };
+    }
+    let given = arguments.as_object().expect("checked arguments");
+    let page = pages.map(|pages| pages.describe(given, &call_params, &document));
+    let document = if compact_len(&document) > limit {
+        omitted(document)
+    } else {
+        document
+    };
+    let settled = match pages {
+        Some(pages) => pages.settled(given, &call_params, &document),
+        None => given.clone(),
+    };
+    project_document(
+        document,
+        limit,
+        &CutCall {
+            arguments: reads_parts(spec, definition).then_some(&settled),
+            narrow: narrowing(spec, definition, pages, given),
+            page,
+        },
     )
+}
+
+/// What a connection may read of a 200 document: the session context with this
+/// connection's own admission, and content omitted by its level.
+fn admitted_document(
+    spec: &Value,
+    name: &str,
+    connection: Connection<'_>,
+    mut document: Value,
+    projection: &Projection,
+) -> Value {
+    let Admission {
+        allow_effects,
+        omit_content,
+        allow_content,
+        ..
+    } = connection.admission;
+    if name == "get_session_context" && document.is_object() {
+        document["endpoint"] = json!(connection.base.trim_end_matches('/'));
+        document["allow_effects"] = json!(allow_effects);
+        document["effects_admission"] = json!(if allow_effects {
+            "effects_exposed_not_authorized"
+        } else {
+            "read_only_projection"
+        });
+        document["mcp_admission"] = json!({
+            "permission": connection.admission.permission,
+            "effects": allow_effects,
+            "session_start": connection.admission.allow_session_start,
+            "content_reads": allow_content,
+            "content_omitted": omit_content,
+        });
+    }
+    // Values read out of a paused page, and the page-derived names they are
+    // keyed by, are gated on content admission itself rather than on the omit
+    // flag: `--allow-effects` alone sets neither flag, and without this the
+    // raw-flag path would hand a model exactly what `--permission full` is
+    // required for.
+    let page_keys = paused_value_keys(spec, name);
+    if omit_content || (!allow_content && !page_keys.is_empty()) {
+        document = omit_content_fields(
+            &document,
+            None,
+            projection.summary_string_chars,
+            &page_keys,
+            researcher_text_key(spec, name),
+            omit_content,
+        );
+    }
+    // Values a captured module computed, and digests of its memory, are
+    // admitted with content itself, like paused values above.
+    let run_keys = policy_keys(spec, "run_values", name);
+    if !allow_content && !run_keys.is_empty() {
+        document = drop_keys(&document, &run_keys);
+    }
+    document
 }

@@ -86,9 +86,9 @@ pub(super) enum Action {
         /// Requires --allow-effects. Not authorization.
         #[arg(long, requires = "allow_effects")]
         allow_session_start: bool,
-        /// Apply the structural summary's omissions to every response, whatever
-        /// its size: rows and identifiers stay; source, bytecode, bodies and
-        /// long strings do not. For clients that forward results to a provider.
+        /// Leave captured content out of every response, whatever its size: rows
+        /// and identifiers stay; source, bytecode, bodies and long strings do
+        /// not. For clients that forward results to a provider.
         #[arg(long)]
         omit_content: bool,
         /// Also list the content reads (get_artifact_text, search_artifact_text,

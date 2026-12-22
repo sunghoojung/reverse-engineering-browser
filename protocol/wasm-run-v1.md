@@ -116,9 +116,10 @@ missing or whose size differs from its record is a 500 integrity error.
 
 A record is kept whole, so `size_trimmed` is empty. Through `reb-api mcp` a
 record within 128 KiB returns inline; one past it, such as one that echoes
-large memory writes in `request`, returns a structural summary that keeps its
-`run_id`, outcome and read digests. A memory page past the inline limit is
-asked for again with half its `length`, so an agent reads any read in pages.
+large memory writes in `request`, is cut to its start, with its `run_id`,
+outcome and read digests, and read on in parts. A memory page past the inline
+limit is asked for again with a smaller `length`, so an agent reads any read in
+pages.
 Records stored by earlier builds keep what they were trimmed to, with each
 step in `size_trimmed`, and their reads, at most 32 KiB in total, as `hex`
 inline; `get_wasm_run_memory` pages those too.
@@ -211,9 +212,10 @@ how to recover. The next run moves the file aside as
 `analysis/wasm-runs-v1.json.unreadable-<milliseconds>`, never overwriting or
 deleting it, starts a new store, and names the moved file in its
 `store_notice`. `GET /api/wasm/runs` takes optional `artifact_id` and `limit`
-(1 to 64, default 1) and returns runs newest first with the matching `total`.
-Through `reb-api mcp` a listing past the inline limit is asked for again with
-half its `limit`.
+(1 to 64, default 1) and `offset`, and returns runs newest first with the
+matching `total` and `next_offset`, null when no older run is left.
+Through `reb-api mcp` a listing past the inline limit is asked for again with a
+smaller `limit`.
 
 ## Content and agent access
 

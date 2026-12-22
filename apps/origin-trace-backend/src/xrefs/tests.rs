@@ -287,6 +287,8 @@ fn filtering_and_paging_over_a_large_selection_hold_only_one_window() {
     let rows = later["pages"]["in"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 64);
     assert_eq!(rows[0]["ids"]["sequence_number"], "10001");
+    assert_eq!(later["pages"]["in"]["returned"], 64);
+    assert_eq!(later["pages"]["in"]["next_offset"], 10_064);
     assert_eq!(later["counts"]["in"]["total"], LINKS);
     let filtered = page(
         &fixture,

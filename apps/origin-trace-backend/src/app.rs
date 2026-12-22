@@ -27,6 +27,7 @@ mod sources;
 #[cfg(test)]
 mod tests;
 mod vm_analysis;
+mod vm_documents;
 mod wasm_modules;
 mod work;
 
@@ -45,7 +46,7 @@ use crate::{
     native_debugger_pause::NativeDebuggerPause,
     owned_vm_debugger::OwnedVmDebugger,
     request_index::{self, RequestIndex},
-    source_facts, source_format, validation, vm,
+    source_facts, source_format, validation,
     workspace::{Kind, Store},
 };
 use axum::{
@@ -261,15 +262,6 @@ enum PackageOperation {
     Export,
     Compare,
 }
-struct VmDocumentsCache {
-    signature: String,
-    /// Shared, never copied per read: a long session's analysis lists every
-    /// artifact, so its results stay on disk and a full read streams them.
-    analysis: Arc<vm::Analysis>,
-    opcode_workspace: Result<Value>,
-    host_links: Result<Value>,
-}
-
 /// What every route reports about the capture, from one observation.
 #[derive(Clone, Copy)]
 struct CaptureView {
@@ -319,7 +311,7 @@ pub struct App {
     /// Recent backend maps by their read's tag, so a repeated read of an
     /// unchanged session does not walk every row again.
     backend_maps: Arc<crate::result_cache::Cache<String, Value>>,
-    analysis: Mutex<Option<VmDocumentsCache>>,
+    vm_documents: vm_documents::VmDocuments,
     /// Cursors of the current cross-reference selection; one entry only.
     xrefs: Arc<crate::xrefs::Cursors>,
     /// The store's drop gaps, extended only over appended bytes.
@@ -442,7 +434,7 @@ impl App {
             package_io: Arc::new(Semaphore::new(2)),
             exports: Arc::new(Semaphore::new(2)),
             backend_maps: Arc::default(),
-            analysis: Mutex::new(None),
+            vm_documents: vm_documents::VmDocuments::default(),
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),
@@ -612,9 +604,9 @@ impl App {
                 let query = request_index::RequestQuery::parse_export(
                     &q,
                     raw_query,
-                    &["credential_values"],
+                    &["credential_values", "offset", "limit"],
                 )?;
-                return self.requests_har(query, credentials).await;
+                return self.requests_har(query, credentials, q.page()?).await;
             }
             "/api/artifacts" => return self.artifacts_route(q, raw_query, headers).await,
             "/api/events/wait" => {
@@ -634,8 +626,8 @@ impl App {
             "/api/flow-graph" => return self.flow_graph_route(q).await,
             "/api/flow-graph/paths" => return self.flow_paths_route(q).await,
             "/api/xrefs" => self.xrefs_route(q).await?,
-            "/api/analysis/vm/host-links" => return self.host_links_route(headers).await,
-            "/api/analysis/vm/opcodes" => return self.opcode_workspace_route(headers).await,
+            "/api/analysis/vm/host-links" => return self.host_links_route(q, headers).await,
+            "/api/analysis/vm/opcodes" => return self.opcode_workspace_route(q, headers).await,
             "/api/artifacts/search" => self.artifact_search_route(q).await?,
             _ if path.starts_with("/api/artifacts/") && path.ends_with("/text") => {
                 self.artifact_text_route(path, q).await?

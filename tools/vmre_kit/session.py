@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlsplit
 
-from .mcp import Client, Refused, omitted
+from .mcp import Client, Refused, following, omitted
 
 LOOPBACK = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
 
@@ -37,6 +37,17 @@ class Session:
             self.miss(what, f"this permission level does not list {tool}" if tool not in self.client.tools
                       else error.message)
             return None
+
+    def read_pages(self, what: str, tool: str, /, **arguments) -> list[dict] | None:
+        """Every page of the tool's list, or None after noting what could not be read."""
+        pages = []
+        while arguments is not None:
+            page = self.read(what, tool, **arguments)
+            if page is None:
+                return None
+            pages.append(page)
+            arguments = following(page)
+        return pages
 
     def allowed(self, host: str) -> bool:
         """This machine, or a host the caller named, with or without its port."""

@@ -20,9 +20,11 @@ access. `get_session_context` reports the connection's level in
 `mcp_admission`. Every Origin Trace feature and the operations behind it are
 in the [feature coverage table](agent-feature-coverage.md).
 
-Keep responses small. JSON over 128 KiB comes back from MCP as a structural
-summary (counts and shapes, no records), so filter first and use a `limit`
-around 20 to 50. Every filtered read returns `query`. Pass
+Keep responses small: filter first and use a `limit` around 20 to 50. One MCP
+result holds 128 KiB. A list returns the rows that fit, and `mcp_page.next` is
+the whole call for the next page, null at the last row. Any other large answer
+is cut to its start, and each cut value names the `part` that reads on. Every
+filtered read returns `query`. Pass
 `query.next_before` as `before` for older matches and `query.next_after` as
 `after` for newer ones. `query.limited` means more matches exist past this
 page; `query.budget_exhausted` means the 64 MiB scan budget ended the page
@@ -302,9 +304,9 @@ get_vm_host_links {}
 ```
 
 `state: unknown` with `reason: dispatch-samples-unavailable` means no
-dispatch samples were retained, not an empty program. Large documents come
-back as structural summaries; the Origin Trace VM Lab view shows the full
-workspace.
+dispatch samples were retained, not an empty program. `status: running` means
+the analysis of a long session is not done: send the same call again. A large
+workspace is cut to its start; read on with the `part` each cut value names.
 
 ## 14. Start a session with capture options
 
@@ -750,8 +752,8 @@ get_wasm_run_memory {"run_id": "<run_id>", "read": 0, "start": 32768}
 ```
 
 `get_wasm_runs {"artifact_id": "9"}` returns the newest run whole. A record
-that echoes large memory writes returns a structural summary; its `run_id` and
-read digests are still there. Details: [WASM run v1](../../protocol/wasm-run-v1.md).
+that echoes large memory writes is cut, with its `run_id` and read digests; the
+`part` it names reads the writes. Details: [WASM run v1](../../protocol/wasm-run-v1.md).
 
 ## 28. Tell library code from custom code in a Wasm module
 

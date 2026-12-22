@@ -1348,7 +1348,7 @@ row, which Traffic links as above.
 
 Bytes are read with `get_artifact_content`; `get_events` with
 `type=response_body` and `request_id` names the artifact. MCP keeps its rules:
-binary is refused and oversized JSON returns a structural summary.
+binary is refused, and large JSON is read in pages or parts.
 
 ### Consumers
 

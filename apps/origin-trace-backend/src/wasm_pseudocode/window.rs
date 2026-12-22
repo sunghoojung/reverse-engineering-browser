@@ -57,6 +57,27 @@ fn rendered(lift: &Lift, line: &Line) -> String {
     text
 }
 
+/// The line that owns module byte `byte`: the one its instruction folded into,
+/// or the header line that covers it. A byte no line owns, which only a partial
+/// lift leaves, reads from the first line.
+pub(super) fn line_of(lift: &Lift, byte: usize) -> usize {
+    let instruction = lift
+        .starts
+        .partition_point(|start| *start as usize <= byte)
+        .checked_sub(1)
+        .filter(|index| byte < lift.ends[*index] as usize)
+        .map(|index| index as u32);
+    lift.lines
+        .iter()
+        .position(|line| {
+            instruction.is_some_and(|instruction| line.owned.contains(&instruction))
+                || line
+                    .span
+                    .is_some_and(|(start, end)| (start as usize..end as usize).contains(&byte))
+        })
+        .unwrap_or(0)
+}
+
 /// The functions the window's lines call, in index order.
 pub(super) fn callees(lift: &Lift, line_offset: usize, count: usize) -> Vec<u32> {
     let window = line_offset..line_offset + count;

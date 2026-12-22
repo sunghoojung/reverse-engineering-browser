@@ -28,6 +28,7 @@ fn waits_extend_the_client_timeout_and_ignored_filters_are_refused() {
         bytes: body.as_bytes().to_vec(),
         spooled: false,
         unreadable: false,
+        too_large: false,
     };
     let filtered = params(&[("type", "gap"), ("limit", "5")]);
     for unfiltered in [r#"{"events":[]}"#, "[]", "1"] {
@@ -120,4 +121,41 @@ fn json_errors_are_bounded_structured_and_do_not_classify_legacy_prose() {
         assert_eq!(value["code"], "state_conflict");
         assert_eq!(value["details"], json!({}));
     }
+}
+
+/// A client whose wait runs out says which operation, how long and what next,
+/// and only a read is told to call again.
+#[tokio::test]
+async fn a_late_answer_names_the_operation_the_wait_and_the_next_step() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    // Accepts the connection and never answers.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let (method, path, definition) = &ops["get_health"];
+    let error = exchange(ExchangeRequest {
+        method,
+        path,
+        definition,
+        base: &base,
+        params: &BTreeMap::new(),
+        body: None,
+        timeout: 0.05,
+        json_errors: true,
+        missing_body: "",
+        expected_instance: None,
+        spool: None,
+    })
+    .await
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(
+        error.starts_with("get_health did not answer within 0.05 seconds."),
+        "{error}"
+    );
+    assert!(error.contains("call it again"), "{error}");
+    let effect = late_answer(&ops["analyst_action"].2, 30.0);
+    assert!(!effect.contains("call it again"), "{effect}");
+    assert!(effect.contains("before sending it again"), "{effect}");
 }

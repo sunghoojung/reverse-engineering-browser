@@ -1,8 +1,12 @@
-//! HTTP results as MCP tool results: inline JSON, the structural summary, a
-//! 304 status object, a bounded error, or an image checked against its policy.
-use super::summary::{structural_summary, summary_text};
+//! HTTP results as MCP tool results: inline JSON, the start of an answer too
+//! large to inline, a 304 status object, a bounded error, or an image checked
+//! against its policy.
+use super::summary::{CutCall, compact_len, result_text, structural_summary};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+/// Where an answer says which page of its operation it is.
+pub(super) const PAGE_KEY: &str = "mcp_page";
 
 /// `x-reb-mcp.image_results` for one operation: the result field that holds
 /// the image, the media types it may have and its largest decoded size.
@@ -46,16 +50,13 @@ fn image_signature(media_type: &str) -> Option<&'static [u8]> {
 /// of the result follows as JSON text. The image is checked against the
 /// policy first; anything else is refused rather than inlined, so this never
 /// becomes a path for other binary content.
-pub(super) fn project_image(bytes: &[u8], policy: &ImagePolicy, limit: usize) -> Value {
+pub(super) fn project_image(mut value: Value, policy: &ImagePolicy, limit: usize) -> Value {
     use base64::Engine;
     let refused = |reason: &str| {
         tool_message(
             format!("The image result was not returned: {reason}. Nothing else was read"),
             true,
         )
-    };
-    let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
-        return refused("the result is not JSON");
     };
     let Some(image) = value.get_mut(&policy.field).and_then(Value::as_object_mut) else {
         return refused("the result has no image");
@@ -126,65 +127,52 @@ fn not_modified_result(headers: &BTreeMap<String, String>) -> Value {
     result
 }
 
+/// A result that is not a 200 document: a 304 status object, a bounded error,
+/// or a short success such as a 202 that says work is still running.
 pub(super) fn project_completed(
     spec: &Value,
-    status: u16,
-    headers: &BTreeMap<String, String>,
-    bytes: &[u8],
-    unreadable: bool,
+    completed: &super::CompletedExchange,
     limit: usize,
-    string_chars: usize,
 ) -> Value {
-    if status == 304 {
-        return not_modified_result(headers);
+    if completed.status == 304 {
+        return not_modified_result(&completed.headers);
     }
-    if unreadable || !(200..300).contains(&status) {
-        let error = super::bounded_http_error(spec, status, bytes);
+    if completed.unreadable || !(200..300).contains(&completed.status) {
+        let error = super::bounded_http_error(spec, completed.status, &completed.bytes);
         return tool_message(error.to_string(), true);
     }
-    project_success_body(bytes, limit, string_chars)
+    match serde_json::from_slice::<Value>(&completed.bytes) {
+        Ok(value) if completed.bytes.len() <= limit => inline(value, limit),
+        Ok(_) => tool_message("The answer exceeds the inline limit", true),
+        Err(error) => tool_message(error.to_string(), true),
+    }
 }
 
-pub(super) fn project_success_body(bytes: &[u8], limit: usize, string_chars: usize) -> Value {
-    let value: Value = match serde_json::from_slice(bytes) {
-        Ok(value) => value,
-        Err(error) => {
-            if bytes.len() > limit {
-                return tool_message(
-                    json!({
-                        "error": "response exceeds the OpenAPI MCP inline limit",
-                        "bytes": bytes.len(),
-                        "limit": limit
-                    })
-                    .to_string(),
-                    true,
-                );
-            }
-            return tool_message(error.to_string(), true);
-        }
-    };
-    let pretty = serde_json::to_string_pretty(&value).unwrap_or_default();
-    if bytes.len() <= limit && pretty.len() <= limit {
-        let mut result = tool_message(pretty, false);
-        if value.is_object() {
-            result["structuredContent"] = value;
-        }
-        return result;
+/// A JSON value as a tool result, whose caller has checked that it fits.
+pub(super) fn inline(value: Value, limit: usize) -> Value {
+    let mut result = tool_message(result_text(&value, limit), false);
+    if value.is_object() {
+        result["structuredContent"] = value;
     }
-    let summary = structural_summary(bytes, limit, string_chars, &value);
-    let text = summary_text(&summary, limit);
-    if text.len() > limit || text.is_empty() {
-        return tool_message(
-            json!({
-                "error": "response exceeds the OpenAPI MCP inline limit",
-                "bytes": bytes.len(),
-                "limit": limit
-            })
-            .to_string(),
-            true,
-        );
-    }
-    let mut result = tool_message(text, false);
-    result["structuredContent"] = summary;
     result
+}
+
+/// A 200 document: inlined whole with its `mcp_page` when it fits the limit,
+/// else cut to its start.
+pub(super) fn project_document(mut document: Value, limit: usize, call: &CutCall<'_>) -> Value {
+    let paged = match (&call.page, document.as_object_mut()) {
+        (Some(page), Some(fields)) => {
+            fields.insert(PAGE_KEY.to_owned(), page.clone());
+            true
+        }
+        _ => false,
+    };
+    if compact_len(&document) <= limit {
+        return inline(document, limit);
+    }
+    // A cut answer says it once, beside the document.
+    if paged && let Some(fields) = document.as_object_mut() {
+        fields.remove(PAGE_KEY);
+    }
+    inline(structural_summary(limit, &document, call), limit)
 }

@@ -107,6 +107,8 @@ fn instructions_name_only_real_tools() {
         "close_tab",
         "dependency_unavailable",
         "complete_with_named_exclusions",
+        "mcp_page",
+        "next_part",
     ];
     let full = Admission::for_level(&spec, "full").unwrap();
     let text = super::instructions(full);

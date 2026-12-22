@@ -99,20 +99,21 @@ def samples(session: Session, site: Site, arms: dict[int, list[int]]) -> Sampled
 
 def br_table_arms(session: Session, site: Site) -> dict[int, list[int]]:
     """The functions each arm of the `br_table` calls before it branches on; -1 is the default."""
-    graph = session.read("the arms of the br_table", "get_wasm_function_graph", artifact_id=site.artifact,
-                         function=site.function)
-    if graph is None:
+    pages = session.read_pages("the arms of the br_table", "get_wasm_function_graph", artifact_id=site.artifact,
+                               function=site.function)
+    if pages is None:
         return {}
+    graph = pages[0]
     if omitted(graph["rows"]):
         session.miss("the arms of the br_table", "this permission level omits captured content")
         return {}
     fields, kinds = graph["block_fields"], graph["edge_kinds"]
-    blocks = [dict(zip(fields, block)) for block in graph["blocks"]]
-    rows = graph["rows"].split("\n")
+    blocks = [dict(zip(fields, block)) for page in pages for block in page["blocks"]]
+    rows = "".join(page["rows"] for page in pages).split("\n")
     source = next((at for at, block in enumerate(blocks)
                    if block["byte_offset"] <= site.offset < block["byte_end"]), None)
     arms = {}
-    for start, end, kind, label in graph["edges"]:
+    for start, end, kind, label in (edge for page in pages for edge in page["edges"]):
         if start == source and kinds[kind] in ("table", "table_default"):
             block = blocks[end]
             text = rows[block["first_row"]:block["first_row"] + block["row_count"]]

@@ -30,7 +30,7 @@ import time
 from . import owned_vm
 from .backend import Backend
 from .reading import Reader, State, Unclear, Undefined, name_for, predict
-from vmre_kit.mcp import McpError, Refused
+from vmre_kit.mcp import McpError, Refused, following
 
 LEAD = ("--permission", "auto")
 WORKER = ("--allow-effects", "--allow-content")
@@ -197,6 +197,20 @@ class Role:
             self.board.calls[tool] += 1
         return self.client.call(tool, **arguments)
 
+    def rows(self, tool: str, key: str, **arguments) -> list:
+        """Every row of a list, a page at a time."""
+        rows = []
+        while arguments is not None:
+            page = self.call(tool, **arguments)
+            rows += page[key]
+            arguments = following(page)
+        return rows
+
+    def bodies(self, artifact: str) -> dict[int, tuple[int, int]]:
+        """Where each function of a module starts and ends in its bytes."""
+        return {index: (start, end)
+                for index, start, end, _ in self.rows("get_wasm_functions", "functions", artifact_id=artifact)}
+
     def notes(self, module: Module, which: str = "annotated") -> dict[int, dict]:
         rows, after = {}, {}
         while True:
@@ -240,12 +254,11 @@ class Lead(Role):
     def survey(self) -> list[Module]:
         """The modules, and for a recorded one its dispatcher, its handlers by use, and its helpers."""
         self.call("get_session_context")
-        rows = [row for row in self.call("get_artifacts", kind="wasm", limit=1000)["artifacts"]]
         modules = {}
-        for row in rows:
-            listing = self.call("get_wasm_functions", artifact_id=row["artifact_id"])
-            modules.setdefault(row["sha256"], Module(row["artifact_id"], row["sha256"], row["session_id"],
-                                                     {index: (start, end) for index, start, end, _ in listing["functions"]}))
+        for row in self.rows("get_artifacts", "artifacts", kind="wasm", limit=1000):
+            if row["sha256"] not in modules:
+                modules[row["sha256"]] = Module(row["artifact_id"], row["sha256"], row["session_id"],
+                                                self.bodies(row["artifact_id"]))
         listing = self.call("list_recording_streams")
         if listing["recorded"] and listing["recording"]["verdict"] != "complete":
             self.board.partial.append(f"the recording is {listing['recording']['verdict']}, so counts are a lower bound")
@@ -549,9 +562,7 @@ class Reviewer(Role):
         self.start: bytes | None = None       # memory 0 as the module leaves it, before any call
 
     def look(self, brief: Module) -> Module:
-        listing = self.call("get_wasm_functions", artifact_id=brief.artifact)
-        module = Module(brief.artifact, listing["sha256"], brief.session,
-                        {index: (start, end) for index, start, end, _ in listing["functions"]}, brief.dispatcher,
+        module = Module(brief.artifact, brief.sha256, brief.session, self.bodies(brief.artifact), brief.dispatcher,
                         brief.site, helpers=brief.helpers)
         if module.site:
             module.observed, module.helpers = self.counts(module)

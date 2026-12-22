@@ -341,7 +341,7 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
             ) {
                 json_content_type(&parts.headers)?;
                 if path == "/api/analysis/vm/experiments" {
-                    let (_, workspace) = app.vm_documents().await?;
+                    let workspace = app.whole_vm_documents().await?.opcode_workspace.clone();
                     return app
                         .vm_experiments
                         .run(&bytes, workspace?)

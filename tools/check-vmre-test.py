@@ -487,6 +487,18 @@ class OnASession(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "could not be read"):
             self.on_samples(answer, verbs.handlers, "--permission", "read-only")
 
+    def test_a_graph_read_in_pages_has_the_same_arms(self) -> None:
+        answer = records("12", self.arm_site, [(0, 0, None), (1, 1, None), (2, 2, None)], indirect=False)
+        whole = self.on_samples(answer, verbs.handlers)[2]
+        with tempfile.TemporaryDirectory() as folder, self.backend.client("--permission", "full") as client:
+            def short(**arguments):
+                return client.call("get_wasm_function_graph", **{"limit": 2} | arguments)
+            session = Session(Overlay({"get_events": answer, "get_wasm_function_graph": short}, client))
+            options = verbs.Options(Path(folder), function=1, out=Path(folder, "out.txt"))
+            captured(lambda: verbs.handlers(session, options))
+            self.assertEqual(options.out.read_text(), whole)
+        self.assertGreater(len([1 for tool, _ in session.client.calls if tool == "get_wasm_function_graph"]), 2)
+
     def test_no_program_bytes_says_where_to_look(self) -> None:
         with self.backend.client("--permission", "full") as client:
             session = Session(Overlay({"get_artifacts": lambda kind=None, **_: {

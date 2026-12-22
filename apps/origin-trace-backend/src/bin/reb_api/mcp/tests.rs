@@ -7,11 +7,12 @@ use super::content::{
 };
 use super::guide::instructions;
 use super::listing::tools;
-use super::paging::{oversized, pin_pages, shrunk_pages};
-use super::results::{image_policy, project_completed, project_image, project_success_body};
+use super::paging::{Pages, narrowing};
+use super::results::{image_policy, project_completed, project_document, project_image};
 use super::session::START_TOOL;
+use super::summary::{CutCall, compact_len, read_part};
 use super::transport::{Frame, decode_request, read_frame};
-use super::{Admission, Connection, dispatch};
+use super::{Admission, CompletedExchange, Connection, dispatch};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -90,6 +91,9 @@ fn serve_recording(bodies: Vec<serde_json::Value>) -> (String, std::sync::mpsc::
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
+    // Written out before the first request, so that a large body does not use up
+    // the client's timeout.
+    let bodies: Vec<String> = bodies.iter().map(ToString::to_string).collect();
     std::thread::spawn(move || {
         for body in bodies {
             let (mut stream, _) = listener.accept().unwrap();
@@ -97,13 +101,12 @@ fn serve_recording(bodies: Vec<serde_json::Value>) -> (String, std::sync::mpsc::
             let read = stream.read(&mut request).unwrap_or(0);
             let text = String::from_utf8_lossy(&request[..read]).into_owned();
             let _ = sender.send(text.lines().next().unwrap_or("").to_owned());
-            let body = body.to_string();
-            write!(
+            // A client that has read enough hangs up before the end of the body.
+            let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
-            )
-            .unwrap();
+            );
         }
     });
     (format!("http://{address}/"), receiver)

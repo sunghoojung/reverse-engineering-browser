@@ -102,7 +102,7 @@ pub(super) fn short_string(text: &str, limit: usize) -> bool {
     true
 }
 
-/// The omissions of a structural summary, applied to a document of any size.
+/// A document of any size without its captured content.
 /// Every row and identifier stays, so an in-app agent can still cite evidence,
 /// but source, bytecode, bodies and long strings never reach its provider. A
 /// small response is otherwise inlined whole.

@@ -1,5 +1,5 @@
 //! Cookie provenance reads every cookie list and script call of the session.
-use crate::support::{Server, assert_schema, jsonl, specification};
+use crate::support::{Server, assert_contract_response, assert_schema, jsonl, specification};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -177,4 +177,28 @@ async fn cookie_provenance_reads_every_list_and_script_call_of_the_session() {
         json!({"complete": true, "located_outside_window": 0, "unreadable": 0})
     );
     assert!(!document.to_string().contains("value-1"));
+    // A page of each list, which says the totals and where the next one starts.
+    let read = async |page: &str| {
+        let path = format!("/api/cookie-provenance?session_id=1&name=sid{page}");
+        let response = server.get(&path).await;
+        let etag = response.headers()["etag"].to_str().unwrap().to_owned();
+        let route = "/api/cookie-provenance";
+        let bytes = assert_contract_response(response, "get", route, 200).await;
+        (serde_json::from_slice::<Value>(&bytes).unwrap(), etag)
+    };
+    let (whole, whole_etag) = read("").await;
+    assert!(whole.get("page").is_none());
+    let (first, etag) = read("&offset=0&limit=1").await;
+    let (past, _) = read("&offset=1&limit=1").await;
+    for list in ["set_by", "script", "sent_with"] {
+        assert_eq!(first[list], whole[list], "{list}");
+        assert_eq!(past[list], json!([]), "{list}");
+    }
+    assert_eq!(
+        first["page"],
+        json!({"offset": 0, "limit": 1, "next_offset": null,
+            "totals": {"set_by": 1, "script": 1, "sent_with": 1}})
+    );
+    // Another page is another document, so one never answers 304 for it.
+    assert_ne!(etag, whole_etag);
 }

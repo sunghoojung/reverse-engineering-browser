@@ -4,6 +4,7 @@ use super::{
     blocks::case_label,
     document::{Out, PIECE_BYTES},
 };
+use crate::list_page::ListPage;
 use serde_json::json;
 
 fn graph_for(wat: &str, function: u32) -> Value {
@@ -11,7 +12,8 @@ fn graph_for(wat: &str, function: u32) -> Value {
     let (document, _) = graph_of(&bytes, function).unwrap();
     document
 }
-fn graph_of(bytes: &[u8], function: u32) -> Result<(Value, usize)> {
+/// A store whose artifact 7 is the module `bytes`.
+fn stored(bytes: &[u8]) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(directory.path().join("blobs")).unwrap();
     let hash = sha2_hex(bytes);
@@ -24,6 +26,10 @@ fn graph_of(bytes: &[u8], function: u32) -> Result<(Value, usize)> {
         format!("{record}\n"),
     )
     .unwrap();
+    directory
+}
+fn graph_of(bytes: &[u8], function: u32) -> Result<(Value, usize)> {
+    let directory = stored(bytes);
     let text = function_graph(directory.path(), "7", function)?;
     Ok((serde_json::from_str(&text).unwrap(), text.len()))
 }
@@ -688,22 +694,12 @@ fn a_large_body_keeps_every_row_and_streams_the_same_document() {
             true
         }
     }
-    let directory = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(directory.path().join("blobs")).unwrap();
-    let hash = sha2_hex(&bytes);
-    std::fs::write(directory.path().join(format!("blobs/{hash}.bin")), &bytes).unwrap();
-    let record = json!({"protocol_version":1,"artifact_id":"7","session_id":"1","navigation_id":"1","frame_id":"1",
-        "parent_artifact_id":"0","creator_event_id":"0","kind":"wasm","url":"https://example.test/module.wasm",
-        "mime_type":"application/wasm","byte_size":bytes.len(),"sha256":hash,"sensitive":false,"content_path":format!("blobs/{hash}.bin")});
-    std::fs::write(
-        directory.path().join("manifest.jsonl"),
-        format!("{record}\n"),
-    )
-    .unwrap();
+    let directory = stored(&bytes);
     let pieces = function_graph_to(
         directory.path(),
         "7",
         0,
+        None,
         None,
         &AtomicBool::new(false),
         || Pieces(Vec::new()),
@@ -725,6 +721,7 @@ fn a_large_body_keeps_every_row_and_streams_the_same_document() {
         "7",
         0,
         None,
+        None,
         &AtomicBool::new(false),
         || Gone(0),
     )
@@ -736,9 +733,104 @@ fn a_large_body_keeps_every_row_and_streams_the_same_document() {
         "7",
         0,
         None,
+        None,
         &AtomicBool::new(true),
         String::new,
     )
     .unwrap_err();
     assert_eq!(error.status, 499, "{}", error.message);
+}
+
+/// The pages of a graph hold every block, edge and row once, with exact
+/// totals. A page still starts past thousands of rows it does not show, also
+/// once the route's own request is over, which is when the body streams.
+#[test]
+fn graph_pages_hold_every_block_edge_and_row_once() {
+    let arms = "(block local.get 0 br_if 0 i32.const 1 drop)".repeat(4_000);
+    let bytes = wat::parse_str(format!("(module (func (param i32) {arms}))")).unwrap();
+    let (whole, _) = graph_of(&bytes, 0).unwrap();
+    assert!(whole["row_count"].as_u64().unwrap() > 3 * 4_096);
+    let directory = stored(&bytes);
+    let lists = ["blocks", "edges"];
+    let mut walked = [Vec::new(), Vec::new()];
+    let mut rows = String::new();
+    let mut offset = Some(0);
+    let mut pages = 0;
+    while let Some(at) = offset {
+        let page = ListPage {
+            offset: at as usize,
+            limit: 3_000,
+        };
+        let cancelled = AtomicBool::new(false);
+        let text = function_graph_to(
+            directory.path(),
+            "7",
+            0,
+            None,
+            Some(page),
+            &cancelled,
+            || {
+                cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                String::new()
+            },
+        )
+        .unwrap();
+        let document: Value = serde_json::from_str(&text).unwrap();
+        for (list, walked) in lists.iter().zip(&mut walked) {
+            walked.extend(document[*list].as_array().unwrap().clone());
+            let total = whole[*list].as_array().unwrap().len();
+            assert_eq!(document["page"]["totals"][*list], total);
+        }
+        assert_eq!(document["page"]["totals"]["rows"], whole["row_count"]);
+        for field in ["block_count", "edge_count", "row_count", "status"] {
+            assert_eq!(document[field], whole[field], "{field}");
+        }
+        rows.push_str(document["rows"].as_str().unwrap());
+        offset = document["page"]["next_offset"].as_u64();
+        pages += 1;
+    }
+    assert!(pages > 4, "{pages}");
+    for (list, walked) in lists.iter().zip(walked) {
+        assert_eq!(json!(walked), whole[*list], "{list}");
+    }
+    assert_eq!(rows, whole["rows"]);
+}
+
+/// Pages of the function list hold every function once, each with its own
+/// name, and the names of functions without a row exactly once.
+#[test]
+fn function_pages_hold_every_function_and_name_once() {
+    let mut wat = String::from("(module (import \"env\" \"tick\" (func $tick))");
+    for index in 0..25 {
+        wat.push_str(&format!("(func $f{index} call $tick)"));
+    }
+    wat.push(')');
+    let directory = stored(&wat::parse_str(&wat).unwrap());
+    let read = |page| -> Value {
+        let never = AtomicBool::new(false);
+        let text = function_index_named(directory.path(), "7", None, page, &never).unwrap();
+        serde_json::from_str(&text).unwrap()
+    };
+    let whole = read(None);
+    assert!(whole.get("page").is_none());
+    let mut functions = Vec::new();
+    let mut names = Vec::new();
+    for offset in [0, 10, 20] {
+        let page = read(Some(ListPage { offset, limit: 10 }));
+        functions.extend(page["functions"].as_array().unwrap().clone());
+        names.extend(page["names"].as_array().unwrap().clone());
+        assert_eq!(page["page"]["totals"]["functions"], 25);
+        let next = page["page"]["next_offset"].as_u64();
+        assert_eq!(next, (offset < 20).then_some(offset as u64 + 10));
+    }
+    assert_eq!(json!(functions), whole["functions"]);
+    assert_eq!(names.len(), 26);
+    assert_eq!(json!(names), whole["names"]);
+    // A page past the end is empty and ends the walk.
+    let past = read(Some(ListPage {
+        offset: 40,
+        limit: 10,
+    }));
+    assert_eq!(past["functions"], json!([]));
+    assert_eq!(past["page"]["next_offset"], Value::Null);
 }

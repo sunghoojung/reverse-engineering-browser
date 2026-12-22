@@ -28,23 +28,27 @@ impl Server {
         Self::start_on(0)
     }
     pub(crate) fn start_on(port: u16) -> Self {
-        Self::start_config(port, None, None)
+        Self::start_config(port, None, &[])
     }
     /// A backend that serves the pausing debugger through this peer socket.
     pub(crate) fn start_with_debugger(socket: &std::path::Path) -> Self {
-        Self::start_config(0, None, Some(socket))
+        Self::start_with_args(&[
+            "--native-debugger-socket".into(),
+            socket.display().to_string(),
+        ])
+    }
+    pub(crate) fn start_with_args(arguments: &[String]) -> Self {
+        Self::start_config(0, None, arguments)
     }
     pub(crate) fn start_config(
         port: u16,
         active_endpoint: Option<&std::path::Path>,
-        debugger_socket: Option<&std::path::Path>,
+        arguments: &[String],
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let endpoint = root.path().join("endpoint");
         let mut command = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
-        if let Some(socket) = debugger_socket {
-            command.arg("--native-debugger-socket").arg(socket);
-        }
+        command.args(arguments);
         if let Some(active_endpoint) = active_endpoint {
             command
                 .arg("--active-endpoint-file")

@@ -39,7 +39,7 @@ fn failed_chain_write_never_leaves_a_document_naming_a_replaced_source() {
         let first = store_documents(root.path(), &store).unwrap();
         assert_eq!(linked(root.path()), [true; 3]);
         inputs(root.path(), &["{\"x\":1}\n"]);
-        let mut next = build_documents(root.path(), &store).unwrap();
+        let mut next = build_documents(root.path(), &store, &Progress::default()).unwrap();
         assert_ne!(next.analysis.digest(), first.analysis.digest());
         let result = publish(root.path(), &mut next, &mut |path, source| {
             if path.ends_with(failing_name) {

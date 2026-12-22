@@ -326,10 +326,12 @@ indices, classes and edges stay readable at every level.
   and pretty-printed forms both fit `x-reb-mcp.inline_json_limit_bytes`
   (131,072). Both operations declare their page parameters under
   `x-reb-mcp-page` (`node_limit`, `source_limit`, `sink_limit` and
-  `join_limit`; `limit`), and the projection halves each from the value given,
+  `join_limit`; `limit`), and the projection lowers each from the value given,
   or the parameter's schema default, and asks again until the result fits or
-  every one is 1; only then does the structural summary apply. The returned
-  `request` says which page came back and the `next_*` offsets continue it.
+  every one is 1; only then is the answer cut and read on in parts. The returned
+  `request` says which page came back, and `mcp_page.next` has the `next_*`
+  offsets that continue it: the joins of these nodes first, then the next nodes,
+  sources and sinks.
 - `expression`: three levels deep and 160 bytes. `text`: 160 bytes; a
   `try_table` lists its first 8 catch clauses and then their count. A float
   constant whose decimal form is longer than 24 characters is written in its

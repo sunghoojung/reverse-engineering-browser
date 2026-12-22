@@ -60,17 +60,18 @@ Effectful tools stay hidden unless `--allow-effects` is set. That flag is not
 authorization, redaction, or permission to send captured data to a model.
 `--permission read-only|ask|auto|full` names one of the in-app agent's four
 levels in place of the individual flags, as `x-reb-mcp.permission` maps them.
-Binary responses are refused before a request. JSON larger than the inline
-limit returns a structural summary, which omits source, bytecode and bodies.
-Below the inline limit, `--omit-content` (implied by `read-only`, `ask` and
-`auto`) omits them from every result. Only `--allow-content` (implied by
-`full`) lists the content reads and returns source, bytecode, disassembly and
-request and response bodies, in bounded pages, so that captured content goes
-to the client's model provider. It also lets an analyst run name a selected
-artifact, which the run reads whole. Credential header values, cookie values
-and the header blocks and cookie lists that hold them are returned only with
-`--allow-content`, as `x-reb-mcp.credential_values` declares; below it they
-stay withheld and no tool schema lets a model ask for them. Page text in
+Binary responses are refused before a request. No result is larger than the
+inline limit: a list operation lowers its page until it fits and names the next
+one, and any other answer is cut to its start and read on in parts, which leave
+out source, bytecode and bodies. `--omit-content` (implied by `read-only`,
+`ask` and `auto`) leaves them out of every result. Only `--allow-content`
+(implied by `full`) lists the content reads and returns source, bytecode,
+disassembly and request and response bodies, in bounded pages, so that captured
+content goes to the client's model provider. It also lets an analyst run name a
+selected artifact, which the run reads whole. Credential header values, cookie
+values and the header blocks and cookie lists that hold them are returned only
+with `--allow-content`, as `x-reb-mcp.credential_values` declares; below it
+they stay withheld and no tool schema lets a model ask for them. Page text in
 `get_browser_snapshot` follows the same rule through the hidden `page_text`
 parameter (`x-reb-mcp.page_text`). One operation returns an image:
 `get_browser_screenshot`, a content read that also needs

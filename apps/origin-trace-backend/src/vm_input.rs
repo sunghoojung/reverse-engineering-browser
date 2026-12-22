@@ -8,7 +8,7 @@
 //! count and a `get_events` filter rather than a list copied into every
 //! artifact. Omissions are counted per reason with the first line, so a
 //! damaged store costs one entry rather than one per line.
-use super::{capture_mode::Provenance, event_reference, runtime_rule};
+use super::{Phase, Progress, capture_mode::Provenance, event_reference, runtime_rule};
 use crate::{error::Result, evidence};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -80,11 +80,12 @@ pub(super) struct Line<'a> {
 /// never held whole. A last line without its newline is passed only when it
 /// parses as JSON, since otherwise it is a record still being written.
 /// Returns the SHA-256 of the bytes read and their length, or None when the
-/// file does not exist.
+/// file does not exist. With `progress` it starts that phase and counts bytes.
 pub(super) fn scan(
     path: &Path,
     limit: usize,
     length: Option<u64>,
+    progress: Option<(&Progress, Phase)>,
     mut each: impl FnMut(Line<'_>) -> Result<()>,
 ) -> Result<Option<(String, u64)>> {
     let file = match evidence::regular_file(path) {
@@ -96,6 +97,9 @@ pub(super) fn scan(
         Some(length) => length,
         None => file.metadata()?.len(),
     };
+    if let Some((progress, phase)) = progress {
+        progress.start(phase, length);
+    }
     let mut reader = BufReader::with_capacity(1 << 20, file.take(length));
     let mut hash = Sha256::new();
     let mut line = Vec::new();
@@ -121,6 +125,9 @@ pub(super) fn scan(
         }
         reader.consume(used);
         offset += used as u64;
+        if let Some((progress, _)) = progress {
+            progress.advance(used as u64);
+        }
         if ended {
             number += 1;
             each(Line {
@@ -293,6 +300,8 @@ pub(super) struct Manifest {
     pub modes: BTreeSet<&'static str>,
     pub digest: String,
     pub length: u64,
+    /// The JavaScript, Wasm and other records the second pass reads.
+    pub analyzed: u64,
 }
 
 /// One validated manifest record and what it is to the analysis.
@@ -318,7 +327,11 @@ fn manifest_record(mut artifact: Value) -> Record {
     }
 }
 
-pub(super) fn manifest(path: &Path, provenance: &Provenance) -> Result<Manifest> {
+pub(super) fn manifest(
+    path: &Path,
+    provenance: &Provenance,
+    progress: &Progress,
+) -> Result<Manifest> {
     let mut manifest = Manifest {
         failures: Vec::new(),
         snapshot_artifacts: Vec::new(),
@@ -328,9 +341,11 @@ pub(super) fn manifest(path: &Path, provenance: &Provenance) -> Result<Manifest>
         modes: BTreeSet::new(),
         digest: hex::encode(Sha256::digest([])),
         length: 0,
+        analyzed: 0,
     };
     let mut seen = HashSet::new();
-    let scanned = scan(path, *MANIFEST_LINE_BYTES, None, |line| {
+    let progress = Some((progress, Phase::ArtifactManifest));
+    let scanned = scan(path, *MANIFEST_LINE_BYTES, None, progress, |line| {
         let Some(bytes) = line.bytes else {
             manifest
                 .omissions
@@ -359,6 +374,7 @@ pub(super) fn manifest(path: &Path, provenance: &Provenance) -> Result<Manifest>
                 None
             }
             Record::Analyzed(artifact) => {
+                manifest.analyzed += 1;
                 if artifact["capture_origin"] == "network_response"
                     && artifact["execution_context_id"] == "0"
                     && let (Some(session), Some(creator)) = (
@@ -423,7 +439,7 @@ pub(super) fn analyzed_artifacts(
     mut each: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
     let mut seen = HashSet::new();
-    scan(path, *MANIFEST_LINE_BYTES, Some(length), |line| {
+    scan(path, *MANIFEST_LINE_BYTES, Some(length), None, |line| {
         let Some(value) = line
             .bytes
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -534,6 +550,7 @@ pub(super) fn events(
     path: &Path,
     provenance: &Provenance,
     creators: &HashSet<(String, String)>,
+    progress: &Progress,
 ) -> Result<Events> {
     let mut input = Events {
         records: Vec::new(),
@@ -557,7 +574,8 @@ pub(super) fn events(
     let mut starts = HashMap::<(u64, u32, u64), Vec<(Identity, u64, u64)>>::new();
     // VM record identities, the parents a retained host event names.
     let mut vm = HashSet::<Identity>::new();
-    let scanned = scan(path, *EVENT_LINE_BYTES, None, |line| {
+    let read = Some((progress, Phase::Events));
+    let scanned = scan(path, *EVENT_LINE_BYTES, None, read, |line| {
         let Some(bytes) = line.bytes else {
             input
                 .omissions
@@ -656,7 +674,8 @@ pub(super) fn events(
         // folding the store again without any tombstoned identity.
         input.runtime = Runtime::default();
         let mut folded = HashSet::<Identity>::new();
-        scan(path, *EVENT_LINE_BYTES, Some(length), |line| {
+        let again = Some((progress, Phase::ConflictingEvents));
+        scan(path, *EVENT_LINE_BYTES, Some(length), again, |line| {
             let Some(event) = line
                 .bytes
                 .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())

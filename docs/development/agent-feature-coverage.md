@@ -92,7 +92,7 @@ Every option is off unless the start names it, and none is inherited.
 | Timing tab | `get_events` for the request's records | R | Covered |
 | Signals tab | `get_request_signal_profile` | R | Covered |
 | Backend (Stack, Hosts & routes) | `get_backend_map` with the Traffic filters or `rows` | R | Added; derived names, counts, templates and short tokens only, so it is listed at every level |
-| Export… → HAR (selected request or filtered list), Copy as cURL and Copy as fetch | `export_requests_har` (`rows`, or the list's filters and `through`) | F | Added; Full access only, because the archive holds headers, credential values and bodies. A large archive returns a structural summary, so narrow it with `rows` |
+| Export… → HAR (selected request or filtered list), Copy as cURL and Copy as fetch | `export_requests_har` (`rows`, or the list's filters and `through`) | F | Added; Full access only, because the archive holds headers, credential values and bodies. A long list is read in pages, each a complete archive of its rows |
 | Recording streams (complete recording): verdicts, per-function counts, executed steps, every run of a site, which place dispatches an interpreter and the order of its handlers, where an event stands | `list_recording_streams`, `get_recording_functions`, `get_recording_steps`, `get_recording_site_executions`, `get_recording_dispatchers`, `locate_recording_event` | R | Added; names functions by module hash and offsets or by source range and never returns source, bytecode or values, so it is listed at every level |
 | Evidence tab and Inspect observations & artifacts | `get_events`, `get_artifacts` with filters | R | Covered |
 | Trace origin | `get_origin_trace` | R | Covered |

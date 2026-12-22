@@ -36,6 +36,11 @@ def omitted(value: object) -> bool:
     return isinstance(value, dict) and "omitted" in value
 
 
+def following(page: dict) -> dict | None:
+    """The arguments of the page after this one. A list answers with as many rows as fit, never fewer unsaid."""
+    return (page.get("mcp_page") or {}).get("next")
+
+
 class Client:
     """A connected server. `flags` are its permission flags, `["--permission", "auto"]` for one."""
 

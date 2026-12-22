@@ -266,7 +266,7 @@ fn an_evicted_run_takes_its_snapshot_with_it() {
             .iter()
             .all(|id| snapshot_path(directory.path(), id).exists())
     );
-    let listed = list(directory.path(), None, 1).unwrap();
+    let listed = list(directory.path(), None, 0, 1).unwrap();
     assert_eq!(listed["evicted_runs"], 1);
 }
 

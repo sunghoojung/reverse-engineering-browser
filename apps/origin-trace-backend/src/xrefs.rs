@@ -194,31 +194,29 @@ pub fn run(
     let end = complete_end(&stores.events)?;
     let snapshot = query.snapshot.map_or(end, |value| value.min(end));
     let key = query.cache_key();
-    let entry = cursors.current(&key, query.snapshot);
-    let entry = match entry {
-        Some(entry) => entry,
+    let (entry, rows) = match cursors.current(&key, query.snapshot) {
+        Some(entry) => {
+            let rows = window_pass(query, stores, &entry, snapshot, &reader)?;
+            (entry, rows)
+        }
         None => {
             let plan = Arc::new(build_plan(query, stores, &reader, snapshot, handler)?);
-            let entry = full_pass(query, stores, plan, snapshot, &reader)?;
+            let (entry, rows) = full_pass(query, stores, plan, snapshot, &reader)?;
             cursors.store(entry.clone());
-            return Ok(document(query, &entry, snapshot));
+            (entry, rows)
         }
     };
-    let window = window_pass(query, stores, &entry, snapshot, &reader)?;
-    let mut value = document(query, &entry, snapshot);
-    for (direction, rows) in window {
-        value["pages"][direction.key()]["rows"] = Value::Array(rows);
-    }
-    Ok(value)
+    Ok(document(query, &entry, snapshot, rows))
 }
 
+/// The first page of a new selection, and what its later pages resume from.
 fn full_pass(
     query: &XrefQuery,
     stores: &Stores,
     plan: Arc<Plan>,
     snapshot: u64,
     reader: &Reader<'_>,
-) -> Result<Arc<Entry>> {
+) -> Result<(Arc<Entry>, [Vec<Value>; 2])> {
     let needle = query.filter.as_str();
     let wants = |direction: Direction| query.directions.contains(&direction);
     let mut sinks = [
@@ -286,16 +284,8 @@ fn full_pass(
         coverage,
         link_parents,
     });
-    FIRST_PAGE.with(|slot| {
-        *slot.borrow_mut() = Some([in_rows.rows, out_rows.rows]);
-    });
-    Ok(entry)
-}
-
-// The first pass already built the first page; carrying it through a thread
-// local keeps `Entry` free of rows, so nothing else can retain them.
-thread_local! {
-    static FIRST_PAGE: std::cell::RefCell<Option<[Vec<Value>; 2]>> = const { std::cell::RefCell::new(None) };
+    // Beside the entry, not in it, so that nothing retains the rows.
+    Ok((entry, [in_rows.rows, out_rows.rows]))
 }
 
 fn plan_filter(plan: &Plan) -> Option<&Regex> {
@@ -316,9 +306,9 @@ fn window_pass(
     entry: &Entry,
     snapshot: u64,
     reader: &Reader<'_>,
-) -> Result<Vec<(Direction, Vec<Value>)>> {
+) -> Result<[Vec<Value>; 2]> {
     let needle = query.filter.as_str();
-    let mut result = Vec::new();
+    let mut pages = [Vec::new(), Vec::new()];
     for direction in &query.directions {
         let index = direction.index();
         let (static_total, static_matching) = entry.static_counts[index];
@@ -359,33 +349,32 @@ fn window_pass(
                 },
             )?;
         }
-        result.push((*direction, std::mem::take(&mut sinks[index].rows)));
+        pages[index] = std::mem::take(&mut sinks[index].rows);
     }
-    Ok(result)
+    Ok(pages)
 }
 
-fn document(query: &XrefQuery, entry: &Entry, snapshot: u64) -> Value {
-    let first = FIRST_PAGE.with(|slot| slot.borrow_mut().take());
+fn document(query: &XrefQuery, entry: &Entry, snapshot: u64, mut rows: [Vec<Value>; 2]) -> Value {
+    let [(in_total, in_matching), (out_total, out_matching)] = entry.counts;
     let mut pages = serde_json::Map::new();
     for direction in Direction::ALL {
         if !query.directions.contains(&direction) {
             continue;
         }
-        let rows = first
-            .as_ref()
-            .map(|pages| pages[direction.index()].clone())
-            .unwrap_or_default();
+        let rows = std::mem::take(&mut rows[direction.index()]);
+        let next = query.offset + rows.len() as u64;
         pages.insert(
             direction.key().to_owned(),
             json!({
                 "offset": query.offset,
                 "limit": query.limit,
                 "returned": rows.len(),
+                "next_offset": ([in_matching, out_matching][direction.index()] > next)
+                    .then_some(next),
                 "rows": rows,
             }),
         );
     }
-    let [(in_total, in_matching), (out_total, out_matching)] = entry.counts;
     json!({
         "contract_version": 1,
         "document_kind": "reb-xrefs",

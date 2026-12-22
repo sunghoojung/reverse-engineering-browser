@@ -201,7 +201,7 @@ impl Runs {
 }
 
 /// Stored runs, newest first, optionally for one artifact. Reads only.
-pub fn list(root: &Path, artifact_id: Option<&str>, limit: usize) -> Result<Value> {
+pub fn list(root: &Path, artifact_id: Option<&str>, offset: usize, limit: usize) -> Result<Value> {
     let document = decode(
         crate::durable::read_private(&store_path(root), usize::MAX).map_err(|_| unreadable())?,
     )?;
@@ -217,7 +217,9 @@ pub fn list(root: &Path, artifact_id: Option<&str>, limit: usize) -> Result<Valu
         "total": matching.len(),
         "evicted_runs": document.evicted_runs,
         "max_runs": MAX_RUNS,
-        "runs": matching.into_iter().take(limit).collect::<Vec<_>>(),
+        "offset": offset,
+        "next_offset": (matching.len() > offset + limit).then_some(offset + limit),
+        "runs": matching.into_iter().skip(offset).take(limit).collect::<Vec<_>>(),
     }))
 }
 

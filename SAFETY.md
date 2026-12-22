@@ -477,15 +477,20 @@ it.
   under the same checks; a ref names an element of the latest
   `get_browser_snapshot` and is refused once that element leaves the page.
 - The browser tools touch browser UI in exactly these ways, each on an
-  element the capture browser exposes for people, in the window of the
+  element the capture browser exposes for people, in a window of the
   process that holds this session's profile, and only with Accessibility:
   - `switch_tab` presses one tab of the window's tab strip, the tab group
     outside every web page, so a page's own tab widgets are never taken for
-    browser tabs; if the press is ignored it marks that tab selected. It only
-    changes which tab is shown.
+    browser tabs; if the press is ignored it marks that tab selected. For a
+    tab in another window of the capture browser, or for a popup window, which
+    has no tab strip, it brings that window to the front with the window's own
+    raise action. It only changes which page is shown.
   - `close_tab`, and `navigate` for the tab it replaces, press that tab's own
-    close button, never a shortcut whose target depends on focus. The last
-    tab is never closed, so the window and its capture stay.
+    close button, and for a popup window the close button of that window,
+    never a shortcut whose target depends on focus. To show a background
+    tab's button, `close_tab` selects that tab for a moment and then selects
+    the tab that was active again. The last tab is never closed, so a window
+    and its capture stay.
   - `back`, `forward` and `reload` press the menu item whose key equivalent
     is Command-[, Command-] or Command-R, matched by that key equivalent and
     never by its localized title, so a different item cannot be pressed and
@@ -773,7 +778,7 @@ of the data-handling policy:
 | Captured content only with `--allow-content`, in any form and from every tool | The `x-reb-content` marks and `x-reb-mcp.withheld_content` in [`openapi.json`](protocol/openapi.json), applied by `Boundary` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs); the refusals for an analyst run's selected artifact and a `compare_float32` artifact in [`mcp/call.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/call.rs); checked by [`content_boundary.rs`](apps/origin-trace-backend/tests/mcp_stdio/content_boundary.rs), which calls every tool against planted secrets |
 | Credential header values, cookie values, and header blocks and cookie lists in the text reads and search, only at Full access | `x-reb-mcp.credential_values` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs); `Credentials` in [`request_headers.rs`](apps/origin-trace-backend/src/request_headers.rs) and `WITHHELD_KINDS` in [`artifact_text.rs`](apps/origin-trace-backend/src/artifact_text.rs) withhold them otherwise |
 | Browser tools only on the agent's own session; page text and screenshots only at Full access | `x-reb-mcp.session_start`, `content_reads`, `page_text` and `image_results` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs) and `project_image` in [`mcp/results.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/results.rs); `AgentToolGate.fullOnly` in [`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift); `PageRequest` and `render_page` in [`browser_page/snapshot.rs`](apps/origin-trace-backend/src/browser_page/snapshot.rs) |
-| Browser UI actions limited to tab selection, a tab's close button, the Back, Forward and Reload menu items, the buttons of a page's own dialog and the URL relay | `parse_action` in [`browser_page/actions.rs`](apps/origin-trace-backend/src/browser_page/actions.rs), `tab_strip` and `close_button` in [`browser_page/tabs.rs`](apps/origin-trace-backend/src/browser_page/tabs.rs), `menu_item` in [`browser_page/menu.rs`](apps/origin-trace-backend/src/browser_page/menu.rs), `read_dialog` in [`browser_page/dialog.rs`](apps/origin-trace-backend/src/browser_page/dialog.rs); `answer_dialog` in [`native_input/mac/dialog.rs`](apps/origin-trace-backend/src/native_input/mac/dialog.rs); `switch_tab`, `close_tab`, `history` and `navigation_finish` in [`native_input.rs`](apps/origin-trace-backend/src/native_input.rs) and [`native_input/mac/tabs.rs`](apps/origin-trace-backend/src/native_input/mac/tabs.rs); `LiveBrowser::browser_action` in [`live_browser.rs`](apps/origin-trace-backend/src/live_browser.rs), which refuses while capture is stopped |
+| Browser UI actions limited to selecting a tab or bringing a popup window to the front, their own close buttons, the Back, Forward and Reload menu items, the buttons of a page's own dialog and the URL relay | `parse_action` in [`browser_page/actions.rs`](apps/origin-trace-backend/src/browser_page/actions.rs), `read_window` and `close_button` in [`browser_page/tabs.rs`](apps/origin-trace-backend/src/browser_page/tabs.rs), `menu_item` in [`browser_page/menu.rs`](apps/origin-trace-backend/src/browser_page/menu.rs), `read_dialog` in [`browser_page/dialog.rs`](apps/origin-trace-backend/src/browser_page/dialog.rs); `answer_dialog` in [`native_input/mac/dialog.rs`](apps/origin-trace-backend/src/native_input/mac/dialog.rs); `switch_tab`, `close_tab`, `history` and `opened` in [`native_input.rs`](apps/origin-trace-backend/src/native_input.rs) and [`native_input/mac/tabs.rs`](apps/origin-trace-backend/src/native_input/mac/tabs.rs); `LiveBrowser::browser_action` in [`live_browser.rs`](apps/origin-trace-backend/src/live_browser.rs), which refuses while capture is stopped |
 | No modifier in agent input, and no key or button left down | `Hands` in [`native_input/hands.rs`](apps/origin-trace-backend/src/native_input/hands.rs) |
 | Screenshot cropped to the capture browser's page, bounded and never stored | `capture` in [`native_screen.rs`](apps/origin-trace-backend/src/native_screen.rs) |
 | Message task origins bounded before they are read and validated before use | `CloneableMessage` traits and `ShallowClone` in Chromium patch `0047-carry-message-task-origins.patch`, then `DecodeNativeTaskOrigin` in the overlay's `common/native_request_stack.h` |

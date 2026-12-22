@@ -222,7 +222,7 @@ async function checkNativeConsoleSessionLifecycle(root) {
     {id: '22', origin: 'https://alpha.test', label: 'Beta', url: 'https://alpha.test/b', main_frame: true},
   ];
   const calls = [], held = {};
-  let session = null, live = true, bindingState = 'ready', nextSession = 70;
+  let session = null, live = true, bindingState = 'ready', busy = false, nextSession = 70;
   const hold = name => new Promise(resolve => { held[name] = resolve; });
   const release = name => { const resolve = held[name]; delete held[name]; resolve(); };
   const state = () => ({contract_version: 2, state: session ? 'ready' : 'idle', session_id: session, available: true});
@@ -231,6 +231,7 @@ async function checkNativeConsoleSessionLifecycle(root) {
   const reply = value => ({ok: true, status: 200, json: async () => value});
   const fetch = async (path, options) => {
     if (path === '/api/native-console') {
+      if (busy) return reply({...listing(), busy: true, dialog: {kind: 'alert'}, message: 'The page has a dialog open (alert): answer it, and the Console answers again.'});
       return reply(live ? {...listing(), message: bindingState === 'connecting' ? 'Waiting for the capture browser to connect its Console binding.' : 'These documents come from the live capture.'}
         : {...state(), message: 'Native console uses a separate disposable browser profile'});
     }
@@ -269,8 +270,18 @@ async function checkNativeConsoleSessionLifecycle(root) {
   await api.refreshLiveDocuments(true);
   assert.match(get('notice').textContent, /Waiting for the capture browser/);
   assert.equal(get('notice').dataset.kind, 'status');
-  get('mode').value = 'disposable'; await get('mode').emit('change');
   bindingState = 'ready';
+
+  // A dialog of the page holds the listing up: its documents stay, with why.
+  busy = true;
+  await api.refreshLiveDocuments(true);
+  assert.match(get('notice').textContent, /dialog open \(alert\)/);
+  assert.equal(get('notice').dataset.kind, 'status', 'a page that is held up is no lost connection');
+  assert.equal(get('target').children.length, 3, 'the last documents stay listed');
+  busy = false;
+  await api.refreshLiveDocuments(true);
+  assert.doesNotMatch(get('notice').textContent, /dialog open/);
+  get('mode').value = 'disposable'; await get('mode').emit('change');
 
   // Refresh and then Stop, both queued behind a quiet poll. Refresh changes the
   // selection generation; the Stop clicked for this session is still sent.

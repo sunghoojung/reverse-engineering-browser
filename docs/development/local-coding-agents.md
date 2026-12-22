@@ -179,6 +179,9 @@ both Wasm sample indexes with `reset_wasm_sample_budgets`, or ends
 it. It acts only on a session this connection started, never on the
 researcher's own session, and it is hidden without `--allow-session-start`.
 `open_url` reports `capture_observed`; false means the page was not recorded.
+Ending the session, or closing its browser by hand, leaves the connection
+usable: the next call names what ended it and the folder that keeps the
+evidence, and `start_live_session` starts the next session.
 The input actions (`list_inputs`, `click`, `type`, `press`, `scroll`) send
 real macOS input and need Accessibility for the app that started the
 session: Origin Trace for app sessions, or the terminal or T3 Code app when an
@@ -245,7 +248,8 @@ The loop the tools are built for:
    evidence reads work as usual.
 5. `session_action` `end` with `confirm` true.
 
-`get_browser_tabs` lists tabs by index for `switch_tab` and `close_tab`. A ref
+`get_browser_tabs` lists tabs and popup windows by index for `switch_tab` and
+`close_tab`, and each action says which one is in front after it. A ref
 stays with its element across snapshots while the element exists, and a ref
 whose element left the page is refused rather than clicked somewhere else.
 Below Full access the browser tools are not listed. With the raw flags

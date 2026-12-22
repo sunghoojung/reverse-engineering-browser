@@ -1067,7 +1067,9 @@ Those of a list box are `option` nodes that are always there.
 
 When the page opens an alert, a confirm, a prompt or the question before
 leaving, the result that saw it has `dialog` with its `kind` and `title`, and
-everything that needs the page answers `dialog_open` until you answer it. The
+everything that needs the page answers `dialog_open` until you answer it, the
+Console included: `get_native_console` says `busy` with the dialog's name, and
+the same connection goes on once it is answered. The
 snapshot has its `message` too:
 
 ```text
@@ -1078,8 +1080,8 @@ browser_action {"body": {"action": "answer_dialog", "accept": true, "text": "Ada
 
 `accept` true presses OK (or Leave, or Reload) and `text` answers a prompt.
 Read the message before you accept: a confirm may delete something. After a
-`close_tab` or `reload` that left the page where it was, look for `dialog` with
-kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
+`navigate`, `close_tab` or `reload` that left the page where it was, look for
+`dialog` with kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
 permission request or a sign-in; ask the researcher to answer that one.
 
 Every `browser_action` result has `events_after`, the store position before
@@ -1103,9 +1105,34 @@ browser_action {"body": {"action": "close_tab", "index": 1}}
 
 `navigate` opens the page in a new tab and closes the one it replaced, so the
 new page has no back history; `previous_tab_kept` names why the old tab
-stayed, if it did. `back`, `forward` and `reload` press the browser's own menu
-items. The last tab is never closed (`state_conflict`); end the session
-instead. `dependency_unavailable` names the app that needs Accessibility (and,
+stayed, if it did. Both ways to open a page say in `page_state` what its tab
+shows: `loaded`, `loading`, `network_error` (then `ok` is false: check the
+address and that its server is up), `crashed` or `browser_page`. Each action
+says which tab is in front after it (`active_index`, `active_title`), so do not
+guess after `close_tab`: indexes after a closed tab move down by one. `back`,
+`forward` and `reload` press the browser's own menu items. The last tab is never
+closed (`state_conflict`); end the session instead.
+
+A sign-in or a payment often opens a popup window. The click that opened it
+answers `tabs_changed` true with `active_popup` true, and every browser tool
+then acts on the popup. Follow it, and when it closes itself the result that
+saw it names the page it came from:
+
+```text
+browser_action {"body": {"action": "click", "ref": "e14"}}
+get_browser_snapshot {"limit": 100}
+browser_action {"body": {"action": "switch_tab", "index": 1}}
+browser_action {"body": {"action": "close_tab", "index": 2}}
+```
+
+`switch_tab` goes back to the opener and leaves the popup open; `close_tab`
+closes it like a tab. `navigate` replaces what is in front, so a popup too.
+
+When someone closes the capture browser by hand, the session ends and its
+evidence stays. The next call says so with the session's folder, and
+`start_live_session` starts another one on the same connection.
+
+`dependency_unavailable` names the app that needs Accessibility (and,
 for the screenshot, Screen Recording); `state_conflict` on a ref means its
 element left the page, so take a new snapshot. Only act on the authorized
 target: these are real clicks and keys.
@@ -1173,7 +1200,8 @@ start_live_session {"url": "<the authorized page>", "fresh_profile": true}
 session_action {"body": {"action": "end", "confirm": true}}
 ```
 
-Keep the `session_dir` of each start and compare them in the shell:
+Keep the `session_dir` of each start (`~` is the home folder) and compare them
+in the shell:
 
 ```sh
 python3 tools/twin-runs.py "$LOW1" "$HIGH" --control "$LOW2" --control "$LOW3" --control "$LOW4"

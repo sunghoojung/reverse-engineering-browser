@@ -14,11 +14,11 @@ mod input;
 mod snapshot;
 mod tabs;
 
-pub use dialog::{answer_dialog, dialog, refuse_under_dialog};
+pub use dialog::{dialog, refuse_under_dialog};
 pub use input::act;
 pub use snapshot::{screen_layout, snapshot};
 pub use tabs::{
-    close_tab, history, navigation_finish, navigation_start, page_loaded, switch_tab, tabs,
+    act_watching_tabs, answer_dialog, close_tab, history, opened, opening, sight, switch_tab, tabs,
 };
 
 type CFTypeRef = *const c_void;
@@ -660,10 +660,12 @@ fn await_state(pid: i32, page: &Ax, until: Option<Instant>) {
 
 /// The tab's web page. Its tree can take a moment to appear the first
 /// time it is requested, so it is looked for up to three seconds, never past
-/// an action's deadline `until`.
+/// an action's deadline `until`. A tab that shows something else for longer
+/// than a page takes to replace it is not waited for.
 fn page(window: &Ax, until: Option<Instant>) -> Result<Ax> {
     let limit = Instant::now() + Duration::from_secs(3);
     let deadline = until.map_or(limit, |until| until.min(limit));
+    let other = Instant::now() + Duration::from_millis(800);
     loop {
         if let Some(page) = find_page(window.retain(), Some(deadline)) {
             return Ok(page);
@@ -671,10 +673,12 @@ fn page(window: &Ax, until: Option<Instant>) -> Result<Ax> {
         if until.is_some_and(|until| Instant::now() >= until) {
             return Err(out_of_time("No input was sent."));
         }
-        if Instant::now() >= deadline {
-            return Err(lost(
-                "The capture browser's tab shows no HTTP(S) page. Open one with open_url. No input was sent.",
-            ));
+        let state = crate::browser_page::read_window(window.retain(), Some(deadline))
+            .sight()
+            .state;
+        let waits = state == crate::browser_page::PageState::Loading;
+        if Instant::now() >= if waits { deadline } else { other.min(deadline) } {
+            return Err(tabs::no_page(state));
         }
         sleep(Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())));
     }

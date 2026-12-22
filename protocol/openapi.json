@@ -10139,7 +10139,7 @@
                 "process-stop",
                 "data-discard"
               ],
-              "when": "A live capture binding is present: lists exact native documents from the idle binding or the open connection and revokes stale selected-document authorization. A failed listing marks the binding lost and stops its bridge, because the capture browser connects its binding once and never again. No supplied JavaScript is evaluated."
+              "when": "A live capture binding is present: lists exact native documents from the idle binding or the open connection and revokes stale selected-document authorization. A failed listing marks the binding lost and stops its bridge, because the capture browser connects its binding once and never again. A listing the browser has not answered within 6 seconds is not a failed one: the state then says busy and the binding stays. No supplied JavaScript is evaluated."
             }
           ],
           "uncertainties": [],
@@ -10438,7 +10438,7 @@
       "get": {
         "operationId": "get_browser_tabs",
         "summary": "List the capture browser's tabs",
-        "description": "The tabs of this live session's capture browser window, in tab strip order, with index, title and which one is active, plus the active page's URL and whether it finished loading. Titles and the URL are page text bounded like control names. Read from the browser's accessibility tree; nothing is clicked and no page JavaScript runs. Use an index with browser_action switch_tab or close_tab. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "The tabs of this live session's capture browser and its popup windows, with index, title and which one is active (in front), plus the active page's URL and page_state: loaded, loading, network_error, crashed or browser_page. Tabs are in tab strip order; a popup window, as sign-in and payment pages open one, comes after the window that opened it and has popup true. Titles and the URL are page text bounded like control names. Read from the browser's accessibility tree; nothing is clicked and no page JavaScript runs. Use an index with browser_action switch_tab or close_tab. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -10482,7 +10482,7 @@
             }
           },
           "409": {
-            "description": "Not a live capture (idle_backend), capture browser not running (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), or the window, tab strip or page could not be found (target_unavailable). Nothing was read or changed.",
+            "description": "Not a live capture (idle_backend), capture browser not running (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), or the window, its tabs or a page to read could not be found (target_unavailable), where the message says what the tab shows instead and what to do. Nothing was read or changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10535,7 +10535,7 @@
             }
           ],
           "confirmations": [],
-          "notes": "Reads the tab strip of the window owned by the process holding the session profile. Reading turns on the browser's accessibility tree, which is why it counts as browser control, but it sends no input, changes no focus and never touches another browser.",
+          "notes": "Reads the tab strips and popup windows owned by the process holding the session profile. Reading turns on the browser's accessibility tree, which is why it counts as browser control, but it sends no input, changes no focus and never touches another browser.",
           "sources": [
             {
               "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -10649,7 +10649,7 @@
             }
           },
           "409": {
-            "description": "Not a live capture (idle_backend), capture browser not running (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), or the window, tab strip or page could not be found (target_unavailable). Nothing was read or changed. A snapshot_id that is not the latest is state_conflict.",
+            "description": "Not a live capture (idle_backend), capture browser not running (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), or the window, its tabs or a page to read could not be found (target_unavailable), where the message says what the tab shows instead and what to do. Nothing was read or changed. A snapshot_id that is not the latest is state_conflict.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10807,7 +10807,7 @@
             }
           },
           "409": {
-            "description": "Not a live capture (idle_backend), capture browser not running (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), or the window, tab strip or page could not be found (target_unavailable). Nothing was read or changed. Missing Screen Recording is dependency_unavailable; refs without a snapshot is state_conflict; an image that cannot fit 1 MiB is resource_limit.",
+            "description": "Not a live capture (idle_backend), capture browser not running (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), or the window, its tabs or a page to read could not be found (target_unavailable), where the message says what the tab shows instead and what to do. Nothing was read or changed. Missing Screen Recording is dependency_unavailable; refs without a snapshot is state_conflict; an image that cannot fit 1 MiB is resource_limit.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10875,7 +10875,7 @@
       "post": {
         "operationId": "browser_action",
         "summary": "Click, type, navigate or manage tabs in the capture browser, then wait for it to settle",
-        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after, and reads the field back. press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. answer_dialog accepts or dismisses the alert, confirm, prompt or beforeunload dialog the page has open; until then the page takes no input and the other actions that need it are refused with dialog_open. Every result names an open dialog under dialog. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs; the last tab is never closed. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read the records stored since the action started, which can include other tabs, timers and late records of earlier actions. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after, and reads the field back. press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. answer_dialog accepts or dismisses the alert, confirm, prompt or beforeunload dialog the page has open; until then the page takes no input and the other actions that need it are refused with dialog_open. Every result names an open dialog under dialog. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. Both say in page_state what the new page shows, and a dead address answers ok false. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs, popup windows included; the last tab is never closed. When a click opened a popup window, or it closed itself, the result has tabs_changed and the active_ fields say what is in front: follow the popup there, and switch_tab goes back to its opener. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read the records stored since the action started, which can include other tabs, timers and late records of earlier actions. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -38989,7 +38989,15 @@
               "connected",
               "lost"
             ],
-            "description": "Live capture binding lifecycle, present with document_source. The capture browser connects its binding once, at launch, so lost lasts until the capture restarts; message says why. connecting means the browser has not answered its first listing yet. ready is idle and listable; connected is held by the Console session."
+            "description": "Live capture binding lifecycle, present with document_source. The capture browser connects its binding once, at launch, so lost lasts until the capture restarts; message says why. A browser that only does not answer yet is busy and never lost. connecting means the browser has not answered its first listing yet. ready is idle and listable; connected is held by the Console session."
+          },
+          "busy": {
+            "const": true,
+            "type": "boolean",
+            "description": "The browser has not answered the last request yet, because a page has a dialog open or a script of it keeps running. The connection is kept, targets and selection are the last known, and message says what to do. Read again once the page goes on. Absent otherwise."
+          },
+          "dialog": {
+            "$ref": "#/components/schemas/BrowserDialog"
           },
           "command": {
             "type": "object",
@@ -54053,7 +54061,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Opens the URL in a new tab through the session's capture browser, exactly as session_action open_url does, closes the tab it replaced by pressing that tab's own close button, then reports whether a new record reached the store (capture_observed). It answers within 25 seconds: previous_tab_kept names why the old tab stayed open, input_busy or new_tab_not_seen included when the time ran out first. The new page has no back history. The URL never passes through the address bar.",
+              "notes": "Opens the URL in a new tab through the session's capture browser, exactly as session_action open_url does, closes the tab or popup window it replaced by pressing its own close button, then reports whether a new record reached the store (capture_observed). It answers within 25 seconds: previous_tab_kept names why the old tab stayed open, input_busy or new_tab_not_seen included when the time ran out first. The new page has no back history. The URL never passes through the address bar.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -54061,7 +54069,7 @@
                 },
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
-                  "symbol": "navigation_finish"
+                  "symbol": "opened"
                 }
               ]
             }
@@ -54100,11 +54108,11 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Opens the URL in a new tab, exactly as session_action open_url does, and reports capture_observed. Needs no Accessibility.",
+              "notes": "Opens the URL in a new tab, exactly as session_action open_url does, and reports capture_observed. Without Accessibility the page still opens, and page_state, confirmed and the active_ fields are absent.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
-                  "symbol": "LiveBrowser::relay"
+                  "symbol": "LiveBrowser::hand_over"
                 }
               ]
             }
@@ -54281,7 +54289,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Selects the tab at index in the tab strip by pressing that tab, and if the browser ignores the press, by marking it selected. A tab the browser did not select within 2.5 seconds, or before the action's 25 seconds ran out, is 409 command_outcome_unknown rather than 408 timeout, since the press was already sent.",
+              "notes": "Brings the tab or popup window at index to the front: its window with the window's own raise action, then the tab by pressing it, and if the browser ignores the press, by marking it selected. A tab the browser did not select within 3 seconds, or before the action's 25 seconds ran out, is 409 command_outcome_unknown rather than 408 timeout, since the press was already sent.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -54332,7 +54340,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses the close button of the tab at index, or of the active tab. The button is identified by the close subrole, an identifier naming close, or its accessible name (Chromium's localized Close); no other button in the tab, such as the audio indicator, is ever pressed, and a tab with none is refused (409 dependency_unavailable). A narrow inactive tab hides its button, so it is selected first; if it then still cannot be closed, the message says it is the active tab now. The last tab is never closed, since that closes the window the session captures; that is state_conflict. The closed page's unload handlers may send requests.",
+              "notes": "Presses the close button of the tab at index, or of the active tab. The button is identified by the close subrole, an identifier naming close, or its accessible name (Chromium's localized Close); no other button in the tab, such as the audio indicator, is ever pressed, and a tab with none is refused (409 dependency_unavailable). A popup window is closed with its window's own close button. A tab behind hides its button, so it is selected for a moment and the tab that was active is selected again; the active_ fields say which one is. A page that asks before it is left keeps its tab: ok is false and dialog names the question. The last tab is never closed, since that closes the window the session captures; that is state_conflict. The closed page's unload handlers may send requests.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -54447,7 +54455,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility). settled false means timeout_ms passed first. It answers within timeout_ms, its last poll included, plus one look for an open dialog, which is why a page may not settle. Sends no input.",
+              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility). settled false means timeout_ms passed first, or that the tab shows an error page or crashed, which waiting does not change; page_state and note say so. It answers within timeout_ms, its last poll included, plus one look for an open dialog, which is why a page may not settle. Sends no input.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -54461,6 +54469,41 @@
             }
           }
         ]
+      },
+      "PageState": {
+        "type": "string",
+        "enum": [
+          "loaded",
+          "loading",
+          "network_error",
+          "crashed",
+          "browser_page"
+        ],
+        "description": "What a tab shows. loading: a web page that has not finished, or no page yet; wait for it with wait until load, or reload. network_error: the browser's error page, since the address could not be opened; check it, then reload or navigate. crashed: the page's process ended; reload loads it again. browser_page: one of the browser's own, such as New Tab; navigate opens a website."
+      },
+      "ActiveTabIndex": {
+        "type": [
+          "integer",
+          "null"
+        ],
+        "minimum": 0,
+        "description": "The tab or popup window in front after this, by its index in get_browser_tabs. The browser tools act on it."
+      },
+      "ActiveTabTitle": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 480
+      },
+      "ActiveTabPopup": {
+        "type": "boolean",
+        "description": "A popup window is in front. switch_tab goes back to a tab and leaves it open, close_tab closes it."
+      },
+      "BrowserNote": {
+        "type": "string",
+        "maxLength": 600,
+        "description": "What to know before the next action, such as that a popup window is in front."
       },
       "BrowserActionResult": {
         "oneOf": [
@@ -54545,6 +54588,33 @@
               "unconfirmed": {
                 "$ref": "#/components/schemas/InputUnconfirmed"
               },
+              "tabs_changed": {
+                "const": true,
+                "type": "boolean",
+                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+              },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "tab_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Open tabs and popup windows."
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
+              },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
               },
@@ -54600,6 +54670,33 @@
               "unconfirmed": {
                 "$ref": "#/components/schemas/InputUnconfirmed"
               },
+              "tabs_changed": {
+                "const": true,
+                "type": "boolean",
+                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+              },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "tab_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Open tabs and popup windows."
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
+              },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
               },
@@ -54652,6 +54749,33 @@
               "unconfirmed": {
                 "$ref": "#/components/schemas/InputUnconfirmed"
               },
+              "tabs_changed": {
+                "const": true,
+                "type": "boolean",
+                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+              },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "tab_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Open tabs and popup windows."
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
+              },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
               },
@@ -54698,6 +54822,33 @@
               "unconfirmed": {
                 "$ref": "#/components/schemas/InputUnconfirmed"
               },
+              "tabs_changed": {
+                "const": true,
+                "type": "boolean",
+                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+              },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "tab_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Open tabs and popup windows."
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
+              },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
               },
@@ -54718,13 +54869,12 @@
               "capture_observed",
               "previous_tab_closed",
               "previous_tab_kept",
-              "tab_count",
               "events_after"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "type": "boolean",
+                "description": "False when the tab opened and shows an error in place of the page, or the page crashed. page_state says which."
               },
               "action": {
                 "const": "navigate",
@@ -54757,15 +54907,59 @@
                       "previous_tab_still_active",
                       "no_close_button",
                       "close_refused",
-                      "close_not_seen"
+                      "close_not_seen",
+                      "dialog_open"
                     ]
                   }
                 ],
-                "description": "Why the replaced tab is still open, or null when it was closed."
+                "description": "Why the replaced tab or popup window is still open, or null when it was closed. dialog_open: its page asks before it is left and is in front again, so answer it with answer_dialog."
               },
               "tab_count": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "page_state": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the new page's tab shows. Null when its tab was not seen or is not in front."
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 4096,
+                "description": "The new page's address, after any redirect, or null while its tab shows no web page."
+              },
+              "confirmed": {
+                "type": "boolean",
+                "description": "The tab shows a web page now. False comes with unconfirmed, which names the state and the next step."
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
               },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
@@ -54789,8 +54983,8 @@
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "type": "boolean",
+                "description": "False when the tab opened and shows an error in place of the page, or the page crashed. page_state says which."
               },
               "action": {
                 "const": "new_tab",
@@ -54803,6 +54997,54 @@
               "capture_observed": {
                 "type": "boolean",
                 "description": "True once a new record reached this session's store within 10 seconds of opening the page, or before the action's 25 seconds ran out if that came first. False means nothing was recorded by then: treat the page as unrecorded."
+              },
+              "page_state": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the new page's tab shows. Null when its tab was not seen or is not in front."
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 4096,
+                "description": "The new page's address, after any redirect, or null while its tab shows no web page."
+              },
+              "confirmed": {
+                "type": "boolean",
+                "description": "The tab shows a web page now. False comes with unconfirmed, which names the state and the next step."
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "tab_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Open tabs and popup windows."
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
               },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
@@ -54839,6 +55081,14 @@
               "pressed": {
                 "const": true,
                 "type": "boolean"
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
               },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
@@ -54881,6 +55131,28 @@
               "already_active": {
                 "type": "boolean"
               },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "tab_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Open tabs and popup windows."
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
+              },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
               },
@@ -54905,8 +55177,8 @@
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "type": "boolean",
+                "description": "Whether the tab closed."
               },
               "action": {
                 "const": "close_tab",
@@ -54922,11 +55194,35 @@
               },
               "closed": {
                 "type": "boolean",
-                "description": "The tab strip showed one tab fewer within 2 seconds."
+                "description": "The tab or popup window was seen to be gone within 2 seconds. False comes with ok false and unconfirmed, which says why."
               },
               "tab_count": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "confirmed": {
+                "type": "boolean",
+                "description": "The same as closed."
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
               },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
@@ -54975,6 +55271,33 @@
               },
               "unconfirmed": {
                 "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "tabs_changed": {
+                "const": true,
+                "type": "boolean",
+                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+              },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "tab_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Open tabs and popup windows."
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
               },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
@@ -55040,7 +55363,26 @@
                   "boolean",
                   "null"
                 ],
-                "description": "For until load: whether the active tab's page reported it finished loading; null when the active tab shows no web page."
+                "description": "For until load: whether the active tab's page reported it finished loading; null when the active tab shows no web page, where page_state says what it shows."
+              },
+              "page_state": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "For until load: what the active tab shows."
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
+              },
+              "debugger_paused": {
+                "const": true,
+                "type": "boolean",
+                "description": "A page is paused in the debugger and runs nothing until native_debugger_action resume. Absent otherwise."
               },
               "dialog": {
                 "$ref": "#/components/schemas/BrowserDialog"
@@ -55063,8 +55405,11 @@
           "tabs",
           "tab_count",
           "active_index",
+          "active_title",
+          "active_popup",
           "url",
-          "loaded"
+          "loaded",
+          "page_state"
         ],
         "properties": {
           "ok": {
@@ -55084,7 +55429,9 @@
               "required": [
                 "index",
                 "title",
-                "active"
+                "active",
+                "popup",
+                "window"
               ],
               "properties": {
                 "index": {
@@ -55093,15 +55440,26 @@
                 },
                 "title": {
                   "type": "string",
-                  "maxLength": 480
+                  "maxLength": 480,
+                  "description": "The page's own title, without what the browser adds to a tab's name for screen readers, such as its memory use."
                 },
                 "active": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "In front, so the browser tools act on it. Of several windows only the one in front has it."
+                },
+                "popup": {
+                  "type": "boolean",
+                  "description": "A popup window without a tab strip, as window.open with a size opens one."
+                },
+                "window": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Which browser window it is in, in the order they opened."
                 },
                 "url": {
                   "type": "string",
                   "maxLength": 4096,
-                  "description": "The active tab's page URL. Other tabs' URLs are not exposed by the tab strip."
+                  "description": "The page's address, for the tab each window shows. The browser does not say it for the tabs behind."
                 }
               }
             }
@@ -55111,11 +55469,13 @@
             "minimum": 0
           },
           "active_index": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "minimum": 0
+            "$ref": "#/components/schemas/ActiveTabIndex"
+          },
+          "active_title": {
+            "$ref": "#/components/schemas/ActiveTabTitle"
+          },
+          "active_popup": {
+            "$ref": "#/components/schemas/ActiveTabPopup"
           },
           "url": {
             "type": [
@@ -55131,6 +55491,12 @@
               "null"
             ],
             "description": "Whether the active page finished loading, or null when unknown."
+          },
+          "page_state": {
+            "$ref": "#/components/schemas/PageState"
+          },
+          "note": {
+            "$ref": "#/components/schemas/BrowserNote"
           },
           "dialog": {
             "$ref": "#/components/schemas/BrowserDialog"
@@ -55625,7 +55991,7 @@
                   "when": {}
                 }
               ],
-              "notes": "About 300 ms after replying, asks this backend's launcher to stop the session. The launcher closes the capture browser and stops every helper, including this backend. Stored evidence stays on disk.",
+              "notes": "About 300 ms after replying, asks this backend's launcher to stop the session. The launcher closes the capture browser and stops every helper, including this backend. Stored evidence stays on disk. Through MCP the connection stays and start_live_session opens the next session on it, also when the browser was closed by hand.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -55982,8 +56348,8 @@
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "type": "boolean",
+                "description": "False when the tab opened and shows an error in place of the page, or the page crashed. page_state says which."
               },
               "action": {
                 "const": "open_url",
@@ -55996,6 +56362,49 @@
               "capture_observed": {
                 "type": "boolean",
                 "description": "True once a new record reached this session's store within 10 seconds of opening the page, which shows a connected capture browser. False means nothing was recorded: treat the page as unrecorded and end the session."
+              },
+              "page_state": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PageState"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the new page's tab shows. Null when its tab was not seen or is not in front."
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "maxLength": 4096,
+                "description": "The new page's address, after any redirect, or null while its tab shows no web page."
+              },
+              "confirmed": {
+                "type": "boolean",
+                "description": "The tab shows a web page now. False comes with unconfirmed, which names the state and the next step."
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "active_index": {
+                "$ref": "#/components/schemas/ActiveTabIndex"
+              },
+              "active_title": {
+                "$ref": "#/components/schemas/ActiveTabTitle"
+              },
+              "active_popup": {
+                "$ref": "#/components/schemas/ActiveTabPopup"
+              },
+              "tab_count": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Open tabs and popup windows."
+              },
+              "note": {
+                "$ref": "#/components/schemas/BrowserNote"
               }
             }
           },
@@ -56019,6 +56428,11 @@
               "ending": {
                 "const": true,
                 "type": "boolean"
+              },
+              "already_ending": {
+                "const": true,
+                "type": "boolean",
+                "description": "An earlier end is still stopping the session, so this one asked again for the same."
               }
             }
           },
@@ -56632,11 +57046,11 @@
               "boolean",
               "null"
             ],
-            "description": "Null when no url was given."
+            "description": "Whether the browser opened the url and shows no error in place of the page. Null when no url was given."
           },
           "session_dir": {
             "type": "string",
-            "description": "CLI only. The MCP tool omits local paths."
+            "description": "The folder that keeps this session's evidence, also after it ends. The MCP tool writes the home folder as ~."
           },
           "endpoint_file": {
             "type": "string",
@@ -56646,10 +57060,18 @@
             "type": "string",
             "description": "CLI only."
           },
+          "page_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PageState"
+              }
+            ],
+            "description": "What the url's tab showed when the session was ready; loading means it had not finished. Absent without a url, or when the browser could not be asked, as without Accessibility."
+          },
           "url_error": {
             "type": "string",
             "maxLength": 600,
-            "description": "Why url did not open."
+            "description": "Why url did not open, or what its tab shows in place of the page."
           },
           "capture_observed": {
             "type": [

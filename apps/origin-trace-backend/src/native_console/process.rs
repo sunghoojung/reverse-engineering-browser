@@ -133,6 +133,7 @@ impl BridgeProcess {
             directory,
             next_request: 1,
             poisoned: false,
+            late: None,
             live,
             live_target: None,
             stale_target: None,

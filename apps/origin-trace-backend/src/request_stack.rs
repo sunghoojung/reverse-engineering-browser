@@ -6,14 +6,13 @@ use crate::{
     error::Result,
     event_query::{self, EventFilter, RecordRange},
     evidence,
-    request_index::RequestIndex,
+    request_index::SharedIndex,
 };
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
     path::Path,
 };
-use tokio::sync::Mutex;
 
 mod decode;
 mod identity;
@@ -334,7 +333,7 @@ pub(crate) fn decode_indexed_identities(
 /// the store is scanned only while the index cannot answer for all of them.
 fn stored_identities(
     store: &Path,
-    requests: &Mutex<RequestIndex>,
+    requests: &SharedIndex,
     stack: &Value,
     process_id: u64,
 ) -> Result<(HashMap<IdentityKey, Identity>, bool)> {
@@ -342,9 +341,8 @@ fn stored_identities(
     let mut identities = HashMap::new();
     let mut known = false;
     if let Some(session) = session {
-        let (indexed, exhaustive) = requests
-            .blocking_lock()
-            .identities(session, process_id as u32)?;
+        let (indexed, exhaustive) =
+            requests.with(|index| index.identities(session, process_id as u32))?;
         known = exhaustive;
         identities = decode_indexed_identities(process_id as u32, &indexed);
     }
@@ -391,7 +389,7 @@ pub(crate) fn mark_identities_outside_scan(document: &mut Value) {
 fn resolve_stored(
     store: &Path,
     artifacts_root: &Path,
-    requests: &Mutex<RequestIndex>,
+    requests: &SharedIndex,
     stack: &Value,
     record: &Record,
     process_id: u64,
@@ -496,17 +494,19 @@ fn absent_status(coverage: event_query::Coverage) -> &'static str {
 pub fn document(
     store: &Path,
     artifacts_root: &Path,
-    requests: &Mutex<RequestIndex>,
+    requests: &SharedIndex,
     session_id: Option<u64>,
     process_id: u64,
     request_id: u64,
 ) -> Result<Value> {
     let session = session_id.map(|session| session.to_string());
-    let range = requests.blocking_lock().member_range(
-        session.as_deref(),
-        Some(process_id as u32),
-        &request_id.to_string(),
-    )?;
+    let range = requests.with(|index| {
+        index.member_range(
+            session.as_deref(),
+            Some(process_id as u32),
+            &request_id.to_string(),
+        )
+    })?;
     let mut ids = vec![("process_id", process_id), ("request_id", request_id)];
     if let Some(session) = session_id {
         ids.push(("session_id", session));
@@ -519,7 +519,7 @@ pub fn document(
         // otherwise another read would scan the same range to the same answer.
         let index_behind = match range {
             Some(range) => !range.indexed,
-            None => !requests.blocking_lock().is_caught_up(),
+            None => !requests.with(|index| index.is_caught_up()),
         };
         return Ok(json!({
             "status": absent_status(coverage),
@@ -606,7 +606,7 @@ fn located_record(
 pub fn navigation_document(
     store: &Path,
     artifacts_root: &Path,
-    requests: &Mutex<RequestIndex>,
+    requests: &SharedIndex,
     events: &std::sync::Mutex<crate::event_index::Indexes>,
     session_id: Option<u64>,
     process_id: u64,
@@ -666,7 +666,7 @@ fn observation_site(kind: &str, payload: &[u8]) -> Option<[u8; FRAME]> {
 pub fn observation_document(
     store: &Path,
     artifacts_root: &Path,
-    requests: &Mutex<RequestIndex>,
+    requests: &SharedIndex,
     events: &std::sync::Mutex<crate::event_index::Indexes>,
     session_id: Option<u64>,
     process_id: u64,

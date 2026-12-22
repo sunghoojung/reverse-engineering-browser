@@ -57,7 +57,8 @@ pub fn public_artifact(artifact: &Value) -> Value {
 pub fn read(root: &Path, artifact: &Value) -> Result<Vec<u8>> {
     content(root, artifact, usize::MAX)
 }
-pub fn content(root: &Path, artifact: &Value, maximum: usize) -> Result<Vec<u8>> {
+/// Opens the stored file of an artifact, if it has the size its record says.
+fn open_content(root: &Path, artifact: &Value) -> Result<(File, u64)> {
     let root = root.canonicalize()?;
     let path = root
         .join(
@@ -73,22 +74,49 @@ pub fn content(root: &Path, artifact: &Value, maximum: usize) -> Result<Vec<u8>>
         ));
     }
     let file = regular_file(&path)?;
-    if file.metadata()?.len() != artifact["byte_size"].as_u64().unwrap_or(u64::MAX) {
+    let size = file.metadata()?.len();
+    if size != artifact["byte_size"].as_u64().unwrap_or(u64::MAX) {
         return Err(Error::new(500, "Artifact content byte size is invalid")
             .with_code(Code::ArtifactIntegrity));
     }
-    let expected = file.metadata()?.len();
+    Ok((file, size))
+}
+fn check_digest(digest: impl AsRef<[u8]>, artifact: &Value) -> Result<()> {
+    if hex::encode(digest) != artifact["sha256"].as_str().unwrap_or("") {
+        return Err(
+            Error::new(500, "Artifact content hash is invalid").with_code(Code::ArtifactIntegrity)
+        );
+    }
+    Ok(())
+}
+/// Opens an artifact once its bytes were checked as `read` checks them, holding
+/// at most `piece` of them at a time. `visit` is called with each piece.
+pub(crate) fn verified(
+    root: &Path,
+    artifact: &Value,
+    piece: usize,
+    visit: &mut dyn FnMut(&[u8]),
+) -> Result<File> {
+    let (file, _) = open_content(root, artifact)?;
+    let mut digest = Sha256::new();
+    let mut bytes = Vec::with_capacity(piece);
+    while (&file).take(piece as u64).read_to_end(&mut bytes)? > 0 {
+        digest.update(&bytes);
+        visit(&bytes);
+        bytes.clear();
+    }
+    check_digest(digest.finalize(), artifact)?;
+    Ok(file)
+}
+pub fn content(root: &Path, artifact: &Value, maximum: usize) -> Result<Vec<u8>> {
+    let (file, expected) = open_content(root, artifact)?;
     let mut bytes = Vec::with_capacity(usize::try_from(expected).unwrap_or(0).min(maximum));
     file.take((maximum as u64).saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() > maximum {
         return Err(Error::bad("Artifact content exceeds its byte limit"));
     }
-    if hex::encode(Sha256::digest(&bytes)) != artifact["sha256"].as_str().unwrap_or("") {
-        return Err(
-            Error::new(500, "Artifact content hash is invalid").with_code(Code::ArtifactIntegrity)
-        );
-    }
+    check_digest(Sha256::digest(&bytes), artifact)?;
     Ok(bytes)
 }
 

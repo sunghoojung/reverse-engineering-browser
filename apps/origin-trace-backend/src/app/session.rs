@@ -91,12 +91,9 @@ impl App {
         // Per request, so they come from the request index's rows. The
         // index is held only for its counts, and a failure leaves the
         // rest of the summary standing.
-        let index = self.requests.clone().lock_owned().await;
         let counts = self
-            .blocking(move || {
-                let mut index = index;
-                Ok(index.response_bodies().map_err(|error| error.message))
-            })
+            .requests
+            .run(|index| Ok(index.response_bodies().map_err(|error| error.message)))
             .await?;
         let indexes = self.indexes.clone();
         let artifacts = self.options.artifacts.clone();

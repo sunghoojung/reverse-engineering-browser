@@ -7,7 +7,7 @@ use crate::{
     config::CaptureMode,
     error::{Error, Result},
     event_query, event_window,
-    request_index::RequestIndex,
+    request_index::{RequestIndex, SharedIndex},
     validation,
 };
 use axum::{
@@ -16,7 +16,6 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
-use tokio::sync::Mutex;
 
 /// How long an event poll folds appended records into the gap totals; the
 /// background fold keeps the index within a second of the store.
@@ -192,11 +191,11 @@ impl App {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .generation();
-        let index = match self.requests.try_lock() {
-            Ok(index) => index
-                .position()
-                .map_or_else(|| "none".to_owned(), |(epoch, at)| format!("{epoch}-{at}")),
-            Err(_) => format!("busy-{}", unique_token()),
+        let index = match self.requests.now(RequestIndex::position) {
+            Some(position) => {
+                position.map_or_else(|| "none".to_owned(), |(epoch, at)| format!("{epoch}-{at}"))
+            }
+            None => format!("busy-{}", unique_token()),
         };
         format!(":sites-{manifest}-{index}-{generation}")
     }
@@ -328,7 +327,7 @@ fn unique_token() -> u128 {
 fn observation_sites(
     store: &Path,
     artifacts: &Path,
-    requests: &Mutex<RequestIndex>,
+    requests: &SharedIndex,
     sites: &std::sync::Mutex<crate::request_stack::ObservationSites>,
     document: &mut Value,
     newest_first: bool,

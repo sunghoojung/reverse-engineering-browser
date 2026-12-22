@@ -50,6 +50,71 @@ async fn event_cache_waiters_do_not_occupy_shared_reader_permits() {
     app.stop().await;
 }
 
+/// A read that only has to ask the request index waits for it without a
+/// reader slot, so a slow fold holds up no read of anything else.
+#[tokio::test]
+async fn request_index_waiters_do_not_occupy_shared_reader_permits() {
+    let root = tempfile::tempdir().unwrap();
+    let mut options = Options::parse_from(["origin-trace-backend"]);
+    options.store = root.path().join("events.jsonl");
+    options.trace_store = root.path().join("trace.jsonl");
+    options.signal_store = root.path().join("signals.jsonl");
+    options.artifacts = root.path().join("artifacts");
+    options.api_collection = root.path().join("collection.json");
+    options.local_analyst = root.path().join("analyst.json");
+    options.analyst_runner = Some(std::env::current_exe().unwrap());
+    let app = App::new(options, 0).await;
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (holding, held_now) = tokio::sync::oneshot::channel();
+    let holder = {
+        let app = app.clone();
+        tokio::spawn(async move {
+            app.requests
+                .run(move |_| {
+                    let _ = holding.send(());
+                    let _ = held.recv();
+                    Ok(())
+                })
+                .await
+        })
+    };
+    held_now.await.unwrap();
+    let mut readers = Vec::new();
+    for path in [
+        "/api/request-headers?session_id=1&request_id=2",
+        "/api/request-cookies?session_id=1&request_id=2",
+        "/api/cookie-provenance?session_id=1&name=sid",
+        "/api/requests?limit=5",
+        "/api/session/summary",
+        "/api/requests/har",
+    ] {
+        let app = app.clone();
+        readers.push(tokio::spawn(async move {
+            let (path, query) = path.split_once('?').unwrap_or((path, ""));
+            app.get(path, query, &HeaderMap::new()).await
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(readers.iter().all(|reader| !reader.is_finished()));
+    assert_eq!(app.io.available_permits(), 4);
+    assert_eq!(app.blocking(|| Ok(7)).await.unwrap(), 7);
+    // A wait that runs out before its turn says so instead of queueing on.
+    assert!(
+        app.requests
+            .run_by(tokio::time::Instant::now(), |_| Ok(()))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(app.requests.now(|_| ()).is_none());
+    drop(release);
+    holder.await.unwrap().unwrap();
+    for reader in readers {
+        assert_eq!(reader.await.unwrap().unwrap().status(), 200);
+    }
+    app.stop().await;
+}
+
 #[tokio::test]
 async fn wasm_diff_waits_for_a_reader_without_a_deadline_and_stops_when_abandoned() {
     // A comparison has no deadline: one that waited for a reader still
@@ -407,4 +472,78 @@ async fn an_annotation_carry_waits_for_a_reader_and_a_write_does_not() {
     assert_eq!(waiting.await.unwrap_err().status, 404);
     assert_eq!(app.io.available_permits(), permits);
     app.stop().await;
+}
+
+/// Health has to answer when nothing else does, and name what is waiting: here
+/// every reader slot and the request index are held.
+#[tokio::test]
+async fn health_names_the_oldest_unanswered_call_while_every_slot_is_held() {
+    async fn get(app: &Arc<App>, target: &str) -> Response {
+        let request = Request::builder()
+            .uri(target)
+            .header("host", "127.0.0.1")
+            .body(Body::empty())
+            .unwrap();
+        handle(State(app.clone()), request).await
+    }
+    async fn calls(app: &Arc<App>) -> Value {
+        let response = tokio::time::timeout(Duration::from_secs(30), get(app, "/api/health"))
+            .await
+            .expect("health answers while every other call waits");
+        assert_eq!(response.status(), 200);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()["api_calls"].clone()
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut options = Options::parse_from(["origin-trace-backend"]);
+    options.store = root.path().join("events.jsonl");
+    options.trace_store = root.path().join("trace.jsonl");
+    options.signal_store = root.path().join("signals.jsonl");
+    options.artifacts = root.path().join("artifacts");
+    options.api_collection = root.path().join("collection.json");
+    options.local_analyst = root.path().join("analyst.json");
+    options.analyst_runner = Some(std::env::current_exe().unwrap());
+    let app = App::new(options, 80).await;
+    assert_eq!(
+        calls(&app).await,
+        json!({"reader_slots":4,"free_reader_slots":4,"answered":0,"unanswered":0,
+            "oldest_unanswered":null})
+    );
+    assert_eq!(get(&app, "/api/no-such-read").await.status(), 404);
+    let slots = app.io.clone().acquire_many_owned(4).await.unwrap();
+    let mut waiting = Vec::new();
+    for target in [
+        // Waits on purpose for a minute, so it is not late.
+        "/api/requests?wait_ms=60000",
+        "/api/request-headers?session_id=1&request_id=2",
+        "/api/request-cookies?session_id=1&request_id=2",
+    ] {
+        let app = app.clone();
+        waiting.push(tokio::spawn(async move { get(&app, target).await }));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let first = calls(&app).await;
+    assert_eq!(first["free_reader_slots"], 0);
+    assert_eq!(first["answered"], 1);
+    assert_eq!(first["unanswered"], 3);
+    let oldest = &first["oldest_unanswered"];
+    assert_eq!(oldest["method"], "GET");
+    assert_eq!(oldest["path"], "/api/request-headers");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let later = calls(&app).await;
+    assert!(
+        later["oldest_unanswered"]["waiting_ms"].as_u64() > oldest["waiting_ms"].as_u64(),
+        "{first} {later}"
+    );
+    // A client that goes away is no longer waiting, and got no answer.
+    waiting.pop().unwrap().abort();
+    drop(slots);
+    for read in waiting {
+        read.await.unwrap();
+    }
+    assert_eq!(
+        calls(&app).await,
+        json!({"reader_slots":4,"free_reader_slots":4,"answered":3,"unanswered":0,
+            "oldest_unanswered":null})
+    );
 }

@@ -10,6 +10,7 @@ mod backend_map;
 mod browser_control;
 mod capture;
 mod cli;
+mod concurrent_reads;
 mod cookie_provenance;
 mod decoder;
 mod deobfuscator_worker;

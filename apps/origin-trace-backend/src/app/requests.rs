@@ -74,12 +74,29 @@ impl App {
     /// the answer is read from; one taken before that would not match the next
     /// read of the same data.
     async fn request_progress(&self) -> Result<String> {
-        let mut index = self.requests.clone().lock_owned().await;
-        self.blocking(move || {
-            index.read()?;
-            Ok(index.progress_marker())
-        })
-        .await
+        self.requests
+            .run(|index| {
+                index.read()?;
+                Ok(index.progress_marker())
+            })
+            .await
+    }
+    /// Where the index has a request's records, and the marker of the state it
+    /// says so from. Both come from one turn at the index, before the read
+    /// takes a reader slot, so a header or cookie read holds no slot while it
+    /// waits for the index.
+    async fn locate_request(
+        &self,
+        session: &str,
+        request: &str,
+    ) -> Result<(Option<event_query::RecordRange>, String)> {
+        let (session, request) = (session.to_owned(), request.to_owned());
+        self.requests
+            .run(move |index| {
+                let range = index.member_range(Some(&session), None, &request)?;
+                Ok((range, index.progress_marker()))
+            })
+            .await
     }
     /// Folds the request index until it has read the store up to its end as
     /// of this call, for at most `timeout_ms`, and says which of the two
@@ -99,16 +116,12 @@ impl App {
             .blocking(move || event_query::current_boundary(&store))
             .await?;
         let timed_out = loop {
-            let Ok(mut index) =
-                tokio::time::timeout_at(deadline, self.requests.clone().lock_owned()).await
-            else {
-                break true;
-            };
-            let slice = deadline
-                .saturating_duration_since(tokio::time::Instant::now())
-                .min(request_index::FOLD_SLICE);
-            let (reached, moved) = self
-                .blocking(move || {
+            let folded = self
+                .requests
+                .run_by(deadline, move |index| {
+                    let slice = deadline
+                        .saturating_duration_since(tokio::time::Instant::now())
+                        .min(request_index::FOLD_SLICE);
                     let (before, _) = index.extent();
                     index.refresh(slice)?;
                     let (indexed_to, store_end) = index.extent();
@@ -120,6 +133,9 @@ impl App {
                     ))
                 })
                 .await?;
+            let Some((reached, moved)) = folded else {
+                break true;
+            };
             let now = tokio::time::Instant::now();
             if reached || now >= deadline {
                 break !reached;
@@ -158,13 +174,13 @@ impl App {
             .get("if-none-match")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let mut index = self.requests.clone().lock_owned().await;
         let (frames, root) = (
             self.initiator_frames.clone(),
             self.options.artifacts.clone(),
         );
         match self
-            .blocking(move || {
+            .requests
+            .run(move |index| {
                 let mut answer = index.respond(&query, tag.as_deref())?;
                 let mut settled = true;
                 if let request_index::Answer::Document(document, _) = &mut answer {
@@ -241,7 +257,7 @@ impl App {
                     Ok(())
                 };
                 crate::result_cache::kept(&cache, tag, 4, || {
-                    let (rows, index) = requests.blocking_lock().export_rows(&query)?;
+                    let (rows, index) = requests.with(|index| index.export_rows(&query))?;
                     let mut map = backend_map::Map::default();
                     // Cookie names need the cookie headers themselves;
                     // backend_map drops every credential value before a
@@ -329,7 +345,7 @@ impl App {
             let filter = event_query::event_filter(&q)?;
             let options = self.options.clone();
             // Coverage also depends on how far the index has read, with no store change.
-            let progress = self.request_progress().await?;
+            let (range, progress) = self.locate_request(&session, &request).await?;
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(
@@ -342,12 +358,7 @@ impl App {
                 return Ok(not_modified(etag.as_deref().unwrap()));
             }
             let gaps = self.gaps.clone();
-            let requests = self.requests.clone();
             self.blocking(move || {
-                let range =
-                    requests
-                        .blocking_lock()
-                        .member_range(Some(&session), None, &request)?;
                 // A located request is read whole; until the index names
                 // it, the newest bytes of the store within the scan budget.
                 let detail = match range {
@@ -394,7 +405,7 @@ impl App {
             let credentials = q.credentials()?;
             let filter = event_query::event_filter(&q)?;
             let options = self.options.clone();
-            let progress = self.request_progress().await?;
+            let (range, progress) = self.locate_request(&session, &request).await?;
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(
@@ -407,12 +418,7 @@ impl App {
                 return Ok(not_modified(etag.as_deref().unwrap()));
             }
             let gaps = self.gaps.clone();
-            let requests = self.requests.clone();
             self.blocking(move || {
-                let range =
-                    requests
-                        .blocking_lock()
-                        .member_range(Some(&session), None, &request)?;
                 // A located request is read whole; until the index names
                 // it, the newest bytes of the store within the scan budget.
                 let detail = match range {
@@ -481,14 +487,13 @@ impl App {
                 // A cookie spans the session, so no one request's bytes
                 // bound it: the index locates every script call and
                 // every list of an indexed request, read in store order.
-                let (mut ranges, caught_up, (indexed_to, store_end)) = {
-                    let mut index = requests.blocking_lock();
+                let (mut ranges, caught_up, (indexed_to, store_end)) = requests.with(|index| {
                     let (scripts, scripts_caught_up) = index.script_cookies(&session)?;
                     let (lists, lists_caught_up) = index.cookie_lists(&session)?;
                     let mut ranges = scripts;
                     ranges.extend(lists);
-                    (ranges, scripts_caught_up && lists_caught_up, index.extent())
-                };
+                    Ok::<_, Error>((ranges, scripts_caught_up && lists_caught_up, index.extent()))
+                })?;
                 ranges.sort_by_key(|range| range.first);
                 let lookup = |ids: &[&str]| {
                     crate::artifact_lookup::find_many(
@@ -512,8 +517,7 @@ impl App {
                 })?;
                 let identities = |process: u64| {
                     requests
-                        .blocking_lock()
-                        .identities(&session, process as u32)
+                        .with(|index| index.identities(&session, process as u32))
                         .map_or((HashMap::new(), false), |(indexed, exhaustive)| {
                             (
                                 crate::request_stack::decode_indexed_identities(
@@ -610,9 +614,9 @@ impl App {
                 "Two request exports are already running; retry when one ends",
             )
         })?;
-        let requests = self.requests.clone();
         let (rows, index) = self
-            .blocking(move || requests.blocking_lock().export_rows(&query))
+            .requests
+            .run(move |index| index.export_rows(&query))
             .await?;
         let (sender, receiver) = tokio::sync::mpsc::channel(4);
         let (requests, gaps, options) = (

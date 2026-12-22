@@ -539,7 +539,7 @@ index 00000000..b45504ed
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..f28fc647
+index 00000000..6b7714c3
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
 @@ -0,0 +1,933 @@
@@ -737,12 +737,12 @@ index 00000000..f28fc647
 +      }
 +      const std::string name = Unquoted(entity.name);
 +      names[entity.number] = name;
-+      if (entity.kind == reb::EntityKind::kHostObject) {
-+        Behaviour::Class& known = behaviour.classes[name];
-+        if (known.embedder_fields < 0) {
-+          known.embedder_fields =
-+              (entity.flags & reb::kEntityEmbedderFields) != 0 ? 1 : 0;
-+        }
++      // The recorder calls an object with embedder fields a host object, so an
++      // embedder's class that it calls another has none.
++      Behaviour::Class& known = behaviour.classes[name];
++      if (known.embedder_fields < 0) {
++        known.embedder_fields =
++            (entity.flags & reb::kEntityEmbedderFields) != 0 ? 1 : 0;
 +      }
 +      continue;
 +    }

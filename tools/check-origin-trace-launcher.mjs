@@ -339,6 +339,7 @@ setInterval(() => {}, 1000);
     {name: "complete-recording-ends-after-browser", stubborn: [], signal: "browser", code: 0, recording: true},
     // A recorder that dies while Brave runs is started again, so its page
     // threads, which wait for it up to 10 seconds, find it back.
+    {name: "light-recording-ends-after-browser", stubborn: [], signal: "browser", code: 0, recording: true, light: true},
     {name: "complete-recording-restarts-a-crashed-recorder", stubborn: [], signal: "browser", code: 0, recording: true, crash: true},
     // The capture deadline ends the session while Brave runs on (the browser
     // ends its streams at the deadline and the broker leaves): the launcher
@@ -356,7 +357,7 @@ printf '%s\\n' "$*" > "$0.arguments"
 while [ "$#" -gt 1 ]; do case "$1" in --json-out) printf '{}\\n' > "$2";; esac; shift 2; done
 printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 of 2 streams are whole\\n  result: COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)\\n' "$1"
 `, {mode: 0o700});
-    const recordingSetup = scenario.recording ? `complete_recording=1
+    const recordingSetup = scenario.recording ? `recording_mode=${scenario.light ? "light" : "complete"}
 session_id=7
 recorder_binary=${quote(verifier)}
 recording_verify_binary=${quote(verifier)}
@@ -364,7 +365,7 @@ recording_directory=${quote(join(directory, "recording"))}
 recorder_log=${quote(join(directory, "recorder.log"))}
 recording_verification_text=${quote(join(directory, "recording-verification.txt"))}
 recording_verification_json=${quote(join(directory, "recording-verification.json"))}
-recording_browser_status=${quote(join(directory, "recording-browser-status.json"))}` : "complete_recording=0";
+recording_browser_status=${quote(join(directory, "recording-browser-status.json"))}` : "recording_mode=off";
     const handshake = join(directory, "handshake");
     if (scenario.log) await writeFile(join(directory, "brave.log"), scenario.log);
     const launch = role => `${quote(process.execPath)} ${quote(helper)} ${role}`;

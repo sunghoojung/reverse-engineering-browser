@@ -13,6 +13,7 @@ use super::{
     source::{Manifest, ManifestStream, Recording, StreamFiles, WordSource},
     verify::{self, CoverageBits, RecordingFacts, Verdict},
     walk::{Snapshot, Walker},
+    words::{VERSION_INPUTS, Word, classify, kind},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -504,7 +505,9 @@ impl StreamReader {
             unlisted: &facts.unlisted,
         };
         let (one, two) = verify::check_container(&recording, entry.as_ref(), &chunks, Some(&index));
-        let mut coverage = index.begin()?.map(|b| CoverageBits::new(b.coverage));
+        let begin = index.begin()?;
+        let light = begin.is_some_and(|b| b.light);
+        let mut coverage = begin.map(|b| CoverageBits::new(b.coverage));
         // From the first `js_uncovered` the stream does not describe all the
         // JavaScript that ran, whatever `stream_begin` claimed.
         // A script V8 had no text for is the same: its code ran, and the
@@ -519,16 +522,42 @@ impl StreamReader {
         // An index that has not seen every word the stream holds now says
         // nothing about the words after it.
         let fresh = report.len_at_end >= words;
-        let [three, four, five] = verify::check_walk(&report, coverage, &state, words, fresh);
+        let [three, four, five] =
+            verify::check_walk(&report, coverage, light, &state, words, fresh);
         Ok(verify::assemble(
             self.number,
             state,
             facts.manifest.as_ref().is_some_and(|m| m.closed),
             words,
             vec![one, two, three, four, five],
-            coverage,
+            coverage.map(|coverage| verify::Opening { coverage, light }),
             Some(&report),
         ))
+    }
+
+    /// Refuses a light stream, which holds the outside inputs and no step. An
+    /// answer with no steps in it would read as a thread that did nothing. The
+    /// first word decides, so this does not wait for an index; a stream that
+    /// has no word yet is not refused.
+    pub fn expect_steps(&self) -> Result<()> {
+        self.files.refresh()?;
+        let mut first = [0u64];
+        if self.files.read(0, &mut first)? == 0 {
+            return Ok(());
+        }
+        if let Word::Header(h) = classify(first[0])
+            && h.kind == kind::STREAM_BEGIN
+            && h.payload == VERSION_INPUTS
+        {
+            return Err(StreamError::new(
+                Reason::StepsNotRecorded,
+                format!(
+                    "stream {} is a light recording: it holds what came in from outside the page's code and none of the steps. To get the steps, replay it in the same browser build with full recording on, and read the recording that replay writes",
+                    self.number
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Number of words the stream holds that a reader can use.

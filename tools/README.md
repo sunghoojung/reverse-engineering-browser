@@ -141,6 +141,12 @@ and says whether they differ in ways capture should not cause.
 capture configuration costs a page that times itself. See
 [twin runs](twin_runs/README.md).
 
+## The first real recording
+
+`first-real-recording.py` records owned pages completely and, given a
+`reb-replay`, replays them, then prints what held for each. See the
+[live check](../docs/development/complete-recording-live-check.md#start-with-one-command).
+
 ## Shape of a page's global
 
 `tools/global-shape/collect.mjs` opens an owned loopback page in a browser with a new

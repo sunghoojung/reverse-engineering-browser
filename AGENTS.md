@@ -141,9 +141,9 @@ native probe -> bounded renderer transport -> browser-process bridge
 Browser probes run in sensitive execution paths. They must remain disabled by
 default, allocation-free while inactive, bounded in memory and per-event work,
 non-blocking, and observational unless a visibly enabled experiment authorizes
-mutation. One opt-in mode may block: in a session started with
-`complete_recording`, page threads wait for the recorder, for a bounded time,
-instead of dropping a record
+mutation. Two opt-in modes may block: in a session started with
+`complete_recording` or `light_recording`, page threads wait for the recorder,
+for a bounded time, instead of dropping a record
 ([contract](protocol/native-recording-stream-v1.md)).
 
 Never lose evidence silently. A full queue must increment a visible drop

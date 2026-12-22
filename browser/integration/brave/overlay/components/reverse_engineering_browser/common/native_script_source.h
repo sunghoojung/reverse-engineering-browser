@@ -48,12 +48,12 @@ template <typename Read>
         static_cast<std::size_t>(std::min<std::uint64_t>(chunk.size(), units - offset));
     read(static_cast<std::uint32_t>(offset), std::span<char16_t>(chunk.data(), count));
     const std::size_t written =
-        encoder.Append(std::span<const char16_t>(chunk.data(), count), bytes.data());
+        encoder.Append(std::span<const char16_t>(chunk.data(), count), bytes);
     hasher.Update(std::span<const std::uint8_t>(bytes.data(), written));
     length += written;
     offset += count;
   }
-  const std::size_t tail = encoder.Finish(bytes.data());
+  const std::size_t tail = encoder.Finish(bytes);
   hasher.Update(std::span<const std::uint8_t>(bytes.data(), tail));
   length += tail;
   NativeSourceSummary summary;
@@ -78,10 +78,10 @@ void NativeAppendUtf16AsUtf8(const std::uint32_t units, Read&& read, std::string
     const std::size_t count =
         static_cast<std::size_t>(std::min<std::uint64_t>(chunk.size(), units - offset));
     read(static_cast<std::uint32_t>(offset), std::span<char16_t>(chunk.data(), count));
-    append(encoder.Append(std::span<const char16_t>(chunk.data(), count), bytes.data()));
+    append(encoder.Append(std::span<const char16_t>(chunk.data(), count), bytes));
     offset += count;
   }
-  append(encoder.Finish(bytes.data()));
+  append(encoder.Finish(bytes));
 }
 
 }  // namespace reb

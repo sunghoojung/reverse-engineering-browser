@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>plain JavaScript</title>
+<script src="answer.js"></script>
+<script>
+let fixed = seed, mixed = seed;
+for (let i = 0; i < 1000000; i += 1) fixed = step(fixed, i + seed);
+const words = new Uint32Array(64);
+for (let i = 0; i < 500; i += 1) {
+  crypto.getRandomValues(words);
+  mixed = step(mixed, Math.floor(Math.random() * 1000));
+  mixed = step(mixed, words[i % 64] >>> 1);
+  mixed = step(mixed, (Date.now() + Math.floor(performance.now())) % 1000);
+}
+answer(fixed, mixed);
+</script>

@@ -96,7 +96,8 @@ class NativeRecordingRelay final {
   [[nodiscard]] Counters counters() const;
 
  private:
-  NativeRecordingRelay() = default;
+  NativeRecordingRelay();
+  ~NativeRecordingRelay();
 
   [[nodiscard]] bool EnsureConnectedLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
   void CloseLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_);

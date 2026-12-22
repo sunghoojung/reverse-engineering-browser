@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections import Counter
 import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -26,6 +27,7 @@ NAME = "ends"
 FLAGS = ["--localhost-only", "--fresh-profile", "--request-content", "--confirm-sensitive-capture"]
 # The shortest limit a session start accepts.
 LIMIT_SECONDS = 60
+FLUSH = re.compile(r"^REB_TRANSPORT_FLUSH .*?spill_dropped=(\d+) after_close=(\d+)", re.MULTILINE)
 UNPROVEN_END = ("browser_end_missing", "burned_numbers_unverified")
 
 WORK = """<script>
@@ -130,10 +132,14 @@ def check(context: Context, case: str, launched: Launched, browser: int, reasons
             problems += ledger_problems(name, end)
     if killed is not None and killed not in ends:
         problems.append(f"the killed page process {killed} left no end record")
-    log = launched.session.log_text
-    if case != "time limit with Brave left running" and "delivered its queue to the broker" not in log:
-        problems.append("the end line does not say that the browser delivered its queue: "
-                        + (log.strip().splitlines() or ["empty log"])[-1][:300])
+    if case != "time limit with Brave left running":
+        flush = FLUSH.search(ended.browser_log())
+        if flush is None:
+            problems.append("the browser's log does not say that it delivered its queue to the broker")
+        elif flush.group(1, 2) != ("0", "0"):
+            problems.append(f"the browser's last delivery left records out: {flush.group(0)}")
+    elif ended.broker_stop().get("reason") != "session_expired":
+        problems.append(f"the broker stopped for {ended.broker_stop().get('reason')}")
     with ended.reading(context.backend) as api:
         completeness = api.get("/api/session/completeness")
     causes = [cause.get("code") for cause in completeness.get("causes") or []]
@@ -163,9 +169,10 @@ def run(context: Context) -> None:
                 # Let the store take the page's records, so an early end is not what is measured.
                 wait_until(lambda: len(launched.api.rows()) >= 10, 20)
                 refused = stop(launched, browser)
-                limit = LIMIT_SECONDS + 60 if stop is by_limit else 60
-                if refused or not launched.wait_ended(limit):
-                    context.report.failed(ISSUE, case, refused or f"the session did not end within {limit} seconds")
+                ended = not refused and (launched.wait_limit(LIMIT_SECONDS + 30) if stop is by_limit
+                                         else launched.wait_ended(60))
+                if not ended:
+                    context.report.failed(ISSUE, case, refused or "the session did not end in time")
                     continue
                 check(context, case, launched, browser, reasons)
             except (ApiError, OSError) as error:

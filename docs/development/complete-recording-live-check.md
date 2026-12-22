@@ -176,7 +176,7 @@ in `incomplete`; either is a finding, not noise.
 When the session ends the launcher prints one line and writes the report:
 
 ```text
-Recording COMPLETE (N of N streams are whole). Report: <session>/recording-verification.txt
+Recording COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run); N of N streams are whole. Report: <session>/recording-verification.txt
 ```
 
 That is the pass, with all of these true:

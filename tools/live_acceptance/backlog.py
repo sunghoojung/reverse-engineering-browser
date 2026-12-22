@@ -17,35 +17,38 @@ from live_acceptance.run import Options, Run
 
 ISSUE = "#572"
 NAME = "backlog"
-MODULES = 40
-MODULE_BYTES = 12 * 1024 * 1024
-LOOP_MS = 12_000
+ROUNDS = 2
+ROUND_MODULES = 45
+# Chromium refuses to compile a larger one on the main thread.
+MODULE_BYTES = 7 * 1024 * 1024
+KEPT = 10
+ROUND_LOOP_MS = 5_000
 # One window a second, and a reset or a turnover can open one more.
-WINDOWS = LOOP_MS // 1000 + 3
+WINDOWS = ROUNDS * (ROUND_LOOP_MS // 1000 + 3)
 
 INDEX = document("module backlog", f"""<script>
 REB.run('backlog:loop', async () => {{
   const base = new Uint8Array(await (await fetch('/backlog/base.wasm')).arrayBuffer());
-  const kept = [];
-  let calls = 0;
-  const end = performance.now() + {LOOP_MS};
-  for (let index = 0; performance.now() < end; index++) {{
-    if (index < {MODULES}) {{
+  let calls = 0, loaded = 0;
+  for (let round = 0; round < {ROUNDS}; round++) {{
+    // One task loads more bytes than the credit holds, then runs the last modules, which found it spent.
+    const kept = [];
+    for (let index = 0; index < {ROUND_MODULES}; index++) {{
       // Each module differs in its last bytes, so every one is new to the store.
       const copy = base.slice();
-      new DataView(copy.buffer).setUint32(copy.length - 4, index, true);
+      new DataView(copy.buffer).setUint32(copy.length - 4, ++loaded, true);
       kept.push(new WebAssembly.Instance(new WebAssembly.Module(copy)));
+      if (kept.length > {KEPT}) kept.shift();
     }}
-    const until = performance.now() + 200;
-    while (performance.now() < until) {{
+    const end = performance.now() + {ROUND_LOOP_MS};
+    while (performance.now() < end) {{
       for (const instance of kept) for (let at = 0; at < 200; at++) calls += instance.exports.pick(at & 3) ? 1 : 0;
     }}
-    if (index % 10 === 9) await REB.sleep(0);
+    await REB.sleep(1000);
   }}
-  return {{calls, modules: kept.length}};
+  return {{calls, modules: loaded}};
 }});
 </script>""")
-
 
 def module() -> bytes:
     filler = _name("reb-backlog") + payload("backlog", MODULE_BYTES - 4) + b"\0\0\0\0"

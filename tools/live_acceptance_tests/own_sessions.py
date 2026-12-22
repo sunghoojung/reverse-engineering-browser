@@ -19,14 +19,18 @@ VECTORS = Path(__file__).resolve().parents[2] / "protocol" / "capture-stream-end
 class Stored:
     """A stored session's records and answers, without its files."""
 
-    def __init__(self, events: list[dict], stop: dict | None = None, answers: dict | None = None) -> None:
-        self.stored, self.stop, self.answers = events, stop or {}, answers or {}
+    def __init__(self, events: list[dict], stop: dict | None = None, answers: dict | None = None,
+                 log: str = "") -> None:
+        self.stored, self.stop, self.answers, self.log = events, stop or {}, answers or {}, log
 
     def events(self):
         return iter(self.stored)
 
     def broker_stop(self) -> dict:
         return self.stop
+
+    def browser_log(self) -> str:
+        return self.log
 
     @contextmanager
     def reading(self, _backend):
@@ -69,13 +73,14 @@ class StreamEnds(unittest.TestCase):
                    + b"".join(word.to_bytes(8, "little") for word in words))
         return {"type": "capture_stream_end", "process_id": 1, "payload": payload.hex()}
 
-    def judge(self, events: list[dict], reasons: set[str], killed: int | None = None, log: str | None = None,
+    FLUSH = "REB_TRANSPORT_FLUSH session=1 sent=9 spill_dropped=0 after_close=0\n"
+
+    def judge(self, events: list[dict], reasons: set[str], killed: int | None = None, log: str = FLUSH,
               verdict: str = "complete_with_named_exclusions", causes: tuple = ()) -> list[str]:
         stored = Stored([{"type": "request", "process_id": 1}, {"type": "request", "process_id": 2}, *events],
                         answers={"/api/session/completeness": {"verdict": verdict, "causes": [
-                            {"code": code} for code in causes]}})
-        launched = SimpleNamespace(directory=stored, killed=killed, session=SimpleNamespace(
-            log_text="The browser delivered its queue to the broker at quit: 9" if log is None else log))
+                            {"code": code} for code in causes]}}, log=log)
+        launched = SimpleNamespace(directory=stored, killed=killed)
         judged, original = context(), ends.Ended
         ends.Ended = lambda directory: directory
         try:
@@ -92,7 +97,8 @@ class StreamEnds(unittest.TestCase):
         self.assertIn("the browser stream has no end record", self.judge([self.end(2, 4)], reasons)[0])
         self.assertIn("ended with clean_stop", self.judge([self.end(1, 1), self.end(2, 4)], reasons)[0])
         self.assertIn("3 queue drops", self.judge([self.end(1, 4), self.end(2, 4, drops=3)], reasons)[0])
-        self.assertIn("does not say that the browser delivered", self.judge(whole, reasons, log="ended")[0])
+        self.assertIn("does not say that it delivered its queue", self.judge(whole, reasons, log="ended")[0])
+        self.assertIn("left records out", self.judge(whole, reasons, log=self.FLUSH.replace("dropped=0", "dropped=2"))[0])
         self.assertIn("the verdict names browser_end_missing",
                       self.judge(whole, reasons, causes=("browser_end_missing",))[0])
         self.assertIn("the verdict is unproven", self.judge(whole, reasons, verdict="unproven")[0])

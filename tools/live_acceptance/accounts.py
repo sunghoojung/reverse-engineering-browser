@@ -141,7 +141,7 @@ def run(context: Context) -> None:
             if missing or not isinstance(value, dict) or not value.get("ok"):
                 context.report.failed(ISSUE, "loop page", str(value))
                 return
-            if not launched.wait_ended(LIMIT_SECONDS + 60):
+            if not launched.wait_limit(LIMIT_SECONDS + 30):
                 context.report.failed(ISSUE, "time limit", "the session did not end by its own limit")
                 return
             check(context, Ended(launched.directory), value["value"]["steps"], value["value"]["ms"])

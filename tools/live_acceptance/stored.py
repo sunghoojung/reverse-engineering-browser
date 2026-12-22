@@ -109,6 +109,21 @@ class Launched:
             time.sleep(0.2)
         return self.launcher is not None
 
+    def wait_limit(self, seconds: float) -> bool:
+        """Whether the capture stopped at its time limit; then closes the session.
+
+        Brave stays open past the limit and the launcher waits for it, so the
+        broker's own statement says when the capture stopped.
+        """
+        ended = Ended(self.directory)
+        deadline = time.monotonic() + seconds
+        while ended.broker_stop().get("state") != "stopped":
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.5)
+        self.end()
+        return self.wait_ended(60)
+
     def close(self) -> None:
         """Stop whatever a failed area left running, so no later session shares the machine with it."""
         if self.launcher is not None and alive(self.launcher):
@@ -172,6 +187,12 @@ class Ended:
             return json.loads((self.directory / "events.jsonl.broker-stop-v1.json").read_text())
         except (OSError, ValueError):
             return {}
+
+    def browser_log(self) -> str:
+        try:
+            return (self.directory / "brave.log").read_text(errors="replace")
+        except OSError:
+            return ""
 
     @contextmanager
     def reading(self, backend: Path) -> Iterator[Api]:

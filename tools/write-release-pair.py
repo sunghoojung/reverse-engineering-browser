@@ -42,7 +42,7 @@ PENDING_LIVE = (
     "`br_table` and `call_indirect` observations, the Canvas readback image, network "
     "and fingerprint surfaces, and the native Console runtime check passed on the "
     "extracted ZIP.",
-    "`make live-acceptance-check` ran all seven of its sessions on this build with no "
+    "`make live-acceptance-check` ran all of its sessions on this build with no "
     "failed case: native headers and cookies, whole request and response bodies, every "
     "request on its tab, request stacks, debugger observations, sampled and every-record "
     "Wasm, tracked sites past 256, and the Metadata and disk reserve sessions.",
@@ -51,8 +51,8 @@ PENDING_LIVE = (
     "`reb-replay`, built from this browser's V8, replayed each page with every stream "
     "matched word for word.",
     "A complete recording session on an owned page with a script, a Wasm module, a "
-    "Worker, a `fetch` and a second tab ended with `Recording COMPLETE (N of N streams "
-    "are whole)`: a main thread stream for each renderer and one for each Worker, every "
+    "Worker, a `fetch` and a second tab ended with `Recording COMPLETE` and every stream "
+    "whole: a main thread stream for each renderer and one for each Worker, every "
     "stream `ended` or `producer_gone` with no discarded word, no "
     "`recording_rings_unavailable` gap, and `get_session_completeness` judged the "
     "recording complete. The page stayed usable, only slower.",
@@ -83,8 +83,8 @@ PENDING_LIVE = (
     "snapshot of them, and a script named only by a `sourceURL` label kept its buffers "
     "under its script ID without storing the label.",
     "On an owned page whose Wasm loop runs in one endless task, the loop's records "
-    "arrived while the task still ran, and closing the tab kept every record already "
-    "sent, with its document and tab.",
+    "arrived while the task still ran, and ending the page's process in the middle of "
+    "that task kept every record already sent, with its document and tab.",
     "On an owned local page that loads many Wasm modules and runs a hot Wasm loop while "
     "the renderer's 256 MiB artifact credit is in use, the module backlog was named at "
     "most once per stream per sample window (`native_wasm_dispatch_module_backlog` and "

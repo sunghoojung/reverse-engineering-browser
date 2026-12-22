@@ -1,10 +1,12 @@
-"""Records of a task that never ends arrive while it runs, and outlive its tab.
+"""Records of a task that never ends arrive while it runs, and outlive its process.
 
 An interpreter's main loop is one long task. Browsers through v0.6.0 sent a
 thread's Wasm records when a task ended, so such a loop kept its last ones, and
-a closed tab lost them. The page here opens a tab of another site, which loops
-until it is closed. The store must show the loop's records while it runs, and
-after the tab is gone still hold every record with its document and its tab.
+a closed page lost them. The page here embeds a document of another site, which
+has a process of its own and loops until the page removes it. The browser then
+ends that process in the middle of the task. The store must show the loop's
+records while it runs, and afterwards still hold every record with its document
+and its tab.
 """
 
 from __future__ import annotations
@@ -25,13 +27,14 @@ MODULE_SHA256 = hashlib.sha256(MODULE).hexdigest()
 CLOSE_AFTER_SECONDS = 6
 FRESH_NS = 1_500_000_000
 
-OPENER = document("endless opener", """<script>
-REB.run('endless:opened', async () => {
-  const tab = window.open(new URL('/endless/loop.html', '__OTHER__'), '_blank');
-  if (!tab) throw new Error('the browser opened no second tab');
-  globalThis.opened = tab;
+OPENER = document("endless opener", """<p>A document of another site loops below.</p>
+<script>
+REB.run('endless:removed', async () => {
+  const frame = document.createElement('iframe');
+  frame.src = new URL('/endless/loop.html', '__OTHER__');
+  document.body.append(frame);
   await REB.wait('endless:close', 60);
-  tab.close();
+  frame.remove();
   return true;
 });
 </script>""")
@@ -73,6 +76,9 @@ def drive(run: Run) -> None:
     run.open("/endless/index.html")
     if not run.wait(ISSUE, ["endless:looping"], 60):
         run.fixture.release("endless:close")
+        ok, value = run.result("endless:removed")
+        if not ok:
+            run.report.failed(ISSUE, "endless page", str(value))
         return
     time.sleep(CLOSE_AFTER_SECONDS)
     running = loop_records(run)
@@ -83,7 +89,7 @@ def drive(run: Run) -> None:
         time.sleep(1.5)
         STATE.age_ns = max(int(event["monotonic_time_ns"]) for event in loop_records(run)) - newest
     run.fixture.release("endless:close")
-    run.wait(ISSUE, ["endless:opened"], 30)
+    run.wait(ISSUE, ["endless:removed"], 30)
     time.sleep(3)
     STATE.after = len(loop_records(run))
 
@@ -101,7 +107,7 @@ def verify(run: Run) -> None:
     records = loop_records(run)
     problems = []
     if len(records) < STATE.live:
-        problems.append(f"{len(records)} records after the tab closed, {STATE.live} before")
+        problems.append(f"{len(records)} records after the process ended, {STATE.live} before")
     indexes = sorted((event.get("wasm_observation") or {}).get("sample_index", -1) for event in records)
     if indexes != list(range(len(indexes))):
         problems.append(f"the loop's ordinals end at {indexes[-1] if indexes else None} over {len(indexes)} records")
@@ -111,5 +117,5 @@ def verify(run: Run) -> None:
         problems.append(f"the records name documents {sorted(map(str, frames))}")
     if len(tabs) != 1 or tabs & {"0", None}:
         problems.append(f"the records name tabs {sorted(map(str, tabs))}")
-    report.check(ISSUE, "closing the tab keeps every record", problems,
+    report.check(ISSUE, "ending the looping process keeps every record", problems,
                  f"{len(records)} records with one document and one tab, ordinals 0 to {len(records) - 1}")

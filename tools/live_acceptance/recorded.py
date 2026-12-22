@@ -8,6 +8,7 @@ it whole, which functions ran, and where in the run did this request start.
 
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 
@@ -23,6 +24,7 @@ NAME = "recorded"
 FLAGS = ["--localhost-only", "--fresh-profile", "--confirm-sensitive-capture", "--complete-recording"]
 MAIN_THREAD, WORKER = 1, 2
 TARGET = "/recorded/asked"
+END_LINE = re.compile(r"Recording COMPLETE \([^\n]*?\); (\d+ of \d+ streams are whole)")
 SETTLED = ("ended", "producer_gone")
 
 INDEX = document("complete recording", f"""<p id=out>working</p>
@@ -82,9 +84,10 @@ def check_whole(context: Context, ended: Ended, log: str, api) -> list[dict]:
     recording, streams = answer.get("recording") or {}, answer.get("streams") or []
     kinds = [stream.get("thread_kind") for stream in streams]
     problems = []
-    whole = f"Recording COMPLETE ({len(streams)} of {len(streams)} streams are whole)"
-    if whole not in log:
-        problems.append("the end line is not " + repr(whole) + ": " + (log.strip().splitlines() or [""])[-1][-300:])
+    whole = f"{len(streams)} of {len(streams)} streams are whole"
+    said = END_LINE.search(log)
+    if said is None or said.group(1) != whole:
+        problems.append(f"the end line is {said.group(0) if said else None}, not Recording COMPLETE with {whole}")
     if recording.get("verdict") != "complete" or not all((s.get("verdict") or {}).get("whole") for s in streams):
         problems.append(f"the decoder says {recording.get('verdict')}: {recording.get('reasons')}")
     if kinds.count(MAIN_THREAD) < 2 or kinds.count(WORKER) != 2:
@@ -135,12 +138,15 @@ def check_read_back(context: Context, ended: Ended, streams: list[dict], api) ->
     context.report.check(ISSUE, "functions that ran", problems, "; ".join(described))
 
     problems, places = [], []
-    asked = [event for event in ended.events() if event.get("type") == "request_target"
-             and TARGET.encode() in bytes.fromhex(event.get("payload") or "")]
+    requests = [event for event in ended.events() if event.get("type") in ("request_target", "request_initiated")]
+    # The browser names a request's address, and which page process and number asked for it.
+    asked = {(event["initiator_process_id"], str(event["initiator_request_id"])) for event in requests
+             if event["type"] == "request_target" and TARGET.encode() in bytes.fromhex(event.get("payload") or "")}
     by_process = {stream["process_id"]: stream["stream"] for stream in pages}
-    sent = [event for event in asked if event["process_id"] in by_process]
-    if not sent:
-        problems.append(f"no request of {TARGET} was recorded by a page process ({len(asked)} in all)")
+    sent = [event for event in requests if event["type"] == "request_initiated"
+            and (event["process_id"], str(event["request_id"])) in asked and event["process_id"] in by_process]
+    if len(sent) != len(pages):
+        problems.append(f"{len(sent)} of the pages' {len(pages)} requests of {TARGET} name the page's own record")
     for event in sent:
         found = api.get("/api/recording/locate", stream=by_process[event["process_id"]],
                         process_id=event["process_id"], sequence=event["sequence_number"])

@@ -1,0 +1,26 @@
+diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+index 908691a..ad7419a 100644
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -572,9 +572,18 @@ void StartupBrowserCreatorImpl::DetermineURLsAndLaunch(
+     behavior_options |= HAS_CMD_LINE_TABS;
+   }
+ 
+-  BrowserOpenBehavior behavior = DetermineBrowserOpenBehavior(
+-      StartupBrowserCreator::GetSessionStartupPref(*command_line_, profile_),
+-      behavior_options);
++  SessionStartupPref startup_pref =
++      StartupBrowserCreator::GetSessionStartupPref(*command_line_, profile_);
++  // A capture session opens its own page and nothing else. Brave restores the
++  // last session by default, so a profile that sessions share opened with the
++  // tabs of all earlier ones, and selecting one loaded it into this session.
++  // The restore also waits in a nested run loop, which slept for up to half a
++  // minute when the browser before it had crashed.
++  if (command_line_->HasSwitch("reb-session-id")) {
++    startup_pref.type = SessionStartupPref::DEFAULT;
++  }
++  BrowserOpenBehavior behavior =
++      DetermineBrowserOpenBehavior(startup_pref, behavior_options);
+ 
+   SessionRestore::BehaviorBitmask restore_options =
+       restore_tabbed_browser ? SessionRestore::RESTORE_BROWSER : 0;

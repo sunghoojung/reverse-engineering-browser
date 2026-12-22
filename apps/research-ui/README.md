@@ -1386,7 +1386,8 @@ browser profile of your own, at
 profile's cache at the same path under `~/Library/Caches`. Cookies, sign-ins,
 site storage and settings carry over from one session to the next, so sign in
 to an authorized target once; only sign in with credentials the authorization
-covers. Evidence stays per session: each session still writes its own folder
+covers. Tabs do not carry over: a session opens its own page and none of an
+earlier session's. Evidence stays per session: each session still writes its own folder
 under `sessions/live/`, and the profile holds no evidence. **Fresh profile**
 in the start panel's **Advanced options** gives one session a new, empty
 profile in its session folder instead and leaves the research profile as it

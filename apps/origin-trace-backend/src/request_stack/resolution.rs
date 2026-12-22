@@ -2,8 +2,8 @@
 //! retained identities and sources, or kept raw with the reason it is not,
 //! and the cache of resolved initiator frames rows share.
 use super::{
-    ASYNC_NOT_SHOWN, ASYNC_NOT_SHOWN_V1, ASYNC_NOT_SHOWN_V2, CACHED_SOURCE_BYTES, FRAME, Frame,
-    MAX_ARTIFACT, Record, SYNC_LIMIT, Scope, ScriptScope,
+    ASYNC_NOT_SHOWN, ASYNC_NOT_SHOWN_V1, ASYNC_NOT_SHOWN_V2, FRAME, Frame, MAX_ARTIFACT, Record,
+    SYNC_LIMIT, Scope, ScriptScope,
     decode::{decode_artifact, decode_segment_artifact, header_record},
     identity::{
         Identity, IdentityKey, decode_identity, find_source, function_name, positions, wasm_names,
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
+    time::{Duration, Instant},
 };
 
 fn unresolved(reason: &str) -> Value {
@@ -455,17 +456,34 @@ pub fn resolve_call(
     document
 }
 
+/// Why a row's frame has no resolution yet: this answer ran out of time.
+const NOT_RESOLVED_YET: &str = "not_resolved_yet";
+
+/// The script one or more rows' innermost frames are in. Ordered by the digest
+/// of its source first, so one source is read once for every script that has it.
+type Script = (Option<String>, String, IdentityKey);
+
+/// The rows whose innermost frame is in one script: the row's place in the
+/// answer, the key its outcome is kept under, and the frame.
+#[derive(Default)]
+struct Waiting {
+    identity: Option<Identity>,
+    rows: Vec<(usize, String, Frame)>,
+}
+
 /// Resolves `get_requests` rows' innermost frames, keeping settled outcomes (protocol/request-index-v2.md).
 #[derive(Default)]
 pub struct InitiatorFrames(pub(super) HashMap<String, Value>);
 
 impl InitiatorFrames {
     const KEPT: usize = 4096;
-    const NEW_PER_ANSWER: usize = 64;
+    /// How long one answer reads sources for its rows. It holds the request
+    /// index meanwhile, and a page can name hundreds of scripts.
+    const BUDGET: Duration = Duration::from_secs(1);
 
-    /// False when rows were left unresolved for a later answer.
+    /// False when rows were left for a later answer. Each of them says so.
     pub fn resolve(&mut self, document: &mut Value, artifacts_root: &Path) -> bool {
-        self.resolve_with(document, artifacts_root, |wanted| {
+        self.resolve_with(document, artifacts_root, Self::BUDGET, |wanted| {
             evidence::select_artifacts(artifacts_root, |a| {
                 matches!(a["kind"].as_str(), Some("javascript" | "wasm"))
                     && a["sha256"].as_str().is_some_and(|sha| wanted.contains(sha))
@@ -474,41 +492,20 @@ impl InitiatorFrames {
         })
     }
 
+    /// Script by script, so an answer has at least one more script resolved
+    /// than the last one had, whatever `budget` is.
     pub(super) fn resolve_with(
         &mut self,
         document: &mut Value,
         artifacts_root: &Path,
+        budget: Duration,
         manifest: impl FnOnce(&BTreeSet<String>) -> Vec<Value>,
     ) -> bool {
-        let mut manifest = Some(manifest);
         let Some(rows) = document["requests"].as_array_mut() else {
             return true;
         };
-        let wanted: BTreeSet<String> = rows
-            .iter()
-            .filter_map(|row| {
-                let identity = hex::decode(row["initiator_frame"]["identity"].as_str()?).ok()?;
-                decode_identity(&identity)?.2.sha256.map(hex::encode)
-            })
-            .collect();
-        let mut deferred = false;
-        let mut artifacts: Option<Vec<Value>> = None;
-        let sources = std::cell::RefCell::new(HashMap::<String, Vec<u8>>::new());
-        let read = |artifact: &Value, limit: usize| -> Result<Vec<u8>> {
-            let key = artifact["sha256"].as_str().unwrap_or("").to_owned();
-            if let Some(bytes) = sources.borrow().get(&key) {
-                return Ok(bytes.clone());
-            }
-            let bytes = evidence::content(artifacts_root, artifact, limit)?;
-            let mut kept = sources.borrow_mut();
-            if kept.values().map(Vec::len).sum::<usize>() + bytes.len() > CACHED_SOURCE_BYTES {
-                kept.clear();
-            }
-            kept.insert(key, bytes.clone());
-            Ok(bytes)
-        };
-        let mut fresh = 0;
-        for row in rows {
+        let mut scripts: BTreeMap<Script, Waiting> = BTreeMap::new();
+        for (at, row) in rows.iter_mut().enumerate() {
             let raw = row["initiator_frame"].take();
             let (Some(frame), Some(session)) = (
                 raw["frame"]
@@ -527,32 +524,91 @@ impl InitiatorFrames {
                 row["initiator_frame"] = kept.clone();
                 continue;
             }
-            if fresh == Self::NEW_PER_ANSWER {
-                deferred = true;
-                continue;
-            }
-            fresh += 1;
-            let process = raw["process_id"].as_u64().unwrap_or(0) as u32;
-            let scope = Scope::of_row(
+            let frame = Frame::read(&frame);
+            let isolate = Scope::of_row(
                 raw["thread"].as_u64().unwrap_or(0),
                 raw["isolate_key"]
                     .as_str()
                     .and_then(|key| key.parse().ok())
                     .unwrap_or(0),
-            );
-            let identities: HashMap<IdentityKey, Identity> = raw["identity"]
+            )
+            .isolate_key;
+            let process = raw["process_id"].as_u64().unwrap_or(0) as u32;
+            let identity = raw["identity"]
                 .as_str()
                 .and_then(|hex| hex::decode(hex).ok())
                 .and_then(|bytes| decode_identity(&bytes))
-                .map(|(isolate, script, identity)| ((process, isolate, script), identity))
-                .into_iter()
-                .collect();
-            let artifacts = artifacts
-                .get_or_insert_with(|| manifest.take().map_or_else(Vec::new, |f| f(&wanted)));
-            let event = json!({"session_id": session, "process_id": raw["process_id"]});
-            let mut stack =
-                resolve_call(&event, scope, &frame, None, &identities, artifacts, &read);
-            let resolution = stack["frames"][0]["resolution"].take();
+                .filter(|(key, script, _)| (*key, *script) == (isolate, frame.script_id))
+                .map(|(_, _, identity)| identity);
+            let sha256 = identity.as_ref().and_then(|i| i.sha256).map(hex::encode);
+            let script = (process, isolate, frame.script_id);
+            let waiting = scripts
+                .entry((sha256, session.to_owned(), script))
+                .or_default();
+            waiting.identity = identity;
+            waiting.rows.push((at, key, frame));
+        }
+        if scripts.is_empty() {
+            return true;
+        }
+        let wanted: BTreeSet<String> = scripts.keys().filter_map(|key| key.0.clone()).collect();
+        let artifacts = manifest(&wanted);
+        let last = std::cell::RefCell::new((Value::Null, Vec::new()));
+        let read = |artifact: &Value, limit: usize| -> Result<Vec<u8>> {
+            let mut last = last.borrow_mut();
+            if last.0 != artifact["sha256"] {
+                let bytes = evidence::content(artifacts_root, artifact, limit)?;
+                *last = (artifact["sha256"].clone(), bytes);
+            }
+            Ok(last.1.clone())
+        };
+        let deadline = Instant::now() + budget;
+        let (mut sources_read, mut all) = (0, true);
+        for ((sha256, session, script), waiting) in scripts {
+            if sha256.is_some() {
+                sources_read += 1;
+                if sources_read > 1 && Instant::now() >= deadline {
+                    all = false;
+                    for (at, _, _) in waiting.rows {
+                        rows[at]["initiator_frame"] = unresolved(NOT_RESOLVED_YET);
+                    }
+                    continue;
+                }
+            }
+            self.settle(rows, script, waiting, &artifacts, &session, &read);
+        }
+        all
+    }
+
+    /// Resolves the rows of one script and keeps what will not change.
+    fn settle(
+        &mut self,
+        rows: &mut [Value],
+        script: IdentityKey,
+        waiting: Waiting,
+        artifacts: &[Value],
+        session: &str,
+        read: &dyn Fn(&Value, usize) -> Result<Vec<u8>>,
+    ) {
+        let (process, isolate_key, _) = script;
+        // Only the isolate tells a script apart; the thread is for display.
+        let scope: ScriptScope = (
+            process,
+            Scope {
+                isolate_key,
+                ..Scope::DOCUMENT
+            },
+        );
+        let identities: HashMap<_, _> = waiting
+            .identity
+            .into_iter()
+            .map(|identity| (script, identity))
+            .collect();
+        let frames = waiting.rows.iter().map(|(_, _, frame)| (scope, frame));
+        let sources = load_sources(frames, &identities, artifacts, session, read);
+        for (at, key, frame) in &waiting.rows {
+            let mut value = frame_value(0, frame, false, scope, &sources, &identities);
+            let resolution = value["resolution"].take();
             let pending = matches!(
                 resolution["reason"].as_str(),
                 Some("script_identity_missing" | "source_artifact_missing")
@@ -561,10 +617,9 @@ impl InitiatorFrames {
                 if self.0.len() == Self::KEPT {
                     self.0.clear();
                 }
-                self.0.insert(key, resolution.clone());
+                self.0.insert(key.clone(), resolution.clone());
             }
-            row["initiator_frame"] = resolution;
+            rows[*at]["initiator_frame"] = resolution;
         }
-        !deferred
     }
 }

@@ -17095,6 +17095,7 @@
             "enum": [
               "script_identity_missing",
               "script_identity_outside_scan",
+              "not_resolved_yet",
               "source_unavailable",
               "source_not_retained",
               "source_backlog",
@@ -26126,7 +26127,7 @@
                 "$ref": "#/components/schemas/RequestStackResolution"
               }
             ],
-            "description": "The innermost frame of the request_initiator_stack that names this row, resolved like get_request_stack; null without a walked stack, or for a frame past the 64 resolved per answer."
+            "description": "The innermost frame of the request_initiator_stack that names this row, resolved like get_request_stack; null without a walked stack. Reason not_resolved_yet: this answer spent its second on the scripts of other rows, so ask again."
           },
           "main_frame": {
             "type": "boolean",

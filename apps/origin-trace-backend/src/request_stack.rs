@@ -47,9 +47,6 @@ const SEGMENT: usize = 48;
 pub(crate) const MAX_ARTIFACT: usize =
     SCOPED_HEADER + FRAME * (SYNC_LIMIT + ASYNC_LIMIT) as usize + SEGMENT * TASK_LIMIT as usize;
 pub(crate) const MAX_SOURCE: usize = 16 * 1024 * 1024;
-/// Source bytes one answer keeps across its rows. Past it the cache starts
-/// over, so a source of any size is still read once for consecutive rows.
-const CACHED_SOURCE_BYTES: usize = 64 * 1024 * 1024;
 /// `script_identity` versions 1 and 2 digest only a source of at most this
 /// length; version 3 digests one of any length.
 const IDENTITY_V2_SOURCE_LIMIT: u64 = 16 * 1024 * 1024;

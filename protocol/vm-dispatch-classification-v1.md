@@ -19,7 +19,8 @@ up to v0.3.2 predate the schema. So does `location.anchor_offset`, the native
 JavaScript dispatch probe anchor. VM detector producer 1.10.0 and workspace
 producer 2.17.0 write them; documents from the earlier drafts lack the fields
 and are not accepted. VM detector producer 1.17.0 adds the optional
-`selector.ladder_left_out`; documents without it stay valid.
+`selector.ladder_left_out`, and 1.18.0 the optional
+`selector.arming_withheld`; documents without them stay valid.
 
 ## Why it exists
 
@@ -287,8 +288,31 @@ Still candidates although ordinary:
 - a test of a buffer element through a temporary or a call outside any `if`
   or inner loop test is not a scanner sign.
 
-This rule applies to if ladders only. A `switch` on the same ordinary loop is
-still a candidate.
+## Switches over a buffer
+
+A `switch` on the same ordinary loop has the same form. Arming it would record
+the switched value on every pass, so the three checks above also run on a
+`switch` candidate, with its cases as the branches. It differs from a ladder in
+what happens next: it **stays an interpreter candidate**, records
+`selector.arming_withheld`, and is not in the arming export. Its reason is
+`js-dispatch-switch-walks-in-order`, `js-dispatch-switch-scans-ahead` or, past
+the step bound or the artifact's work bound,
+`js-dispatch-switch-position-unknown`. A switch whose value is not an indexed
+read (a state member such as `s.state`) is not an array walk and is armed as
+before.
+
+It stays a candidate because a fixed-width interpreter with no operands and no
+jumps has exactly this form, and the source does not say which of the two it
+is. The workspace's `js_dispatch_arming.refused` row carries the site-file
+entry in `site`, so a researcher who knows the loop is an interpreter can arm
+it by hand: add the entry to the `sites` of the exported file, or, when there is
+no file, save `{"sites":[<site>],"version":1}` in compact form.
+
+The checks read each loop once, however many sites share it.
+
+The same limits as for ladders apply. A tokenizer that moves its position by a
+jump or an operand read is still armed, and an interpreter that tests a
+neighbouring element of its own code is withheld.
 
 ## Record evidence
 

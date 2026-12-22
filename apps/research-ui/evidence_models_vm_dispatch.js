@@ -31,6 +31,9 @@
       // Why an if ladder over a buffer is not a candidate (detector 1.17.0).
       const vmLadderLeftOut = ['js-dispatch-ladder-walks-in-order', 'js-dispatch-ladder-scans-ahead',
         'js-dispatch-ladder-position-unknown'];
+      // Why an interpreter-candidate switch is not armed by itself (detector 1.18.0).
+      const vmSwitchWithheld = ['js-dispatch-switch-walks-in-order', 'js-dispatch-switch-scans-ahead',
+        'js-dispatch-switch-position-unknown'];
 
       // Producers since detector 1.10.0 record where the native JavaScript
       // dispatch probe anchors a site: the switch keyword, or the [ of the
@@ -73,7 +76,10 @@
             : !(location.function_index === null || isSafeIntegerInRange(location.function_index, 0, 4294967295)) ||
               location.line !== null || location.column !== null)) return false;
         if (!vmWorkspaceExact(site.selector, ['expression', 'byte_offset', 'through_lookup', 'through_helper',
-          ...(site.selector?.ladder_left_out === undefined ? [] : ['ladder_left_out'])]) ||
+          ...(site.selector?.ladder_left_out === undefined ? [] : ['ladder_left_out']),
+          ...(site.selector?.arming_withheld === undefined ? [] : ['arming_withheld'])]) ||
+          !(site.selector.arming_withheld === undefined ||
+            (site.instruction === 'switch' && vmSwitchWithheld.includes(site.selector.arming_withheld))) ||
           !(site.selector.ladder_left_out === undefined ||
             (site.instruction === 'if ladder' && vmLadderLeftOut.includes(site.selector.ladder_left_out))) ||
           typeof site.selector.through_lookup !== 'boolean' || typeof site.selector.through_helper !== 'boolean' ||
@@ -361,22 +367,26 @@
           !isSafeIntegerInRange(arming.omitted_refused_count, 0, Number.MAX_SAFE_INTEGER) ||
           (arming.omitted_refused_count > 0 && arming.refused.length !== 64)) return false;
         const seen = new Set();
+        const entry = site => vmWorkspaceExact(site, ['anchor_offset', 'artifact_id', 'artifact_sha256', 'byte_offset', 'shape', 'source_length', 'source_sha256']) &&
+          site.artifact_id === workspace.interpreter_artifact_id && site.artifact_sha256 === workspace.source_artifact_sha256 &&
+          site.source_sha256 === arming.source_sha256 && site.source_length === arming.source_length &&
+          vmNativeJsShapeNames.includes(site.shape) && isSafeIntegerInRange(site.anchor_offset, 0, site.source_length - 1) &&
+          isSafeIntegerInRange(site.byte_offset, 0, Number.MAX_SAFE_INTEGER);
         for (const site of arming.sites) {
-          if (!vmWorkspaceExact(site, ['anchor_offset', 'artifact_id', 'artifact_sha256', 'byte_offset', 'shape', 'source_length', 'source_sha256']) ||
-            site.artifact_id !== workspace.interpreter_artifact_id || site.artifact_sha256 !== workspace.source_artifact_sha256 ||
-            site.source_sha256 !== arming.source_sha256 || site.source_length !== arming.source_length ||
-            !vmNativeJsShapeNames.includes(site.shape) || !isSafeIntegerInRange(site.anchor_offset, 0, site.source_length - 1) ||
-            !isSafeIntegerInRange(site.byte_offset, 0, Number.MAX_SAFE_INTEGER) || seen.has(site.anchor_offset)) return false;
+          if (!entry(site) || seen.has(site.anchor_offset)) return false;
           seen.add(site.anchor_offset);
           const listed = workspace.dispatch_classification?.sites.find(entry => entry.location.byte_offset === site.byte_offset &&
             vmNativeJsShapes[entry.instruction] === site.shape &&
             (entry.location.anchor_offset !== null || entry.location.read_anchor_offsets !== undefined));
           if (listed && listed.role !== 'interpreter-candidate') return false;
         }
-        if (!arming.refused.every(row => vmWorkspaceExact(row, ['byte_offset', 'instruction', 'reason']) &&
+        if (!arming.refused.every(row => vmWorkspaceExact(row, ['byte_offset', 'instruction', 'reason',
+          ...(vmSwitchWithheld.includes(row?.reason) ? ['site'] : [])]) &&
+          (!vmSwitchWithheld.includes(row.reason) || (row.instruction === 'switch' && entry(row.site) &&
+            row.site.shape === 'switch' && row.site.byte_offset === row.byte_offset)) &&
           isSafeIntegerInRange(row.byte_offset, 0, Number.MAX_SAFE_INTEGER) &&
           ['switch', 'indexed call', 'aliased call', 'if ladder', 'self call'].includes(row.instruction) &&
-          ['js-dispatch-shape-unobservable', 'js-dispatch-anchor-unresolved', 'js-dispatch-read-shared', 'js-dispatch-site-limit', 'js-dispatch-source-not-utf8', ...vmLadderLeftOut].includes(row.reason) &&
+          ['js-dispatch-shape-unobservable', 'js-dispatch-anchor-unresolved', 'js-dispatch-read-shared', 'js-dispatch-site-limit', 'js-dispatch-source-not-utf8', ...vmLadderLeftOut, ...vmSwitchWithheld].includes(row.reason) &&
           // A full list: 256 sites, or 8 from a producer before 2.18.0. A self
           // call is refused when the entries left are fewer than its reads.
           (row.reason !== 'js-dispatch-site-limit' || row.instruction === 'self call' || [8, 256].includes(arming.sites.length)))) return false;

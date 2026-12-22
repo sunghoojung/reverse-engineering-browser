@@ -1,7 +1,8 @@
-//! Which JavaScript if ladders are interpreter candidates, checked through the
-//! analyzer a researcher runs, on repository-owned sources. A ladder that may
-//! be ordinary code over a buffer must not reach the arming export: an armed
-//! ladder records the value it tests on every pass.
+//! Which JavaScript if ladders are interpreter candidates, and which switches
+//! are armed, checked through the analyzer a researcher runs, on
+//! repository-owned sources. A ladder or switch that may be ordinary code over
+//! a buffer must not reach the arming export: an armed site records the value
+//! it selects on every pass.
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -223,5 +224,163 @@ fn the_arming_export_leaves_an_ordinary_ladder_out_and_says_why() {
         arming["refused"][0]["reason"],
         "js-dispatch-ladder-walks-in-order"
     );
+    viewer_accepts(&analysis, &workspace);
+}
+
+const IN_ORDER: &str = "js-dispatch-switch-walks-in-order";
+const SCANNING: &str = "js-dispatch-switch-scans-ahead";
+const CASES: &str = "case 1: out.a++; break; case 2: out.b++; break; case 3: out.c++; break;";
+
+/// Every owned switch interpreter, and the shapes the measurement over the
+/// repository and its npm packages found, each with why it is not armed by
+/// itself, or None when it is.
+fn switches() -> Vec<(String, Option<&'static str>)> {
+    let walk = |head: &str, tail: &str| {
+        format!("function f(d, out) {{ {head} switch (o) {{ {CASES} }} {tail} }}")
+    };
+    let mut rows: Vec<(String, Option<&'static str>)> = vec![
+        // The issue's status walk.
+        ("function f(statuses) { let ok = 0; for (let i = 0; i < statuses.length; i++) { const o = statuses[i]; switch (o) { case 200: ok++; break; case 404: break; case 500: break; } } return ok; }".into(), Some(IN_ORDER)),
+        (walk("for (let i = 0; i < d.length; i += 2) { const o = d[i];", "}"), Some(IN_ORDER)),
+        (walk("let i = 0; while (i < d.length) { const o = d[i++];", "}"), Some(IN_ORDER)),
+        // A line splitter keeps its own counter and branches that only step it.
+        ("function f(buffer, out) { let position = 0; while (position < buffer.length) { switch (buffer[position]) { case 13: out.r++; position++; break; case 10: out.n++; position++; break; default: position++; } } }".into(), Some(IN_ORDER)),
+        // A tree loader tests the element after its cursor.
+        ("function f(array, out) { let i = 0; while (i < array.length) { const kind = array[i++]; switch (kind) { case 1: out.push(array[i++]); break; case 2: while (typeof array[i] === 'string') out.push(array[i++]); break; case 3: out.pop(); break; } } }".into(), Some(SCANNING)),
+        // Interpreters: an operand, an offset operand, a jump, a jump in a method.
+        ("function f(c) { let p = 0, a = 0; while (p < c.length) { switch (c[p++]) { case 1: a += c[p++]; break; case 2: a--; break; case 3: a++; break; } } return a; }".into(), None),
+        ("function f(c) { let p = 0, a = 0; while (p < c.length) { switch (c[p]) { case 1: a += c[p + 1]; p += 2; break; case 2: a--; break; case 3: a++; break; } p++; } return a; }".into(), None),
+        ("function f(c) { let a = 0; for (let p = 0; p < c.length; p++) { switch (c[p]) { case 1: a++; break; case 2: a--; break; case 3: p = 0; break; } } return a; }".into(), None),
+        ("class V { run() { while (this.pc < this.code.length) { switch (this.code[this.pc++]) { case 1: this.jump(); break; case 2: this.sum++; break; case 3: this.sum--; break; } } } jump() { this.pc = this.stack.pop(); } }".into(), None),
+        // A state counter in a member is no walk of an array.
+        ("function f(s, out) { while (s.n < 9) { switch (s.n) { case 1: out.a++; break; case 2: out.b++; break; case 3: out.c++; break; } s.n++; } }".into(), None),
+    ];
+    // The owned fixtures. The first three have no operand and no jump.
+    for (source, reason) in [
+        (
+            include_str!("../../../tools/fixtures/dispatch-shapes/switch-interpreter.js"),
+            Some(IN_ORDER),
+        ),
+        (
+            include_str!("../../../tools/fixtures/dispatch-shapes/rotated-loop.js"),
+            Some(IN_ORDER),
+        ),
+        (
+            include_str!("../../../tools/fixtures/dispatch-shapes/fetch-helper-interpreter.js"),
+            Some(IN_ORDER),
+        ),
+        (
+            include_str!("../../../tools/fixtures/dispatch-shapes/minified.js"),
+            None,
+        ),
+        (
+            include_str!("../../../tools/fixtures/native-js-dispatch/two-level-vm.js"),
+            None,
+        ),
+        (
+            include_str!("../../../tools/fixtures/native-vm-dispatch/register-reference.js"),
+            None,
+        ),
+        (
+            include_str!("../../../tools/fixtures/native-vm-dispatch/stack-reference.js"),
+            None,
+        ),
+        (
+            include_str!("../../../tools/fixtures/vm-dynamic-debug/register-vm.js"),
+            None,
+        ),
+        (
+            include_str!("../../../tools/fixtures/vm-dynamic-debug/stack-vm.js"),
+            None,
+        ),
+        (
+            include_str!("../../../tools/fixtures/vm-dynamic-debug/xor-decoded/source.js"),
+            None,
+        ),
+        (
+            include_str!("../../../tools/fixtures/vm-workspace-effects/register.js"),
+            None,
+        ),
+        (
+            include_str!("../../../tools/fixtures/vm-workspace-effects/stack.js"),
+            None,
+        ),
+        (
+            include_str!("../../../tests/fixtures/runtime-buffer-vm.js"),
+            None,
+        ),
+    ] {
+        rows.push((source.to_owned(), reason));
+    }
+    rows
+}
+
+#[test]
+fn a_switch_over_an_ordinary_walk_stays_a_candidate_but_is_not_armed() {
+    let switches = switches();
+    let sources = switches
+        .iter()
+        .map(|(source, _)| source.clone())
+        .collect::<Vec<_>>();
+    let root = tempfile::tempdir().unwrap();
+    let (analysis, _) = analyze(root.path(), &sources);
+    let results = analysis["results"].as_array().unwrap();
+    for (artifact, (source, reason)) in (1..).zip(&switches) {
+        let site = results
+            .iter()
+            .flat_map(|result| {
+                result["frontend"]["dispatch_classification"]["sites"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            })
+            .find(|site| {
+                site["artifact_id"].as_str() == Some(&artifact.to_string())
+                    && site["instruction"] == "switch"
+                    && site["role"] == "interpreter-candidate"
+            })
+            .unwrap_or_else(|| panic!("no switch candidate in {source}"));
+        assert_eq!(
+            site["selector"]["arming_withheld"].as_str(),
+            *reason,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_withheld_switch_is_exported_with_the_entry_that_arms_it_by_hand() {
+    let bundle = format!(
+        "{}\n{}\n",
+        include_str!("../../../tools/fixtures/dispatch-shapes/handler-array-interpreter.js"),
+        switches()[0].0
+    );
+    let root = tempfile::tempdir().unwrap();
+    let (analysis, workspace) = analyze(root.path(), std::slice::from_ref(&bundle));
+    let arming = &workspace["workspaces"][0]["js_dispatch_arming"];
+    assert_eq!(arming["sites"].as_array().unwrap().len(), 1, "{arming}");
+    let row = &arming["refused"][0];
+    assert_eq!(row["instruction"], "switch", "{arming}");
+    assert_eq!(row["reason"], IN_ORDER);
+    assert_eq!(row["site"]["shape"], "switch");
+    let at = row["site"]["anchor_offset"].as_u64().unwrap() as usize;
+    let units = bundle.encode_utf16().collect::<Vec<_>>();
+    assert_eq!(String::from_utf16_lossy(&units[at..at + 6]), "switch");
+    // The entry, alone or added to the file, is a site file the browser takes.
+    let schema = jsonschema::validator_for(
+        &serde_json::from_str(include_str!(
+            "../../../protocol/native-js-dispatch-sites-v1.schema.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut file: Value = serde_json::from_str(arming["file"].as_str().unwrap()).unwrap();
+    file["sites"]
+        .as_array_mut()
+        .unwrap()
+        .push(row["site"].clone());
+    for file in [file, json!({"sites":[row["site"]],"version":1})] {
+        assert!(schema.is_valid(&file), "{file}");
+    }
     viewer_accepts(&analysis, &workspace);
 }

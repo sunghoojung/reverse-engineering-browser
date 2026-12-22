@@ -128,8 +128,8 @@ assert.equal(statusChip().text, `${n(75791)} gaps`);
 if (new Intl.NumberFormat().resolvedOptions().locale.startsWith('en')) assert.equal(notice().chips[0], '75,511 sequence gaps');
 state.sequenceGaps = 280n;
 assert.equal(
-  api.fingerprintCoverageNotice(true, false, 500, 280n, 280n),
-  'Fingerprint activity is visible with partial coverage: the event window is capped; 280 sequence-gap IDs were observed in the stored capture; 280 queue drops were reported in the stored capture (may overlap sequence gaps).'
+  api.fingerprintCoverageNotice(280n, 280n),
+  'Fingerprint activity is visible with partial coverage: 280 sequence-gap IDs were observed in the stored capture; 280 queue drops were reported in the stored capture (may overlap sequence gaps).'
 );
 
 state.sequenceGaps = null;
@@ -301,7 +301,7 @@ api.renderNetworkNotice();
 const most = n(18446744073709551615n);
 assert.deepEqual(notice().chips.slice(0, 2), [`≥${most} sequence gaps`, `≥${most} queue drops`]);
 assert.equal(statusChip().text, `≥${n(36893488147419103230n)} gaps`, 'A saturated class makes the total a lower bound');
-const saturated = api.fingerprintCoverageNotice(false, false, 500, state.sequenceGaps, state.queueDrops, 'the scanned tail');
+const saturated = api.fingerprintCoverageNotice(state.sequenceGaps, state.queueDrops, 'the scanned tail');
 assert.match(saturated, new RegExp(`at least ${most} sequence-gap IDs`));
 assert.match(saturated, new RegExp(`at least ${most} queue drops`));
 console.log('PASS primary Traffic and fingerprint notices disclose saturated totals as lower bounds');
@@ -548,7 +548,7 @@ assert.deepEqual([notice().lead, notice().chips], ['Incomplete capture', ['1 los
   lost.click();
 }
 const canvasOnly = api.namedGapsIn(api.shownNamedGaps(), api.fingerprintSignalCategories);
-assert.equal(api.fingerprintCoverageNotice(false, false, 500, 0n, api.shownQueueDrops(), 'the stored capture', canvasOnly),
+assert.equal(api.fingerprintCoverageNotice(0n, api.shownQueueDrops(), 'the stored capture', canvasOnly),
   'Fingerprint activity is visible with partial coverage: capture reported lost evidence in the stored capture: canvas native_canvas_example_unavailable.');
 console.log('PASS named limits mark only Traffic, Fingerprinting or VM coverage for their own category');
 

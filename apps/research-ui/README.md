@@ -66,6 +66,14 @@ The Findings view uses compact CodeBrowser-style docks: Program Trees holds
 captured findings, Symbol Tree lists the selected finding's retained handlers,
 the central Handler listing drives the linked evidence inspector, and analysis
 tools use a bottom tab strip. The layout keeps the Rosé Pine Moon palette.
+A code analysis row names its source, its artifact ID and the runtime samples
+that artifact retained, so instances of one script or module can be told apart;
+its tooltip has the full URL. Entries with guest samples come first, then those
+with any runtime sample, then the rest, each group in score order, and the first
+is the default. An instance without samples names up to three others of the same
+bytes that have them, with a button that opens each.
+While the analysis is still running the screen says so; it reports no findings
+only after the analysis finished.
 Findings list before the opcode workspace and its host links are read. Until
 then Symbol Tree and the Host event positions card say they are loading, and
 the tree and the finding's detail are `aria-busy`, rather than reporting no
@@ -2337,7 +2345,7 @@ capture, fetch anything or change a row.
 | `app.js` | Shared helpers (notices, small DOM and text helpers, the request selection reset and count, the shell status and status bar, screen routing and tab keyboard navigation), then all of startup, the one part that runs anything while it loads: the panels the screens share, the sidebar navigation, the sidebar shell, the command palette, researcher names, the notebook and the VM menus, with a call of each startup step where it runs |
 | `screen_controls.js`, `app_start.js` | Startup steps that `app.js` runs once each, in order: each screen's controls, then the Console's Traffic handoff, the theme, renaming by researcher name, the first render, the poll and the VM menus |
 | `evidence_poll.js` | The evidence poll: the session time origin, `refresh()` and the reads after a valid poll, the connection state and the stored window's standalone preview |
-| `fingerprint_canvas.js`, `fingerprint_view.js` | Fingerprinting: the Canvas readback gallery and its bounded reads, then the screen's overview, request profile, detail and activity list |
+| `fingerprint_canvas.js`, `fingerprint_view.js` | Fingerprinting: the Canvas readback gallery and its bounded reads, then the read of the session's signal records and the screen's overview, request profile, detail and activity list |
 | `traffic_list.js`, `traffic_requests.js`, `traffic_selection.js`, `request_inspector.js` | Traffic's application side: rebuilding requests from each poll and the list state around the rows, drawing the rows, selecting a row, and the request inspector with whole-body reads and the Evidence pane |
 | `origin_trace_view.js` | The selected request's origin trace, the lookups the Flow workspace asks for and the Backtrace list |
 | `source_catalog.js`, `source_window.js`, `source_content.js`, `source_deobfuscation.js`, `source_loading.js` | Sources' application side: the catalog and selection, the paged editor window and Find, drawing the code, static cleanup, and loading a source |
@@ -2668,29 +2676,41 @@ chunk rules](https://www.w3.org/TR/png-3/). The native capture still does not re
 drawing arguments or a canvas object identifier, so local replay remains
 unavailable and the earlier-call relationship stays renderer-scoped.
 
+The event poll holds the newest 5,000 events of every kind, so Fingerprinting
+reads its own records when that window does not reach the start of the store:
+the filtered `get_events` for the eight families' `api_call` and `property_read`
+records, newest page first, then only what each later poll added. The read
+starts when the screen opens. Until it ends, the notice says how much was read
+and an unread count is `…`; "none captured" appears only after a finished read.
+A failed read says that older events are missing and is tried again. Records the
+harness writes about itself or for the Debugger, such as `capture_stream_end`
+and `listener_dispatch`, share a family's category but are no fingerprint
+activity and are left out; Evidence lists them.
+
 The fingerprint workspace scopes Rendering and Activity to a captured browser
-tab, all tabs, or explicitly unattributed events. The selected tab is a stable
-top-level frame-tree identifier; renderer events without a live frame context
-remain unattributed instead of being guessed from process ID. Activity keeps
-native probe operations newest first, calls out newly arrived rows, preserves
-the reading position while older rows are inspected, and renders at most 500
-matching operations. Latest jumps back to the top and marks the scoped new
-rows seen. The Stop probes button disables the native session through the
-local broker without closing the browser. Clear events is available after
-capture stops, requires confirmation, and truncates only this session's event,
-trace, and request-profile stores. One capture action runs at a time: while it
-does, both buttons stay disabled and the notice says so, and an event poll that
-overlapped it is discarded and read again, so it cannot restore pre-stop or
-pre-clear evidence. A refused action, or one with no answer within 15 seconds,
-stays in the notice until the next action. When the backend stops answering,
-both controls are withdrawn until a valid poll reports them again. Canvas artifact files and other saved files
-remain on disk. Detailed identifiers stay behind a disclosure. The
-captured-tab buttons are historical evidence, not an open-tab count. The status
-bar's gap chip separates missing per-process sequence IDs from reported queue
-drops, since a gap report can describe the same missing IDs. It counts named
-sampling budgets, sample-policy exclusions, module backlogs and reported
-capture losses separately, with their categories, and never adds them to queue
-drops.
+tab, all tabs, or explicitly unattributed events. Chips, rows and details name a
+tab by the browser's own ID (`Tab 305`), the value `get_events` filters by. The
+selected tab is a stable top-level frame-tree identifier; renderer events
+without a live frame context remain unattributed instead of being guessed from
+process ID. Activity keeps native probe operations newest first, calls out newly
+arrived rows, preserves the reading position while older rows are inspected, and
+draws 500 matching operations at a time; **Newer** and **Older** reach the rest.
+Latest jumps back to the top and marks the scoped new rows seen. The Stop probes
+button disables the native session through the local broker without closing the
+browser. Clear events is available after capture stops, requires confirmation,
+and truncates only this session's event, trace, and request-profile stores. One
+capture action runs at a time: while it does, both buttons stay disabled and the
+notice says so, and an event poll that overlapped it is discarded and read
+again, so it cannot restore pre-stop or pre-clear evidence. A refused action, or
+one with no answer within 15 seconds, stays in the notice until the next action.
+When the backend stops answering, both controls are withdrawn until a valid poll
+reports them again. Canvas artifact files and other saved files remain on disk.
+Detailed identifiers stay behind a disclosure. The captured-tab buttons are
+historical evidence, not an open-tab count. The status bar's gap chip separates
+missing per-process sequence IDs from reported queue drops, since a gap report
+can describe the same missing IDs. It counts named sampling budgets,
+sample-policy exclusions, module backlogs and reported capture losses
+separately, with their categories, and never adds them to queue drops.
 The custom browser observes generated Web IDL callbacks for a selected native
 allowlist across all eight families, in addition to the lower-level Canvas,
 WebGL, and Web Audio hooks needed by internal Blink paths and selected V8 Math,
@@ -4640,16 +4660,16 @@ before exporting. See [ledger v1](../../protocol/vm-opcode-ledger-v1.md).
 
 ## VM findings workbench
 
-Effects, Reachability, Host links, session sources, byte attributions and selected
-retained samples page through all retained data in groups of 32. The Bytes view
-offers every retained snapshot; the compact handler listing keeps its four-sample
-preview. A workspace with `sampler-unavailable` says static-only: host links keep
-`dispatch-samples-unavailable` and `guest_position` null, and that is the missing
-sampler rather than an empty workspace. Session sources lists same-session stored
+Effects, Reachability, Host links, session sources, byte attributions and
+selected retained samples page through all retained data in groups of 32. The
+Bytes view offers every retained snapshot; the compact handler listing keeps its
+four-sample preview. A workspace with `sampler-unavailable` says static-only:
+host links keep `dispatch-samples-unavailable` and `guest_position` null, and
+the static handlers stay listed. Session sources lists same-session stored
 artifacts only. `chrome://` rows are browser-UI noise. Shared session is
-correlation, not loader provenance, and never a guest position.
-Operand width zero means unknown, matching the producer contract. Source locations
-show exact retained byte ranges without guessing a source line number.
+correlation, not loader provenance, and never a guest position. Operand width
+zero means unknown, matching the producer contract. Source locations show exact
+retained byte ranges without guessing a source line number.
 
 Findings opens retained evidence for the selected finding. The handler listing
 sits beside explicit Effects, Bytes, Reachability, Coverage, Unknowns, and

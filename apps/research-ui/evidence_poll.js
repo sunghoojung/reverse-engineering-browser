@@ -159,7 +159,7 @@
           const nextSessionMode = ['demo', 'idle'].includes(body.capture_mode)
             ? body.capture_mode : 'live';
           // Rows read for another kind of session are not this session's.
-          if (nextSessionMode !== state.sessionMode) state.trafficLoaded.clear();
+          if (nextSessionMode !== state.sessionMode) { state.trafficLoaded.clear(); state.signalStore = null; }
           state.sessionMode = nextSessionMode;
           state.vmStealthSession = body.stealth_session === true ||
             body.native_stealth === true || body.quiet_mode === true;

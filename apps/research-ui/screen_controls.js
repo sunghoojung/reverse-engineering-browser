@@ -29,6 +29,8 @@
           if (!response.ok) throw new Error(result.error || `Capture action failed (${response.status})`);
           state.captureStopped = result.capture_stopped === true;
           if (action === 'clear') {
+            state.signalStore = null;
+            state.signalPage = 0;
             state.signalKnownKeys = null;
             state.signalNewKeys.clear();
             state.selectedSignalEventKey = null;
@@ -55,6 +57,7 @@
     function bindFingerprintingControls() {
       elements.signalFilters.forEach(button => button.addEventListener('click', () => {
         state.signalCategoryFilter = button.dataset.signalFilter;
+        state.signalPage = 0;
         renderFingerprintActivity();
         elements.signalRows.querySelector('.signal-event-row')?.focus({preventScroll: true});
       }));
@@ -62,10 +65,13 @@
         const visible = fingerprintEventsFromEvents(state.events).filter(event =>
           state.signalTabId === 'all' || signalTabKey(event) === state.signalTabId);
         visible.forEach(event => state.signalNewKeys.delete(signalEventKey(event)));
+        state.signalPage = 0;
         renderFingerprintActivity();
         elements.signalRows.scrollTop = 0;
         elements.signalRows.querySelector('.signal-event-row')?.focus({preventScroll: true});
       });
+      elements.signalNewer.addEventListener('click', () => showSignalPage(-1));
+      elements.signalOlder.addEventListener('click', () => showSignalPage(1));
       elements.signalDetailToggle.addEventListener('click', () => {
         state.signalDetailOpen = !state.signalDetailOpen;
         renderFingerprintActivity();

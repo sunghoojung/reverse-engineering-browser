@@ -118,6 +118,15 @@
         return `S${integerText(event, 'session_id')}:P${event.process_id}:E${integerText(event, 'sequence_number')}`;
       }
 
+      // A session holds many records of few operations, so each payload is
+      // decoded once.
+      const signalOperationsByPayload = new Map();
+      function signalOperation(event) {
+        let operation = signalOperationsByPayload.get(event.payload);
+        if (operation === undefined) signalOperationsByPayload.set(event.payload, operation = decodePayload(event));
+        return operation;
+      }
+
       function signalTypeLabel(type) {
         const label = type.split('_').map(part => part === 'api' ? 'API' : part).join(' ');
         return label.charAt(0).toUpperCase() + label.slice(1);
@@ -178,63 +187,72 @@
 
       function canvasRenderCaptures(signalEvents) {
         const canvasEvents = signalEvents.filter(event => event.category === 'canvas');
-        const readbacks = canvasEvents.filter(event => canvasReadbackName(decodePayload(event)));
+        const readbacks = canvasEvents.filter(event => canvasReadbackName(signalOperation(event)));
         if (state.sessionMode === 'demo' && state.canvasRenderCaptures.length > 0 && readbacks.length > 0) {
           return state.canvasRenderCaptures.map((capture, index) => ({
             ...capture, evidenceEvent: readbacks[Math.min(index, readbacks.length - 1)], demo: true
           }));
         }
+        if (readbacks.length === 0) return [];
         const streams = new Map();
         const captures = [];
-        const orderedCanvasEvents = [...canvasEvents].sort((left, right) => {
-          const sessionOrder = integerValue(left, 'session_id') - integerValue(right, 'session_id');
-          if (sessionOrder !== 0n) return sessionOrder < 0n ? -1 : 1;
-          if (left.process_id !== right.process_id) return left.process_id - right.process_id;
-          const sequenceOrder = integerValue(left, 'sequence_number') - integerValue(right, 'sequence_number');
-          return sequenceOrder < 0n ? -1 : sequenceOrder > 0n ? 1 : 0;
-        });
+        const drawingCalls = new Map();
+        const drawingCall = operation => {
+          if (!drawingCalls.has(operation)) {
+            const call = /^(?:canvas|HTMLCanvasElement|CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D|CanvasGradient|CanvasPattern)\.([A-Za-z][A-Za-z0-9]*)$/.exec(operation);
+            drawingCalls.set(operation, !call || !nativeCanvasDrawingMethods.has(call[1]) ? null
+              : operation.startsWith('canvas.') ? call[1] : operation);
+          }
+          return drawingCalls.get(operation);
+        };
+        const orderedCanvasEvents = [...canvasEvents].sort((left, right) =>
+          compareDecimalFields(left, right, 'session_id') || left.process_id - right.process_id ||
+          compareDecimalFields(left, right, 'sequence_number'));
         orderedCanvasEvents.forEach(event => {
-          const operation = decodePayload(event);
+          const operation = signalOperation(event);
           const streamId = `${integerText(event, 'session_id')}:${event.process_id}:${integerText(event, 'frame_id')}`;
-          const stream = streams.get(streamId) ?? {calls: [], observed: 0};
-          streams.set(streamId, stream);
+          const names = streams.get(streamId) ?? [];
+          streams.set(streamId, names);
           const readback = canvasReadbackName(operation);
           if (readback) {
+            // A frame's readbacks share its calls; each lists its own when drawn.
+            const end = names.length, start = Math.max(0, end - nativeCanvasCallLimit);
             captures.push({
               id: `canvas#${captures.length + 1}`, context: '2D', width: null, height: null,
-              readback, operationHash: null, calls: [...stream.calls],
-              callsTruncated: stream.observed > stream.calls.length,
+              readback, operationHash: null,
+              get calls() { return names.slice(start, end).map(name => ({name, arguments: [], observedOnly: true})); },
+              callsTruncated: start > 0,
               evidenceEvent: event, demo: false
             });
             return;
           }
-          const call = /^(?:canvas|HTMLCanvasElement|CanvasRenderingContext2D|OffscreenCanvasRenderingContext2D|CanvasGradient|CanvasPattern)\.([A-Za-z][A-Za-z0-9]*)$/.exec(operation);
-          if (event.type !== 'api_call' || !call || !nativeCanvasDrawingMethods.has(call[1])) return;
-          stream.observed += 1;
-          stream.calls.push({
-            name: operation.startsWith('canvas.') ? call[1] : operation,
-            arguments: [], observedOnly: true
-          });
-          if (stream.calls.length > nativeCanvasCallLimit) stream.calls.shift();
+          const name = drawingCall(operation);
+          if (event.type === 'api_call' && name) names.push(name);
         });
-        const artifacts = (state.artifacts ?? []).filter(artifact =>
-          artifact.kind === 'canvas_data_url' && artifact.capture_origin === 'canvas_to_data_url');
-        const claimed = new Set();
+        const artifacts = new Map();
+        for (const artifact of state.artifacts ?? []) {
+          if (artifact.kind !== 'canvas_data_url' || artifact.capture_origin !== 'canvas_to_data_url') continue;
+          const creator = `${artifact.session_id}:${artifact.creator_event_id}`;
+          artifacts.set(creator, [...artifacts.get(creator) ?? [], artifact]);
+        }
         captures.forEach(capture => {
-          const sessionId = integerText(capture.evidenceEvent, 'session_id');
-          const sequence = integerText(capture.evidenceEvent, 'sequence_number');
-          const index = artifacts.findIndex((artifact, artifactIndex) =>
-            !claimed.has(artifactIndex) && artifact.session_id === sessionId &&
-            artifact.creator_event_id === sequence);
-          if (index === -1) return;
-          claimed.add(index);
-          capture.artifact = artifacts[index];
+          const artifact = artifacts.get(`${integerText(capture.evidenceEvent, 'session_id')}:${integerText(capture.evidenceEvent, 'sequence_number')}`)?.shift();
+          if (artifact) capture.artifact = artifact;
         });
-        return captures.sort((left, right) => {
-          const delta = integerValue(left.evidenceEvent, 'monotonic_time_ns') -
-            integerValue(right.evidenceEvent, 'monotonic_time_ns');
-          return delta < 0n ? -1 : delta > 0n ? 1 : 0;
-        }).reverse();
+        return captures.sort((left, right) =>
+          compareDecimalFields(left.evidenceEvent, right.evidenceEvent, 'monotonic_time_ns')).reverse();
+      }
+
+      // The readbacks of one list of records, computed again only when the list
+      // or the artifact catalog is replaced.
+      function canvasCapturesOf(signalEvents) {
+        if (state.sessionMode === 'demo') return canvasRenderCaptures(signalEvents);
+        const held = signalDerived(signalEvents, 'canvas', () => ({}));
+        if (!held.captures || held.artifacts !== state.artifacts) {
+          held.artifacts = state.artifacts;
+          held.captures = canvasRenderCaptures(signalEvents);
+        }
+        return held.captures;
       }
 
       function canvasGalleryVisible() {

@@ -33,7 +33,10 @@ function canvasContext(patch={}) {
     session_id:artifact.session_id,process_id:1,frame_id:'1',sequence_number:artifact.creator_event_id,monotonic_time_ns:artifact.creator_event_id}));
   context=ownedContext({functions:['canvasReadbackName','canvasCallLabel','canvasRenderCaptures','canvasPreview','renderCanvasCapture','renderFingerprintRendering','showScreen'],
     document,elements,nativeCanvasDrawingMethods:new Set(),nativeCanvasCallLimit:128,
-    integerValue:(event,key)=>BigInt(event[key]),integerText:(event,key)=>String(event[key]),decodePayload:event=>event.operation,
+    integerValue:(event,key)=>BigInt(event[key]),integerText:(event,key)=>String(event[key]),signalOperation:event=>event.operation,
+    compareDecimalFields:(left,right,key)=>Number(BigInt(left[key])-BigInt(right[key])),
+    // The stored session is read; check-fingerprint-vm-session.mjs covers the read and what is kept with it.
+    signalReadStatus:()=>'complete',signalCountText:String,canvasCapturesOf:events=>context.sandbox.canvasRenderCaptures(events),
     textElement:(tag,className,text)=>{const node=new CanvasNode(tag);node.className=className;node.textContent=text;return node;},
     signalEventKey:event=>`${event.session_id}:${event.sequence_number}`,matchingSignalProfileFamily:()=>null,
     renderSignalSurfaceOverview(){},renderFingerprintActivity(){context.api.renderFingerprintRendering(events);},

@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a small JavaScript VM</title>
+<script src="answer.js"></script>
+<script src="/dispatch-shapes/switch-interpreter.js"></script>
+<script>
+// Opcodes of the fixture: 0 nothing, 1 add one, 2 take one, 3 halt.
+function program(next) {
+  const code = new Uint8Array(4001);
+  for (let i = 0; i < 4000; i += 1) code[i] = next(i) % 3;
+  code[4000] = 3;
+  return code;
+}
+let fixed = seed, mixed = seed;
+for (let round = 0; round < 100; round += 1) {
+  fixed = step(fixed, runSwitch(program((i) => i * seed + round)) + 5000);
+  mixed = step(mixed, runSwitch(program(() => Math.floor(Math.random() * 3))) + 5000);
+}
+answer(fixed, mixed);
+</script>

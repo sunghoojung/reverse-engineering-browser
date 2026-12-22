@@ -17,6 +17,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_wasm_dispatch.h"
 
 #include "base/files/file.h"
+#include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/shared_memory_mapping.h"
 #include "base/memory/unsafe_shared_memory_region.h"
 #include "base/no_destructor.h"
@@ -152,7 +153,8 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
     std::uint64_t epoch GUARDED_BY(lock) = 0;
     // The queue whose stream numbered these records; it counts them as sent
     // by Mojo when they go (the mapping outlives the batch).
-    NativeProbeQueue* queue GUARDED_BY(lock) = nullptr;
+    // It points into shared memory, which PartitionAlloc does not own.
+    RAW_PTR_EXCLUSION NativeProbeQueue* queue GUARDED_BY(lock) = nullptr;
     std::vector<mojom::NativeWasmRecordPtr> records GUARDED_BY(lock);
     // The IO thread has a deadline for this batch.
     bool deadline_posted GUARDED_BY(lock) = false;

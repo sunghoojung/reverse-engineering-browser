@@ -545,7 +545,7 @@ std::uint64_t NativeProbeSession::TakeRefusedEvents(const std::uint32_t process_
   return refused_.Take(process_id);
 }
 
-void NativeProbeSession::NoteBrowserRecordSent() noexcept {
+void NativeProbeSession::NoteBrowserRecordSent() const noexcept {
   static_cast<void>(browser_sent_.fetch_add(1, std::memory_order_relaxed));
 }
 

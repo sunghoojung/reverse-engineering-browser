@@ -388,8 +388,9 @@ wait_for_events {"type": "artifact_captured", "after": "<query.next_after from t
 
 `open_url` opens a new tab in this session's capture browser, refuses when
 the session's capture broker is not running, and reports `capture_observed`.
-It works only on a session this connection started. To interact with the
-page, see recipe 17.
+It works only on a session this connection started. At Full access
+`browser_action` `new_tab` is the same step, and `navigate` also closes the
+tab it replaces (recipe 33). To interact with the page, see recipe 17.
 
 ## 16. End a session
 
@@ -413,7 +414,9 @@ wait_for_events {"category": "network", "after": "<cursor taken before the click
 ```
 
 Good: `list_inputs` returns `elements` with `role`, `name`, viewport `x`, `y`,
-`width`, `height`, `visible`, `frame_depth` (1 inside one frame) and `checked`.
+`width`, `height`, `visible`, `frame_depth` (1 inside one frame) and the state
+that applies: `checked` (`mixed` when partly checked, `null` when unknown),
+`selected`, `expanded` and `disabled`.
 A click by `role` and `name` hits the center of exactly one visible match;
 pass `nth` when several match, or `x` and `y` in viewport points. Type into a
 field after clicking it, and press named keys:
@@ -425,15 +428,25 @@ session_action {"body": {"action": "press", "key": "Enter"}}
 session_action {"body": {"action": "scroll", "dy": 600}}
 ```
 
+Read two fields of every answer. `confirmed` true means the effect was seen:
+the checkbox changed, the field took the focus or holds the text, the page
+moved, a dialog opened. When it is false, `unconfirmed` says in words what is
+known. `ok` false means it was sent and did not work, such as text a length
+limit cut; `field_characters` is what the field holds now. `ok` true with
+`confirmed` false is normal for a plain button: look at the page or at the
+events for what it did, and do not click again just because of it.
+
 These are real macOS input events: the capture browser comes to the front and
-the real pointer moves. `type` takes up to 200 characters without line breaks
-and needs the focus in a page field; keys never go to the address bar. A refusal with `dependency_unavailable` means macOS has
-not granted Accessibility to the app that started the session (Origin Trace,
-or the terminal or T3 Code app for sessions started from reb-api); ask the
-researcher to grant it in System Settings > Privacy & Security >
-Accessibility. `target_unavailable` means no window, page or matching control.
-A 503 means another session is sending input; retry. Input only lands inside
-the page, never on browser controls.
+the real pointer moves. No modifier key is ever pressed. `type` takes up to
+200 characters without line breaks and needs the focus in a page field; keys
+never go to the address bar. `dialog_open` means the page shows an alert or
+another dialog that has to be answered first (recipe 33). A refusal with
+`dependency_unavailable` means macOS has not granted Accessibility to the app
+that started the session (Origin Trace, or the terminal or T3 Code app for
+sessions started from reb-api); ask the researcher to grant it in System
+Settings > Privacy & Security > Accessibility. `target_unavailable` means no
+window, page or matching control. A 503 means another session is sending
+input; retry. Input only lands inside the page, never on browser controls.
 
 ## 18. Run JavaScript in one frame, including a cross-site iframe
 
@@ -460,8 +473,22 @@ native_console_action {"body": {"action": "evaluate", "session_id": "<session_id
 ```
 
 Good: `status: ok` with `type` and `text` (at most 8 KiB, `truncated`
-marked); the ancestor origins confirm which page holds the frame. Console
-messages come from `runtime` with `{"operation": "poll"}`. `status:
+marked); the ancestor origins confirm which page holds the frame. For code
+that needs `await`, or to read the message of what it threw, evaluate through
+`runtime` instead:
+
+```text
+native_console_action {"body": {"action": "runtime", "session_id": "<session_id>",
+  "target_id": "<id>", "command": {"operation": "evaluate",
+  "source": "(await fetch('/api/me')).status"}}}
+native_console_action {"body": {"action": "runtime", "session_id": "<session_id>",
+  "target_id": "<id>", "command": {"operation": "await", "handle": "<runtime.value.handle>"}}}
+```
+
+The first answers at once, with a promise under `runtime.value` while the code
+still waits. Send the second until `runtime.status` is no longer `pending`.
+
+Console messages come from `runtime` with `{"operation": "poll"}`. `status:
 stale_target` means either another `target_id` than the one you connected to,
 or a document that navigated; its `text` says which and what to send next.
 `get_native_console` then shows `selection: {"status": "stale", ...}`. To
@@ -619,7 +646,8 @@ wait_for_events {"timeout_ms": 1}
 ```
 
 Then act (a click with recipe 17, or an `evaluate`), and wait with the
-cursor from the second call:
+cursor from the second call. A click that answers `confirmed` false still ran
+the page's handlers, so let the wait decide:
 
 ```text
 wait_for_events {"type": "request_watch_match", "after": "<query.next_after>", "timeout_ms": 30000}
@@ -976,15 +1004,48 @@ get_events {"category": "network", "after": "<events_after from the click>", "li
 ```
 
 Good: the snapshot's `nodes` name every link (`url`), control (`role`, `name`,
-`checked`, `disabled`, `focused`) and frame (`frame_depth`) with a `ref` and a
-viewport rectangle; at Full access they also carry headings (`level`), text
-and field `value`s, and a password field is only `masked`. `visible` false
-means outside the viewport or a frame: `scroll` with that `ref` first. A ref
+`focused`, and where they apply `checked`, `mixed`, `selected`, `expanded` and
+`disabled`) and frame (`frame_depth`) with a `ref` and a viewport rectangle; at
+Full access they also carry headings (`level`), text and field `value`s, and a
+password field is only `masked`. `visible` false means outside the viewport or
+a frame: `click`, `type` and `scroll` with that `ref` bring it into view. A ref
 stays with its element across snapshots, so take a new snapshot after the page
 changes and keep the refs that still apply. `truncated` with `truncation`
 says a page was too large for one snapshot; `next_offset` with the same
 `snapshot_id` reads more. The screenshot comes back as an image with the
-clickable refs drawn on it.
+clickable refs drawn on it, each number beside its box.
+
+Read `ok`, `confirmed` and `unconfirmed` of every action as in recipe 17. `type`
+with `clear` empties the field and then types; `submit` presses Enter only
+when the field holds the text, and `submitted` says whether it did.
+
+To choose from a select, click it, take a new snapshot and click the option:
+
+```text
+browser_action {"body": {"action": "click", "ref": "e21"}}
+get_browser_snapshot {"limit": 100}
+browser_action {"body": {"action": "click", "ref": "e37"}}
+```
+
+The options are `menuitem` nodes with a `name`, and `selected` or `disabled`.
+Those of a list box are `option` nodes that are always there.
+
+When the page opens an alert, a confirm, a prompt or the question before
+leaving, the result that saw it has `dialog` with its `kind` and `title`, and
+everything that needs the page answers `dialog_open` until you answer it. The
+snapshot has its `message` too:
+
+```text
+get_browser_snapshot {"limit": 1}
+browser_action {"body": {"action": "answer_dialog", "accept": false}}
+browser_action {"body": {"action": "answer_dialog", "accept": true, "text": "Ada"}}
+```
+
+`accept` true presses OK (or Leave, or Reload) and `text` answers a prompt.
+Read the message before you accept: a confirm may delete something. After a
+`close_tab` or `reload` that left the page where it was, look for `dialog` with
+kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
+permission request or a sign-in; ask the researcher to answer that one.
 
 Every `browser_action` result has `events_after`, the store position before
 it. Pass it as `after` to `get_events` or `wait_for_events` to see the
@@ -1158,8 +1219,8 @@ for one page as a few commands.
 | `get_session_summary` | `checks`, `events.by_type`, `events.frames`, `artifacts.items` |
 | `get_events` | `events`, `named_gaps`, `query` |
 | `get_requests` | `incomplete`, `index.complete`, `index.wait`, `matching`, `requests` |
-| `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`), `next_offset`, `truncated`, `text_nodes_withheld` |
-| `browser_action` | `ok`, the action's own fields, `events_after` |
+| `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`, `checked`), `dialog`, `next_offset`, `truncated`, `text_nodes_withheld` |
+| `browser_action` | `ok`, `confirmed`, `unconfirmed`, `dialog`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |
 | `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 |
 | `inspect_wasm` | `coverage`, then the requested section rows; `analyst_names` for researcher names |

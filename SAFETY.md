@@ -467,7 +467,10 @@ it.
   browser's page (and the named control) under the point, keys only while the
   keyboard focus is inside the page, and there is no right click, so input
   never reaches the address bar, browser dialogs, DevTools or another
-  application. `list_inputs` reads control names, which are page text; it
+  application. No event presses or carries a modifier key, every key and
+  button is let go when an action ends or fails, and a modifier an action is
+  found to have turned on is released, so nothing stays down on the Mac. An
+  option of an open select is chosen through accessibility. `list_inputs` reads control names, which are page text; it
   does not read field values, though a name can include label text that
   embeds one. No DevTools protocol or page JavaScript is involved.
   `browser_action` `click`, `type`, `press` and `scroll` are the same input
@@ -488,10 +491,16 @@ it.
     never by its localized title, so a different item cannot be pressed and
     Shift-Command-R never matches. The capture browser is brought to the
     front first, as for input, so they act on its active tab.
+  - `answer_dialog` presses the OK or Cancel button of the alert, confirm,
+    prompt or beforeunload dialog the page has open, matched by the dialog's
+    structure and the page's own address in its title. The browser's own
+    dialogs, such as a permission request or a sign-in, are named and never
+    answered.
   - `navigate` and `new_tab` hand one HTTP(S) URL without credentials to the
     running capture browser through the same relay as `open_url`. Nothing
     types into the address bar or any other browser field, so no free text
-    reaches browser UI and no other scheme opens.
+    reaches browser UI but the answer to the page's own prompt, and no other
+    scheme opens.
 
   These are safe for the same reasons as input: they reach only this
   session's capture browser, use no DevTools protocol, extension or page
@@ -757,7 +766,8 @@ of the data-handling policy:
 | Tool server content, effect and session-start gates (`--permission`, `--allow-content`, `--allow-session-start`) | The dispatch and serve gates in [`mcp.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp.rs), `admitted` and `Admission::for_level` in [`mcp/admission.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/admission.rs), the `tools/list` filter `listed_tools` in [`mcp/listing.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/listing.rs), the call-time check in `call_tool` in [`mcp/call.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/call.rs), and `--allow-session-start` requiring `--allow-effects` in [`cli.rs`](apps/origin-trace-backend/src/bin/reb_api/cli.rs) |
 | Credential header values, cookie values, and header blocks and cookie lists in the text reads and search, only at Full access | `x-reb-mcp.credential_values` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs); `Credentials` in [`request_headers.rs`](apps/origin-trace-backend/src/request_headers.rs) and `WITHHELD_KINDS` in [`artifact_text.rs`](apps/origin-trace-backend/src/artifact_text.rs) withhold them otherwise |
 | Browser tools only on the agent's own session; page text and screenshots only at Full access | `x-reb-mcp.session_start`, `content_reads`, `page_text` and `image_results` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs) and `project_image` in [`mcp/results.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/results.rs); `AgentToolGate.fullOnly` in [`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift); `PageRequest` and `render_page` in [`browser_page/snapshot.rs`](apps/origin-trace-backend/src/browser_page/snapshot.rs) |
-| Browser UI actions limited to tab selection, a tab's close button, the Back, Forward and Reload menu items and the URL relay | `parse_action` in [`browser_page/actions.rs`](apps/origin-trace-backend/src/browser_page/actions.rs), `tab_strip` and `close_button` in [`browser_page/tabs.rs`](apps/origin-trace-backend/src/browser_page/tabs.rs), `menu_item` in [`browser_page/menu.rs`](apps/origin-trace-backend/src/browser_page/menu.rs); `switch_tab`, `close_tab`, `history` and `navigation_finish` in [`native_input.rs`](apps/origin-trace-backend/src/native_input.rs) and [`native_input/mac/tabs.rs`](apps/origin-trace-backend/src/native_input/mac/tabs.rs); `LiveBrowser::browser_action` in [`live_browser.rs`](apps/origin-trace-backend/src/live_browser.rs), which refuses while capture is stopped |
+| Browser UI actions limited to tab selection, a tab's close button, the Back, Forward and Reload menu items, the buttons of a page's own dialog and the URL relay | `parse_action` in [`browser_page/actions.rs`](apps/origin-trace-backend/src/browser_page/actions.rs), `tab_strip` and `close_button` in [`browser_page/tabs.rs`](apps/origin-trace-backend/src/browser_page/tabs.rs), `menu_item` in [`browser_page/menu.rs`](apps/origin-trace-backend/src/browser_page/menu.rs), `read_dialog` in [`browser_page/dialog.rs`](apps/origin-trace-backend/src/browser_page/dialog.rs); `answer_dialog` in [`native_input/mac/dialog.rs`](apps/origin-trace-backend/src/native_input/mac/dialog.rs); `switch_tab`, `close_tab`, `history` and `navigation_finish` in [`native_input.rs`](apps/origin-trace-backend/src/native_input.rs) and [`native_input/mac/tabs.rs`](apps/origin-trace-backend/src/native_input/mac/tabs.rs); `LiveBrowser::browser_action` in [`live_browser.rs`](apps/origin-trace-backend/src/live_browser.rs), which refuses while capture is stopped |
+| No modifier in agent input, and no key or button left down | `Hands` in [`native_input/hands.rs`](apps/origin-trace-backend/src/native_input/hands.rs) |
 | Screenshot cropped to the capture browser's page, bounded and never stored | `capture` in [`native_screen.rs`](apps/origin-trace-backend/src/native_screen.rs) |
 | Message task origins bounded before they are read and validated before use | `CloneableMessage` traits and `ShallowClone` in Chromium patch `0047-carry-message-task-origins.patch`, then `DecodeNativeTaskOrigin` in the overlay's `common/native_request_stack.h` |
 | Origin allowlisting | Not implemented; the native event envelope lacks trustworthy origin identity |

@@ -602,7 +602,7 @@
       "post": {
         "operationId": "session_action",
         "summary": "Open a URL in, send input to, reset Wasm sample budgets, or end this live capture session",
-        "description": "Drives the live session this backend belongs to. open_url opens a page in a new tab of the session's capture browser while its capture broker runs, and reports capture_observed. list_inputs, click, type, press and scroll send trusted macOS input to the capture browser's page, including cross-origin frames; they need Accessibility for the app that started the session. reset_wasm_sample_budgets closes the current one-second Wasm sample window of both streams at once, without closing the browser or starting a new capture configuration; sample indexes keep counting. The browser notices the reset file on its writer wake, about 250ms later. end closes the capture browser and stops the session; it stays available after capture expires; stop any Console connection first so armed document-start scripts are cleared and confirmed. Take a wait_for_events cursor before open_url or input, then wait. For refs, screenshots, tabs, navigation and waiting, use get_browser_snapshot, get_browser_screenshot, get_browser_tabs and browser_action; these input actions keep working. To run JavaScript in the page or one of its frames, use get_native_console and native_console_action. Through MCP it is listed only with --allow-session-start and acts only on a session started by that connection with start_live_session.",
+        "description": "Drives the live session this backend belongs to. open_url opens a page in a new tab of the session's capture browser while its capture broker runs, and reports capture_observed. list_inputs, click, type, press and scroll send trusted macOS input to the capture browser's page, including cross-origin frames; they need Accessibility for the app that started the session, and each says in confirmed whether its effect was seen. reset_wasm_sample_budgets closes the current one-second Wasm sample window of both streams at once, without closing the browser or starting a new capture configuration; sample indexes keep counting. The browser notices the reset file on its writer wake, about 250ms later. end closes the capture browser and stops the session; it stays available after capture expires; stop any Console connection first so armed document-start scripts are cleared and confirmed. Take a wait_for_events cursor before open_url or input, then wait. For refs, screenshots, tabs, navigation and waiting, use get_browser_snapshot, get_browser_screenshot, get_browser_tabs and browser_action; these input actions keep working. To run JavaScript in the page or one of its frames, use get_native_console and native_console_action. Through MCP it is listed only with --allow-session-start and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -669,7 +669,7 @@
             }
           },
           "409": {
-            "description": "Not a live capture, capture not recording, capture browser not running or not frontmost, no matching control, Accessibility not granted, or launcher gone. Nothing was changed, except that a relay stopped at its deadline (command_outcome_unknown) may still have opened the page.",
+            "description": "Not a live capture, capture not recording, capture browser not running or not frontmost, no matching control, a dialog of the page that waits for an answer (dialog_open), Accessibility not granted, or launcher gone. Nothing was changed, except that a relay stopped at its deadline (command_outcome_unknown) may still have opened the page.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10547,7 +10547,7 @@
       "get": {
         "operationId": "get_browser_snapshot",
         "summary": "Read the active page as an accessibility snapshot with element refs",
-        "description": "A bounded snapshot of the active tab's web page from the browser's accessibility tree, including cross-origin frames: links with their URLs, form controls with role, name, checked, disabled and focused state, frames, and with page_text headings, text and field values. Every node has a ref (e1, e2, ...) that browser_action click, type and scroll accept, and an element keeps its ref across later snapshots while it exists. Positions are viewport points. Password fields are reported as masked and their values are never read. At most 2000 links, controls and frames are kept per snapshot, with up to 2000 headings, texts and images apart from them, and 10,000 nodes visited; truncated and truncation say a limit was reached. Pages continue with snapshot_id and next_offset and are served from the stored snapshot, so they agree with each other. Nothing is clicked and no page JavaScript runs. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "A bounded snapshot of the active tab's web page from the browser's accessibility tree, including cross-origin frames: links with their URLs, form controls with role, name and checked, selected, expanded, disabled and focused state, the options of an open select or a list box, frames, and with page_text headings, text and field values. Every node has a ref (e1, e2, ...) that browser_action click, type and scroll accept, and an element keeps its ref across later snapshots while it exists. Positions are viewport points. Password fields are reported as masked and their values are never read. At most 2000 links, controls and frames are kept per snapshot, with up to 2000 headings, texts and images apart from them, and 10,000 nodes visited; truncated and truncation say a limit was reached. Pages continue with snapshot_id and next_offset and are served from the stored snapshot, so they agree with each other. An open alert, confirm, prompt or beforeunload dialog, or one of the browser's own, is named under dialog, with its message when page_text is set. Nothing is clicked and no page JavaScript runs. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -10712,7 +10712,7 @@
       "get": {
         "operationId": "get_browser_screenshot",
         "summary": "Screenshot of the active page, optionally with element refs drawn",
-        "description": "An image of the active tab's web content area only, cropped from the window of the process holding the session profile: no browser chrome, desktop or other app. Scaled to max_width and encoded as JPEG or PNG of at most 1 MiB, returned base64 in image.base64; reb-api mcp returns it as an MCP image. With refs=1 the latest snapshot's visible refs are drawn on it, so a model can match what it sees to get_browser_snapshot nodes. The pixels are captured content: it is a content read, never offered in passive observation. macOS must grant Screen Recording to the app that started the session; without it the request is refused with dependency_unavailable naming that app. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "An image of the active tab's web content area only, cropped from the window of the process holding the session profile: no browser chrome, desktop or other app. Scaled to max_width and encoded as JPEG or PNG of at most 1 MiB, returned base64 in image.base64; reb-api mcp returns it as an MCP image. With refs=1 the latest snapshot's visible refs are drawn on it, each number beside its control and off its text where there is room, so a model can match what it sees to get_browser_snapshot nodes. An open dialog is a window of its own and not in the image; dialog names it. The pixels are captured content: it is a content read, never offered in passive observation. macOS must grant Screen Recording to the app that started the session; without it the request is refused with dependency_unavailable naming that app. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -10866,7 +10866,7 @@
       "post": {
         "operationId": "browser_action",
         "summary": "Click, type, navigate or manage tabs in the capture browser, then wait for it to settle",
-        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after. press sends one named key. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs; the last tab is never closed. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read the records stored since the action started, which can include other tabs, timers and late records of earlier actions. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after, and reads the field back. press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. answer_dialog accepts or dismisses the alert, confirm, prompt or beforeunload dialog the page has open; until then the page takes no input and the other actions that need it are refused with dialog_open. Every result names an open dialog under dialog. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs; the last tab is never closed. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read the records stored since the action started, which can include other tabs, timers and late records of earlier actions. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -10920,7 +10920,7 @@
             }
           },
           "409": {
-            "description": "Not a live capture (idle_backend), capture not running (native_capture_unavailable), capture browser not running, not frontmost or no matching element (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), a stale ref or closing the last tab (state_conflict). Nothing was changed, except that a relay or tab selection that stopped at its deadline (command_outcome_unknown) may still have acted.",
+            "description": "Not a live capture (idle_backend), capture not running (native_capture_unavailable), capture browser not running, not frontmost or no matching element (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), a stale ref or closing the last tab (state_conflict), or a dialog of the page that waits for an answer (dialog_open). Nothing was changed, except that a relay or tab selection that stopped at its deadline (command_outcome_unknown) may still have acted.",
             "content": {
               "application/json": {
                 "schema": {
@@ -43592,9 +43592,10 @@
           "native_capture_unavailable",
           "debugger_unavailable",
           "artifact_integrity",
-          "confirmation_required"
+          "confirmation_required",
+          "dialog_open"
         ],
-        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
+        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
       },
       "ErrorDetails": {
         "type": "object",
@@ -53410,6 +53411,7 @@
                   "textarea",
                   "popup",
                   "combobox",
+                  "option",
                   "menuitem",
                   "menubutton",
                   "slider",
@@ -53459,7 +53461,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Left-clicks the center of the element named by ref (scrolled into view first when it is off screen), a point given by x and y, or a control matched by role and name. Exactly one of the three is given. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
+              "notes": "Left-clicks the center of the element named by ref (scrolled into view first when it is off screen), a point given by x and y, or a control matched by role and name. Exactly one of the three is given. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. An option of an open select is chosen through accessibility instead, since macOS draws that list apart from the page; the page gets the same input and change events. An option of a closed select is refused: click the select, take a new snapshot, then click the option. The result says whether the effect was seen (confirmed). No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -53498,12 +53500,12 @@
               "clear": {
                 "type": "boolean",
                 "default": false,
-                "description": "Select the field's text and delete it before typing. Refused unless the focus is in a text field of the page."
+                "description": "Select the field's text and delete it before typing. Refused unless the focus is in a text field of the page, and nothing is typed when the field is not empty afterwards."
               },
               "submit": {
                 "type": "boolean",
                 "default": false,
-                "description": "Press Enter after typing."
+                "description": "Press Enter after typing. Not pressed when the field was read back and does not hold the text."
               }
             },
             "x-reb-execution": {
@@ -53526,7 +53528,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
+              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. The field is then read back: field_characters is its length, and ok is false when it does not hold the text. Its content is never returned. clear selects the text through accessibility and presses Backspace, with no key combination. No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -53590,7 +53592,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses one named key while the keyboard focus is in the page (Escape only needs the browser in front). Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
+              "notes": "Presses one named key while the keyboard focus is in the page (Escape only needs the browser in front). The result says whether the effect was seen (confirmed). No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -53651,7 +53653,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Scrolls the page by points with the pointer over the page center, or asks the browser to scroll the element named by ref into view, which sends no input event. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
+              "notes": "Scrolls the page by points with the pointer over the page center, or asks the browser to scroll the element named by ref into view, which sends no input event. The result says whether the effect was seen (confirmed). Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -53999,6 +54001,61 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
+              "action",
+              "accept"
+            ],
+            "properties": {
+              "action": {
+                "const": "answer_dialog",
+                "type": "string"
+              },
+              "accept": {
+                "type": "boolean",
+                "description": "True presses OK, or Leave or Reload. False presses Cancel; an alert has only OK, which closes it either way."
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 200,
+                "description": "The answer to a prompt, without line breaks or control characters. Needs accept true. Without it the prompt's proposed text stands."
+              }
+            },
+            "x-reb-execution": {
+              "kind": "action",
+              "effects": [
+                "browser-control",
+                "live-target-mutation",
+                "network-access"
+              ],
+              "state_dependent_effects": [],
+              "uncertainties": [],
+              "prerequisites": [
+                {
+                  "id": "live-capture-session",
+                  "condition": "capture_mode is live and a live process holds the session's --brave-profile. Browser actions also need capture running, so driving the browser always leaves evidence."
+                },
+                {
+                  "id": "macos-accessibility",
+                  "condition": "macOS grants Accessibility to the app that started the session: Origin Trace for app sessions, or the terminal or T3 Code app for sessions started from reb-api. Other platforms refuse."
+                }
+              ],
+              "confirmations": [],
+              "notes": "Presses a button of the alert, confirm, prompt or beforeunload dialog the page has open, through accessibility, and waits for the dialog to close. Refused with target_unavailable when no dialog is open or the open one is the browser's own (a permission request, a sign-in, a request to open another app), and with state_conflict when text is given for a dialog that is not a prompt; nothing is pressed then. confirm and prompt return to the page's script what the button says; beforeunload with accept true leaves or reloads the page. Another dialog the page opens at once is named under dialog.",
+              "sources": [
+                {
+                  "path": "apps/origin-trace-backend/src/live_browser.rs",
+                  "symbol": "LiveBrowser::browser_action"
+                },
+                {
+                  "path": "apps/origin-trace-backend/src/native_input.rs",
+                  "symbol": "answer_dialog"
+                }
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
               "action"
             ],
             "properties": {
@@ -54042,7 +54099,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility). settled false means timeout_ms passed first. It answers within timeout_ms, its last poll included. Sends no input.",
+              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility). settled false means timeout_ms passed first. It answers within timeout_ms, its last poll included, plus one look for an open dialog, which is why a page may not settle. Sends no input.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -54067,12 +54124,12 @@
               "action",
               "x",
               "y",
+              "confirmed",
               "events_after"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "click",
@@ -54110,6 +54167,39 @@
                   }
                 ]
               },
+              "checked": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "For a checkbox, switch, radio, tab or checkable menu item. False with mixed when partly checked, null when the browser did not say."
+              },
+              "mixed": {
+                "const": true,
+                "type": "boolean",
+                "description": "Partly checked."
+              },
+              "selected": {
+                "type": "boolean",
+                "description": "For an option or a tab."
+              },
+              "expanded": {
+                "type": "boolean",
+                "description": "Whether what the control opens is open. Absent when it opens nothing."
+              },
+              "disabled": {
+                "const": true,
+                "type": "boolean"
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
@@ -54124,12 +54214,12 @@
               "ok",
               "action",
               "characters",
+              "confirmed",
               "events_after"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "type",
@@ -54148,8 +54238,22 @@
                 "type": "boolean"
               },
               "submitted": {
-                "const": true,
-                "type": "boolean"
+                "type": "boolean",
+                "description": "Whether Enter was pressed. False when the field does not hold the text."
+              },
+              "field_characters": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "How many characters the field holds now. Absent when no text field had the focus."
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -54165,12 +54269,12 @@
               "ok",
               "action",
               "key",
+              "confirmed",
               "events_after"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "press",
@@ -54194,6 +54298,15 @@
                   "End"
                 ]
               },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
@@ -54207,12 +54320,12 @@
             "required": [
               "ok",
               "action",
+              "confirmed",
               "events_after"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "scroll",
@@ -54230,6 +54343,15 @@
               "visible": {
                 "type": "boolean",
                 "description": "The element's center is inside the viewport after scrolling."
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -54297,6 +54419,9 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
@@ -54331,6 +54456,9 @@
                 "type": "boolean",
                 "description": "True once a new record reached this session's store within 10 seconds of opening the page, or before the action's 25 seconds ran out if that came first. False means nothing was recorded by then: treat the page as unrecorded."
               },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
@@ -54363,6 +54491,9 @@
               "pressed": {
                 "const": true,
                 "type": "boolean"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -54401,6 +54532,9 @@
               },
               "already_active": {
                 "type": "boolean"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -54445,6 +54579,57 @@
               "tab_count": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
+              "events_after": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ok",
+              "action",
+              "kind",
+              "accepted",
+              "confirmed",
+              "events_after"
+            ],
+            "properties": {
+              "ok": {
+                "type": "boolean",
+                "description": "Whether the dialog closed."
+              },
+              "action": {
+                "const": "answer_dialog",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "alert",
+                  "confirm",
+                  "prompt",
+                  "beforeunload"
+                ]
+              },
+              "accepted": {
+                "type": "boolean"
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -54508,6 +54693,9 @@
                   "null"
                 ],
                 "description": "For until load: whether the active tab's page reported it finished loading; null when the active tab shows no web page."
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -54595,6 +54783,9 @@
               "null"
             ],
             "description": "Whether the active page finished loading, or null when unknown."
+          },
+          "dialog": {
+            "$ref": "#/components/schemas/BrowserDialog"
           }
         }
       },
@@ -54688,6 +54879,7 @@
                     "textarea",
                     "popup",
                     "combobox",
+                    "option",
                     "menuitem",
                     "menubutton",
                     "slider",
@@ -54735,7 +54927,24 @@
                   "maximum": 9
                 },
                 "checked": {
-                  "type": "boolean"
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "For a checkbox, switch, radio, tab or checkable menu item. False with mixed when partly checked, null when the browser did not say."
+                },
+                "mixed": {
+                  "const": true,
+                  "type": "boolean",
+                  "description": "Partly checked."
+                },
+                "selected": {
+                  "type": "boolean",
+                  "description": "For an option or a tab."
+                },
+                "expanded": {
+                  "type": "boolean",
+                  "description": "Whether what the control opens is open. Absent when it opens nothing."
                 },
                 "disabled": {
                   "const": true,
@@ -54811,6 +55020,9 @@
               }
             ],
             "description": "Which limit applied: nodes (2000 links, controls and frames kept, or 10,000 visited), depth (96 levels) or time (the 6 second deadline) stopped the walk, or text (past 2000 headings, texts and images, more were left out while every link and control was still kept; reported only with page_text=1)."
+          },
+          "dialog": {
+            "$ref": "#/components/schemas/BrowserDialog"
           }
         }
       },
@@ -54914,8 +55126,64 @@
                 "maxLength": 1398104
               }
             }
+          },
+          "dialog": {
+            "$ref": "#/components/schemas/BrowserDialog"
           }
         }
+      },
+      "BrowserDialog": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "alert",
+              "confirm",
+              "prompt",
+              "beforeunload",
+              "browser"
+            ],
+            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request or a sign-in, which answer_dialog refuses."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 480,
+            "description": "The dialog's own heading, which names the page or frame that opened it. Absent for beforeunload."
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 8000,
+            "description": "What the page says in it. Page text, so only get_browser_snapshot with page_text returns it."
+          },
+          "message_truncated": {
+            "const": true,
+            "type": "boolean"
+          },
+          "default_text": {
+            "type": "string",
+            "maxLength": 1600,
+            "description": "A prompt's proposed answer. Only get_browser_snapshot with page_text returns it."
+          }
+        },
+        "description": "The dialog that is open now. While one of the page's is open the page stands still and takes no input. The field is absent when none is open."
+      },
+      "InputOk": {
+        "type": "boolean",
+        "description": "False when the action was sent and is seen not to have worked, such as a field that does not hold the typed text or a checkbox that stayed as it was. True with confirmed false means it was sent and nothing speaks against it, not that it worked."
+      },
+      "InputConfirmed": {
+        "type": "boolean",
+        "description": "The effect was seen: the field holds the text, the control's state changed, a text field took the focus, the page moved, or a dialog opened. False comes with unconfirmed, which says why."
+      },
+      "InputUnconfirmed": {
+        "type": "string",
+        "maxLength": 400,
+        "description": "Only when confirmed is false: what is known instead, in plain words."
       },
       "SessionAction": {
         "oneOf": [
@@ -55043,7 +55311,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Lists up to 200 controls of the tab's HTTP(S) page, including inside cross-origin frames, with role, accessible name, viewport rectangle, visibility clipped by enclosing frames, frame depth and checked state. Names are page text bounded to 120 characters. Field values are not read directly, but an accessible name can include label text that embeds one. It turns on the browser's accessibility tree but sends no input and does not change focus.",
+              "notes": "Lists up to 200 controls of the tab's HTTP(S) page, including inside cross-origin frames, with role, accessible name, viewport rectangle, visibility clipped by enclosing frames, frame depth and checked, selected, expanded and disabled state. Names are page text bounded to 120 characters. Field values are not read directly, but an accessible name can include label text that embeds one. It turns on the browser's accessibility tree but sends no input and does not change focus.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -55090,6 +55358,7 @@
                   "textarea",
                   "popup",
                   "combobox",
+                  "option",
                   "menuitem",
                   "menubutton",
                   "slider",
@@ -55138,7 +55407,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Clicks a point (x and y) or the center of one visible control matched by role and name. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Clicks a point (x and y) or the center of one visible control matched by role and name. An option of an open select is chosen through accessibility. The result says whether the effect was seen (confirmed). No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -55186,7 +55455,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. The field is then read back: field_characters is its length, and ok is false when it does not hold the text. No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -55246,7 +55515,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses one named key. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Presses one named key. The result says whether the effect was seen (confirmed). No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -55298,7 +55567,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Scrolls the page by points, with the pointer over the page center after a hit test there. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Scrolls the page by points, with the pointer over the page center after a hit test there. The result says whether the effect was seen (confirmed). Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -55472,6 +55741,7 @@
                         "textarea",
                         "popup",
                         "combobox",
+                        "option",
                         "menuitem",
                         "menubutton",
                         "slider",
@@ -55502,6 +55772,27 @@
                       "minimum": 0
                     },
                     "checked": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ],
+                      "description": "For a checkbox, switch, radio, tab or checkable menu item. False with mixed when partly checked, null when the browser did not say."
+                    },
+                    "mixed": {
+                      "const": true,
+                      "type": "boolean",
+                      "description": "Partly checked."
+                    },
+                    "selected": {
+                      "type": "boolean",
+                      "description": "For an option or a tab."
+                    },
+                    "expanded": {
+                      "type": "boolean",
+                      "description": "Whether what the control opens is open. Absent when it opens nothing."
+                    },
+                    "disabled": {
+                      "const": true,
                       "type": "boolean"
                     }
                   }
@@ -55509,6 +55800,9 @@
               },
               "truncated": {
                 "type": "boolean"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },
@@ -55520,12 +55814,12 @@
               "action",
               "x",
               "y",
-              "target"
+              "target",
+              "confirmed"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "click",
@@ -55559,6 +55853,39 @@
                     }
                   }
                 ]
+              },
+              "checked": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "For a checkbox, switch, radio, tab or checkable menu item. False with mixed when partly checked, null when the browser did not say."
+              },
+              "mixed": {
+                "const": true,
+                "type": "boolean",
+                "description": "Partly checked."
+              },
+              "selected": {
+                "type": "boolean",
+                "description": "For an option or a tab."
+              },
+              "expanded": {
+                "type": "boolean",
+                "description": "Whether what the control opens is open. Absent when it opens nothing."
+              },
+              "disabled": {
+                "const": true,
+                "type": "boolean"
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },
@@ -55568,12 +55895,12 @@
             "required": [
               "ok",
               "action",
-              "characters"
+              "characters",
+              "confirmed"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "type",
@@ -55583,6 +55910,20 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 200
+              },
+              "field_characters": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "How many characters the field holds now. Absent when no text field had the focus."
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },
@@ -55592,12 +55933,12 @@
             "required": [
               "ok",
               "action",
-              "key"
+              "key",
+              "confirmed"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "press",
@@ -55620,6 +55961,15 @@
                   "Home",
                   "End"
                 ]
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },
@@ -55630,12 +55980,12 @@
               "ok",
               "action",
               "dx",
-              "dy"
+              "dy",
+              "confirmed"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "scroll",
@@ -55646,6 +55996,15 @@
               },
               "dy": {
                 "type": "integer"
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },

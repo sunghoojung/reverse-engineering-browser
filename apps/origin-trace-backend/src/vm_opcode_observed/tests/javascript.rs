@@ -769,3 +769,42 @@ fn a_read_inside_its_own_call_leaves_a_document_the_viewer_accepts() {
     );
     assert!(ui_accepts(&document(root.path())));
 }
+
+/// The workspace of an armed text names the contexts that compiled it and say
+/// nothing about one of its sites.
+#[test]
+fn an_armed_workspace_names_the_contexts_that_stayed_quiet() {
+    use crate::js_dispatch_quiet::tests::{arm, compiled, place};
+    let (outer, inner, _) = two_level_sites();
+    let root = tempfile::tempdir().unwrap();
+    let source = artifact(root.path(), 1, "javascript", TWO_LEVEL.as_bytes(), 0, 0);
+    let scoped = |mut row: Value| {
+        row["session_id"] = json!("41");
+        row
+    };
+    let store = root.path().join("events.jsonl");
+    let bytes = TWO_LEVEL.as_bytes();
+    arm(
+        &store,
+        &[
+            (TWO_LEVEL, bytes, utf16(TWO_LEVEL, outer)),
+            (TWO_LEVEL, bytes, utf16(TWO_LEVEL, inner)),
+        ],
+    );
+    let events = [
+        js_row(TWO_LEVEL, 10, outer, false, Some(10), None, 1, 0, 1),
+        scoped(compiled(11, TWO_LEVEL, place(43, 5, 1))),
+        scoped(compiled(12, TWO_LEVEL, place(77, 6, 2))),
+    ];
+    let workspace = analyze(root.path(), std::slice::from_ref(&source), &events);
+    let omissions = workspace["coverage"]["omissions"].as_array().unwrap();
+    let quiet = omissions
+        .iter()
+        .find(|omission| omission["reason"] == "native-js-dispatch-quiet")
+        .unwrap();
+    let detail = quiet["detail"].as_str().unwrap();
+    assert!(
+        detail.ends_with(" document 43 site 1, worker or worklet 77 sites 0 1"),
+        "{detail}"
+    );
+}

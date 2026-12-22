@@ -32,6 +32,7 @@ mod flow_graph;
 mod gap_tally;
 mod graph_layout;
 mod index_db;
+mod js_dispatch_quiet;
 mod js_invocation;
 mod js_invocation_sites;
 pub mod live_wasm;

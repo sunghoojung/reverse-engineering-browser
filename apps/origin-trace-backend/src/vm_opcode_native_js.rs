@@ -297,6 +297,21 @@ fn decode(event: &Value) -> Option<Payload> {
     payload(&hex::decode(event["payload"].as_str().filter(|text| text.len() == 256)?).ok()?)
 }
 
+/// The script text and anchor a valid record names.
+pub(crate) fn observed(event: &Value) -> Option<([u8; 32], u32)> {
+    decode(event).map(|payload| (payload.sha256, payload.anchor))
+}
+
+/// The site slot of a `compiled_before_arming` gap.
+pub(crate) fn compiled_before_arming(event: &Value) -> Option<usize> {
+    gap(event)?
+        .reason
+        .strip_prefix("native_js_dispatch_site_")?
+        .strip_suffix("_compiled_before_arming")?
+        .parse()
+        .ok()
+}
+
 /// The probe key of a valid record, for counting records whose script text
 /// no analyzed artifact has. Scoped like the workspace join: a document's
 /// record to its frame, a worker's to its session, with an empty frame.
@@ -424,16 +439,13 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
         }
         let same_frame = event["frame_id"] == artifact["frame_id"];
         let Some(payload) = decode(event) else {
-            if !same_frame {
-                continue;
-            }
-            // A malformed record is counted where its key names this text.
-            output.invalid += u64::from(
-                hex::decode(event["payload"].as_str().unwrap_or(""))
-                    .ok()
-                    .and_then(|bytes| bytes.get(48..80).map(|digest| digest == key.sha256))
-                    .unwrap_or(false),
-            );
+            // A malformed record is counted where its key names this text. As
+            // for a valid one, a worker's or worklet's need not have this
+            // frame: version 4 says which realm wrote it.
+            let bytes = hex::decode(event["payload"].as_str().unwrap_or("")).unwrap_or_default();
+            let worker = bytes.get(..2) == Some(&[4, 0]) && bytes.get(88).is_some_and(|&b| b != 1);
+            output.invalid +=
+                u64::from((same_frame || worker) && bytes.get(48..80) == Some(&key.sha256[..]));
             continue;
         };
         if payload.sha256 != key.sha256
@@ -694,7 +706,7 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1037,6 +1049,31 @@ pub(super) mod tests {
         let detail = detail.as_str().unwrap();
         assert!(detail.len() <= 240 && detail.ends_with(" more"), "{detail}");
         assert!(detail.contains(": 0 of 1"), "{detail}");
+    }
+
+    #[test]
+    fn a_malformed_worker_record_of_this_text_is_counted_in_any_frame() {
+        let source = "switch (x) {}";
+        let mut bytes = record(source, 0, 7);
+        // A dedicated worker's record must name its owner.
+        (bytes[0], bytes[88]) = (4, 2);
+        let mut worker = event(1, &bytes);
+        worker["frame_id"] = json!("77");
+        // A malformed document record of another frame is another frame's.
+        bytes[88] = 1;
+        bytes[127] = 1;
+        let mut document = event(2, &bytes);
+        document["frame_id"] = json!("77");
+        for frame in ["1", "77"] {
+            let artifact = json!({"kind":"javascript","session_id":"1","frame_id":frame});
+            let events = [worker.clone(), document.clone()];
+            let output = collect(&artifact, source.as_bytes(), &events);
+            let expected = if frame == "77" { 2 } else { 1 };
+            assert_eq!((output.count, output.invalid), (0, expected), "{frame}");
+            assert!(event_key(&worker).is_none());
+        }
+        let other = json!({"kind":"javascript","session_id":"1","frame_id":"1"});
+        assert_eq!(collect(&other, b"switch (y) {}", &[worker]).invalid, 0);
     }
 
     #[test]

@@ -20,7 +20,7 @@ const section = (start, end) => {
   assert(from >= 0 && to > from, `Missing live launcher boundary: ${start}`);
   return launch.slice(from, to);
 };
-const startFunction = section('recorder_start_error=""\nstart_recorder() {', 'if [[ "${complete_recording}" == 1 ]] && ! start_recorder; then');
+const startFunction = section('recorder_start_error=""\nstart_recorder() {', 'if [[ "${recording_mode}" != off ]] && ! start_recorder; then');
 const restartFunctions = section('child_ending=""', '# The last line a helper logged');
 const quote = text => `'${String(text).replaceAll("'", "'\\''")}'`;
 

@@ -69,7 +69,7 @@ Each prints:
 
 ## Baseline
 
-One pilot on 2026-12-21: three Sonnet 5.6 (medium effort) solvers, one case
+One pilot on 2026-12-21: three solvers of one model at medium effort, one case
 each, v0.6.0 Brave, a kit folder, no command seen to leave it.
 
 | Case | Handlers right of those run | Program | Time the solver estimated |

@@ -204,6 +204,7 @@ fn an_agent_starts_drives_and_ends_its_own_live_session() {
         ("promise_stacks", json!(false)),
         ("native_debugger", json!(false)),
         ("complete_recording", json!(false)),
+        ("light_recording", json!(false)),
         ("wasm_every_record", json!(false)),
         ("confirm_sensitive_capture", json!(true)),
     ] {

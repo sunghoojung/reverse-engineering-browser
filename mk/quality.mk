@@ -337,7 +337,7 @@ sanitize:
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-recorder.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-transport-loss.sh
 	REB_PROBE_TEST_SANITIZERS=thread CXX="$(CXX)" ./tools/check-native-transport-loss.sh
-	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" REB_RECORDER_BINARY="$(abspath $(SANITIZE_BUILD_DIR))/reb-recorder" CXX="$(CXX)" ./tools/check-native-probe-admission.sh --js-dispatch-threads
+	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" REB_RECORDER_BINARY="$(abspath $(SANITIZE_BUILD_DIR))/reb-recorder" CXX="$(CXX)" ./tools/check-native-probe-admission.sh
 	REB_PROBE_TEST_SANITIZERS=thread REB_RECORDER_BINARY="$(abspath $(SANITIZE_BUILD_DIR))/reb-recorder" CXX="$(CXX)" ./tools/check-native-probe-admission.sh --js-dispatch-threads
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-network-capture.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-tab-registry.sh

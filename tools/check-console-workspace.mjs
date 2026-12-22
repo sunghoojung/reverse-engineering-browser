@@ -141,6 +141,19 @@ async function checkConsolePaneScroll(root) {
   const handle=body.children.find(child=>child.id==='pane-divider-native-console'),beforeKey=mainSize;
   handle.listeners.keydown({key:'ArrowDown',preventDefault(){},stopPropagation(){}});assert.equal(mainSize,beforeKey+10,'Divider keyboard resize must remain active');assert.equal(handle.style.top,`${mainSize+gap/2-4}px`,'Divider hit target follows its split, centered in the panel gap');assert.equal(handle.dataset.gap,'','A divider across a gap is marked for its resting style');
   visible=false;mutations[0]([{attributeName:'hidden'}]);flush();assert.equal(handle.hidden,true,'Visibility changes must retire the divider');visible=true;mutations[0]([{attributeName:'hidden'}]);flush();assert.equal(handle.hidden,false,'Reopening must restore full layout measurement');
+  // A focused divider that retires because its range is gone (the window shrank
+  // below it, #603) must not drop focus to the body, which restarts Tab at the top
+  // of the document. Focus goes to the first visible control of the pane it resized.
+  const panelControl={focused:0,getClientRects:()=>[{}],focus(options){this.focused++;this.options=options;document.activeElement=this;}};
+  panel.querySelectorAll=()=>[panelControl];main.querySelectorAll=()=>[];
+  document.activeElement=handle;total=400;windowEvents.resize({type:'resize'});flush();
+  assert.equal(handle.hidden,true,'A split without room has no divider');
+  assert.equal(document.activeElement,panelControl,'A focused divider that retires hands focus to its pane\'s first visible control');
+  assert.equal(panelControl.options.preventScroll,true,'The hand-over must not scroll the pane');
+  total=700;windowEvents.resize({type:'resize'});flush();assert.equal(handle.hidden,false,'The divider returns with room');
+  document.activeElement=null;total=400;windowEvents.resize({type:'resize'});flush();
+  assert.equal(panelControl.focused,1,'A divider that is not focused moves no focus when it retires');
+  total=700;windowEvents.resize({type:'resize'});flush();assert.equal(handle.hidden,false,'The divider returns again');
   // Counterexample for the old reopen -> immediate summary click sequence:
   // the strict pre-input hit test can pass, then the scheduled real pane refresh
   // moves the summary before pointer delivery. No toggle-positioning or scroll

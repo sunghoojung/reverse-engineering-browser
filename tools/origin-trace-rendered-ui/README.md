@@ -169,14 +169,21 @@ the divider must give it visible focus; an arrow must move it 10 px, Shift 50
 px (less only where the minimum stops it), the arrows must stop at the
 workspace minimum, and Home must restore the default split and forget it. At
 each workspace minimum the screens must lay out without clipping or overlap
-(`assertLayout`): Traffic, Sources, Fingerprinting, Backend and Tools above
-the Console, and every sidebar screen but Analyst beside the Cross-references
-dock with the Console closed; the Flow graph's tools float over its canvas by
-design, so meeting that canvas is not a defect there. VM and Collection (#594),
-Flow and Evidence already clip at the default Console height of a 1180x679
-window, so the Console pass leaves them out. Analyst with a saved file, which
-earlier tests leave, already clips its run cards in a 1180x679 window with
-neither the Console nor a dock open, so both passes leave it out. Beside the
+(`assertLayout`): Traffic, Sources, VM, Fingerprinting, Flow, Backend,
+Collection, Analyst and Tools above the Console, and beside the Cross-references
+and Agent docks, with the Console closed and at its default height (#594,
+#601); the Flow graph's tools float over its canvas by design, so meeting that
+canvas is not a defect there. Where a
+screen is shorter or narrower than its controls need, it scrolls or wraps
+instead of cutting them off. Analyst is judged with a saved file: the test
+saves one when the store has none, and removes it at the end. The Console
+also opens at its default height in the CI normal window (1180x679), the
+normal and the wide window, with every screen laid out; a request is then
+selected and Evidence, VM and Flow are laid out again. In the narrow window
+Tab must reach the Console divider at 640 px tall, and shrinking the window to
+560 px, which retires the divider, must move focus to a visible control of the
+Console, from which the next Tab continues (#603).
+Beside the
 widest dock Traffic must stack the inspector under the list, as wide as the
 list, with the row divider and no column divider, in the wide window too, and
 an overlay fixed to the window must stay placed against it. A dock's divider

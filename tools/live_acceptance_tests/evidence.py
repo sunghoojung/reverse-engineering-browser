@@ -61,6 +61,17 @@ class Evidence(unittest.TestCase):
             Api(self.backend.api.endpoint, "another instance").rows()
         self.assertEqual((refused.exception.status, refused.exception.code), (409, "state_conflict"))
 
+    def test_rows_are_read_after_the_index_caught_up(self):
+        behind = {"complete": False, "indexed_end": "4", "store_end": "9"}
+        self.backend.index = [behind, behind, *self.backend.index]
+        driver.check_indexed(self.run_)
+        self.assertEqual((self.report.lines, len(self.backend.index)), ([], 1))
+        self.backend.index = [behind]
+        with mock.patch.object(driver, "INDEX_SECONDS", 0):
+            driver.check_indexed(self.run_)
+        self.assertEqual((self.statuses(), self.report.lines[-1].detail),
+                         ({"request index": "FAIL"}, "the request index is at byte 4 of 9"))
+
     def test_payload_decoders(self):
         row = self.build.row("/limits/blob", "POST")
         self.build.request_body(row, 12, b"abc", kind=3, flags=0x49)

@@ -18,6 +18,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -51,6 +52,12 @@ std::atomic<std::uint64_t> allocations{0};
     return value;
   }
   std::abort();
+}
+// libstdc++ asks for the buffer of a stable sort this way and returns it to the
+// plain operator delete, so both must be the test's own.
+[[gnu::noinline]] void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+  ++allocations;
+  return std::malloc(size);
 }
 [[gnu::noinline]] void operator delete(void* value) noexcept {
   std::free(value);
@@ -2719,6 +2726,8 @@ void InactiveHooksAllocateNothing() {
   std::thread([&] {
     constexpr std::array<std::uint8_t, 8> module{0, 97, 115, 109, 1, 0, 0, 0};
     const reb::NativeWasmGuestStateView view{7, 11, 414, 8, 0, 0, nullptr, nullptr, nullptr};
+    // V8 makes a thread's isolate before any hook can run on it.
+    static_cast<void>(v8::internal::Isolate::TryGetCurrent());
     const auto before = allocations.load();
     sink.RecordApiCall(kRuntime, "Math.acos");
     sink.RecordApiCallOnce(kRuntime, "Math.acos", observed);
@@ -2796,7 +2805,7 @@ void RunInFreshProcess() {
 int main(int argc, char** argv) {
   reb::mojom::NativeProbeHost host;
   transport.Connect(mojo::PendingRemote<reb::mojom::NativeProbeHost>(&host));
-  // The sanitizer runs want only the case whose threads really overlap.
+  // ThreadSanitizer wants only the case whose threads really overlap.
   if (argc == 2 && std::string_view(argv[1]) == "--js-dispatch-threads") {
     Run<&NativeJsDispatchThreads>();
     return 0;

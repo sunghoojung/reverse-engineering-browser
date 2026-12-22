@@ -118,7 +118,7 @@ the lowest and highest, and the ratio to no session at all. Each interpreter run
 - The default's Wasm sampling costs about 1 microsecond for every `br_table`
   step, sampled or not. A page that times a Wasm interpreter sees that at once,
   and the control page took its decoy path in every such run.
-  [The next Brave build](#on-the-next-brave-build) should remove most of that.
+  [The v0.6.1 Brave](#measured-on-the-v061-brave) removed most of that.
 - Arming a JavaScript `switch` costs about 0.3 microseconds a step, for the armed
   function only. The plain loop stays as fast.
 - `dispatch` runs lost 8 to 20 percent of the JavaScript dispatch records in a
@@ -148,36 +148,51 @@ the ordinary page:
 - The watchful page took its decoy path in five of five `default` runs and in no
   other. All 40 verdicts agreed with what the server received.
 
-### On the next Brave build
+### Measured on the v0.6.1 Brave
 
-V8 patches `0037` and `0041` and Chromium patch `0074` remove the work capture
-does for steps it does not keep
-([the contract](../../protocol/native-wasm-dispatch-v1.md#cost-of-an-execution-that-is-not-kept)
-has the numbers of V8's own tests). The v0.6.0 browser has none of them, so the
-tables above are the "before". No browser has run the "after" yet. Run:
+2026-12-22, the release ZIP on the same Mac, five runs of each configuration on
+each page. V8 patches `0037` and `0041` and Chromium patch `0074` removed the
+work capture did for steps it does not keep
+([the contract](../../protocol/native-wasm-dispatch-v1.md#cost-of-an-execution-that-is-not-kept)),
+and the browser is built without V8's debug checks, which is why the rows
+without capture are faster too.
+
+| Capture | Plain loop | JavaScript `switch` | Wasm `br_table` | 100,020 calls from JavaScript | Wasm `br_table` in a worker |
+| --- | --- | --- | --- | --- | --- |
+| `none` | 0.79 (0.76 to 0.94), x1.0 | 1.46 (1.26 to 3.08), x1.0 | 0.26 (0.23 to 0.28), x1.0 | 1.29 (1.24 to 1.43), x1.0 | 0.09 (0.07 to 0.18), x1.0 |
+| `content` | 0.82 (0.76 to 0.89), x1.0 | 1.26 (1.17 to 1.61), x0.9 | 0.24 (0.23 to 0.27), x0.9 | 1.30 (1.28 to 1.33), x1.0 | 0.07 (0.07 to 0.07), x0.8 |
+| `no-wasm` | 0.82 (0.76 to 0.90), x1.0 | 1.21 (1.19 to 1.32), x0.8 | 0.25 (0.23 to 0.29), x1.0 | 1.28 (1.25 to 1.41), x1.0 | 0.07 (0.07 to 0.12), x0.8 |
+| `default` | 0.77 (0.74 to 0.94), x1.0 | 1.14 (1.06 to 2.35), x0.8 | 0.35 (0.34 to 0.41), x1.4 | 1.27 (1.23 to 1.37), x1.0 | 0.18 (0.18 to 0.21), x2.2 |
+
+- The default's Wasm sampling adds about 0.1 ms to each of the two `br_table`
+  loops: V8's baseline compiler and the about 97 full-price steps at the start
+  of each one-second window. The calls cost what they cost without sampling.
+- The watchful page took its open path in all 20 runs, the token was right in all
+  40, and the judge said `same` for `default` and `no-wasm` on both pages, which
+  is what the server saw.
+- The `floor`, `metadata`, `dispatch` and `complete` rows were not run again on
+  this build. The `dispatch` row, `--wasm-every-record` and a guest adapter keep
+  the full price for every Wasm step, by design.
+
+To check a later build, run:
 
 ```sh
 python3 tools/check-twin-runs.py --runs 5 --only none,content,no-wasm,default --output DIR
 ```
 
-Read the medians of the `default` row on `/twin/index.html`:
+The medians of `/twin/index.html` say which part broke:
 
-| Loop | v0.6.0 | The fix works if | If it does not |
-| --- | --- | --- | --- |
-| `wasm` | 119 ms | under 2 ms | About 100 ms: no step is skipped (`0037`, or the renderer never asks) |
-| `calls` | 111 ms, 87 more than `no-wasm` | at most 10 ms more than `no-wasm` | About 90 more: function entries still call the runtime (`0041`) |
-| `worker` | 85 ms | under 2 ms | About 80 ms while `wasm` is fast: the worker's scope gap was not stored, or its skip does not hold (`0041`) |
+| Loop | Good | If it is not |
+| --- | --- | --- |
+| `wasm` | `default` under 2 ms | About 100 ms: no step is skipped (`0037`, or the renderer never asks) |
+| `calls` | `default` at most 10 ms more than `no-wasm` | About 90 more: function entries call the runtime again (`0041`) |
+| `worker` | `default` under 2 ms | About 80 ms while `wasm` is fast: the worker's scope gap was not stored, or its skip does not hold (`0041`) |
 
 On `/twin/watchful.html` the `default` row must say `path open` in five of five
 runs, and the judge `same` for both pages. If `path decoy` remains, capture still
 changes what such a page does. If only the times are good and a verdict is
-`differ`, read the difference it names before blaming capture. Then replace the
-tables above and name the build.
-
-The limits are in milliseconds, not ratios: the baseline compiler and the about
-97 full-price steps at the start of each one-second window remain, and they are
-a large ratio of 0.1 ms. The `dispatch` row, `--wasm-every-record` and a guest
-adapter keep the full price for every Wasm step, by design.
+`differ`, read the difference it names before blaming capture. The limits are in
+milliseconds because the fixed costs above are a large ratio of 0.1 ms.
 
 ## Checks without a browser
 

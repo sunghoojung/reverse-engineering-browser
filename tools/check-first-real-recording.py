@@ -158,11 +158,13 @@ def check_light(root):
     """A light recording passes with its inputs held, never as a complete one."""
     row = one(root, Browser(root, read=light_evidence()), "--light")
     assert row["status"] == "passed" and row["recording"] == {"state": "inputs held", "reason": ""}, row
-    # reb-replay refuses its streams, so the program that was given is not run.
-    browser = Browser(root, read=light_evidence(), replays=("refused", "version 2"))
+    browser = Browser(root, read=light_evidence())
+    row = one(root, browser, "--light", "--replay-program", "/bin/true", expected={1: 1, 2: 1})
+    assert row["status"] == "passed" and browser.replayed == [2, 3], row
+    # So says a reb-replay from before V8 patch 0045.
+    browser = Browser(root, read=light_evidence(), replays=("refused", "the stream is of version 2"))
     row = one(root, browser, "--light", "--replay-program", "/bin/true")
-    assert row["status"] == "passed" and browser.replayed == [], row
-    assert row["replay"] == {"state": "not run", "reason": "a light recording is not played yet"}, row
+    assert row["status"] == "failed" and "version 2" in row["replay"]["reason"], row
 
     ended = "page process (not known yet) ended and no thread of it claimed a ring"
     for reading, state, words in [
@@ -180,8 +182,8 @@ def check_light(root):
         assert words in row["recording"]["reason"], (words, row)
     row = one(root, Browser(root, read=light_evidence()))
     assert row["status"] == "failed", "a light recording does not pass as a complete one"
-    said = frr.report_text([row], options_for(root, "--light", "--replay-program", "/bin/true"))
-    assert "Replay was NOT checked: a light recording is not played yet." in said, said
+    said = frr.report_text([row], options_for(root, "--light"))
+    assert "Replay was NOT checked: give --replay-program." in said, said
 
 
 def check_replay_tool_answers(root):

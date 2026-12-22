@@ -14,7 +14,7 @@ use super::{
     source::{ChunkMeta, Manifest, ManifestStream, Recording, StreamFiles, Table, WordSource},
     verify::{self, CoverageBits, RecordingFacts, Verdict},
     walk::{Snapshot, Walker},
-    words::{VERSION_INPUTS, Word, classify, kind},
+    words::{Word, classify, is_light, kind},
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -778,7 +778,7 @@ impl StreamReader {
         let digests = self.digests(&index)?;
         let (one, two) = verify::check_container(&recording, entry.as_ref(), &chunks, &digests);
         let begin = index.begin()?;
-        let light = begin.is_some_and(|b| b.light);
+        let light = begin.is_some_and(|b| b.light());
         let mut coverage = begin.map(|b| CoverageBits::new(b.coverage));
         // From the first `js_uncovered` the stream does not describe all the
         // JavaScript that ran, whatever `stream_begin` claimed.
@@ -827,7 +827,7 @@ impl StreamReader {
         }
         if let Word::Header(h) = classify(first[0])
             && h.kind == kind::STREAM_BEGIN
-            && h.payload == VERSION_INPUTS
+            && is_light(h.payload)
         {
             return Err(StreamError::new(
                 Reason::StepsNotRecorded,

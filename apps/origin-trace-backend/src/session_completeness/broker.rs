@@ -835,7 +835,13 @@ fn disabled(configuration: &Value, causes: &mut Vec<Cause>) {
             if known && support(name) == Some("browser_unsupported") {
                 unsupported.push(json!(name));
             } else if *state == false {
-                off.push(json!(name));
+                // A complete recording holds every Wasm branch itself, so
+                // the samples it did not take leave nothing out.
+                let recorded =
+                    configuration["complete_recording"] == true && name.starts_with("wasm_");
+                if !recorded {
+                    off.push(json!(name));
+                }
             } else if known && *state == true && !matches!(support(name), Some("on" | "armed")) {
                 unconfirmed.push(json!(name));
             }

@@ -3055,10 +3055,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..969857e6
+index 00000000..ef5b2862
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2173 @@
+@@ -0,0 +1,2195 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3210,6 +3210,12 @@ index 00000000..969857e6
 +        }
 +        continue;
 +      }
++      case reb::kRecordCall:
++        if (record.payload >> 42 == 12 && !record.words.empty() &&
++            Is(record.words[0], Tag::kObject)) {
++          asked_by_name_.insert(reb::ObjectNumber(record.words[0]));
++        }
++        break;
 +      case reb::kRecordEnter:
 +        open.push_back(at);
 +        break;
@@ -3469,6 +3475,22 @@ index 00000000..969857e6
 +    Refuse("the page gets document.all, whose typeof is undefined and which "
 +           "nothing here can stand for",
 +           definition.record);
++  }
++  if (entity.kind == EntityKind::kHostObject &&
++      (entity.name.empty() || entity.name.front() != '"') &&
++      asked_by_name_.count(number) != 0) {
++    // As the browser makes it: V8 refuses every access to an object with no
++    // context of its own without asking, and the names go to the embedder.
++    v8::Local<v8::ObjectTemplate> window = v8::ObjectTemplate::New(isolate_);
++    window->SetAccessCheckCallbackAndHandler(
++        MayAccess,
++        v8::NamedPropertyHandlerConfiguration(NamedGet),
++        v8::IndexedPropertyHandlerConfiguration(IndexedGet));
++    v8::Local<v8::Object> remote;
++    if (!v8::Context::NewRemoteContext(isolate_, window).ToLocal(&remote)) {
++      Refuse("a window of another site that V8 did not make", definition.record);
++    }
++    return bind(remote);
 +  }
 +  if (entity.kind == EntityKind::kHostObject &&
 +      (entity.name.empty() || entity.name.front() != '"') &&
@@ -5234,10 +5256,10 @@ index 00000000..969857e6
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..deb655ff
+index 00000000..9e184509
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,325 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5533,6 +5555,9 @@ index 00000000..deb655ff
 +  // The guarded object the embedder built last. It keeps the first of a class as
 +  // a pattern and hands out copies, and no record says that it copied.
 +  v8::Global<v8::Object> guarded_;
++  // Objects whose names were asked for, by number. A nameless one is the window
++  // of another site.
++  std::set<uint64_t> asked_by_name_;
 +  std::set<uint64_t> globals_;  // the windows' own global objects
 +  std::map<uint64_t, v8::Global<v8::Private>> privates_;
 +  std::vector<std::shared_ptr<v8::BackingStore>> kept_;

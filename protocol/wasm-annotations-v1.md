@@ -256,7 +256,7 @@ an open window within one tick.
 
 A module that becomes `malformed` keeps the names the UI last read, and the
 notice bar says that its file cannot be read and that new names are refused.
-The names are read again once the module is `ready`.
+Once the module is `ready` its names are read again, and the notice says so.
 
 ## Names saved before this store
 

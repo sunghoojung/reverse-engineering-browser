@@ -151,9 +151,9 @@ async function checkSurfaces() {
   const {api, validateLibrary, global, wasm, panel: createPanel} = await namesModels(root, context, extra, ', wasm: RebWasmFunctionNames, panel: createSourceGraphPanel');
   const store = server(library());
   let renders = 0;
-  const unreadable = [];
+  const heard = [];
   const controller = api.mount({fetcher: store.fetcher, validateLibrary, onChange: () => {renders++; wasm.changed();},
-    onUnreadable: modules => unreadable.push([...modules])});
+    onReachable: ({lost, back}) => heard.push([[...lost], [...back]])});
   assert(await controller.load(), controller.model.message);
 
   // Inspect: a header row gets a slot and a rename button inside its excerpt;
@@ -198,20 +198,21 @@ async function checkSurfaces() {
   assert.equal(global.__rebInjected, undefined);
 
   // The module's names file becomes unreadable: the names last read stay on
-  // screen, the app says so once, and the names are read again once it is well.
+  // screen, and the app hears of it once, and once more when the file reads again.
   store.unreadable.add(SHA); store.revision++;
   const beforeDamage = renders;
   await controller.poll();
   assert.equal(wasm.nameOf(SHA, 5), hostile, 'A names file that cannot be read keeps the names last read');
   assert.equal(header.querySelector('.wasm-function-name').textContent, hostile);
   assert.equal(renders, beforeDamage, 'No name changed');
-  assert.deepEqual(unreadable, [[SHA]], 'The app is told which module');
+  assert.deepEqual(heard, [[[SHA], []]], 'The app is told which module');
   store.revision++; await controller.poll();
-  assert.equal(unreadable.length, 1, 'It is told once');
+  assert.equal(heard.length, 1, 'It is told once');
   store.unreadable.delete(SHA); store.write(SHA, 5, 'repaired'); await controller.poll();
   assert.equal(wasm.nameOf(SHA, 5), 'repaired', 'A repaired file is read again');
+  assert.deepEqual(heard[1], [[], [SHA]]);
   store.unreadable.add(SHA); store.revision++; await controller.poll();
-  assert.equal(unreadable.length, 2, 'A second damage is told again');
+  assert.deepEqual(heard[2], [[SHA], []], 'A second failure is told again');
   store.unreadable.delete(SHA); store.write(SHA, 5, hostile); await controller.poll();
   assert.equal(wasm.nameOf(SHA, 5), hostile);
 

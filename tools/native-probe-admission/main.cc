@@ -18,6 +18,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -51,6 +52,12 @@ std::atomic<std::uint64_t> allocations{0};
     return value;
   }
   std::abort();
+}
+// libstdc++ asks for the buffer of a stable sort this way and returns it to the
+// plain operator delete, so both must be the test's own.
+[[gnu::noinline]] void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+  ++allocations;
+  return std::malloc(size);
 }
 [[gnu::noinline]] void operator delete(void* value) noexcept {
   std::free(value);

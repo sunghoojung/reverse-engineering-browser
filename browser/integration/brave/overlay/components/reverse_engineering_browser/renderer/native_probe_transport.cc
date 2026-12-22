@@ -63,6 +63,47 @@ void EndWasmSkipsAfter(const std::uint64_t budget_epoch, const std::uint64_t del
       base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
 }
 
+void FinishWasmSamplingAfter(const std::uint64_t generation,
+                             const std::uint64_t delay_ns) noexcept {
+  blink::Platform::Current()->GetIOTaskRunner()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](const std::uint64_t ended) { NativeProbeSink::Get().FinishNativeWasmSampling(ended); },
+          generation),
+      base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
+}
+
+template <std::atomic<std::uint64_t> v8::WasmDispatchSkipCounts::*kCount>
+const std::atomic<std::uint64_t>* SkipWasmSite(const NativeProbeSink::NativeWasmSkipGroup group) {
+  const auto* const counts = v8::SkipWasmDispatchSite(static_cast<v8::WasmDispatchGroup>(group));
+  return counts ? &(counts->*kCount) : nullptr;
+}
+
+// The first call in the process sets them; later ones change nothing.
+void InstallWasmHooks() noexcept {
+  using Group = NativeProbeSink::NativeWasmSkipGroup;
+  static_assert(NativeProbeSink::kNativeWasmSkipGroupCount == v8::kWasmDispatchGroupCount);
+  static_assert(NativeProbeSink::kNativeWasmUnobserved == v8::kWasmDispatchUnobserved);
+  static_assert(static_cast<int>(Group::kDocument) ==
+                static_cast<int>(v8::WasmDispatchGroup::kDocument));
+  static_assert(static_cast<int>(Group::kWorker) ==
+                static_cast<int>(v8::WasmDispatchGroup::kWorker));
+  static_assert(static_cast<int>(Group::kWorklet) ==
+                static_cast<int>(v8::WasmDispatchGroup::kWorklet));
+  NativeProbeSink::NativeWasmSkipControl br_table;
+  NativeProbeSink::NativeWasmSkipControl call_indirect;
+  for (std::size_t group = 0; group < br_table.windows.size(); ++group) {
+    auto* const windows = v8::GetWasmDispatchWindows(static_cast<v8::WasmDispatchGroup>(group));
+    br_table.windows.at(group) = &windows->br_table;
+    call_indirect.windows.at(group) = &windows->call_indirect;
+  }
+  br_table.skip_site = &SkipWasmSite<&v8::WasmDispatchSkipCounts::br_table>;
+  call_indirect.skip_site = &SkipWasmSite<&v8::WasmDispatchSkipCounts::call_indirect>;
+  NativeProbeSink::Get().SetNativeWasmHostCalls(&v8::CurrentWasmHostCall, &v8::EnsureWasmHostCall);
+  NativeProbeSink::Get().SetNativeWasmSkips(br_table, call_indirect, &EndWasmSkipsAfter,
+                                            &FinishWasmSamplingAfter);
+}
+
 // The sites of a table, or nullopt for a malformed one or one the browser
 // could not place in shared memory.
 std::optional<std::vector<NativeJsInvocationSite>> DecodeInvocationSites(
@@ -84,6 +125,9 @@ NativeProbeTransport::NativeProbeTransport() = default;
 NativeProbeTransport::~NativeProbeTransport() = default;
 
 void NativeProbeTransport::Connect(mojo::PendingRemote<mojom::NativeProbeHost> pending_host) {
+  // A browser with capture flags compiles every module with the hooks. Until a
+  // session starts, they call nothing.
+  InstallWasmHooks();
   if (host_.is_bound() || !pending_host.is_valid()) {
     return;
   }
@@ -147,13 +191,7 @@ void NativeProbeTransport::Configure(const std::uint64_t session_id,
   // is published; the mapping is kept for the life of the process.
   NativeProbeSink::Get().BindSequenceQueue(queue);
   wasm_capture_epoch_.store(wasm_capture_epoch, std::memory_order_release);
-  // The first configuration of the process sets it; later calls change nothing.
-  auto* const br_table = v8::GetWasmBrTableDispatchSkips();
-  auto* const call_indirect = v8::GetWasmCallIndirectDispatchSkips();
-  NativeProbeSink::Get().SetNativeWasmSkips(
-      {&br_table->window, &br_table->skipped, &v8::SkipWasmDispatchSite},
-      {&call_indirect->window, &call_indirect->skipped, &v8::SkipWasmDispatchSite},
-      &EndWasmSkipsAfter);
+  InstallWasmHooks();
   NativeProbeSink::Get().SetNativeWasmDispatchEmitter(&EmitWasmDispatch);
   NativeProbeSink::Get().SetNativeWasmIndirectEmitter(&EmitWasmIndirect);
   NativeProbeSink::Get().SetNativeWasmExecutionEmitter(&EmitWasmExecution);

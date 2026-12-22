@@ -37,6 +37,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_vm_finding.h"
 #include "brave/components/reverse_engineering_browser/common/page_guest_dispatch.h"
 #include "reb/wasm_dispatch.hpp"
+#include "src/execution/isolate.h"
 #include "src/wasm/reb-wasm-dispatch-skip.h"
 #include "v8/include/v8-native-wasm-dispatch.h"
 // clang-format on
@@ -2443,6 +2444,31 @@ bool CaptureExecutionOutcome(const reb::NativeWasmExecutionObservation& observat
 std::string_view GapText(const NativeProbeEvent& event) {
   return {reinterpret_cast<const char*>(event.inline_payload.data()), event.header.payload_size};
 }
+// What generated code does where a function enters and returns, and V8 around
+// the two callbacks of the outcomes (V8 patch 0041).
+v8::internal::RebWasmHooks& WasmHooks() {
+  return v8::internal::Isolate::TryGetCurrent()->reb_wasm_hooks();
+}
+void EnterWasm(const bool from_wasm = false) {
+  using Hooks = v8::internal::RebWasmHooks;
+  auto& word = WasmHooks().host_call;
+  if (from_wasm)
+    return;
+  if ((word & Hooks::kHostCallTail) != 0)
+    word &= ~Hooks::kHostCallTail;
+  else
+    word = (word + (1U << Hooks::kHostCallShift)) | Hooks::kHostCallOpen;
+}
+void LeaveWasm(const bool from_wasm = false) {
+  if (!from_wasm)
+    WasmHooks().EndHostCall();
+}
+reb::NativeWasmExecutionHeartbeat PollWasm() {
+  const auto result = sink.PollWasmExecutionHeartbeat();
+  if (result == reb::NativeWasmExecutionHeartbeat::kInterrupt)
+    WasmHooks().EndHostCall();
+  return result;
+}
 void NativeWasmExecutionOutcomes() {
   const auto owned_queue = std::make_unique<NativeProbeQueue>();
   NativeProbeQueue& queue = *owned_queue;
@@ -2469,6 +2495,7 @@ void NativeWasmExecutionOutcomes() {
                         offset_known, offset, input.execution_context_id, input.header.frame_id,
                         input.source_url, input.document_token_high, input.document_token_low,
                         module);
+    WasmHooks().EndHostCall();
   };
   Configure(queue);
   sink.SetNativeWasmIndirectEmitter(&CaptureExecutionIndirect);
@@ -2476,12 +2503,13 @@ void NativeWasmExecutionOutcomes() {
   sink.SetNativeWasmExecutionNudge(&CountExecutionNudge);
   execution_nudges = 0;
   execution_seen.clear();
+  WasmHooks().EndHostCall();  // The samples above were taken without an entry.
   trap(true, 4, true, 20);
   assert(execution_seen.empty());  // No host call, so no invented invocation.
   base::test_now_ns = 1000;
-  assert(sink.NoteWasmHostCallEntered(true, true, 4));
-  assert(!sink.NoteWasmHostCallEntered(false, true, 5));
-  sink.NoteWasmHostCallReturned();
+  EnterWasm();
+  EnterWasm(true);
+  LeaveWasm(true);
   sink.RecordNativeWasmIndirect(input);
   assert(execution_resolution ==
          static_cast<std::uint32_t>(reb::NativeWasmIndirectResolution::kResolved));
@@ -2505,12 +2533,12 @@ void NativeWasmExecutionOutcomes() {
   assert(mismatch.sample == 0 && mismatch.invocation != 0 && mismatch.module_empty &&
          mismatch.module_token != 0 && mismatch.module_token == execution_module_carrier);
   base::test_now_ns = static_cast<std::int64_t>(1000 + deadline + 5);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.size() == 1);  // The trap closed the call.
   // A nonzero function with the known bit clear is refused, not stored as unknown.
   Drain(queue);
   execution_seen.clear();
-  sink.NoteWasmHostCallEntered(true, true, 4);
+  EnterWasm();
   sink.RecordNativeWasmIndirect(input);
   trap(false, 9, false, 0);
   assert(execution_seen.empty());
@@ -2519,17 +2547,17 @@ void NativeWasmExecutionOutcomes() {
   assert(GapText(refused) == "native_wasm_execution_input_unavailable");
   base::test_now_ns = 2000;
   execution_seen.clear();
-  sink.NoteWasmHostCallEntered(true, true, 1);
+  EnterWasm();
   const auto indirect_before_hang = execution_indirect_records;
   sink.RecordNativeWasmIndirect(input);
   assert(sink.WasmExecutionNudgeDelayNs() == deadline);
   base::test_now_ns = static_cast<std::int64_t>(2000 + deadline - 1);
   assert(sink.WasmExecutionNudgeDelayNs() == 1);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.empty());
   base::test_now_ns = static_cast<std::int64_t>(2000 + deadline);
   assert(sink.WasmExecutionNudgeDelayNs() == 50'000'000ULL);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(sink.WasmExecutionNudgeDelayNs() == reb::kNativeWasmExecutionNoNudge);
   assert(execution_seen.size() == 1);
   assert(execution_seen[0].kind ==
@@ -2539,92 +2567,124 @@ void NativeWasmExecutionOutcomes() {
   assert(execution_seen[0].function == input.function_index);
   assert(execution_seen[0].offset == input.module_byte_offset);
   assert(execution_seen[0].module_empty);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.size() == 1);  // Still inside; one event.
-  sink.NoteWasmHostCallReturned();
+  LeaveWasm();
   base::test_now_ns = static_cast<std::int64_t>(2000 + deadline * 2);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.size() == 1);
   static_cast<void>(indirect_before_hang);
   execution_seen.clear();
   base::test_now_ns = 3000;
-  sink.NoteWasmHostCallEntered(true, true, 3);
+  EnterWasm();
   sink.RecordNativeWasmIndirect(input);
   const auto records_before_later = execution_indirect_records;
   execution_nudges = 0;
   sink.RequestWasmExecutionInterrupt();
   assert(execution_nudges == 1);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kInterrupt);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kInterrupt);
   assert(execution_seen.size() == 1);
   assert(execution_seen[0].kind == static_cast<std::uint8_t>(reb::NativeWasmExecutionKind::kTrap));
   assert(execution_seen[0].reason ==
          static_cast<std::uint8_t>(reb::NativeWasmExecutionReason::kInterrupt));
   assert(execution_seen[0].function == input.function_index);
   assert(execution_seen[0].offset == input.module_byte_offset);
-  sink.NoteWasmHostCallEntered(true, true, 3);
+  EnterWasm();
   sink.RecordNativeWasmIndirect(input);
   assert(execution_indirect_records == records_before_later + 1);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.size() == 1);  // The flag was consumed.
-  sink.NoteWasmHostCallReturned();
+  LeaveWasm();
   execution_seen.clear();
   base::test_now_ns = 4000;
-  sink.NoteWasmHostCallEntered(true, true, 1);
+  EnterWasm();
   sink.RecordNativeWasmIndirect(input);
-  sink.NoteWasmHostCallReturned();
+  LeaveWasm();
   base::test_now_ns = static_cast<std::int64_t>(4000 + deadline * 2);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.empty());
   // A return does not consume the request. The next tracked call does.
   base::test_now_ns = 4500;
-  assert(sink.NoteWasmHostCallEntered(true, true, 1));
+  EnterWasm();
   sink.RecordNativeWasmIndirect(input);
   sink.RequestWasmExecutionInterrupt();
-  sink.NoteWasmHostCallReturned();
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  LeaveWasm();
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.empty());
-  assert(sink.NoteWasmHostCallEntered(true, true, 1));
+  EnterWasm();
   sink.RecordNativeWasmIndirect(input);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kInterrupt);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kInterrupt);
   assert(execution_seen.size() == 1);
   assert(execution_seen[0].reason ==
          static_cast<std::uint8_t>(reb::NativeWasmExecutionReason::kInterrupt));
-  sink.NoteWasmHostCallEntered(true, true, 1);
+  EnterWasm();
   sink.RecordNativeWasmIndirect(input);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.size() == 1);
-  sink.NoteWasmHostCallReturned();
+  LeaveWasm();
+  execution_seen.clear();
+  // The next call has nothing of the last one, which ended without a word to
+  // this sink. The deadline starts at the first sample, not at the entry, and
+  // the record carries V8's number of the call, whatever came between.
+  base::test_now_ns = 4550;
+  EnterWasm();
+  sink.RecordNativeWasmIndirect(input);
+  LeaveWasm();
+  for (int call = 0; call < 1000; ++call) {
+    EnterWasm();
+    LeaveWasm();
+  }
+  EnterWasm();
+  assert(sink.WasmExecutionNudgeDelayNs() == reb::kNativeWasmExecutionNoNudge);
+  base::test_now_ns = static_cast<std::int64_t>(4550 + deadline);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(execution_seen.empty());
+  sink.RecordNativeWasmIndirect(input);
+  assert(sink.WasmExecutionNudgeDelayNs() == deadline);
+  const auto number = v8::CurrentWasmHostCall();
+  base::test_now_ns = static_cast<std::int64_t>(4550 + 2 * deadline);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(execution_seen.size() == 1 && execution_seen[0].invocation == number);
+  // Wasm that JavaScript called from inside this one ends it; what runs on
+  // after that is a call of its own, begun by its first sample.
+  EnterWasm();
+  LeaveWasm();
+  assert(!sink.IsWasmHostCallOpen());
+  sink.RecordNativeWasmIndirect(input);
+  assert(v8::CurrentWasmHostCall() == number + 2);
+  trap(true, 4, true, 20);
+  assert(execution_seen.size() == 2 && execution_seen[1].invocation == number + 2);
   execution_seen.clear();
   // Replacing the configuration drops a request aimed at the previous one.
   base::test_now_ns = 4600;
-  assert(sink.NoteWasmHostCallEntered(true, true, 1));
+  EnterWasm();
   sink.RecordNativeWasmIndirect(input);
   sink.RequestWasmExecutionInterrupt();
   sink.SetEmitters(&AcceptRuntimeEvent, &CaptureRuntimeMetadata, 42,
                    reb::kAllNativeProbeCategoryMask, kForever, false, &NativeWasmFrameLookup);
   sink.SetNativeWasmIndirectEmitter(&CaptureExecutionIndirect);
   sink.SetNativeWasmExecutionEmitter(&CaptureExecutionOutcome);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.empty());
-  assert(sink.NoteWasmHostCallEntered(true, true, 1));
+  EnterWasm();
   sink.RecordNativeWasmIndirect(input);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.empty());
-  sink.NoteWasmHostCallReturned();
+  LeaveWasm();
   sink.SetEmitters(&AcceptRuntimeEvent, &CaptureRuntimeMetadata, 42,
                    reb::kAllNativeProbeCategoryMask, kForever, false, &NativeWasmFrameLookup);
   native_wasm_frame_lookups = 0;
   assert(sink.IsNativeWasmExecutionEnabled());
-  sink.NoteWasmHostCallEntered(true, false, 0);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  EnterWasm();
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(native_wasm_frame_lookups == 0);
-  sink.NoteWasmHostCallReturned();
+  LeaveWasm();
   transport.Disable();
-  sink.NoteWasmHostCallEntered(true, true, 1);
+  EnterWasm();
   const auto nudges_while_disabled = execution_nudges;
   sink.RequestWasmExecutionInterrupt();
   assert(execution_nudges == nudges_while_disabled);
-  assert(sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+  assert(PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
   assert(execution_seen.empty());
   sink.SetNativeWasmExecutionNudge(nullptr);
   base::test_now_ns = saved_now;
@@ -2672,14 +2732,13 @@ void InactiveHooksAllocateNothing() {
            sink.RuntimeCaptureGeneration() == 0 && sink.RuntimeScriptSourceNeeded(1, 2) &&
            !sink.RecordRequestInitiated(1, "GET", "https", "a.example.test").recorded() &&
            !reb::NativeScriptCookieSink::IsEnabled() && sink.RuntimeBufferGate().load() == 0);
-    assert(!sink.IsWasmHostCallOpen() && !sink.NoteWasmHostCallEntered(true, true, 4));
-    sink.NoteWasmHostCallReturned();
-    sink.NoteWasmTailCall();
+    EnterWasm();
+    assert(!sink.IsWasmHostCallOpen());
     sink.ReportWasmTrap(reb::NativeWasmExecutionReason::kSignatureMismatch,
                         reb::NativeWasmExecutionBounds::kNone, true, 4, true, 8, 7, 8,
                         "https://owned.test/module.wasm", 9, 10, module);
     assert(sink.WasmExecutionNudgeDelayNs() == reb::kNativeWasmExecutionNoNudge &&
-           sink.PollWasmExecutionHeartbeat() == reb::NativeWasmExecutionHeartbeat::kContinue);
+           PollWasm() == reb::NativeWasmExecutionHeartbeat::kContinue);
     sink.InvalidateNativeWasmGuest(view);
     sink.RecordNativeWasmGuest(7, 8, "https://owned.test/module.wasm", module, view, 9, 10);
     assert(allocations.load() == before);
@@ -2763,6 +2822,10 @@ int main(int argc, char** argv) {
   Run<&NativeWasmBacklogIdentityKeepsAFarOffset>();
   Run<&NativeWasmSkipsLeaveTheSameRecords>();
   Run<&NativeWasmSkipsEndFromAnotherThread>();
+  Run<&NativeWasmFinalWindowIsCounted>();
+  Run<&NativeWasmSkipNeedsARecordedGap>();
+  Run<&NativeWasmLateSkipsJoinNoWindow>();
+  Run<&NativeWasmUnobservedStepsNeverCall>();
   Run<&NativeGuestModuleBacklogIsCoalesced>();
   Run<&NativeWasmCreditReturnsOnEveryRefusal>();
   Run<&NativeGuestCreditReturnsOnEveryRefusal>();

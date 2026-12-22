@@ -130,14 +130,9 @@ def request_of(api: Api, row: dict, bodies: dict) -> dict:
 def losses(causes: list[dict]) -> list[dict]:
     """The losses that could hide a request, a script or an artifact."""
     named = [cause for cause in causes if cause["code"] == "named_gap"]
-    elsewhere = sum(int(cause["count"]) for cause in named if cause.get("category") not in JUDGED_CATEGORIES)
     found = []
     for cause in causes:
         if cause["certainty"] != "loss" or cause in named and cause.get("category") not in JUDGED_CATEGORIES:
-            continue
-        # The broker counts each gap marker it stores as a drop, whatever the
-        # marker names, so a closed sampling window alone is a count of 1.
-        if cause["code"] == "broker_queue_drops" and int(cause["count"]) <= elsewhere:
             continue
         found.append({"code": cause["code"], "count": cause.get("count"), "message": cause.get("message")})
     return found

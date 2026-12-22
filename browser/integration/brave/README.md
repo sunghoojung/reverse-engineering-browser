@@ -708,9 +708,14 @@ is copied; `0022` adds the direct-caller arguments on the document observation;
 [wire contract and verification limits](../../../protocol/native-wasm-dispatch-v1.md).
 
 V8 patch `0037` lets the generated code skip an execution that the renderer sink
-would only count. The sink decides (`SkipNativeWasmSite`), and
-`native_probe_transport.cc` gives it V8's counters and the IO-thread timer, so no
-Chromium patch is needed. See
+would only count. V8 patch `0041` gives each instruction the memory of its own
+skip, lets workers, worklets and an idle browser skip too, and counts host calls
+in generated code instead of calling the runtime at every function entry and
+return. The sink decides (`SkipNativeWasmSite`, `SkipNativeWasmScope`), and
+`native_probe_transport.cc` gives it V8's windows, counters and host-call numbers
+and the IO-thread timers. Chromium patch
+`0074-follow-wasm-host-calls-by-v8s-number` removes the entry and return
+callbacks of `0023` and starts the five-second wait at the first sample. See
 [the cost of an execution that is not kept](../../../protocol/native-wasm-dispatch-v1.md#cost-of-an-execution-that-is-not-kept).
 
 `call_indirect` and `return_call_indirect` dispatch has a separate opt-in:
@@ -738,9 +743,9 @@ not terminate the isolate. An in-process interrupt flushes the samples
 already taken and returns the stuck call as a trap so a later call in the
 document can run. Nothing in the browser process, the session socket, or
 Origin Trace sends that interrupt: the renderer client pipe is bound to the
-thread inside Wasm. While either dispatch flag is on, Liftoff also emits a
-call at function entry, ordinary return, and tail call so that host call can
-be closed. Both need the same rebuilt browser as the dispatch flags.
+thread inside Wasm. While either dispatch flag is on, Liftoff also counts the
+host call at function entry, ordinary return and tail call, in generated code
+since V8 patch `0041`. Both need the same rebuilt browser as the dispatch flags.
 Those changes are V8 patch `0013-record-wasm-execution-outcomes` and
 Chromium patch `0023-record-wasm-execution-outcomes`.
 See [execution outcomes](../../../protocol/native-wasm-dispatch-v1.md#execution-outcomes).

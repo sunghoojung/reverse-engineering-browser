@@ -326,7 +326,7 @@ fn summary_stream_order_drop_parsing_and_saturation() {
 }
 
 #[test]
-fn named_gap_reasons_are_listed_by_category_beside_unchanged_drop_weights() {
+fn named_gap_reasons_are_listed_by_category_and_are_no_queue_drops() {
     const PAIRS: u64 = 200;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("events");
@@ -341,8 +341,8 @@ fn named_gap_reasons_are_listed_by_category_beside_unchanged_drop_weights() {
     write(&path, &events);
     let mut cache = EventWindowCache::default();
     let window = poll(&mut cache, &path, 1);
-    // Every marker keeps its documented queue_drops weight.
-    assert_eq!(window.queue_drops, 5 + 4);
+    // Four declared omissions; only the queue's own marker is a drop.
+    assert_eq!(window.queue_drops, 5);
     assert_eq!(window.sequence_gaps, 0);
     let named: Vec<_> = window
         .named_gaps
@@ -393,7 +393,7 @@ fn named_gap_reasons_are_listed_by_category_beside_unchanged_drop_weights() {
     let window = poll(&mut cache, &path, 1);
     assert_eq!(window.named_gaps.len(), PAIRS as usize + 1);
     assert_eq!(window.named_gaps[0].reason, "native_reason_0");
-    assert_eq!(window.queue_drops, PAIRS + 1);
+    assert_eq!(window.queue_drops, 0);
     // Summaries follow the scanned scope: an older named marker leaves with it.
     let first = line(&events[0]).len();
     cache.maximum_bytes = fs::metadata(&path).unwrap().len() as usize - first;

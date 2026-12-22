@@ -51,7 +51,9 @@ selector or table slot is not copied into a document observation. The Liftoff
 admission predicate stays true after a stream's window is full, so a worker or
 worklet execution after it is still visited. It goes false only while that
 window's omitted counter is saturated, and true again once the window's second
-has passed. Workers and worklets are never [skipped](#cost-of-an-execution-that-is-not-kept).
+has passed. From the next paired Brave build, once the gap of its scope is
+stored, a worker's or worklet's later executions of that stream are
+[skipped](#cost-of-an-execution-that-is-not-kept) for the rest of the session.
 A scope notice that does arrive is still recorded; the budget gap
 does not consume the scope slot. A full ring does not mark the scope gap sent.
 
@@ -163,7 +165,9 @@ of each stream. The first execution after the window's second closes it: the
 closed window's omitted counts are published, and every count, per-function
 allowance and overflow ring starts again. A busy page therefore keeps
 recording for as long as the session runs, at a bounded rate, instead of
-keeping its first 16 executions. A session sets `samples_per_function` from
+keeping its first 16 executions. From the next paired Brave build a paced
+session samples until 250 ms before its time limit, so that the last window's
+omitted count can still be stored; see [below](#the-last-window). A session sets `samples_per_function` from
 its launch file, from 1 to 1024. Without one, a function keeps 64 per window,
 so one hot loop cannot take a whole window from the other functions. 1024, the
 whole window, removes the per-function limit.
@@ -412,9 +416,13 @@ new builtin, like the `br_table` one, shifts the jump-table slots of builtins
 listed after it; no call is added or changed. The cctest
 `RebNativeCallIndirectDisabledCompilation` compiles the same caller with the
 flag on and off: only the flag-on build is larger, and with the flag off a
-registered callback is never reached. With the flag on and capture
-inactive, the runtime returns after one null check or the embedder's
-allocation-free admission predicate, before any frame walk or handle.
+registered callback is never reached. `RebWasmProbesOffEmitNothing` compiles one
+module with a `br_table`, a `call_indirect` and two function entries under both
+settings: with the flags off none of the probes' sequences is emitted, and the
+code is as long before a flag-on compile as after it. With the flag on and
+capture inactive, generated code [skips](#cost-of-an-execution-that-is-not-kept)
+the hook. Through v0.6.0 it called the runtime, which returned after one null
+check or the embedder's allocation-free admission predicate.
 
 ### Producer
 
@@ -560,10 +568,11 @@ still-executing.
 
 ### Deadline and interrupt
 
-The deadline is five seconds of `base::TimeTicks` from host-call entry, or
-from the first instrumented instruction if entry was not reported. The
-renderer posts that wait only when a new host-visible call opens on the main
-isolate. The task calls `v8::Isolate::RequestInterrupt`. That is not
+The deadline is five seconds of `base::TimeTicks` from the first full
+observation that the renderer keeps in the host call. (Through v0.6.0 it was
+from host-call entry, which cost a page a runtime call and a stack walk at every
+function entry.) The renderer posts that wait after such an observation on the
+main isolate. The task calls `v8::Isolate::RequestInterrupt`. That is not
 `TerminateExecution`. It sets V8's no-heap-write interrupt byte and lowers
 the stack limit so the next check enters the runtime.
 
@@ -590,7 +599,7 @@ Wasm loop or a tier-up check until it returns to Wasm.
 
 A call that returns emits neither a trap nor a still-executing record. The
 deadline does not trap and does not end the session. A nested frame and an
-outermost tail callee do not arm another task.
+outermost tail callee belong to the same host call.
 
 Interrupt is separate. `RequestWasmExecutionInterrupt` stores the current
 configuration generation and then, when the renderer has installed the
@@ -651,8 +660,12 @@ already carries the JavaScript invocation context.
 | 32 | JavaScript invocation id | u32 |
 | 36 | reserved, zero | 92 bytes |
 
-The invocation id is assigned by the renderer for one host-visible call,
-including across an outermost `return_call`. A trap with no open host call
+The invocation id names one host-visible call, including across an outermost
+`return_call`. From the next paired Brave build it is V8's own number of the
+call: generated code counts every one that enters instrumented code, whether or
+not anything is recorded of it, so ids are not consecutive in the store and two
+calls between two records mean two more in the id. The first is 1, and 32 bits
+wrap to 1. Through v0.6.0 the renderer numbered them. A trap with no open host call
 emits nothing. The outcome window is 1024 records per second in the renderer
 and 2048 in the browser, separate from `br_table` and `call_indirect`, and
 turns over with them; a session that keeps every record has none. Renderer gaps are
@@ -691,9 +704,13 @@ the existing `native_wasm_dispatch_artifact_or_document_lost` gap.
   offset. A trap message this record does not name stays reason `unknown`.
   A message that is not a Wasm trap is not reported.
 - A call with no instrumented instruction does not emit still-executing.
-- The ledger is one host call per thread. A catchable exception, or Wasm
+- One host call is open at a time per isolate. A catchable exception, or Wasm
   that calls JavaScript which calls Wasm again, does not emit a trap. The
-  next outermost entry drops the previous call without a record.
+  next outermost entry drops the previous call without a record. When a call
+  from inside it has ended, Wasm that runs on is given a number of its own at
+  its next kept observation.
+- V8 can inline a small Wasm body without a branch into the JavaScript that
+  calls it. Such a call enters no Wasm function and has no number.
 
 ### Validation boundary
 
@@ -717,28 +734,44 @@ v0.6.0 it was the price of one that is kept: the refusal came after a runtime
 call, a stack walk, a copy of the document URL and two clock reads, about 1.2
 microseconds in a default session on the `br_table` of a small loop.
 
-From the next paired Brave build (V8 patch `0037`,
+From the next paired Brave build (V8 patches `0037` and `0041`,
 `v8/include/v8-native-wasm-dispatch.h`), the renderer can ask V8 to skip an
 instruction. While a skip holds, the instruction adds one to a counter in
 generated code and calls nothing. The records do not change. The renderer asks
 only when an execution became one more of its window's omitted count and every
 later one of that instruction would do the same: a full window, the per-function
 allowance, a filter, or the per-call-site maximum of a session without a
-per-function one. An execution refused for an invalid input, a module the
-artifact credit cannot take, a full queue or the transport is never followed by
-a skip. The skipped executions join the omitted count of their window.
+per-function one, and only once the gap that names that reason is stored. An
+execution refused for an invalid input, a module the artifact credit cannot
+take, a full queue or the transport is never followed by a skip. The skipped
+executions join the omitted count of their window.
 
-A skip ends in four ways, and the instruction then calls again:
+Each compiled `br_table` and `call_indirect` owns the memory of its skip, so no
+other instruction can take it away. In patch `0037` alone, 4,096 instructions
+shared 4,096 slots, and two hot ones that far apart in the code cancelled each
+other's skip at every step.
 
-- The window's second passes, or the session expires. A timer on the renderer's
+A skip ends in three ways, and the instruction then calls again:
+
+- The window's second passes, or sampling ends. A timer on the renderer's
   IO thread ends the skips, so a page that never leaves its loop still gets its
   next window. If the timer is late, the executions until then are counted in
   the window that is closing.
 - The window's last full record is taken. The refusals after it have another
   gap reason, which each window names once.
 - The sample budgets are reset, or the configuration changes.
-- Another isolate of the process takes the skips of a window first. One isolate
-  has them in each window; the others call every time.
+
+Skips are held per group of isolates: the document's, those of dedicated, shared
+and service workers, and those of worklets. A worker execution is never an observation, only the
+cause of one scope gap for the process and configuration. Once that gap is
+stored, V8 skips every later execution of the stream in the process's workers
+until the configuration changes. If a full queue refuses the gap, the next
+execution calls again and tries again. Worklets are the same with their own gap.
+Nobody counts the skipped worker executions, as nobody did before: the gap says
+that the scope is not observed at all.
+
+While no session runs, every execution is skipped, so an idle browser never asks
+the renderer.
 
 A session with a guest adapter skips no `br_table`, because the adapter reads
 the interpreter's state at each one. A session that keeps every record has
@@ -747,18 +780,93 @@ instruction, not per document: when two documents of one isolate run the same
 compiled module, an execution in either is counted, also in one whose own record
 the renderer would have refused for its input.
 
-The cctest `RebWasmSkippedDispatchCostIsPrinted` prints the prices and holds the
-skipped one under a ceiling that a call exceeds. On the x64 CI machine, in
-nanoseconds per step of a loop that does little else, V8 alone:
+### Function entries
 
-| Loop | Hook not compiled | Hook, no session | Kept | Refused by a call | Skipped |
-| --- | --- | --- | --- | --- | --- |
-| `br_table` | 1.00 | 16.8 | 735 | 728 | 1.29 |
-| `call_indirect` | 35.7 | 53.5 | 545 | 538 | 36.8 |
+While either dispatch flag is on, Liftoff also counts host calls for the
+[execution outcomes](#execution-outcomes) at each function entry, return and
+tail call. Through v0.6.0 each of these three called V8's runtime, which walked
+the stack to see who called the function, in every session and between sessions.
+Now each loads the frame marker of the caller and compares it: a call from Wasm
+to Wasm ends there, and a call from the host adds to one word of the isolate.
 
-The `call_indirect` loop also pays the function entry and return hook of the
-execution outcomes, in every column. That hook is not skipped (#661). No browser
-has been built with the skip yet, so its price in a live session is not measured.
+### The last window
+
+The browser admits nothing after a session's time limit, and through v0.6.0 the
+omitted count of the last window was published after it, refused and lost (9,675
+of 372,884 executions in the acceptance run of `0037`). A paced session now stops
+sampling 250 ms before its limit, or halfway through what is left of a shorter
+one, and publishes the last counts 10 ms later. An execution in those last 250 ms
+is neither recorded nor counted, like one after the limit. A session that keeps
+every record has no such count and samples to its limit. When a researcher stops
+the capture early, the browser stops admitting before the renderer hears of it,
+and the omitted count of the window that was open is still lost; its named gap
+and its identities are stored.
+
+### What the steps cost
+
+The cctests `RebWasmSkippedDispatchCostIsPrinted`, `RebWasmEntryCostIsPrinted`,
+`RebWasmFarApartInstructionsKeepTheirSkips` and `RebWasmGroupCostIsPrinted` print
+the prices. The first two hold a skipped step and an entry under a ceiling that a
+call exceeds; the last two hold how many calls are made.
+
+One CI runner (x64, Linux), nanoseconds per step in V8's own test programs, not
+in a page. "Before" is this work's cost tests on `main` before patch `0041`
+(run 50858349913); "after" is run 50897278659.
+
+| Step, with the dispatch flags on | Flags off | Before | After |
+| --- | --- | --- | --- |
+| Call from Wasm to Wasm, while a session runs | 2.2 | 450 | 2.6 |
+| Call from JavaScript into Wasm, while a session runs | 11.9 | 569 | 12.0 |
+| `br_table`, two hot ones 4,096 apart in one function | not measured | 586, all 900,000 calling | 0.66, 2 of 900,000 calling |
+| `br_table` skipped by a document isolate | 1.1 | not comparable | 0.72 |
+| The same by a worker isolate | 1.1 | about 630, every step calling | 1.4 |
+| The same by a worklet isolate | 1.1 | about 630, every step calling | 0.88 |
+
+The last three rows' "flags off" is the plain `br_table` of the skip test, and a
+worker's "before" is the full price of a step in the same run, since patches
+before `0041` never skipped a worker.
+
+The skip test of patch `0037` gives, in the same run, for a `br_table`: 1.09 ns
+with the flags off, 633 kept, 625 refused by a call and 1.02 skipped; for a
+`call_indirect`: 6.84, 449, 442 and 8.48. A second job builds for arm64 and
+runs in V8's simulator, so its times say nothing about an arm64 processor; its
+call counts are the same.
+
+
+### What a page can still time
+
+A page that measures its own Wasm can still find this capture. What is left, for
+one renderer in a paced session:
+
+- **The start of each window.** In each second a function's `br_table` (and,
+  apart from it, its `call_indirect`) pays the full price for the executions the
+  window keeps (64 by default), for the overflow identities (32, shared by the
+  stream) and for one more that asks for the skip: about 97 steps for one hot
+  function. In V8 alone that is about 60 microseconds a second. In the
+  v0.6.0 browser, whose renderer also copies the document's address and reads two
+  clocks, a full-price step was about 1.2 microseconds, so expect about 0.1 ms a
+  second. A page that times single steps sees each of them.
+- **Every other instruction, once per window.** Each further `br_table` or
+  `call_indirect` that runs in a window calls once before it is skipped.
+- **The first record of a window** also carries the module's bytes when the
+  module has not been sent in that window.
+- **An instrumented step is not free.** A skipped one loads the window and
+  compares it, and adds to a counter; the function entry loads and compares.
+  Workers compare one or two words more than documents.
+- **Liftoff only.** The dispatch flags keep all Wasm in V8's baseline compiler
+  and refuse its code cache, so Wasm runs slower than in an ordinary browser
+  whether or not anything is recorded. This is the largest remaining difference
+  for most code and no skip changes it.
+- **Guest adapters and every-record sessions** pay the full price at every step.
+- **An execution the renderer refuses for its input or for artifact credit**
+  pays the full price each time, for as long as the cause lasts.
+- **More than one isolate per process.** Through v0.6.0, and with patch `0037`
+  alone, each worker paid the full price at every step for the whole session. It
+  now pays it once per instruction. Two isolates of the document's group in one
+  process would share its window, and the count of only one would be read back;
+  Blink gives a renderer one main isolate, so there is no such pair.
+
+None of this is hidden from the page, and no clock is changed.
 
 ## Overflow identities
 

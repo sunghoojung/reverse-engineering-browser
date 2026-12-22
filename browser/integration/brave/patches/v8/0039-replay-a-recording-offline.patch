@@ -3063,7 +3063,7 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..5b657442
+index 00000000..057e2402
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
 @@ -0,0 +1,2238 @@
@@ -3293,7 +3293,7 @@ index 00000000..5b657442
 +size_t Replayer::NextWord() {
 +  // Where a word of V8's stands in the recording is known once all before it
 +  // are compared.
-+  host_->CheckFollows();
++  host_->CompareFinished();
 +  const v8::NativeRecordingPosition position =
 +      v8::GetNativeRecordingPosition(isolate_);
 +  return host_->Place(static_cast<size_t>(position.word)) +
@@ -5307,10 +5307,10 @@ index 00000000..5b657442
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..9c5d0ed4
+index 00000000..327ab890
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
-@@ -0,0 +1,336 @@
+@@ -0,0 +1,339 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5373,6 +5373,9 @@ index 00000000..9c5d0ed4
 +  // Called before the replayer looks up its place in the stream, which is only
 +  // right while the replay follows it. Does not return when it does not.
 +  virtual void CheckFollows() {}
++
++  // Compares the words V8 has finished, and not the one in progress.
++  virtual void CompareFinished() {}
 +
 +  // The word of the stream that stands where V8 has its word |word|.
 +  virtual size_t Place(size_t word) const { return word; }
@@ -6493,10 +6496,10 @@ index 00000000..e4b604ba
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
 new file mode 100644
-index 00000000..5ce75268
+index 00000000..e9c7f90d
 --- /dev/null
 +++ b/src/reb-replay/session.h
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,206 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6617,6 +6620,9 @@ index 00000000..5ce75268
 +  [[noreturn]] void Stop(Verdict verdict, const std::string& why,
 +                         size_t at) override;
 +  void CheckFollows() override;
++  void CompareFinished() override {
++    if (!ending_) Compare();
++  }
 +  v8::Local<v8::Value> Make(const EntityRecord& entity) override;
 +  v8::Local<v8::Context> NewRealm(uint64_t global) override;
 +  bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) override;

@@ -539,10 +539,10 @@ index 00000000..b45504ed
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..7f07e2e8
+index 00000000..6229622b
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
-@@ -0,0 +1,881 @@
+@@ -0,0 +1,892 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -734,6 +734,10 @@ index 00000000..7f07e2e8
 +    auto name = names.find(reb::ObjectNumber(receiver));
 +    if (name == names.end()) continue;
 +    Behaviour::Class& known = behaviour.classes[name->second];
++    if (kind == 12 && name->second == "WindowProperties") {
++      Reader asked(stream, record.words, 1);
++      behaviour.not_on_window.insert(Unquoted(asked.Cell()));
++    }
 +    if (kind > 4) {
 +      known.interceptors.insert(kind);
 +      continue;
@@ -1168,7 +1172,14 @@ index 00000000..7f07e2e8
 +      !object.function && object.Find("constructor") == nullptr;
 +  if (!answers_names) {
 +    const std::vector<OwnProperty> own = OwnPropertiesOf(isolate_, real);
-+    const std::vector<ShapeProperty>& wanted = object.properties;
++    // The description is of a window that may have gained names since, such as
++    // one the embedder adds when it is first used.
++    std::vector<ShapeProperty> wanted = object.properties;
++    if (number == 0 || number == shape_.objects[0].prototype) {
++      std::erase_if(wanted, [this](const ShapeProperty& property) {
++        return behaviour_.not_on_window.count(property.key) != 0;
++      });
++    }
 +    size_t same = 0;
 +    while (same < own.size() && same < wanted.size() &&
 +           IsSame(own[same], wanted[same])) {
@@ -1426,10 +1437,10 @@ index 00000000..7f07e2e8
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/global-shape.h b/src/reb-replay/global-shape.h
 new file mode 100644
-index 00000000..e79e312e
+index 00000000..dd5fe838
 --- /dev/null
 +++ b/src/reb-replay/global-shape.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,180 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1514,6 +1525,9 @@ index 00000000..e79e312e
 +    int embedder_fields = -1;                 // below 0 when none was seen
 +  };
 +  std::map<std::string, Class> classes;
++  // Names a window's named properties object was asked for. It is asked only
++  // for what neither the window nor its prototype has, so these were not there.
++  std::set<std::string> not_on_window;
 +};
 +Behaviour BehaviourOf(const Stream& stream);
 +
@@ -2818,10 +2832,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..446ebcc2
+index 00000000..01618212
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2015 @@
+@@ -0,0 +1,2053 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3975,6 +3989,10 @@ index 00000000..446ebcc2
 +        // of the act comes after the call it caused.
 +        size_t next = MatchingReturn(index) + 1;
 +        while (next < stop && Skippable(records()[next])) ++next;
++        if (next < stop && LookUpBeforeWrite(record, records()[next])) {
++          // The write is played in its turn.
++          break;
++        }
 +        if (next < stop && records()[next].kind == reb::kRecordGet) {
 +          Get(next);
 +        } else if (next < stop && records()[next].kind == reb::kRecordWrite) {
@@ -3992,6 +4010,40 @@ index 00000000..446ebcc2
 +               index);
 +    }
 +  }
++}
++
++// The embedder looks a name up before it gives a window the property, and no
++// record says that it looked. Where neither the window nor its prototype has
++// the name, the named properties object is asked: |call| is that question, and
++// |write| the write of the same name that follows it. Looking the name up asks
++// it again, and every word of what follows is compared.
++bool Replayer::LookUpBeforeWrite(const HostRecord& call,
++                                 const HostRecord& write) {
++  constexpr uint32_t kNamedGet = 12, kSetProperty = 1;
++  if (call.payload >> 42 != kNamedGet || write.kind != reb::kRecordWrite ||
++      KindOf(write) != kSetProperty ||
++      !Is(call.words[0], Tag::kObject) ||
++      !IsNamedProperties(reb::ObjectNumber(call.words[0]))) {
++    return false;
++  }
++  v8::HandleScope scope(isolate_);
++  size_t asked = 1, written = 0;
++  v8::Local<v8::Value> name = Value(call.words, &asked);
++  SkipCell(write.words, &written);
++  if (!name->IsName() || !name->StrictEquals(Value(write.words, &written))) {
++    return false;
++  }
++  v8::TryCatch try_catch(isolate_);
++  v8::Local<v8::Context> context = Context();
++  (void)context->Global()->Has(context, name);
++  return true;
++}
++
++bool Replayer::IsNamedProperties(uint64_t number) const {
++  auto found = definitions_.find(number);
++  return found != definitions_.end() &&
++         Unquoted(ParseEntity(stream_, records()[found->second.record]).name) ==
++             "WindowProperties";
 +}
 +
 +void Replayer::Run() {
@@ -4839,10 +4891,10 @@ index 00000000..446ebcc2
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..5da7efb3
+index 00000000..e8025219
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
-@@ -0,0 +1,301 @@
+@@ -0,0 +1,303 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5063,6 +5115,8 @@ index 00000000..5da7efb3
 +  // of the call it is in, whose index is the result.
 +  size_t Play(size_t stop);
 +  void PlayStrayTasks();
++  bool LookUpBeforeWrite(const HostRecord& call, const HostRecord& write);
++  bool IsNamedProperties(uint64_t number) const;
 +  void Enter(size_t index);
 +  void RunScript(size_t index);
 +  void Settle(const HostRecord& record);

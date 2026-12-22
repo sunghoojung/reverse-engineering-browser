@@ -50,7 +50,6 @@ REFUSED = {
     # Its valve is a kilobyte too, for the strings the page is given.
     "host-inputs-LongStringsTheValve": "did not keep a value the page is about to get",
     "host-inputs-NearHeapLimitAnswerIsRecorded": "a question of kind 17",
-    "script-two-realms": "a second realm",
 }
 
 # What a test program ran V8 with beside --reb-recording.

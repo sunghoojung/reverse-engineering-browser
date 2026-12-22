@@ -121,6 +121,11 @@ index, and it checks each range, cast and blob number it takes from a record.
 `buffers_with_unrecorded_writes` counts the buffers the recorder could not
 watch: a value read from one can differ under `matched`.
 
+The browser writes records of its own into a stream, and each ends the branch
+word before it. A replay has none of them, so the two streams cut their words
+differently from there to the next record. Those stretches are compared decision
+by decision instead of word by word.
+
 The locale and the time zone are the recording's, never the host's. A stream
 with no configuration record read no outside input and runs with UTC. A page
 whose locale, time zone or ICU changed while it was recorded is refused.

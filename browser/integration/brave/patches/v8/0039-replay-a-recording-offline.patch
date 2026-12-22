@@ -2116,10 +2116,10 @@ index 00000000..8286ca80
 +#endif  // V8_REB_REPLAY_JSON_H_
 diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
 new file mode 100644
-index 00000000..da59615f
+index 00000000..67ae9eba
 --- /dev/null
 +++ b/src/reb-replay/main.cc
-@@ -0,0 +1,543 @@
+@@ -0,0 +1,551 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2313,6 +2313,10 @@ index 00000000..da59615f
 +std::string HexText(uint64_t value) { return "\"" + Hex(value, 16) + "\""; }
 +
 +// One replay: the inputs, and the files its end writes.
++// The platform of the process, whose tasks the replay runs where the recorded
++// thread did.
++v8::Platform* g_platform = nullptr;
++
 +class Program final {
 + public:
 +  explicit Program(const Arguments& arguments) : arguments_(arguments) {
@@ -2346,6 +2350,9 @@ index 00000000..da59615f
 +        recording_.words, [this](const Outcome& outcome) { Finish(outcome); });
 +    if (!arguments_.global.empty()) session_->set_global(&shape_);
 +    session_->set_block_coverage(arguments_.block_coverage == "yes");
++    session_->set_run_task([](v8::Isolate* isolate) {
++      return v8::platform::PumpMessageLoop(g_platform, isolate);
++    });
 +    if (!sites_.empty()) {
 +      session_->set_values(
 +          sites_, [this](const State& state, v8::NativeRecordingPosition at) {
@@ -2649,6 +2656,7 @@ index 00000000..da59615f
 +  v8::V8::InitializeExternalStartupData(argv[0]);
 +  std::unique_ptr<v8::Platform> platform = v8::platform::NewDefaultPlatform();
 +  v8::V8::InitializePlatform(platform.get());
++  g_platform = platform.get();
 +  v8::V8::Initialize();
 +  Main thread(arguments);
 +  if (!thread.Start()) Broken("the thread of the replay could not start");
@@ -3055,15 +3063,17 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..ef5b2862
+index 00000000..dcfd28db
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2195 @@
+@@ -0,0 +1,2235 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
 +// You can obtain one at https://mozilla.org/MPL/2.0/.
 +
++#include "src/base/platform/platform.h"
++#include "src/base/platform/time.h"
 +#include "src/reb-replay/replayer.h"
 +
 +#include <algorithm>
@@ -3169,6 +3179,9 @@ index 00000000..ef5b2862
 +  if (questions_.count(5) != 0) {
 +    isolate->SetSharedArrayBufferConstructorEnabledCallback(
 +        AskSharedArrayBuffer);
++  }
++  if (questions_.count(10) != 0) {
++    isolate->SetWasmCustomDescriptorsEnabledCallback(AskCustomDescriptors);
 +  }
 +  if (questions_.count(9) != 0) {
 +    isolate->SetPrepareStackTraceCallback(AskStackTrace);
@@ -3280,7 +3293,8 @@ index 00000000..ef5b2862
 +size_t Replayer::NextWord() {
 +  const v8::NativeRecordingPosition position =
 +      v8::GetNativeRecordingPosition(isolate_);
-+  return static_cast<size_t>(position.word) + (position.bits != 0 ? 1 : 0);
++  return host_->Place(static_cast<size_t>(position.word)) +
++         (position.bits != 0 ? 1 : 0);
 +}
 +
 +size_t Replayer::RecordAt(size_t word) const {
@@ -4486,7 +4500,35 @@ index 00000000..ef5b2862
 +         (entity.name.empty() || entity.name.front() != '"');
 +}
 +
++bool Replayer::LetV8Settle(const HostRecord& record) {
++  // A promise the page has not been handed yet, given a module or an instance:
++  // the page called WebAssembly and V8 compiles behind it.
++  const auto& words = record.words;
++  if (words.size() < 2 || !Is(words[0], Tag::kObject) ||
++      !Is(words[1], Tag::kObject) ||
++      bound_.count(reb::ObjectNumber(words[0])) != 0) {
++    return false;
++  }
++  auto made = definitions_.find(reb::ObjectNumber(words[1]));
++  if (made == definitions_.end()) return false;
++  const std::string name =
++      Unquoted(ParseEntity(stream_, records()[made->second.record]).name);
++  if (name != "Module" && name != "Instance") return false;
++  const v8::base::TimeTicks give_up =
++      v8::base::TimeTicks::Now() + v8::base::TimeDelta::FromSeconds(60);
++  while (NextWord() <= record.at) {
++    host_->CheckFollows();
++    if (host_->RunTask()) continue;
++    if (v8::base::TimeTicks::Now() > give_up) {
++      Refuse("V8 did not finish a compilation", RecordAt(record.at));
++    }
++    v8::base::OS::Sleep(v8::base::TimeDelta::FromMilliseconds(1));
++  }
++  return true;
++}
++
 +void Replayer::Settle(const HostRecord& record) {
++  if (LetV8Settle(record)) return;
 +  size_t at = 0;
 +  v8::Local<v8::Value> promise = Value(record.words, &at);
 +  v8::Local<v8::Value> value = Value(record.words, &at);
@@ -5156,6 +5198,12 @@ index 00000000..ef5b2862
 +  return reb::IntValue(words[0]) != 0;
 +}
 +
++bool Replayer::AskCustomDescriptors(v8::Local<v8::Context>) {
++  Replayer* self = Current();
++  const Words& words = self->records()[self->NextQuestion(10)].words;
++  return reb::IntValue(words[0]) != 0;
++}
++
 +bool Replayer::MayAccess(v8::Local<v8::Context>, v8::Local<v8::Object> object,
 +                         v8::Local<v8::Value>) {
 +  Replayer* self = Current();
@@ -5256,10 +5304,10 @@ index 00000000..ef5b2862
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..9e184509
+index 00000000..9c5d0ed4
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
-@@ -0,0 +1,325 @@
+@@ -0,0 +1,336 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5323,6 +5371,9 @@ index 00000000..9e184509
 +  // right while the replay follows it. Does not return when it does not.
 +  virtual void CheckFollows() {}
 +
++  // The word of the stream that stands where V8 has its word |word|.
++  virtual size_t Place(size_t word) const { return word; }
++
 +  // An object or function of the embedder that the stream only names: a host
 +  // object by its class, a function by its name. An empty handle leaves it to
 +  // the replayer.
@@ -5333,6 +5384,10 @@ index 00000000..9e184509
 +  // The embedder made another window in this thread, whose global is the
 +  // object |global|. The context it has here, or an empty handle for none.
 +  virtual v8::Local<v8::Context> NewRealm(uint64_t global) { return {}; }
++
++  // Runs one task V8 has posted to its own thread, such as the end of a
++  // compilation. False when none is waiting.
++  virtual bool RunTask() { return false; }
 +
 +  // V8 handles interrupts: whether the recorded run was ended here.
 +  virtual bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) {
@@ -5498,6 +5553,9 @@ index 00000000..9e184509
 +  v8::Local<v8::Context> RealmOf(const HostRecord& record);
 +  void Enter(size_t index);
 +  void RunScript(size_t index);
++  // True when the record is V8's own to settle, the promise of a compilation,
++  // and V8 has now done so.
++  bool LetV8Settle(const HostRecord& record);
 +  void Settle(const HostRecord& record);
 +  void Write(size_t index);
 +  void WriteOther(size_t index);
@@ -5531,6 +5589,7 @@ index 00000000..9e184509
 +                            v8::Local<v8::Module> module,
 +                            v8::Local<v8::Object> meta);
 +  static bool AskSharedArrayBuffer(v8::Local<v8::Context> context);
++  static bool AskCustomDescriptors(v8::Local<v8::Context> context);
 +  static v8::MaybeLocal<v8::Value> AskStackTrace(
 +      v8::Local<v8::Context> context, v8::Local<v8::Value> error,
 +      v8::Local<v8::Array> sites);
@@ -5587,10 +5646,10 @@ index 00000000..9e184509
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..685ed03c
+index 00000000..40c16e15
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,799 @@
+@@ -0,0 +1,837 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5796,6 +5855,7 @@ index 00000000..685ed03c
 +        case 4:
 +        case 5:
 +        case 9:
++        case 10:
 +        case 14:
 +        case 16:
 +          break;
@@ -5987,6 +6047,29 @@ index 00000000..685ed03c
 +         IsBranch(replayed) && IsStartOf(expected_.words[at], replayed);
 +}
 +
++// Takes the decisions of |word| from the recording's at |*at|, |*taken| bits of
++// which are taken already. False when the recording decided otherwise, or the
++// words there are not ones that were joined.
++bool Session::Consume(uint64_t word, size_t* at, int* taken) const {
++  if (!IsBranch(word) || word <= Recorder::kEmptyBits) return false;
++  for (int bit = BitsIn(word) - 1; bit >= 0; --bit) {
++    if (*at >= expected_.words.size() || !expected_.loose[*at]) return false;
++    const uint64_t recorded = expected_.words[*at];
++    const int left = BitsIn(recorded) - *taken;
++    if (((recorded >> (left - 1)) & 1) != ((word >> bit) & 1)) return false;
++    ++*taken;
++    if (left == 1) {
++      ++*at;
++      *taken = 0;
++    }
++  }
++  return true;
++}
++
++size_t Session::Place(size_t word) const {
++  return static_cast<size_t>(static_cast<ptrdiff_t>(word) - shift_);
++}
++
 +void Session::Compare() {
 +  const size_t finished = finished_.load(std::memory_order_relaxed);
 +  while (compared_ < finished) {
@@ -5997,10 +6080,17 @@ index 00000000..685ed03c
 +    }
 +    const uint64_t word = window.words[compared_ - window.first].load(
 +        std::memory_order_relaxed);
-+    if (!Agrees(compared_, word)) {
-+      const bool more = compared_ < expected_.words.size();
++    size_t at = next_;
++    int taken = taken_;
++    if (taken_ == 0 && Agrees(next_, word)) {
++      ++next_;
++    } else if (Consume(word, &at, &taken)) {
++      next_ = at;
++      taken_ = taken;
++    } else {
++      const bool more = next_ < expected_.words.size();
 +      const bool acts =
-+          more && LeadsToAnActOfTheEmbedder(expected_.words, compared_);
++          more && LeadsToAnActOfTheEmbedder(expected_.words, next_);
 +      Outcome outcome =
 +          At(acts ? Verdict::kRefused : Verdict::kLeft,
 +             acts   ? "the browser acted in the middle of page code, in a hook "
@@ -6008,45 +6098,52 @@ index 00000000..685ed03c
 +                      "repeat"
 +             : more ? "the replay wrote another word than the recording has"
 +                    : "the replay goes on after the recording's end",
-+             compared_);
++             next_);
 +      outcome.replayed = word;
-+      if (compared_ < expected_.words.size()) {
++      if (more) {
 +        outcome.differs = true;
-+        outcome.recorded = expected_.words[compared_];
++        outcome.recorded = expected_.words[next_];
 +      }
 +      End(outcome);
 +    }
 +    ++compared_;
++    shift_ = static_cast<ptrdiff_t>(compared_) - static_cast<ptrdiff_t>(next_);
 +  }
 +}
 +
 +void Session::CheckFollows() {
 +  Compare();
-+  const size_t at = compared_;
-+  if (windows_.empty() || at >= windows_.back().first + windows_.back().count) {
++  if (windows_.empty() ||
++      compared_ >= windows_.back().first + windows_.back().count) {
 +    return;
 +  }
-+  const uint64_t open = WordAt(at);
++  const uint64_t open = WordAt(compared_);
 +  if (!IsBranch(open) || open <= Recorder::kEmptyBits) return;
-+  if (at < expected_.words.size() && IsStartOf(open, expected_.words[at])) {
++  size_t at = next_;
++  int taken = taken_;
++  if (taken_ == 0 && at < expected_.words.size() &&
++      IsStartOf(open, expected_.words[at])) {
 +    return;
 +  }
++  if (Consume(open, &at, &taken)) return;
 +  Outcome outcome = At(Verdict::kLeft,
-+                       at < expected_.words.size()
++                       next_ < expected_.words.size()
 +                           ? "the page took a branch the recording did not"
 +                           : "the replay goes on after the recording's end",
-+                       at);
++                       next_);
 +  outcome.replayed = open;
-+  if (at < expected_.words.size()) {
++  if (next_ < expected_.words.size()) {
 +    outcome.differs = true;
-+    outcome.recorded = expected_.words[at];
++    outcome.recorded = expected_.words[next_];
 +  }
 +  End(outcome);
 +}
 +
 +v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
 +  if (!ending_) Compare();
-+  const size_t at = static_cast<size_t>(word);
++  // Where the recording stands, which is behind V8's count once the words of
++  // the two are cut differently.
++  const size_t at = Place(static_cast<size_t>(word));
 +  if (!ending_) {
 +    auto wall = walls_.find(at);
 +    if (wall != walls_.end()) End(At(Verdict::kRefused, wall->second, at));
@@ -6079,7 +6176,7 @@ index 00000000..685ed03c
 +  // stands then, and finishing that one ends the replay.
 +  if (at >= expected_.words.size()) end = at + 1;
 +  Window window;
-+  window.first = at;
++  window.first = static_cast<size_t>(word);
 +  window.count = end - at;
 +  window.words = std::make_unique<std::atomic<uint64_t>[]>(window.count);
 +  std::atomic<uint64_t>* begin = window.words.get();
@@ -6092,7 +6189,7 @@ index 00000000..685ed03c
 +bool Session::OnStackCheck(Isolate* isolate, Tagged<Object>* result) {
 +  const v8::NativeRecordingPosition position =
 +      v8::GetNativeRecordingPosition(isolate_);
-+  const size_t at = static_cast<size_t>(position.word);
++  const size_t at = Place(static_cast<size_t>(position.word));
 +  const Cut* cut = nullptr;
 +  if (position.bits == 0) cut = CutAt(at);
 +  if (cut == nullptr) {
@@ -6360,7 +6457,7 @@ index 00000000..685ed03c
 +    replayer_->Run();
 +
 +    CheckFollows();
-+    if (Words().size() < expected_.words.size()) {
++    if (Place(Words().size()) < expected_.words.size()) {
 +      End(At(Verdict::kLeft,
 +             "the replay had nothing more to do and the recording goes on",
 +             Words().size()));
@@ -6392,10 +6489,10 @@ index 00000000..685ed03c
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
 new file mode 100644
-index 00000000..2815881d
+index 00000000..5ce75268
 --- /dev/null
 +++ b/src/reb-replay/session.h
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,203 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6473,6 +6570,10 @@ index 00000000..2815881d
 +  // The recorded V8 counted the blocks that ran, as DevTools does for coverage.
 +  // The counting is in the bytecode, which the recording holds.
 +  void set_block_coverage(bool on) { block_coverage_ = on; }
++  void set_run_task(std::function<bool(v8::Isolate*)> run) {
++    run_task_ = std::move(run);
++  }
++  bool RunTask() override { return run_task_ && run_task_(isolate_); }
 +  // Given each script that ended: whether it threw, and the value as text.
 +  void set_script_ended(std::function<void(bool, const std::string&)> ended) {
 +    script_ended_ = std::move(ended);
@@ -6488,7 +6589,9 @@ index 00000000..2815881d
 +  // holds a decision.
 +  std::vector<uint64_t> Words() const;
 +  // How many words are known to be the recording's.
-+  size_t compared() const { return compared_; }
++  size_t compared() const { return next_; }
++  // The word of the recording that stands where V8 has its word |word|.
++  size_t Place(size_t word) const override;
 +  const Replayer* replayer() const { return replayer_.get(); }
 +  // Of the first window.
 +  const GlobalBuilder* builder() const {
@@ -6548,6 +6651,7 @@ index 00000000..2815881d
 +  bool Agrees(size_t at, uint64_t replayed) const;
 +  // Compares the words finished so far; ends the replay where one differs.
 +  void Compare();
++  bool Consume(uint64_t word, size_t* at, int* taken) const;
 +  [[noreturn]] void End(const Outcome& outcome);
 +  Outcome At(Verdict verdict, const std::string& why, size_t at) const;
 +  std::string PlaceOf(size_t at) const;
@@ -6559,6 +6663,7 @@ index 00000000..2815881d
 +  const std::function<void(const Outcome&)> stopped_;
 +  const GlobalShape* shape_ = nullptr;
 +  std::function<void(v8::Isolate*, v8::Local<v8::ObjectTemplate>)> setup_;
++  std::function<bool(v8::Isolate*)> run_task_;
 +  std::vector<Site> sites_;
 +  std::function<void(const State&, v8::NativeRecordingPosition)> state_sink_;
 +  Reading reading_ = Reading::kRegisters;
@@ -6579,7 +6684,10 @@ index 00000000..2815881d
 +  size_t pauses_ = 0;
 +  std::vector<Window> windows_;
 +  std::atomic<uint64_t> finished_{0};
-+  size_t compared_ = 0;
++  size_t compared_ = 0;  // words of the replay, in V8's count
++  size_t next_ = 0;      // the recording's word that comes next
++  int taken_ = 0;        // and how many of its decisions were taken already
++  ptrdiff_t shift_ = 0;  // compared_ - next_
 +  size_t compared_window_ = 0;
 +  uintptr_t stack_limit_ = 0;  // while a raised limit is in force
 +  bool ending_ = false;
@@ -7490,10 +7598,10 @@ index 00000000..4dde28df
 +#endif  // V8_REB_REPLAY_STATE_READER_H_
 diff --git a/src/reb-replay/stream.cc b/src/reb-replay/stream.cc
 new file mode 100644
-index 00000000..59c92382
+index 00000000..6a1ea92d
 --- /dev/null
 +++ b/src/reb-replay/stream.cc
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,481 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -7914,13 +8022,14 @@ index 00000000..59c92382
 +  // are left. Words are only joined where a note split them, up to the next
 +  // record.
 +  bool split = false;
-+  auto put = [&](uint64_t word, size_t origin) {
++  auto put = [&](uint64_t word, size_t origin, bool loose = false) {
 +    expected.words.push_back(word);
 +    expected.origin.push_back(origin);
++    expected.loose.push_back(loose);
 +  };
 +  auto close = [&] {
 +    if (open == Recorder::kEmptyBits) return;
-+    put(open, open_origin);
++    put(open, open_origin, split);
 +    open = Recorder::kEmptyBits;
 +  };
 +  size_t at = 0;
@@ -7976,10 +8085,10 @@ index 00000000..59c92382
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/stream.h b/src/reb-replay/stream.h
 new file mode 100644
-index 00000000..c2902486
+index 00000000..72af763c
 --- /dev/null
 +++ b/src/reb-replay/stream.h
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,184 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -8152,6 +8261,10 @@ index 00000000..c2902486
 +struct Expected {
 +  std::vector<uint64_t> words;
 +  std::vector<size_t> origin;
++  // Branch words joined again where a note split them. V8 ends a word early
++  // where the next decision does not fit, and the joined words do not say
++  // where, so these are compared decision by decision.
++  std::vector<bool> loose;
 +  size_t notes = 0;  // how many records were taken out, stream_end not counted
 +  bool whole = false;  // the recording ends with a whole stream_end
 +};

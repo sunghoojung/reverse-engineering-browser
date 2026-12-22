@@ -427,8 +427,9 @@ would have written.
 `receiver-stop-v1.json` inside the artifact store, the same fixed 4096-byte
 in-place record, schema `reb-receiver-stop-v1`. It carries `state`, `clean`,
 `reason` (`end_of_input`, `stop_signal`, `accept_error`, `invalid_input`),
-`connections`, `streams` (`opened`, `finished`, `aborted`, `abandoned`,
-`open_at_stop`, `dropped_after_refusal`), `artifacts` (`accepted` in this run,
+`connections`, `streams` (`opened`, `finished`, `aborted`, `aborted_empty`,
+`aborted_stored`, `abandoned`, `open_at_stop`, `dropped_after_refusal`),
+`aborted_streams` (see [Aborted streams](#aborted-streams)), `artifacts` (`accepted` in this run,
 `manifest_bytes` the whole manifest's size at the stop, which the reader holds
 the store to), `refusals` (`invalid`,
 `sensitive_rejected`, `conflicts`, `io_errors`, `disk_reserve`), `recovery`
@@ -446,6 +447,24 @@ lost, and `earlier_receiver_killed` (unproven) and
 leaves its half-written streams as `artifact-<id>.part` files in the store
 folder itself (not in `blobs/`), and the next receiver removes and counts them;
 until then the reader counts them on disk.
+
+### Aborted streams
+
+The browser opens a stream before it knows what will come, so it aborts some
+that hold nothing to lose: a response or request body that turned out empty, and
+a response body whose bytes an earlier artifact already holds (its event names
+that artifact and says it is shared). An abort frame's `value` says which:
+`0` no reason, `1` nothing to store, `2` already stored.
+
+The receiver believes a reason only when the stream's own bytes show it. `1`
+counts as `aborted_empty` when the stream holds no byte; `2` counts as
+`aborted_stored` when the SHA-256 of its bytes names a blob in the store. Both
+are the named exclusion `artifact_streams_not_needed`. Every other aborted
+stream, with no reason or a false one, stays `artifact_streams_aborted` (loss),
+and `aborted_streams` names the first 16: `artifact_id`, `creator_event_id`
+(`0` when the sender had not named it), `kind` and `bytes` received. A record
+without the two counts is from before the receiver checked, and all of its
+aborts are losses.
 
 ## The artifact store is compared with the receiver's record
 
@@ -519,7 +538,8 @@ event that names it (the browser's own account, which is the cause
 `artifact_capture_failed`); the receiver's counts of what it refused or did not
 finish (`invalid`, `conflicts`, `io_errors`, `disk_reserve`,
 `sensitive_rejected`, `streams.abandoned`, `open_at_stop`,
-`dropped_after_refusal` and `aborted`, and the stream files an earlier killed
+`dropped_after_refusal`, and `aborted` less `aborted_empty` and
+`aborted_stored` (no event names an artifact for those), and the stream files an earlier killed
 receiver left), each of which is a cause of its own and is taken off the count;
 and a named `artifact_channel_lost` gap, which says the browser lost the
 channel and stopped reporting each capture (the answer's
@@ -805,7 +825,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `receiver_stop_missing`, `receiver_stop_unreadable` | unproven | No usable receiver stop record, and the configuration does not say there was no receiver. |
 | `receiver_running`, `receiver_not_stopped`, `receiver_stopped_unclean`, `receiver_sync_failed` | unproven | The receiver is running, was killed, stopped abnormally or could not confirm its sync. |
 | `earlier_receiver_killed` | unproven | A receiver of this session was killed before the one that stopped. |
-| `artifact_streams_lost`, `earlier_receiver_streams_lost`, `artifact_streams_aborted` | loss | Streams the receiver held open, dropped, or was told to abort, or left by an earlier killed receiver. |
+| `artifact_streams_lost`, `earlier_receiver_streams_lost`, `artifact_streams_aborted` | loss | Streams the receiver held open, dropped, or was told to abort without a reason that holds, or left by an earlier killed receiver. |
 | `artifacts_refused` | loss | The receiver refused artifacts (invalid, conflict, write error or disk reserve). |
 | `artifact_manifest_short`, `artifact_blobs_missing`, `artifact_blobs_changed`, `artifact_blobs_corrupt` | loss | The manifest has fewer lines or bytes than the receiver's record, or a blob it names is gone, another size or (with `verify=contents`) not its digest. |
 | `artifact_ids_unaccounted` | loss | Events name artifact ids that no manifest entry holds and no failure event, receiver count or lost channel explains. |
@@ -831,6 +851,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `buffers_left_out` | exclusion | Buffers the capture leaves out on purpose. |
 | `category_mask` | exclusion | Records of categories the session's mask leaves out. |
 | `sensitive_artifacts_withheld` | exclusion | Artifacts withheld because they hold credentials. |
+| `artifact_streams_not_needed` | exclusion | Aborted streams the receiver checked held nothing, or bytes already stored. |
 
 ## Numbers two parts both know, and which are not compared
 

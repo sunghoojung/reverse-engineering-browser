@@ -1,0 +1,501 @@
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index d1d569f..daeb8cd 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -173,6 +173,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-unwinder-code-pages.cc",
+     "test-usecounters.cc",
+     "test-utils.cc",
++    "test-reb-js-dispatch-workers.cc",
+     "test-verifiers.cc",
+     "trace-extension.cc",
+     "trace-extension.h",
+diff --git a/test/cctest/test-reb-js-dispatch-workers.cc b/test/cctest/test-reb-js-dispatch-workers.cc
+new file mode 100644
+index 0000000..7c2742e
+--- /dev/null
++++ b/test/cctest/test-reb-js-dispatch-workers.cc
+@@ -0,0 +1,483 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Proves that --reb-js-dispatch-capture works in many isolates of one process,
++// each on its own thread, as Blink runs a page and its workers
++// (protocol/native-js-dispatch-v1.md). The callbacks carry no isolate, so an
++// embedder tells its threads apart by the thread it is called on; the embedder
++// here does that too. The guest program counts up, so a lost, repeated or
++// reordered dispatch shows as a break in the selectors.
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <functional>
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "include/v8-callbacks.h"
++#include "include/v8-context.h"
++#include "include/v8-exception.h"
++#include "include/v8-function.h"
++#include "include/v8-isolate.h"
++#include "include/v8-script.h"
++#include "src/api/api-inl.h"
++#include "src/base/platform/platform.h"
++#include "src/base/platform/time.h"
++#include "src/execution/isolate-inl.h"
++#include "src/flags/flags.h"
++#include "src/interpreter/bytecode-array-iterator.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/objects-inl.h"
++#include "src/objects/shared-function-info-inl.h"
++#include "src/utils/sha-256.h"
++#include "test/cctest/cctest.h"
++#include "test/common/flag-utils.h"
++
++namespace {
++
++struct Record {
++  uint64_t epoch;
++  uint32_t slot;
++  uint32_t selector;
++  uint32_t activation;
++  uint32_t parent;
++  int script_id;
++};
++
++// What one thread's isolate arms and reports.
++struct ThreadState {
++  std::vector<v8::JsDispatchSite> sites;
++  std::vector<Record> records;
++  std::vector<uint32_t> late;
++  // Read by other threads while this one runs.
++  std::atomic<uint64_t> last_epoch{0};
++  // Ends the isolate's execution from inside this record's callback.
++  size_t terminate_at = 0;
++};
++
++// The configuration is the process's; the state is the thread's.
++std::atomic<uint64_t> process_epoch{0};
++thread_local ThreadState* thread_state = nullptr;
++
++uint64_t Epoch() { return process_epoch.load(); }
++size_t Sites(uint64_t epoch, v8::JsDispatchSite* sites, size_t capacity) {
++  if (epoch != process_epoch.load()) return 0;
++  const size_t count = std::min(capacity, thread_state->sites.size());
++  std::copy_n(thread_state->sites.begin(), count, sites);
++  return count;
++}
++bool Enabled(uint64_t epoch, uint32_t slot) {
++  return epoch == process_epoch.load() && slot < thread_state->sites.size();
++}
++void Observe(v8::Local<v8::Context> context, uint64_t epoch,
++             const v8::JsDispatchObservation& observation) {
++  CHECK(!context.IsEmpty());
++  CHECK(observation.selector_kind == v8::JsDispatchSelectorKind::kInteger);
++  // A configuration that ended during this dispatch refuses its record.
++  if (epoch != process_epoch.load()) return;
++  thread_state->records.push_back(
++      {epoch, observation.slot, observation.selector_low32,
++       observation.activation_id, observation.parent_activation_id,
++       observation.script_id});
++  thread_state->last_epoch.store(epoch);
++  if (thread_state->records.size() == thread_state->terminate_at) {
++    v8::Isolate::GetCurrent()->TerminateExecution();
++  }
++}
++void Status(uint64_t, uint32_t slot, v8::JsDispatchSiteStatus status, int) {
++  CHECK(status == v8::JsDispatchSiteStatus::kCompiledBeforeArming);
++  thread_state->late.push_back(slot);
++}
++
++v8::JsDispatchCallbacks Callbacks() {
++  v8::JsDispatchCallbacks callbacks;
++  callbacks.epoch = &Epoch;
++  callbacks.sites = &Sites;
++  callbacks.enabled = &Enabled;
++  callbacks.observe = &Observe;
++  callbacks.status = &Status;
++  return callbacks;
++}
++
++// Arms the calling thread's isolate for the life of the scope.
++class ArmedIsolate final {
++ public:
++  ArmedIsolate(v8::Isolate* isolate, ThreadState* state) : isolate_(isolate) {
++    thread_state = state;
++    isolate_->SetJsDispatchCallbacks(Callbacks());
++  }
++  ~ArmedIsolate() {
++    isolate_->SetJsDispatchCallbacks({});
++    thread_state = nullptr;
++  }
++  ArmedIsolate(const ArmedIsolate&) = delete;
++  ArmedIsolate& operator=(const ArmedIsolate&) = delete;
++
++ private:
++  v8::Isolate* const isolate_;
++};
++
++using Body = std::function<void(v8::Local<v8::Context>)>;
++
++// Runs |body| in a new armed isolate of the calling thread, then ends it.
++void RunIsolate(ThreadState* state, const Body& body,
++                std::atomic<v8::Isolate*>* published = nullptr) {
++  v8::Isolate::CreateParams params;
++  params.array_buffer_allocator = CcTest::array_buffer_allocator();
++  v8::Isolate* isolate = v8::Isolate::New(params);
++  {
++    v8::Isolate::Scope isolate_scope(isolate);
++    v8::HandleScope scope(isolate);
++    ArmedIsolate armed(isolate, state);
++    v8::Local<v8::Context> context = v8::Context::New(isolate);
++    v8::Context::Scope context_scope(context);
++    if (published != nullptr) published->store(isolate);
++    body(context);
++  }
++  isolate->Dispose();
++}
++
++// A worker: one thread, one isolate.
++class Worker final : public v8::base::Thread {
++ public:
++  explicit Worker(Body body)
++      : Thread(Options("RebDispatchWorker")), body_(std::move(body)) {}
++  void Run() override { RunIsolate(&state, body_, &isolate); }
++
++  ThreadState state;
++  std::atomic<v8::Isolate*> isolate{nullptr};
++
++ private:
++  const Body body_;
++};
++
++void WaitFor(const std::function<bool()>& ready) {
++  while (!ready()) {
++    v8::base::OS::Sleep(v8::base::TimeDelta::FromMicroseconds(100));
++  }
++}
++
++v8::JsDispatchSite SwitchSite(const std::string& source) {
++  const size_t anchor = source.find("switch");
++  CHECK_NE(std::string::npos, anchor);
++  std::vector<uint8_t> units;
++  for (char c : source) {
++    units.push_back(static_cast<uint8_t>(c));
++    units.push_back(0);
++  }
++  v8::JsDispatchSite site{};
++  i::SHA256_hash(units.data(), units.size(), site.source_sha256);
++  site.source_length = static_cast<uint32_t>(source.size());
++  site.anchor_offset = static_cast<uint32_t>(anchor);
++  site.shape = v8::JsDispatchShape::kSwitch;
++  return site;
++}
++
++// Empty when the isolate was terminated.
++v8::MaybeLocal<v8::Value> Execute(v8::Local<v8::Context> context,
++                                  const std::string& source) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  v8::Local<v8::Script> script =
++      v8::Script::Compile(
++          context, v8::String::NewFromUtf8(isolate, source.c_str())
++                       .ToLocalChecked())
++          .ToLocalChecked();
++  return script->Run(context);
++}
++
++// The runtime calls in the bytecode of the global function |name|.
++int Traces(v8::Local<v8::Context> context, const char* name) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
++  v8::Local<v8::Value> value =
++      Execute(context, name).ToLocalChecked();
++  i::DirectHandle<i::JSFunction> function =
++      i::Cast<i::JSFunction>(v8::Utils::OpenHandle(*value));
++  CHECK(function->shared()->HasBytecodeArray());
++  i::Handle<i::BytecodeArray> array(
++      function->shared()->GetBytecodeArray(i_isolate), i_isolate);
++  int traces = 0;
++  for (i::interpreter::BytecodeArrayIterator it(array); !it.done();
++       it.Advance()) {
++    if (it.current_bytecode() == i::interpreter::Bytecode::kCallRuntime &&
++        it.GetRuntimeIdOperand(0) == i::Runtime::kRebTraceJsDispatch) {
++      ++traces;
++    }
++  }
++  return traces;
++}
++
++// Two interpreters of different text. Each dispatches n, n + 1, ... and stops
++// at |end|, or never when |end| is negative.
++const char kFirst[] =
++    "function run(n, end) { var a = 0; while (n !== end) { "
++    "switch (n++) { case 0: a = 1; break; case 1: a = 2; break; "
++    "default: a = a + 1 | 0; } } return a; }";
++const char kSecond[] =
++    "function run(n, end) { var other = 0; while (n !== end) { "
++    "switch (n++) { case 0: other = 7; break; case 2: other = 9; break; "
++    "default: other = other ^ n; } } return other; }";
++
++void CheckCounts(const std::vector<Record>& records, uint32_t from,
++                 size_t count, uint32_t slot) {
++  CHECK_EQ(count, records.size());
++  for (size_t at = 0; at < count; ++at) {
++    CHECK_EQ(from + at, records[at].selector);
++    CHECK_EQ(slot, records[at].slot);
++    CHECK_EQ(records[0].activation, records[at].activation);
++  }
++}
++
++}  // namespace
++
++// Isolates that run at the same time and arm different site files keep apart:
++// each records its own dispatches, all of them and in order, and a script armed
++// in one isolate keeps plain bytecode in another. Activation and script IDs
++// start again in every isolate, so neither names an activation without the
++// isolate's thread.
++TEST(RebJsDispatchWorkersKeepTheirOwnSitesAndRecords) {
++  i::FlagScope<bool> flag(&i::v8_flags.reb_js_dispatch_capture, true);
++  process_epoch.store(1);
++  constexpr uint32_t kSteps = 5000;
++  const v8::JsDispatchSite first = SwitchSite(kFirst);
++  const v8::JsDispatchSite second = SwitchSite(kSecond);
++  struct Case {
++    const char* source;
++    std::vector<v8::JsDispatchSite> sites;
++    int slot;  // -1 when the isolate's own list does not name its script.
++  };
++  const Case cases[] = {
++      {kFirst, {first}, 0},
++      {kFirst, {second, first}, 1},
++      {kSecond, {second, first}, 0},
++      {kFirst, {second}, -1},
++      {kSecond, {}, -1},
++  };
++  std::atomic<int> compiled{0};
++  std::atomic<bool> go{false};
++  std::vector<std::unique_ptr<Worker>> workers;
++  for (const Case& entry : cases) {
++    workers.push_back(std::make_unique<Worker>(
++        [&entry, &compiled, &go](v8::Local<v8::Context> context) {
++          Execute(context, entry.source).ToLocalChecked();
++          compiled.fetch_add(1);
++          WaitFor([&go] { return go.load(); });
++          Execute(context, "run(0, " + std::to_string(kSteps) + ")")
++              .ToLocalChecked();
++          CHECK_EQ(entry.slot < 0 ? 0 : 1, Traces(context, "run"));
++        }));
++    workers.back()->state.sites = entry.sites;
++    CHECK(workers.back()->Start());
++  }
++  // The main isolate dispatches the same script meanwhile.
++  LocalContext env;
++  v8::HandleScope scope(env.isolate());
++  ThreadState main_state;
++  main_state.sites = {first};
++  {
++    ArmedIsolate armed(env.isolate(), &main_state);
++    Execute(env.local(), kFirst).ToLocalChecked();
++    WaitFor([&] { return compiled.load() == static_cast<int>(workers.size()); });
++    go.store(true);
++    Execute(env.local(), "run(3, " + std::to_string(3 + kSteps) + ")")
++        .ToLocalChecked();
++  }
++  CheckCounts(main_state.records, 3, kSteps, 0);
++  for (size_t at = 0; at < workers.size(); ++at) {
++    workers[at]->Join();
++    const ThreadState& state = workers[at]->state;
++    CHECK(state.late.empty());
++    if (cases[at].slot < 0) {
++      CHECK(state.records.empty());
++      continue;
++    }
++    CheckCounts(state.records, 0, kSteps,
++                static_cast<uint32_t>(cases[at].slot));
++    CHECK_EQ(1u, state.records[0].activation);
++    CHECK_EQ(workers[0]->state.records[0].script_id,
++             state.records[0].script_id);
++  }
++  process_epoch.store(0);
++}
++
++// The configuration changes on another thread while workers dispatch. A worker
++// that saw an epoch records every dispatch in it, in order, until it ends, and
++// an activation gets a new ID in each epoch. Then every worker is terminated
++// in the middle of its loop, which leaves whole records and a usable process.
++TEST(RebJsDispatchWorkersFollowTheConfigurationAndEndWhole) {
++  i::FlagScope<bool> flag(&i::v8_flags.reb_js_dispatch_capture, true);
++  process_epoch.store(1);
++  constexpr uint64_t kEpochs = 40;
++  std::vector<std::unique_ptr<Worker>> workers;
++  for (int at = 0; at < 3; ++at) {
++    workers.push_back(
++        std::make_unique<Worker>([](v8::Local<v8::Context> context) {
++          v8::TryCatch try_catch(v8::Isolate::GetCurrent());
++          Execute(context, kFirst).ToLocalChecked();
++          CHECK(Execute(context, "run(0, -1)").IsEmpty());
++          CHECK(try_catch.HasTerminated());
++        }));
++    workers.back()->state.sites = {SwitchSite(kFirst)};
++    CHECK(workers.back()->Start());
++  }
++  for (uint64_t epoch = 1; epoch <= kEpochs; ++epoch) {
++    process_epoch.store(epoch);
++    for (const auto& worker : workers) {
++      WaitFor([&] { return worker->state.last_epoch.load() == epoch; });
++    }
++    // As the renderer's sink: inactive before the next configuration.
++    process_epoch.store(0);
++  }
++  for (const auto& worker : workers) {
++    worker->isolate.load()->TerminateExecution();
++  }
++  for (const auto& worker : workers) {
++    worker->Join();
++    const std::vector<Record>& records = worker->state.records;
++    CHECK(worker->state.late.empty());
++    uint64_t epochs = 1;
++    CHECK_EQ(1u, records[0].epoch);
++    CHECK_EQ(0u, records[0].selector);
++    for (size_t at = 1; at < records.size(); ++at) {
++      const Record& before = records[at - 1];
++      const Record& record = records[at];
++      if (record.epoch == before.epoch) {
++        CHECK_EQ(before.selector + 1, record.selector);
++        CHECK_EQ(before.activation, record.activation);
++      } else {
++        CHECK_EQ(before.epoch + 1, record.epoch);
++        CHECK_LT(before.selector, record.selector);
++        CHECK_EQ(before.activation + 1, record.activation);
++        ++epochs;
++      }
++    }
++    CHECK_EQ(kEpochs, epochs);
++  }
++  // The process still records, and the main isolate starts its own IDs.
++  process_epoch.store(kEpochs + 1);
++  LocalContext env;
++  v8::HandleScope scope(env.isolate());
++  ThreadState main_state;
++  main_state.sites = {SwitchSite(kFirst)};
++  {
++    ArmedIsolate armed(env.isolate(), &main_state);
++    Execute(env.local(), kFirst).ToLocalChecked();
++    Execute(env.local(), "run(0, 10)").ToLocalChecked();
++  }
++  CheckCounts(main_state.records, 0, 10, 0);
++  process_epoch.store(0);
++}
++
++// A dispatch whose own callback ends the isolate still leaves its record. A
++// second isolate of the same thread counts its activations from 1 again, so a
++// thread alone does not name an activation either: a reader needs the worker.
++TEST(RebJsDispatchWorkersTerminatedInsideADispatch) {
++  i::FlagScope<bool> flag(&i::v8_flags.reb_js_dispatch_capture, true);
++  process_epoch.store(1);
++  class TwoIsolates final : public v8::base::Thread {
++   public:
++    TwoIsolates() : Thread(Options("RebDispatchWorker")) {}
++    void Run() override {
++      for (ThreadState& state : states) {
++        state.sites = {SwitchSite(kFirst)};
++        state.terminate_at = 5;
++        RunIsolate(&state, [](v8::Local<v8::Context> context) {
++          v8::TryCatch try_catch(v8::Isolate::GetCurrent());
++          Execute(context, kFirst).ToLocalChecked();
++          CHECK(Execute(context, "run(0, -1)").IsEmpty());
++          CHECK(try_catch.HasTerminated());
++        });
++      }
++    }
++    ThreadState states[2];
++  };
++  TwoIsolates thread;
++  CHECK(thread.Start());
++  thread.Join();
++  for (const ThreadState& state : thread.states) {
++    CHECK_LE(5u, state.records.size());
++    CheckCounts(state.records, 0, state.records.size(), 0);
++    CHECK_EQ(1u, state.records[0].activation);
++  }
++  process_epoch.store(0);
++}
++
++// A worker that compiled its interpreter before the configuration arrived is
++// not observed, and says so only when its isolate next compiles something: V8
++// asks for the epoch at a compile and at an armed dispatch, and plain bytecode
++// has none.
++TEST(RebJsDispatchWorkersArmedLateReportAtTheNextCompile) {
++  i::FlagScope<bool> flag(&i::v8_flags.reb_js_dispatch_capture, true);
++  process_epoch.store(0);
++  Worker worker([](v8::Local<v8::Context> context) {
++    v8::Isolate* isolate = v8::Isolate::GetCurrent();
++    Execute(context, kFirst).ToLocalChecked();
++    Execute(context, "run(0, 10)").ToLocalChecked();
++    v8::Local<v8::Function> run =
++        Execute(context, "run").ToLocalChecked().As<v8::Function>();
++    process_epoch.store(1);
++    v8::Local<v8::Value> arguments[] = {v8::Integer::New(isolate, 0),
++                                        v8::Integer::New(isolate, 10)};
++    run->Call(context, context->Global(), 2, arguments).ToLocalChecked();
++    CHECK(thread_state->records.empty());
++    CHECK(thread_state->late.empty());
++    Execute(context, "1 + 1").ToLocalChecked();
++    CHECK(thread_state->records.empty());
++    CHECK_EQ(1, thread_state->late.size());
++    CHECK_EQ(0u, thread_state->late[0]);
++  });
++  worker.state.sites = {SwitchSite(kFirst)};
++  CHECK(worker.Start());
++  worker.Join();
++  process_epoch.store(0);
++}
++
++// A code cache is the one compiled form that moves between isolates. One that
++// an unarmed isolate made is refused by a worker that arms the script, which
++// compiles it and records; a worker that arms nothing uses it.
++TEST(RebJsDispatchWorkersRefuseAnotherIsolatesCodeCache) {
++  i::FlagScope<bool> flag(&i::v8_flags.reb_js_dispatch_capture, true);
++  process_epoch.store(1);
++  LocalContext env;
++  v8::HandleScope scope(env.isolate());
++  std::vector<uint8_t> cache;
++  {
++    v8::ScriptCompiler::Source source(
++        v8::String::NewFromUtf8Literal(env.isolate(), kFirst));
++    v8::Local<v8::UnboundScript> script =
++        v8::ScriptCompiler::CompileUnboundScript(
++            env.isolate(), &source, v8::ScriptCompiler::kEagerCompile)
++            .ToLocalChecked();
++    std::unique_ptr<v8::ScriptCompiler::CachedData> data(
++        v8::ScriptCompiler::CreateCodeCache(script));
++    CHECK_NOT_NULL(data);
++    cache.assign(data->data, data->data + data->length);
++  }
++  for (const bool arms : {true, false}) {
++    Worker worker([&cache, arms](v8::Local<v8::Context> context) {
++      v8::Isolate* isolate = v8::Isolate::GetCurrent();
++      v8::ScriptCompiler::Source source(
++          v8::String::NewFromUtf8Literal(isolate, kFirst),
++          new v8::ScriptCompiler::CachedData(cache.data(),
++                                             static_cast<int>(cache.size())));
++      v8::ScriptCompiler::Compile(context, &source,
++                                  v8::ScriptCompiler::kConsumeCodeCache)
++          .ToLocalChecked()
++          ->Run(context)
++          .ToLocalChecked();
++      CHECK_EQ(arms, source.GetCachedData()->rejected);
++      Execute(context, "run(0, 10)").ToLocalChecked();
++    });
++    if (arms) worker.state.sites = {SwitchSite(kFirst)};
++    CHECK(worker.Start());
++    worker.Join();
++    CheckCounts(worker.state.records, 0, arms ? 10 : 0, 0);
++    CHECK(worker.state.late.empty());
++  }
++  process_epoch.store(0);
++}

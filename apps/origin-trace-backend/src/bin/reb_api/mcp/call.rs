@@ -9,7 +9,7 @@ use super::listing::binary_response;
 use super::paging::{MAX_PAGE_ROUNDS, oversized, pin_pages, shrunk_pages};
 use super::results::{image_policy, project_completed, project_image, tool_message};
 use super::schema::{input_schema, schema_violation};
-use super::{Connection, Operation, projection, read_only_eligible};
+use super::{Connection, Operation, missing_parameter, projection, read_only_eligible};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -93,13 +93,8 @@ pub(super) async fn call_tool(
             if parameter["required"] == true
                 && !call_params.contains_key(parameter["name"].as_str().unwrap_or(""))
             {
-                return tool_message(
-                    format!(
-                        "Missing parameter: {}",
-                        parameter["name"].as_str().unwrap_or("")
-                    ),
-                    true,
-                );
+                let name = parameter["name"].as_str().unwrap_or("");
+                return tool_message(missing_parameter(definition, name), true);
             }
         }
     }

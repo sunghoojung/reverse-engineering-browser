@@ -7,6 +7,10 @@
 //! result. When the budget is used up everything but the bytecode table is
 //! dropped and parsed again when asked for, so a stream with more code than
 //! fits still decodes, only slower.
+//!
+//! One cache serves every stream the service opens, and a blob number means
+//! something only in the stream that gave it. Everything here is therefore
+//! kept by the SHA-256 the reader computed over the bytes it was parsed from.
 use super::{
     error::{Reason, Result, StreamError},
     js_code::{BytecodeTable, JsCode},
@@ -22,13 +26,16 @@ use std::{
 /// Bytes of parsed code kept at most.
 pub const CACHE_BUDGET: usize = 256 << 20;
 
+type Digest = [u8; 32];
+
 #[derive(Default)]
 struct Inner {
     weight: usize,
-    table: Option<(u64, Arc<BytecodeTable>)>,
-    modules: HashMap<u64, Arc<WasmModule>>,
-    wasm: HashMap<(u64, u32), Arc<WasmFn>>,
-    js: HashMap<u64, Arc<JsCode>>,
+    table: Option<(Digest, Arc<BytecodeTable>)>,
+    modules: HashMap<Digest, Arc<WasmModule>>,
+    wasm: HashMap<(Digest, u32), Arc<WasmFn>>,
+    /// By the bytecode table it was parsed with, then by its own bytes.
+    js: HashMap<(Digest, Digest), Arc<JsCode>>,
 }
 
 #[derive(Default)]
@@ -58,15 +65,15 @@ impl CodeCache {
                 "the stream has no bytecode table before its first function",
             )
         })?;
-        if let Some((n, table)) = &self.inner.lock().unwrap().table
-            && *n == number
+        let info = reg.blob(number).unwrap();
+        if let Some((digest, table)) = &self.inner.lock().unwrap().table
+            && *digest == info.sha256
         {
             return Ok(table.clone());
         }
-        let info = reg.blob(number).unwrap();
         let bytes = blob_bytes(src, info, 64 << 20)?;
         let table = Arc::new(BytecodeTable::parse(&bytes)?);
-        self.inner.lock().unwrap().table = Some((number, table.clone()));
+        self.inner.lock().unwrap().table = Some((info.sha256, table.clone()));
         Ok(table)
     }
 
@@ -77,11 +84,14 @@ impl CodeCache {
                 format!("function {function} is entered and was never defined"),
             )
         })?;
-        if let Some(code) = self.inner.lock().unwrap().js.get(&info.blob) {
-            return Ok(code.clone());
-        }
         let table = self.table(src, reg)?;
         let blob = reg.blob(info.blob).unwrap();
+        // `table` found the number.
+        let table_blob = reg.blob(reg.bytecode_table.unwrap()).unwrap();
+        let key = (table_blob.sha256, blob.sha256);
+        if let Some(code) = self.inner.lock().unwrap().js.get(&key) {
+            return Ok(code.clone());
+        }
         let bytes = blob_bytes(src, blob, 64 << 20)?;
         let code = Arc::new(JsCode::parse(&bytes, &table).map_err(|mut error| {
             error.message = format!("function {function}: {}", error.message);
@@ -90,7 +100,7 @@ impl CodeCache {
         let weight = code.insns.len() * 24 + code.bytecode_len as usize * 4 + 256;
         let mut inner = self.inner.lock().unwrap();
         Self::reserve(&mut inner, weight);
-        inner.js.insert(info.blob, code.clone());
+        inner.js.insert(key, code.clone());
         Ok(code)
     }
 
@@ -106,7 +116,7 @@ impl CodeCache {
                 format!("module {number} was never defined"),
             )
         })?;
-        if let Some(module) = self.inner.lock().unwrap().modules.get(&info.blob) {
+        if let Some(module) = self.inner.lock().unwrap().modules.get(&info.sha256) {
             return Ok(module.clone());
         }
         let blob = reg.blob(info.blob).unwrap();
@@ -118,7 +128,7 @@ impl CodeCache {
         })?);
         let mut inner = self.inner.lock().unwrap();
         Self::reserve(&mut inner, weight);
-        inner.modules.insert(info.blob, module.clone());
+        inner.modules.insert(info.sha256, module.clone());
         Ok(module)
     }
 
@@ -135,7 +145,7 @@ impl CodeCache {
                 format!("module {module} was never defined"),
             )
         })?;
-        let key = (info.blob, function);
+        let key = (info.sha256, function);
         if let Some(map) = self.inner.lock().unwrap().wasm.get(&key) {
             return Ok(map.clone());
         }

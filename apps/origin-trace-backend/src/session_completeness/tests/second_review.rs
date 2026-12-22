@@ -758,6 +758,33 @@ fn the_losses_a_receiver_and_a_broker_count_each_read_as_a_loss_with_their_numbe
     let verdict = case.verdict();
     assert_eq!(certainty(&verdict, "receiver_stopped_unclean"), "unproven");
     assert_eq!(verdict["verdict"], "unproven");
+    // The ones the receiver checked lost nothing, and are a named exclusion.
+    let mut case = Case::complete();
+    set_receiver(&mut case, |stop| {
+        stop["streams"]["aborted"] = json!(3);
+        stop["streams"]["aborted_empty"] = json!(2);
+        stop["streams"]["aborted_stored"] = json!(1);
+    });
+    let verdict = case.verdict();
+    assert_eq!(
+        certainty(&verdict, "artifact_streams_not_needed"),
+        "exclusion"
+    );
+    assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
+    // The rest are lost, and the receiver's names are passed on.
+    let mut case = Case::complete();
+    set_receiver(&mut case, |stop| {
+        stop["streams"]["aborted"] = json!(2);
+        stop["streams"]["aborted_empty"] = json!(1);
+        stop["aborted_streams"] = json!([{"artifact_id": "9", "creator_event_id": "4",
+            "kind": "response_body", "bytes": 12}]);
+    });
+    let verdict = case.verdict();
+    let found = cause(&verdict, "artifact_streams_aborted");
+    assert_eq!(found["count"].as_str(), Some("1"));
+    assert_eq!(found["streams"][0]["artifact_id"], "9");
+    assert_eq!(verdict["verdict"], "incomplete");
+    // A record from before the receiver checked proves nothing.
     let mut case = Case::complete();
     set_receiver(&mut case, |stop| stop["streams"]["aborted"] = json!(2));
     let verdict = case.verdict();

@@ -463,6 +463,10 @@ ArtifactReceiverStats ArtifactReceiver::Stats() const noexcept {
   return stats_;
 }
 
+const std::vector<ArtifactAbortedStream>& ArtifactReceiver::AbortedStreams() const noexcept {
+  return aborted_streams_;
+}
+
 std::uint64_t ArtifactReceiver::StoredBytes() const noexcept {
   return stored_bytes_;
 }

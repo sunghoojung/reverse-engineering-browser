@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Compile real overlay sink/transport/queue against narrow Chromium boundaries.
+# --js-dispatch-threads runs only the JavaScript dispatch thread stress, which
+# `make sanitize` does with REB_PROBE_TEST_SANITIZERS.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly root
@@ -63,6 +65,12 @@ done
 flags=(-std=c++20 -O2 -g -pthread -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror)
 if [[ -n "${REB_PROBE_TEST_SANITIZERS:-}" ]]; then
   flags+=(-O1 "-fsanitize=${REB_PROBE_TEST_SANITIZERS}" -fno-omit-frame-pointer)
+  # GCC warns that ThreadSanitizer cannot follow a fence; the fences here order
+  # atomics only, which it needs no fence to judge.
+  if [[ "${REB_PROBE_TEST_SANITIZERS}" == thread ]] &&
+     "${CXX:-c++}" -Werror -Wno-tsan -x c++ -fsyntax-only /dev/null 2>/dev/null; then
+    flags+=(-Wno-tsan)
+  fi
 fi
 v8_flags=(-std=c++20 -O2 -g -pthread -Wall -Wextra -Werror)
 if [[ -n "${REB_PROBE_TEST_SANITIZERS:-}" ]]; then
@@ -102,4 +110,19 @@ fi
   "$root/src/analysis/owned_vm_fixture.cpp" \
   "$root/src/analysis/native_vm_recorder.cpp" \
   -o "$build/native-probe-admission"
-"$build/native-probe-admission"
+"$build/native-probe-admission" "$@"
+if (($# > 0)); then
+  exit 0
+fi
+# The Blink header that names a worker belongs to no other compile here. NDEBUG
+# and the buffer rule are how Chromium builds it.
+mkdir -p "$build/blink/third_party/blink/renderer/core/execution_context"
+printf '#include "js_dispatch_blink_stubs.h"\n' \
+  >"$build/blink/third_party/blink/renderer/core/execution_context/execution_context.h"
+blink_flags=("${flags[@]}" -DNDEBUG)
+if "${CXX:-c++}" -Werror -Wunsafe-buffer-usage -x c++ -fsyntax-only /dev/null 2>/dev/null; then
+  blink_flags+=(-Wunsafe-buffer-usage)
+fi
+"${CXX:-c++}" "${blink_flags[@]}" -I"$fixture" -I"$build/blink" -I"$build/include" \
+  "$fixture/js_dispatch_blink_test.cc" -o "$build/js-dispatch-blink"
+"$build/js-dispatch-blink"

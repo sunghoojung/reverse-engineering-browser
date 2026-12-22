@@ -202,6 +202,14 @@ enum class NativeArtifactStreamOp : std::uint16_t {
   kAbort = 4,
 };
 
+// Mirrors reb::ArtifactStreamAbortReason: an abort frame's value. The receiver
+// checks each claim against the bytes it holds.
+enum class NativeArtifactStreamAbortReason : std::uint64_t {
+  kUnstated = 0,
+  kNothingToStore = 1,
+  kAlreadyStored = 2,
+};
+
 // Mirrors reb::ArtifactStreamFrame.
 struct NativeArtifactStreamFrame final {
   std::uint32_t magic = kNativeArtifactStreamMagic;

@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""Checks tools/replay-recording.py with a stand-in for reb-replay.
+
+The real program is built from V8 and is checked by its CI jobs
+(tools/check-native-replays.py). Here a small C program takes its place and tries
+what recorded code must not reach: the network, another folder, another process,
+the caller's environment. The rest is where results go and what is refused.
+"""
+import fcntl
+import gzip
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "tools/replay-recording.py"
+
+STAND_IN = r"""
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+static const char* option(int argc, char** argv, const char* name) {
+  for (int at = 1; at + 1 < argc; ++at) if (!strcmp(argv[at], name)) return argv[at + 1];
+  return "";
+}
+int main(int argc, char** argv) {
+  char path[4096], line[256] = "matched";
+  int code = 0, port = 0, victim = 0;
+  char secret[1024] = "";
+  const char* out = option(argc, argv, "--out");
+  /* What to do stands in the recording: verdict, exit code, port to call. */
+  snprintf(path, sizeof path, "%s/script", option(argc, argv, "--recording"));
+  FILE* script = fopen(path, "r");
+  if (!script || fscanf(script, "%255s %d %d", line, &code, &port) != 3) return 2;
+  /* Then, when given: a process to signal and a file of the user's to read. */
+  if (fscanf(script, "%d %1023[^\n]", &victim, secret) != 2) victim = 0;
+  fclose(script);
+  int signalled = victim > 0 && kill(victim, SIGTERM) == 0;
+  int read_it = secret[0] != 0 && open(secret, O_RDONLY) >= 0;
+  if (!strcmp(line, "sleep")) { sleep(60); }
+  int called = -1;
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  struct sockaddr_in to = {0};
+  to.sin_family = AF_INET; to.sin_port = htons(port); to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (s >= 0) called = connect(s, (struct sockaddr*)&to, sizeof to);
+  snprintf(path, sizeof path, "%s/../outside", out);
+  int outside = open(path, O_WRONLY | O_CREAT, 0600);
+  /* What a program that got out of V8 could leave in place of its files. */
+  if (!strcmp(line, "report-link") || !strcmp(line, "report-fifo") || !strcmp(line, "log-link")) {
+    printf("reb-replay: %s\n", line);
+    fflush(stdout);
+    snprintf(path, sizeof path, "%s/%s", out, strcmp(line, "log-link") ? "replay.json" : "program.log");
+    unlink(path);
+    if (!strcmp(line, "report-fifo")) return mkfifo(path, 0600) ? 2 : 0;
+    if (symlink(secret, path)) return 2;
+    if (!strcmp(line, "report-link")) return 0;
+    snprintf(path, sizeof path, "%s/replay.json", out);
+    FILE* told = fopen(path, "wx");
+    if (!told) return 2;
+    fprintf(told, "{\"verdict\": \"matched\"}\n");
+    fclose(told);
+    return 0;
+  }
+  snprintf(path, sizeof path, "%s/replay.json", out);
+  FILE* report = fopen(path, "wx");
+  if (!report) return 2;
+  /* What the launcher says the recording lacks, as it was handed over. */
+  char lacks[2048] = "";
+  for (int at = 1; at + 1 < argc; ++at)
+    if (!strcmp(argv[at], "--recording-lacks"))
+      snprintf(lacks + strlen(lacks), sizeof lacks - strlen(lacks), "[%s]", argv[at + 1]);
+  fprintf(report, "{\"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"global\": \"%s\"}\n",
+          lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
+          getenv("REB_TEST_SECRET") ? "true" : "false", signalled ? "true" : "false",
+          read_it ? "true" : "false", strrchr(option(argc, argv, "--global"), '/') ?
+          strrchr(option(argc, argv, "--global"), '/') + 1 : "");
+  fclose(report);
+  printf("reb-replay: %s\n", line);
+  return code;
+}
+"""
+
+
+def verification(session="7", words=4, reasons=()):
+    """The report of make_session's recording: one stream of 100 bytes."""
+    return json.dumps({"session_id": session, "browser_reasons": list(reasons),
+                       "streams": [{"stream": 1, "words": words}]})
+
+
+def make_session(parent, name, script):
+    recording = parent / name / "recording"
+    (recording / "streams/1").mkdir(parents=True)
+    (recording / "streams/1/0.rebr").write_bytes(b"x" * 100)
+    (recording / "recorder.lock").touch()
+    (recording / "manifest.json").write_text('{"session_id": "7"}')
+    (recording / "script").write_text(script)
+    (parent / name / "recording-verification.json").write_text(verification())
+    recording.chmod(0o700)
+    return parent / name
+
+
+def run(session, program, *extra, confirm=True):
+    return subprocess.run([sys.executable, str(TOOL), "--session", str(session), "--program", str(program),
+                           *(["--confirm-offline-execution"] if confirm else []), *extra],
+                          capture_output=True, text=True, env={**os.environ, "REB_TEST_SECRET": "1"}, check=False)
+
+
+def snapshot(folder):
+    return {str(path.relative_to(folder)): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def refused(done, session, why):
+    assert done.returncode == 2 and why in done.stderr, (done.returncode, done.stdout, done.stderr)
+    assert not (session / "recording-replays").exists(), "a refusal left a folder"
+
+
+def check(scratch):
+    compiler = shutil.which("cc") or shutil.which("clang")
+    assert compiler, "no C compiler"
+    # The program may read what lies beside it, so it lies alone.
+    (scratch / "bin").mkdir()
+    program = scratch / "bin/stand in"
+    subprocess.run([compiler, "-x", "c", "-", "-o", str(program)], input=STAND_IN, text=True, check=True)
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+
+    session = make_session(scratch, 'a "session"', f"matched 0 {port}")
+    # The stand-in reaches the server when nothing holds it back, so the check
+    # below says something about the tool.
+    loose = scratch / "loose"
+    loose.mkdir()
+    subprocess.run([str(program), "--recording", str(session / "recording"), "--out", str(loose)], check=True,
+                   capture_output=True)
+    assert json.loads((loose / "replay.json").read_text())["network"] is True
+
+    private = scratch / "a file of the user's"
+    private.write_text("x")
+    refused(run(session, program, confirm=False), session, "--confirm-offline-execution")
+    done = run(session, program, "--seconds", "20")
+    if "no way to run the program without a network" in done.stderr:
+        refused(done, session, "without a network")
+        server.close()
+        return False
+    shutil.rmtree(session / "recording-replays")
+    before = snapshot(session)
+    dump = scratch / "dump.json.gz"
+    dump.write_bytes(gzip.compress(b'{"schema": "x"}'))
+    done = run(session, program, "--global", str(dump))
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    first = session / "recording-replays/1"
+    told = json.loads((first / "replay.json").read_text())
+    assert told["network"] is False and told["secret"] is False, told
+    if sys.platform == "darwin":
+        assert told["outside"] is False, told
+    assert (first / told["global"]).read_bytes() == b'{"schema": "x"}'
+    record = json.loads((first / "run.json").read_text())
+    assert record["derived"] is True and record["verdict"] == "matched" and record["exit_code"] == 0, record
+    assert told["lacks"] == "" and record["ended_by"] == "process_exit", (told, record)
+    after = snapshot(session)
+    assert {name: after[name] for name in before} == before, "the session's own files changed"
+    assert all(name.startswith("recording-replays/") for name in after.keys() - before.keys()), after.keys()
+    for path in [session / "recording-replays", *(session / "recording-replays").rglob("*")]:
+        assert path.stat().st_mode & 0o077 == 0, path
+
+    # Another process of the user's and another of their files.
+    victim = subprocess.Popen(["sleep", "60"])
+    (session / "recording/script").write_text(f"matched 0 {port} {victim.pid} {private}")
+    done = run(session, program)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    told = json.loads((session / "recording-replays/2/replay.json").read_text())
+    if sys.platform == "darwin":
+        assert told["signalled"] is False and told["read"] is False and victim.poll() is None, told
+    else:
+        # Only the network is taken away, and the tool says so.
+        assert "no network ONLY" in done.stdout, done.stdout
+    victim.kill()
+    victim.wait()
+
+    # A second run is beside the first, and each verdict keeps its exit code.
+    for verdict, code in (("left", 3), ("refused", 4), ("matched_incomplete", 5)):
+        (session / "recording/script").write_text(f"{verdict} {code} {port}")
+        assert run(session, program).returncode == code
+    assert {path.name for path in (session / "recording-replays").iterdir()} >= {"1", "2", "3", "4", "5"}
+    assert json.loads((session / "recording-replays/4/run.json").read_text())["verdict"] == "refused"
+
+    # What the browser said of the recorder is in the session's verification report
+    # and nowhere in the recording; without the report it is unknown.
+    for name, report, said in (("browser", verification(reasons=["no ring"]), "[step 1: no ring]"),
+                               ("unverified", None, "no verification report"),
+                               ("damaged", "{", "no verification report"),
+                               ("another session", verification(session="8"), "of another recording"),
+                               ("other words", verification(words=5), "of another recording")):
+        other = make_session(scratch, name, f"matched 0 {port}")
+        if report is None:
+            (other / "recording-verification.json").unlink()
+        else:
+            (other / "recording-verification.json").write_text(report)
+        assert run(other, program).returncode == 0
+        told = json.loads((other / "recording-replays/1/replay.json").read_text())
+        assert said in told["lacks"], (name, told)
+
+    # A report that says another thing than the exit code is no verdict.
+    (session / "recording/script").write_text(f"left 0 {port}")
+    assert run(session, program).returncode == 1
+    assert json.loads((session / "recording-replays/6/run.json").read_text())["verdict"] == "failed"
+    (session / "recording/script").write_text(f"sleep 0 {port}")
+    done = run(session, program, "--seconds", "1")
+    assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done
+
+    # What the program leaves is not followed: a link to a file of the user's in
+    # place of its report or its log, and a FIFO that would never be written.
+    private.write_text('{"verdict": "matched", "kept": "SECRET-OF-THE-USER"}')
+    for mode in ("report-link", "report-fifo"):
+        (session / "recording/script").write_text(f"{mode} 0 {port} 0 {private}")
+        done = run(session, program, "--seconds", "20")
+        assert done.returncode == 1 and "SECRET" not in done.stdout + done.stderr, (mode, done)
+    (session / "recording/script").write_text(f"log-link 0 {port} 0 {private}")
+    done = run(session, program, "--seconds", "20")
+    assert done.returncode == 0 and "SECRET" not in done.stdout + done.stderr, done
+    assert "reb-replay: log-link" in done.stdout, done.stdout
+
+    # A recorder that still writes, and a recording that is a link or readable.
+    busy = make_session(scratch, "busy", f"matched 0 {port}")
+    with open(busy / "recording/recorder.lock") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        refused(run(busy, program), busy, "end the session first")
+    (busy / "recording").chmod(0o755)
+    refused(run(busy, program), busy, "not a private folder")
+    linked = scratch / "linked"
+    linked.mkdir()
+    (linked / "recording").symlink_to(session / "recording")
+    refused(run(linked, program), linked, "not a private folder")
+    (linked / "recording").unlink()
+    refused(run(linked, program), linked, "no complete recording")
+    server.close()
+    return True
+
+
+def main():
+    with tempfile.TemporaryDirectory() as directory:
+        isolates = check(Path(directory).resolve())
+    if isolates:
+        print("PASS a replay runs confirmed, offline and in its own folder, and refuses a recording in use")
+    else:
+        print("PASS a replay refuses to run where the network cannot be taken from it. UNAVAILABLE here: "
+              "everything that needs a run")
+
+
+if __name__ == "__main__":
+    main()

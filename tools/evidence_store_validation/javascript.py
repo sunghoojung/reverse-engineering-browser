@@ -19,15 +19,22 @@ def valid_js_dispatch(event: dict, payload: bytes) -> bool:
     shape, kind, slot, flags = payload[4], payload[5], payload[6], payload[7]
     selector, activation, parent = at(20, 4), at(36, 4), at(40, 4)
     handler = (at(24, 4), at(28, 4), at(32, 4))
-    # Version 3 added shapes 3 (indexed read) and 4 (if ladder). Versions 2 and
-    # 3 have a u32 site ordinal at 44 and any one-byte slot. Version 1, from
-    # earlier builds, had 8 slots and u16 indexes below 64 and 256.
-    version = at(0, 2)
-    if (version not in (1, 2, 3) or at(2, 2) != 128
-            or not 1 <= shape <= (4 if version == 3 else 2) or not 1 <= kind <= 9
+    # Version 4 added the realm at 88 and its owner at 80; earlier versions left
+    # them zero. Version 3 added shapes 3 (indexed read) and 4 (if ladder).
+    # Versions 2 and later have a u32 site ordinal at 44 and any one-byte slot.
+    # Version 1, from earlier builds, had 8 slots and u16 indexes below 64 and 256.
+    version, owner, realm = at(0, 2), at(80, 8), payload[88]
+    if version == 4:
+        # A dedicated worker names its creator, a worklet may, and a document,
+        # shared worker or service worker never does.
+        context = realm in (5, 6) or (owner != 0 if realm == 2 else realm in (1, 3, 4) and owner == 0)
+    else:
+        context = realm == 0 and owner == 0
+    if (version not in (1, 2, 3, 4) or not context or at(2, 2) != 128
+            or not 1 <= shape <= (4 if version >= 3 else 2) or not 1 <= kind <= 9
             or (version == 1 and (slot >= 8 or at(44, 2) >= 64 or at(46, 2) >= 256))
             or flags & ~0x0F or at(8, 4) == 0 or at(16, 4) == 0
-            or at(12, 4) >= at(16, 4) or activation == 0 or any(payload[80:])):
+            or at(12, 4) >= at(16, 4) or activation == 0 or any(payload[89:])):
         return False
     if (kind == 7 and selector > 1) or (kind not in (1, 7) and selector != 0):
         return False

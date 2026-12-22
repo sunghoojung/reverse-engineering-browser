@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -156,6 +157,7 @@ struct RuntimeThreadState final {
 struct WasmHostCall;
 struct WasmModuleBindings;
 struct GuestThreadState;
+struct JsDispatchThreadState;
 
 // A thread's sink state beyond a few words. Each part is made by the first
 // active-path use that writes it and freed when the thread exits; a read
@@ -171,6 +173,7 @@ struct SinkThreadState final {
   std::unique_ptr<WasmHostCall> wasm;
   std::unique_ptr<WasmModuleBindings> wasm_modules;
   std::unique_ptr<GuestThreadState> guest;
+  std::unique_ptr<JsDispatchThreadState> js_dispatch;
 };
 
 // A thread_local unique_ptr would need an exit-time destructor, which
@@ -193,6 +196,33 @@ SinkThreadState& EnsureSinkThreadState() {
     SinkThreadStates().Set(std::move(fresh));
   }
   return *state;
+}
+
+// What one thread of a configuration counted at the armed JavaScript sites.
+// Each worker runs its own isolate on its own thread, so counts shared by the
+// process could not say which thread lost a record, and one thread's gap would
+// hide another's.
+struct JsDispatchThreadState final {
+  std::uint64_t generation = 0;
+  // Each site's next dispatch ordinal.
+  std::array<std::uint32_t, kNativeJsDispatchSiteLimit> ordinals{};
+  // The gaps already retained: transport, input, IDs exhausted, then one per
+  // site slot.
+  std::bitset<3 + kNativeJsDispatchSiteLimit> gaps;
+};
+// This thread's counts of `generation`; an older configuration's are cleared.
+// Only an active configuration's path may call it: it allocates once a thread.
+JsDispatchThreadState& EnsureJsDispatchThread(const std::uint64_t generation) {
+  SinkThreadState& state = EnsureSinkThreadState();
+  if (!state.js_dispatch) {
+    state.js_dispatch = std::make_unique<JsDispatchThreadState>();
+  }
+  if (state.js_dispatch->generation != generation) {
+    state.js_dispatch->generation = generation;
+    state.js_dispatch->ordinals.fill(0);
+    state.js_dispatch->gaps.reset();
+  }
+  return *state.js_dispatch;
 }
 
 const RuntimeThreadState* FindRuntimeThreadState() noexcept {
@@ -5040,8 +5070,6 @@ void NativeProbeSink::ConfigureNativeJsDispatch(
     NoteNativeJsDispatchOmission(generation, 0, kNativeJsInputGap);
     return;
   }
-  for (auto& ordinal : native_js_site_ordinals_)
-    ordinal.store(0, std::memory_order_relaxed);
   native_js_generation_.store(generation, std::memory_order_release);
 }
 
@@ -5086,7 +5114,8 @@ bool NativeProbeSink::IsNativeJsDispatchEnabled(const std::uint64_t epoch,
 bool NativeProbeSink::NoteNativeJsDispatchOmission(const std::uint64_t generation,
                                                    const std::uint64_t frame_id,
                                                    const std::size_t gap) noexcept {
-  if (generation == 0 || (generation & 1U) != 0 || gap >= native_js_gap_generations_.size())
+  if (generation == 0 || (generation & 1U) != 0 ||
+      gap >= kNativeJsCompiledBeforeArmingGap + kNativeJsDispatchSiteLimit)
     return false;
   static constexpr std::array<std::string_view, kNativeJsCompiledBeforeArmingGap> kReasons{
       "native_js_dispatch_transport_unavailable", "native_js_dispatch_input_unavailable",
@@ -5097,20 +5126,14 @@ bool NativeProbeSink::NoteNativeJsDispatchOmission(const std::uint64_t generatio
           ? kReasons[gap]
           : NativeJsSiteReason(text, "native_js_dispatch_site_",
                                gap - kNativeJsCompiledBeforeArmingGap, "_compiled_before_arming");
-  auto& slot = native_js_gap_generations_[gap];
-  auto previous = slot.load(std::memory_order_acquire);
-  // Odd generation is an in-flight claim; never overwrite a newer configuration.
-  while (previous < generation - 1) {
-    if (slot.compare_exchange_weak(previous, generation - 1, std::memory_order_acq_rel)) {
-      const bool retained =
-          RecordRuntimeBufferEvent(NativeProbeType::kGap, frame_id, reason, generation) != 0;
-      auto claimed = generation - 1;
-      slot.compare_exchange_strong(claimed, retained ? generation : previous,
-                                   std::memory_order_acq_rel);
-      return retained;
-    }
-  }
-  return previous == generation;
+  static_assert(decltype(JsDispatchThreadState::gaps){}.size() ==
+                kNativeJsCompiledBeforeArmingGap + kNativeJsDispatchSiteLimit);
+  JsDispatchThreadState& thread = EnsureJsDispatchThread(generation);
+  // A gap the ring refused is tried again at the next occasion.
+  if (!thread.gaps.test(gap) &&
+      RecordRuntimeBufferEvent(NativeProbeType::kGap, frame_id, reason, generation) != 0)
+    thread.gaps.set(gap);
+  return thread.gaps.test(gap);
 }
 
 void NativeProbeSink::RecordNativeJsDispatch(const std::uint64_t epoch,
@@ -5140,9 +5163,12 @@ void NativeProbeSink::RecordNativeJsDispatch(const std::uint64_t epoch,
     NoteNativeJsDispatchOmission(epoch, frame_id, kNativeJsInputGap);
     return;
   }
-  // Every dispatch takes the next ordinal, so a dropped record leaves a
-  // missing ordinal beside the ring's drop count.
-  payload.site_ordinal = NextNativeJsOrdinal(native_js_site_ordinals_[site_slot]);
+  // Every dispatch takes this thread's next ordinal of the site, saturating, so
+  // a dropped record leaves a missing ordinal beside the ring's drop count.
+  std::uint32_t& next = EnsureJsDispatchThread(epoch).ordinals[site_slot];
+  payload.site_ordinal = next;
+  if (next != std::numeric_limits<std::uint32_t>::max())
+    ++next;
   NativeProbeEvent event;
   event.header.category = NativeProbeCategory::kVm;
   event.header.type = NativeProbeType::kJsDispatchObservation;

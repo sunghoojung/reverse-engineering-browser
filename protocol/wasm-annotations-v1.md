@@ -32,11 +32,14 @@ library:
 ```
 
 ```json
-{"document_kind": "reb-wasm-annotations", "contract_version": 1,
+{"document_kind": "reb-wasm-annotations", "contract_version": 2,
  "module_sha256": "<64 hex>", "revision": 12, "updated_at_ms": 1790000000000,
  "functions": [
-   {"function": 5, "name": "encode_payload", "comment": "Packs the header.",
-    "instructions": [{"offset": 4171, "comment": "the round constant"}]}]}
+   {"function": 5, "name": "encode_payload", "name_at_ms": 1790000000000,
+    "comment": "Packs the header.", "comment_at_ms": 1790000000000,
+    "comment_carried_from": "<64 hex>",
+    "instructions": [{"offset": 4171, "comment": "the round constant",
+                      "at_ms": 1790000000000}]}]}
 ```
 
 - The folder is mode 0700 and each file 0600.
@@ -46,6 +49,15 @@ library:
   whole file. A refused file joins nothing, is reported as `malformed`, and is
   never overwritten or repaired.
 - `revision` counts the module's writes.
+- Each entry has a **mark**: `name_at_ms` and `comment_at_ms` on a function,
+  `at_ms` on an instruction comment, say when it was last written, by the clock
+  of the backend that wrote it. `name_carried_from`, `comment_carried_from` and
+  `carried_from` name the module a carry copied the text from.
+- **Version 1 files still load.** Version 1 had no marks. Its entries, and names
+  moved from evidence names, have none until their next write: their age is
+  unknown, not zero. The first write to a module saves it as version 2. A
+  build that only knows version 1 reports such a file as `malformed` and leaves
+  it alone.
 
 ### Why one file per module
 
@@ -122,6 +134,10 @@ entry. Without an expected value the write is unconditional. Saving the text
 that is already there is `unchanged`, never a conflict, so a write whose answer
 was lost can be sent again.
 
+A write that saves sets the entry's time and drops its carried mark. An
+`unchanged` one does neither, so sending a claim again does not make it young.
+Clearing an entry removes its mark.
+
 Writes to one module take turns. Inside one backend, whoever holds the turn
 saves every write waiting for it in one file replacement. Several backends over
 one library take turns on the file's lease. A write waits up to 10 seconds for
@@ -167,7 +183,9 @@ hypothesis, so this is an explicit action and never happens on a read.
   `structural` matches rank candidates and do not identify a function, so they
   are skipped as `weak_match` unless named.
 - **Nothing B already has is replaced.** An entry with the same text counts as
-  `already_the_same`.
+  `already_the_same` and keeps B's mark.
+- Each copied entry is marked as carried from A and dated now, so B shows which
+  of its text nobody has written there yet.
 - A comment on an instruction moves by the instruction's position in the body,
   and only when both bodies are the same operators in the same order.
 - `dry_run: true` reports the same counts and writes nothing.
@@ -206,7 +224,14 @@ function and the method.
   `artifact_id`: it is how an orchestrator splits the work that is left.
 - `limit` is 1 to 1,000 (default 200). A page also stops at 116 KiB, and always
   holds at least one function whole. Pass `next_after` as `after` for the next.
-- `comments=0` leaves the comment text out.
+- `comments=0` leaves the comment text out, and the marks of comments with it.
+- Beside each text a row has its mark, when there is one:
+  `name_updated_at_ms`, `name_carried_from`, `comment_updated_at_ms`,
+  `comment_carried_from`, and on each of `instructions` `updated_at_ms` and
+  `carried_from`. `read_at_ms` is the backend's clock at the read, so
+  `read_at_ms` minus a time is the entry's age. It is left out of the ETag.
+- A row that would pass the page bound through instruction marks alone keeps
+  its text, drops those marks and says `instruction_marks_omitted`.
 - With neither ID it lists the annotated modules, each with its counts and a
   `tag` that changes whenever its annotations may have.
 

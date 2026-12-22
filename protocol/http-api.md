@@ -963,6 +963,8 @@ plain message:
 | `script_join_limited` | The text join looked up only `checked` of the distinct texts the records claim (it checks up to 100,000 per read); the rest are counted as neither found nor missing. |
 | `script_join_indexing` | The artifact manifest is still being indexed, so a text counted missing may still be found; read again shortly. |
 | `js_dispatch_sites_left_out` | Severity `warning`: the launcher left `count` JavaScript dispatch sites out because this Brave was built before their shapes (`indexed-read`, `compare-chain`) could be armed. They leave no record and no gap, so their silence says nothing about whether that code ran. The launcher passes the count as `--session-js-dispatch-left-out`; a stored session opened later does not have it. |
+| `js_dispatch_workers_unsupported` | Severity `warning`: this Brave was built before Chromium patch `0073`, so JavaScript dispatch sites are armed in documents only. A worker or worklet that runs one leaves no record and no gap. The launcher passes `--session-js-dispatch-workers browser-unsupported`; a stored session opened later does not have it. |
+| `js_dispatch_workers_unknown` | Severity `warning`: the launcher could not read this Brave to tell which of the two it is (`--session-js-dispatch-workers unknown`). |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `response_bodies` counts every request's response body case from the request
@@ -1599,7 +1601,9 @@ the start of the store) and
 pass the cursor on to continue. A record without its newline is still being
 written and is not returned until it is complete. `event_window.scope` is
 `bounded_range` unless the read covered the whole store. Gap fields describe
-only the scanned range. `network_events` is empty: select network records with
+only the scanned range. Records are not stored in sequence order, so a number
+stored outside that range counts as absent: `sequence_gaps` there is not a loss
+count. The session summary and the completeness record count the whole store. `network_events` is empty: select network records with
 `category=network`.
 
 Cursors are byte offsets of record boundaries in this backend's store. An offset
@@ -1967,10 +1971,10 @@ definition-heavy stream (1.03 times, measured, 4 imports per instance, at the
 default checkpoint cadence of 65,536 words); the answer names the
 table and the limit. `capture clear` removes the recording first (with its own
 checks: it refuses, removing nothing, while the recorder holds the folder) and
-`recording-index/` right after it, before the events and every other step, so
-that no later failure leaves the index behind; a clear that cannot remove the
-index answers 500 and finishes when repeated. An evidence package never
-contains either.
+`recording-index/` and the replays of it (`recording-replays/`) right after it,
+before the events and every other step, so that no later failure leaves them
+behind; a clear that cannot remove one answers 500 and finishes when repeated.
+An evidence package never contains any of them.
 
 ## Cross-references
 

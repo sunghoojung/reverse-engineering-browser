@@ -388,7 +388,9 @@ void NativeResponseBodyCapture::Finish(const std::map<Key, Body>::iterator found
     }
   };
   if (stream.kept() == 0) {
-    stream.Abort();
+    stream.Abort(summary.state == NativeResponseBodyState::kEmpty
+                     ? NativeArtifactStreamAbortReason::kNothingToStore
+                     : NativeArtifactStreamAbortReason::kUnstated);
     if (open) {
       // Capture ended before any byte arrived.
       Refuse(body.parent, summary, NativeResponseBodyState::kNotCapturedArtifactUnavailable);
@@ -422,7 +424,7 @@ NativeResponseBodyCapture::Retained NativeResponseBodyCapture::Retain(
   // The receiver stores one blob per digest; a repeat names the first
   // artifact. The receiver discards the aborted stream.
   if (const auto shared = digests_.find(retained.digest); shared != digests_.end()) {
-    stream.Abort();
+    stream.Abort(NativeArtifactStreamAbortReason::kAlreadyStored);
     retained.artifact_id = shared->second;
     retained.shared = true;
     return retained;

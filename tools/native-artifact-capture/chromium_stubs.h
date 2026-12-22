@@ -438,6 +438,7 @@ class NativeArtifactSocketClient {
         }
         break;
       case NativeArtifactStreamOp::kAbort:
+        aborts.push_back(static_cast<NativeArtifactStreamAbortReason>(transfer->frame.value));
         transfers.erase(found);
         return true;
     }
@@ -449,6 +450,8 @@ class NativeArtifactSocketClient {
   // Refuses every data frame while open headers and whole items still queue.
   bool reject_data = false;
   std::map<std::uint64_t, std::unique_ptr<NativeArtifactTransfer>> transfers;
+  // The reason each aborted stream was given, in order.
+  std::vector<NativeArtifactStreamAbortReason> aborts;
 };
 enum class NativeArtifactBodyEnd : std::uint8_t { kSourceClosed, kSourceFailed, kTargetClosed };
 // Feeds the observer in forwarding-pipe-sized chunks and holds what it does not

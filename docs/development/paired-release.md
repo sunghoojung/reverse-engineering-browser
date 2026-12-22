@@ -234,6 +234,7 @@ debugger observations. An agent connected with
 | Session | Cases | Issue |
 | --- | --- | --- |
 | Content session | Baseline: Wasm `br_table` and `call_indirect`, the Canvas readback image, network and fingerprint surfaces | release notes |
+| Session with `REB_NATIVE_JS_DISPATCH_SITES` naming the workers' own interpreters (arm from a first session's workspaces) | A dedicated worker by URL, blob, data URL and module, a nested one, a script it loads with `importScripts`, a shared and a service worker and a paint and audio worklet each write `js_dispatch_observation` records with their realm, their own `frame_id` and the right owner; two workers of one script count ordinals from 0 apart; a worker ended with `terminate()` in its loop leaves the others recording; the launch line says `js_dispatch_workers=on`; a service worker started fresh, whose script runs its armed site once and compiles nothing more, either records it or writes the `compiled_before_arming` gap | worker dispatch |
 | Content session | A page that times its own `br_table` loop for five seconds: a refused step costs a few nanoseconds, and each one-second window keeps its 64 records of that function. Then let the session reach its time limit, with `--duration-seconds` a little longer than the loop, and do not end it by hand: the kept, identity and omitted counts add up to the steps the page made. A session ended by hand while a window is open loses that window's omitted count, and a loop that runs into the last 250 ms before the limit has steps nobody counts ([the last window](../../protocol/native-wasm-dispatch-v1.md#the-last-window)). Compare with `--wasm-every-record`, where every step still costs a call | #657, #672 |
 | Twin runs | `python3 tools/check-twin-runs.py --only none,content,no-wasm,default --runs 5 --output DIR` on the owned page. Read the `default` row against `none` and `no-wasm` as [its README](../../tools/twin_runs/README.md#on-the-next-brave-build) says: `wasm` and `worker` under 2 ms (119 and 85 on v0.6.0), `calls` at most 10 ms above `no-wasm` (87 on v0.6.0), and the watchful page on its open path in every run | #654, #660, #661, #672 |
 | Any paced session with a filled Wasm window | The broker's stop record is `reb-broker-stop-v2` with `queue_drops` 0 and `named_gaps` above 0, and `get_session_summary` has a `named_gap` check and no `queue_drops` check | #660 |
@@ -277,7 +278,16 @@ v0.6.0 Brave serves it; its live checks are in the contract's
 A Brave built with the recording patches also owes the complete recording
 live check, the start commands and the verdict `Recording COMPLETE (N of N
 streams are whole)` in
-[complete-recording-live-check.md](complete-recording-live-check.md).
+[complete-recording-live-check.md](complete-recording-live-check.md). One built
+with V8 patch `0039` also owes the replay program, from the distribution's output
+folder, since a component build has no such target:
+
+```sh
+cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay
+```
+
+It is not part of the browser or the app bundle. Keep it with the build it came
+from: it refuses a recording of another V8.
 
 ### 8. Package, pin and publish
 

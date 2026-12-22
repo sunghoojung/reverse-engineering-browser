@@ -9,6 +9,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 /// Sites one site file can arm, as in `protocol/native-js-dispatch-v1.md`:
 /// every one-byte record slot.
@@ -120,6 +121,17 @@ pub(crate) const SELECTOR_KINDS: [&str; 9] = [
     "object",
 ];
 
+/// Where a dispatch ran, by the payload's realm byte. Versions 1 to 3 were
+/// written for documents only.
+const REALMS: [&str; 6] = [
+    "document",
+    "dedicated-worker",
+    "shared-worker",
+    "service-worker",
+    "worklet",
+    "audio-worklet",
+];
+
 /// One decoded payload, before its offsets are mapped to artifact bytes.
 struct Payload {
     shape: &'static str,
@@ -133,12 +145,15 @@ struct Payload {
     handler: Option<(u32, u32, u32)>,
     activation: u32,
     parent: u32,
-    /// Versions 2 and 3: the record's ordinal among its site's records in the
-    /// configuration. Version 1: its per-site sample index.
+    /// The record's ordinal among its site's records in the configuration, of
+    /// its own thread since version 4. Version 1: its per-site sample index.
     site_sample: u32,
     /// The version 1 per-configuration sample index; later versions have none.
     sample: Option<u32>,
     sha256: [u8; 32],
+    realm: &'static str,
+    /// The context that created this one, if it has one.
+    owner: Option<u64>,
 }
 
 const NEW_ACTIVATION: u8 = 1;
@@ -148,24 +163,40 @@ const HANDLER_SPAN: u8 = 8;
 
 /// The payload table of `protocol/native-js-dispatch-v1.md`, rule by rule.
 /// Version 3 added the read and if ladder shapes; earlier versions keep the
-/// two shapes their builds could observe.
+/// two shapes their builds could observe. Version 4 added the realm and owner.
 fn payload(bytes: &[u8]) -> Option<Payload> {
     let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("fixed"));
     if bytes.len() != 128
-        || !matches!(u16_at(0), 1..=3)
+        || !matches!(u16_at(0), 1..=4)
         || u16_at(2) != 128
-        || bytes[80..].iter().any(|byte| *byte != 0)
+        || bytes[89..].iter().any(|byte| *byte != 0)
     {
         return None;
     }
     let shape = match bytes[4] {
         1 => "switch",
         2 => "indexed-call",
-        3 if u16_at(0) == 3 => "indexed-read",
-        4 if u16_at(0) == 3 => "compare-chain",
+        3 if u16_at(0) >= 3 => "indexed-read",
+        4 if u16_at(0) >= 3 => "compare-chain",
         _ => return None,
     };
+    let owner = u64::from_le_bytes(bytes[80..88].try_into().expect("fixed"));
+    let realm = if u16_at(0) >= 4 {
+        *REALMS.get(usize::from(bytes[88]).checked_sub(1)?)?
+    } else if bytes[88] == 0 {
+        "document"
+    } else {
+        return None;
+    };
+    // Only a worklet may go either way.
+    if match realm {
+        "dedicated-worker" => owner == 0,
+        "worklet" | "audio-worklet" => false,
+        _ => owner != 0,
+    } {
+        return None;
+    }
     let kind = *SELECTOR_KINDS.get(usize::from(bytes[5]).checked_sub(1)?)?;
     let (slot, flags) = (bytes[6], bytes[7]);
     let (script, anchor, length, selector) = (u32_at(8), u32_at(12), u32_at(16), u32_at(20));
@@ -219,6 +250,8 @@ fn payload(bytes: &[u8]) -> Option<Payload> {
         site_sample,
         sample,
         sha256: bytes[48..80].try_into().expect("fixed"),
+        realm,
+        owner: (owner != 0).then_some(owner),
     })
 }
 
@@ -265,12 +298,17 @@ fn decode(event: &Value) -> Option<Payload> {
 }
 
 /// The probe key of a valid record, for counting records whose script text
-/// no analyzed artifact has. Scoped like the workspace join.
+/// no analyzed artifact has. Scoped like the workspace join: a document's
+/// record to its frame, a worker's to its session, with an empty frame.
 pub(crate) fn event_key(event: &Value) -> Option<(String, String, [u8; 32], u32)> {
     let payload = decode(event)?;
     Some((
         event["session_id"].as_str()?.to_owned(),
-        event["frame_id"].as_str()?.to_owned(),
+        if payload.realm == "document" {
+            event["frame_id"].as_str()?.to_owned()
+        } else {
+            String::new()
+        },
         payload.sha256,
         payload.length,
     ))
@@ -283,10 +321,86 @@ pub(super) struct Observations {
     /// Malformed records, and records of this text whose positions do not
     /// fall on its UTF-16 boundaries.
     pub invalid: u64,
+    /// Every context the accepted records ran in, first seen first.
+    pub contexts: Vec<Context>,
 }
 
-/// Records of this artifact's text in its session and frame. Records of
-/// other text belong to other artifacts and are not counted here.
+/// One document's, worker's or worklet's accepted records of this text.
+pub(super) struct Context {
+    pub realm: &'static str,
+    pub id: String,
+    pub owner: Option<u64>,
+    pub accepted: u64,
+    pub retained: usize,
+}
+
+impl Observations {
+    pub(super) fn contexts_json(&self) -> Value {
+        self.contexts
+            .iter()
+            .map(|context| {
+                json!({"realm": context.realm, "context_id": context.id,
+                    "owner_context_id": context.owner.map(|owner| owner.to_string()),
+                    "accepted_count": context.accepted, "retained_count": context.retained})
+            })
+            .collect()
+    }
+
+    /// The omission for accepted records that have no row, naming contexts
+    /// while they fit.
+    pub(super) fn limit_omission(&self) -> Option<Value> {
+        if self.count == self.rows.len() as u64 {
+            return None;
+        }
+        let mut detail = format!(
+            "Kept {} of {} native JavaScript dispatch records, shared evenly between contexts",
+            self.rows.len(),
+            self.count
+        );
+        // The shorted contexts come first: they are what is missing.
+        let mut shown = self.contexts.iter().collect::<Vec<_>>();
+        shown.sort_by_key(|context| context.accepted == context.retained as u64);
+        for (index, context) in shown.iter().enumerate() {
+            let next = format!(
+                "{} {} {}: {} of {}",
+                if index == 0 { ":" } else { "," },
+                context.realm,
+                context.id,
+                context.retained,
+                context.accepted
+            );
+            // 240 is the omission's length limit; the rest is the tail below.
+            if detail.len() + next.len() > 200 {
+                detail.push_str(&format!(" and {} more", shown.len() - index));
+                break;
+            }
+            detail.push_str(&next);
+        }
+        Some(json!({"reason":"native-js-observation-limit","detail":detail}))
+    }
+}
+
+/// How many rows each context keeps: every context gets an equal share of
+/// `limit`, and what a small one leaves goes to the larger ones, so a busy
+/// document cannot take a worker's rows and no kept row is given up.
+fn shares(accepted: &[u64], limit: usize) -> Vec<usize> {
+    let mut order = (0..accepted.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&index| accepted[index]);
+    let mut shares = vec![0; accepted.len()];
+    let mut left = limit;
+    for (done, index) in order.into_iter().enumerate() {
+        let share = left / (accepted.len() - done);
+        shares[index] = usize::try_from(accepted[index]).map_or(share, |count| count.min(share));
+        left -= shares[index];
+    }
+    shares
+}
+
+/// Records of this artifact's text in its session: a document's only in the
+/// artifact's frame, a worker's or worklet's wherever the text was captured.
+/// The artifact of a worker's text can carry the page's frame, the worker's
+/// context or no frame, so its frame cannot be asked for. Records of other text belong to
+/// other artifacts and are not counted here.
 pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Observations {
     let mut output = Observations::default();
     if artifact["kind"] != "javascript"
@@ -305,12 +419,14 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
         .iter()
         .filter(|event| event["type"] == "js_dispatch_observation")
     {
-        if event["session_id"] != artifact["session_id"]
-            || event["frame_id"] != artifact["frame_id"]
-        {
+        if event["session_id"] != artifact["session_id"] {
             continue;
         }
+        let same_frame = event["frame_id"] == artifact["frame_id"];
         let Some(payload) = decode(event) else {
+            if !same_frame {
+                continue;
+            }
             // A malformed record is counted where its key names this text.
             output.invalid += u64::from(
                 hex::decode(event["payload"].as_str().unwrap_or(""))
@@ -320,7 +436,10 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
             );
             continue;
         };
-        if payload.sha256 != key.sha256 || payload.length != key.length {
+        if payload.sha256 != key.sha256
+            || payload.length != key.length
+            || (payload.realm == "document" && !same_frame)
+        {
             continue;
         }
         decoded.push((event, payload));
@@ -335,6 +454,8 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
         positions.extend([start, end]);
     }
     let offsets = utf8_offsets(&text, key.bom, &positions);
+    let mut accepted = Vec::with_capacity(decoded.len());
+    let mut known = HashMap::new();
     for (index, (event, payload)) in decoded.into_iter().enumerate() {
         let (Some(anchor), start, end) = (
             offsets[index * 3],
@@ -359,13 +480,34 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
             }
         };
         output.count += 1;
-        if output.rows.len() >= super::MAX_SAMPLES {
+        let id = event["frame_id"].as_str().unwrap_or("");
+        let context = *known.entry((payload.realm, id)).or_insert_with(|| {
+            output.contexts.push(Context {
+                realm: payload.realm,
+                id: id.to_owned(),
+                owner: payload.owner,
+                accepted: 0,
+                retained: 0,
+            });
+            output.contexts.len() - 1
+        });
+        output.contexts[context].accepted += 1;
+        accepted.push((event, payload, anchor, handler, context));
+    }
+    let counts = output.contexts.iter().map(|context| context.accepted);
+    let shares = shares(&counts.collect::<Vec<_>>(), super::MAX_SAMPLES);
+    for (event, payload, anchor, handler, context) in accepted {
+        if output.contexts[context].retained == shares[context] {
             continue;
         }
+        output.contexts[context].retained += 1;
         output.rows.push(json!({
             "event": super::event_reference(event),
             "monotonic_time_ns": event["monotonic_time_ns"],
             "thread_id": event["thread_id"],
+            "realm": payload.realm,
+            "context_id": event["frame_id"],
+            "owner_context_id": payload.owner.map(|owner| owner.to_string()),
             "shape": payload.shape,
             "site_slot": payload.slot,
             "script_id": payload.script,
@@ -459,7 +601,12 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
         .iter()
         .filter(|site| site.role == Role::InterpreterCandidate)
         .collect::<Vec<_>>();
-    if candidates.is_empty() {
+    let left_out = roles
+        .js_sites()
+        .iter()
+        .filter_map(|site| Some((site, site.ladder_left_out.as_deref()?)))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() && left_out.is_empty() {
         return None;
     }
     let key = source_key(bytes);
@@ -510,6 +657,14 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
             "reason": reason,
         }));
     }
+    // A ladder that may be ordinary code is never armed, and says so.
+    refused.extend(left_out.into_iter().map(|(site, reason)| {
+        json!({
+            "byte_offset": site.byte_offset,
+            "instruction": site.instruction,
+            "reason": reason,
+        })
+    }));
     // base::JSONWriter writes sorted keys without whitespace; serde_json
     // maps are sorted, so the compact rendering is the canonical file.
     let file = (!sites.is_empty())
@@ -616,8 +771,19 @@ pub(super) mod tests {
             put(b, 44, site_sample, 2);
             put(b, 46, sample, 2);
         };
-        let rejected: [Mutation<'_>; 19] = [
-            ("version", &|b| b[0] = 4),
+        let rejected: [Mutation<'_>; 26] = [
+            ("version", &|b| b[0] = 5),
+            ("realm before version 4", &|b| b[88] = 1),
+            ("owner before version 4", &|b| b[87] = 1),
+            ("no realm", &|b| b[0] = 4),
+            ("realm", &|b| (b[0], b[88]) = (4, 7)),
+            ("document owner", &|b| (b[0], b[88], b[87]) = (4, 1, 1)),
+            ("service worker owner", &|b| {
+                (b[0], b[88], b[80]) = (4, 4, 1)
+            }),
+            ("dedicated worker without owner", &|b| {
+                (b[0], b[88]) = (4, 2)
+            }),
             ("version zero", &|b| b[0] = 0),
             ("size", &|b| b[2] = 127),
             ("shape", &|b| {
@@ -650,6 +816,22 @@ pub(super) mod tests {
         ];
         for (name, change) in rejected {
             assert!(!mutate(change), "{name}");
+        }
+        for (realm, name) in REALMS.iter().enumerate() {
+            for owner in [0, 1 << 63] {
+                let mut bytes = base;
+                (bytes[0], bytes[88]) = (4, realm as u8 + 1);
+                bytes[80..88].copy_from_slice(&u64::to_le_bytes(owner));
+                let valid = match *name {
+                    "dedicated-worker" => owner != 0,
+                    "worklet" | "audio-worklet" => true,
+                    _ => owner == 0,
+                };
+                assert_eq!(payload(&bytes).is_some(), valid, "{name} {owner}");
+                if let Some(row) = payload(&bytes) {
+                    assert_eq!((row.realm, row.owner.unwrap_or(0)), (*name, owner));
+                }
+            }
         }
         // Version 2 takes every slot and ordinal; version 1 stays readable.
         let last = {
@@ -754,6 +936,127 @@ pub(super) mod tests {
             &[event(4, &record(astral, 1, 0))],
         );
         assert_eq!((output.count, output.invalid), (0, 1));
+    }
+
+    #[test]
+    fn a_busy_document_cannot_take_a_workers_rows() {
+        let source = "switch (x) {}";
+        let limit = crate::vm_opcode::MAX_SAMPLES;
+        let artifact = json!({"kind":"javascript","session_id":"1","frame_id":"1"});
+        let mut events = (1..=limit as u64 + 10)
+            .map(|sequence| event(sequence, &record(source, 0, 7)))
+            .collect::<Vec<_>>();
+        let output = collect(&artifact, source.as_bytes(), &events[..limit]);
+        assert!(output.rows.len() == limit && output.limit_omission().is_none());
+        let mut bytes = record(source, 0, 7);
+        (bytes[0], bytes[88], bytes[80]) = (4, 2, 1);
+        for (offset, context) in ["77", "78", "77"].iter().enumerate() {
+            let mut worker = event(limit as u64 + 11 + offset as u64, &bytes);
+            worker["frame_id"] = json!(context);
+            events.push(worker);
+        }
+        let output = collect(&artifact, source.as_bytes(), &events);
+        assert_eq!(
+            (output.count, output.rows.len()),
+            (limit as u64 + 13, limit)
+        );
+        let contexts = output
+            .contexts
+            .iter()
+            .map(|context| {
+                (
+                    context.realm,
+                    &*context.id,
+                    context.accepted,
+                    context.retained,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            contexts,
+            [
+                ("document", "1", limit as u64 + 10, limit - 3),
+                ("dedicated-worker", "77", 2, 2),
+                ("dedicated-worker", "78", 1, 1),
+            ]
+        );
+        for context in &output.contexts {
+            let rows = output.rows.iter().filter(|row| {
+                row["realm"] == context.realm && row["context_id"] == context.id.as_str()
+            });
+            assert_eq!(rows.count(), context.retained, "{}", context.id);
+        }
+        let omission = output.limit_omission().unwrap();
+        assert_eq!(
+            omission["detail"],
+            "Kept 4096 of 4109 native JavaScript dispatch records, shared evenly between \
+             contexts: document 1: 4093 of 4106, dedicated-worker 77: 2 of 2, \
+             dedicated-worker 78: 1 of 1"
+        );
+    }
+
+    #[test]
+    fn row_shares_fill_the_limit_and_differ_only_where_a_context_is_small() {
+        for (accepted, limit, expected) in [
+            (&[][..], 4, &[][..]),
+            (&[2, 1], 4, &[2, 1]),
+            (&[9, 1, 9], 9, &[4, 1, 4]),
+            (&[9, 9, 9], 10, &[3, 3, 4]),
+            (&[1, 100, 3], 8, &[1, 4, 3]),
+            (&[1, 1, 1], 2, &[0, 1, 1]),
+        ] {
+            assert_eq!(shares(accepted, limit), expected, "{accepted:?} {limit}");
+        }
+        // More contexts than names fit still make a bounded sentence.
+        let many = Observations {
+            count: 5000,
+            contexts: (0..5000u64)
+                .map(|index| Context {
+                    realm: "dedicated-worker",
+                    id: (u64::MAX - index).to_string(),
+                    owner: Some(1),
+                    accepted: 1,
+                    retained: usize::from(index > 903),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let detail = many.limit_omission().unwrap()["detail"].clone();
+        let detail = detail.as_str().unwrap();
+        assert!(detail.len() <= 240 && detail.ends_with(" more"), "{detail}");
+        assert!(detail.contains(": 0 of 1"), "{detail}");
+    }
+
+    #[test]
+    fn a_worker_record_joins_its_text_in_any_frame_of_the_session() {
+        let source = "switch (x) {}";
+        let mut bytes = record(source, 0, 7);
+        (bytes[0], bytes[88], bytes[80]) = (4, 2, 1);
+        let mut worker = event(1, &bytes);
+        worker["frame_id"] = json!("77");
+        // The text a worker compiled is an artifact of no frame, or one of a
+        // page that ran the same text first.
+        for frame in ["0", "1", "9"] {
+            let artifact = json!({"kind":"javascript","session_id":"1","frame_id":frame});
+            let output = collect(&artifact, source.as_bytes(), std::slice::from_ref(&worker));
+            assert_eq!((output.count, output.invalid), (1, 0), "{frame}");
+            let row = &output.rows[0];
+            assert_eq!(
+                (&row["realm"], &row["context_id"], &row["owner_context_id"]),
+                (&json!("dedicated-worker"), &json!("77"), &json!("1"))
+            );
+            let other = json!({"kind":"javascript","session_id":"2","frame_id":frame});
+            assert_eq!(
+                collect(&other, source.as_bytes(), std::slice::from_ref(&worker)).count,
+                0
+            );
+        }
+        assert_eq!(event_key(&worker).unwrap().1, "");
+        let document = event(2, &record(source, 0, 7));
+        assert_eq!(event_key(&document).unwrap().1, "1");
+        let artifact = json!({"kind":"javascript","session_id":"1","frame_id":"0"});
+        let output = collect(&artifact, source.as_bytes(), &[document]);
+        assert_eq!(output.count, 0, "a document's record needs its frame");
     }
 
     fn exported(source: &str) -> Option<Value> {
@@ -1248,7 +1551,7 @@ pub(super) mod tests {
 
     const FIXTURE: &[u8] =
         include_bytes!("../../../tools/fixtures/native-js-dispatch/two-level-vm.js");
-    const GOLDEN_VALID: [&str; 11] = [
+    const GOLDEN_VALID: [&str; 15] = [
         "default",
         "indexed",
         "nested",
@@ -1260,6 +1563,10 @@ pub(super) mod tests {
         "version-2",
         "indexed-read",
         "compare-chain",
+        "version-3",
+        "dedicated-worker",
+        "service-worker",
+        "worklet-without-owner",
     ];
 
     fn golden(exe: &str, case: &str) -> Value {
@@ -1298,6 +1605,13 @@ pub(super) mod tests {
             "truncated",
             "shape",
             "version-2-shape",
+            "worker-without-owner",
+            "document-owner",
+            "shared-worker-owner",
+            "realm-zero",
+            "realm",
+            "version-3-realm",
+            "version-3-owner",
             "compare-chain-handler",
             "kind",
             "version-1-slot",
@@ -1340,10 +1654,12 @@ pub(super) mod tests {
             }
         }
         // The product path: the owned fixture, every valid record but the
-        // wide-identity one, through the store, workspace and schema.
+        // wide-identity one, and a worker of its document, through the store,
+        // workspace and schema.
         let root = tempfile::tempdir().unwrap();
         let events = GOLDEN_VALID[..5]
             .iter()
+            .chain(&["dedicated-worker"])
             .map(|case| golden(&exe, case))
             .collect::<Vec<_>>();
         let manifest = golden_artifact(root.path(), &events[0]);
@@ -1364,7 +1680,14 @@ pub(super) mod tests {
         .unwrap();
         let workspace = &document["workspaces"][0];
         assert_eq!(workspace["runtime"], "javascript", "{document:#}");
-        assert_eq!(workspace["native_js_observation_count"], 5);
+        assert_eq!(workspace["native_js_observation_count"], 6);
+        let rows = workspace["native_js_observations"].as_array().unwrap();
+        let worker = rows
+            .iter()
+            .find(|row| row["realm"] == "dedicated-worker")
+            .unwrap();
+        assert_eq!(worker["owner_context_id"], rows[0]["context_id"]);
+        assert_ne!(worker["context_id"], rows[0]["context_id"]);
         let claims = workspace["observed_claims"].as_array().unwrap();
         assert!(claims.iter().all(|claim| claim["stream"] == "native-js"));
         assert_eq!(claims.len(), 4, "{claims:#?}");

@@ -22,7 +22,7 @@ from unittest import mock
 from agent_swarm import owned_vm
 from agent_swarm.backend import Backend
 from vmre_kit import bytecode, machine, verbs
-from vmre_kit.mcp import TARGET
+from vmre_kit.mcp import TARGET, Refused
 from vmre_kit.session import NotAuthorized, Session
 
 TOOL = Path(__file__).resolve().parent / "vmre.py"
@@ -50,7 +50,10 @@ def byte_machine() -> tuple[bytes, int]:
 
 
 class Overlay:
-    """A connection whose named tools are answered here. Everything else goes to `under`, if there is one."""
+    """A connection whose named tools are answered here. Everything else goes to `under`, if there is one.
+
+    A tool that `under` also lists is asked there first, so a call the real input schema refuses fails the test
+    and is not answered by the stand-in."""
 
     def __init__(self, answers: dict, under=None):
         self.answers, self.under, self.calls = answers, under, []
@@ -59,6 +62,12 @@ class Overlay:
     def call(self, tool: str, /, **arguments) -> dict:
         self.calls.append((tool, arguments))
         if tool in self.answers:
+            if self.under and tool in self.under.tools:
+                try:
+                    self.under.call(tool, **arguments)
+                except Refused as error:
+                    if "input schema" in error.message:
+                        raise AssertionError(f"{tool} {arguments}: {error.message}") from error
             return self.answers[tool](**arguments)
         return self.under.call(tool, **arguments)
 
@@ -122,6 +131,36 @@ class Pure(unittest.TestCase):
         text = captured(lambda: verbs.scan(whole, verbs.Options(Path("unused"), requests=9000, rows=99)))
         self.assertIn("5000 requests that send data\n", text)
         self.assertNotIn("shown", text)
+
+    def test_a_session_with_nothing_to_judge_by_says_what_it_looked_at(self) -> None:
+        def page(key, rows):
+            return lambda **_: {key: rows, "query": {"limited": False, "budget_exhausted": False}}
+        artifacts = [{"artifact_id": "7", "kind": "dynamic_javascript", "byte_size": 90, "sha256": "a"},
+                     {"artifact_id": "9", "kind": "bytecode_buffer", "byte_size": 270, "sha256": "b"}]
+        session = Session(Overlay({
+            "get_requests": lambda **_: {"facets": {"domains": []}, "matching": 0, "through": 9, "index": {"complete": True},
+                                         "requests": []},
+            "get_artifacts": lambda kind=None, **_: page("artifacts", [a for a in artifacts if kind in (None, a["kind"])])(),
+            "get_events": page("events", []), "list_recording_streams": lambda **_: {"recorded": False, "streams": []},
+            "get_session_summary": lambda **_: {"events": {"by_type": []}}}))
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertIn("interpreters not judged: there is nothing to judge by", text)
+        self.assertNotIn("no interpreter", text)
+        self.assertIn("could hold one: 1 dynamic_javascript, code compiled from a string; newest artifacts 7 (90 bytes)",
+                      text)
+        self.assertIn("1 bytecode_buffer, saved byte buffers", text)
+        self.assertIn("JavaScript: not observed", text)
+
+    def test_the_selector_is_shifted_only_as_the_code_says(self) -> None:
+        def note(switch: str) -> str:
+            session = mock.Mock()
+            session.readable.return_value = [((90, 120), switch)]
+            return machine.selector_note(session, machine.Site("s", "1", 0, 100, 1, 1, "samples", True))
+        self.assertIn("`l2` = selector + 4 (mod 2^32)", note("switch (l2 - 4) {"))
+        self.assertIn("`l7 = i32.load(p0)` = selector - 1", note("switch ((l7 = i32.load(p0)) + 1) {"))
+        self.assertIn("the selector is `i32.load8_u(l1, offset 77)` itself", note("switch (i32.load8_u(l1, offset 77)) {"))
+        self.assertIn("no fixed offset", note("switch (i32.load((i32.load(p1) & 127) << 2) - 2) {"))
+        self.assertNotIn("= selector", note("switch ((l2 - 4) & (l3 + 1)) {"))
 
     def test_builds_without_a_module_says_so(self) -> None:
         session = Session(Overlay({"get_artifacts": lambda **_: {
@@ -280,6 +319,31 @@ class OnASession(unittest.TestCase):
             files = list(Path(folder).iterdir())
             self.assertEqual(len(files), 1)
             return session, files[0], text, files[0].read_text()
+
+    def test_the_stack_of_a_request_is_asked_for_as_the_schema_wants_it(self) -> None:
+        with self.backend.client("--permission", "read-only") as client:
+            session = Session(client)
+            text, _ = verbs._stack(session, {"id": "4242:R65154:795657"})
+        self.assertEqual((text, session.missing), ("not recorded", []))
+
+    def test_call_indirect_samples_are_an_interpreter(self) -> None:
+        def indirect(type="", **_):
+            rows = [{"artifact_id": BYTE_MACHINE, "monotonic_time_ns": str(1000 * index), "wasm_observation": {
+                "status": "decoded", "function_index": 1, "module_byte_offset": self.site, "slot": 5 + index % 3,
+                "resolution": "resolved", "callee_function_index": index % 3}} for index in range(30)]
+            rows = rows if "wasm_indirect_observation" in type.split(",") else []
+            return {"events": rows, "query": {"limited": False, "budget_exhausted": False, "next_after": None}}
+        with self.backend.client("--permission", "full") as client:
+            session = Session(Overlay({"get_events": indirect}, client))
+            options = verbs.Options(Path("unused"), function=1)
+            scanned = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"), rows=99)))
+            listed = captured(lambda: verbs.program(session, options))
+            with self.assertRaisesRegex(verbs.Failed, "function 999"):
+                verbs.program(session, verbs.Options(Path("unused"), function=999))
+        self.assertIn(f"function 1 at byte {self.site} of artifact {BYTE_MACHINE}: 30 steps, 3 handlers, from samples, "
+                      "by call_indirect\n", scanned)
+        self.assertIn("table slots: f0=5, f1=6, f2=7", listed)
+        self.assertIn("[x5: f0 f1 f2 f0 f1 f2]", listed)
 
     def test_recipe_reads_the_counter_and_the_program(self) -> None:
         _, path, text, written = self.recipe("full")

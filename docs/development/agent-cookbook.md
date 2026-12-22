@@ -63,6 +63,9 @@ checks:
 - `js_dispatch_sites_left_out`: the running Brave is older than some of the
   armed JavaScript dispatch shapes, so `count` sites record nothing. That is
   not evidence that the code did not run.
+- `js_dispatch_workers_unsupported`: the running Brave arms JavaScript dispatch
+  sites in documents only, so workers that run them record nothing. With
+  `js_dispatch_workers_unknown` the launcher could not tell.
 - `browser_internal_excluded`: `chrome:`, `devtools:` and WebUI pages were
   counted, not recorded. Not a loss; see `exclusions`.
 - `final_headers_missing`: requests that ended with provisional headers only.
@@ -697,6 +700,14 @@ wasm_annotation_action {"body": {"action": "carry_wasm_annotations", "artifact_i
 
 `copied` and `skipped` count entries by kind and reason; `skipped_functions`
 lists what to look at by hand. Nothing the new build already has is replaced.
+A copied entry shows `name_carried_from`, `comment_carried_from` or
+`carried_from` in `get_wasm_annotations` until somebody writes it again.
+
+To list the functions a module's tables hold, the ones no run chose included:
+
+```text
+inspect_wasm {"artifact_id": "9", "sections": "element"}
+```
 
 ## 27. Run one Wasm function offline against test vectors
 

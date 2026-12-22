@@ -15,6 +15,7 @@
 namespace reb {
 namespace artifact_detail {
 
+std::string DigestHex(const std::array<std::uint8_t, 32>& digest);
 bool IsZeroDigest(const std::array<std::uint8_t, 32>& digest) noexcept;
 void SaturatingAdd(std::uint64_t& value, std::uint64_t increment) noexcept;
 

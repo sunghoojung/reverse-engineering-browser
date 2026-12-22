@@ -539,10 +539,10 @@ index 00000000..b45504ed
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..42c89e11
+index 00000000..cb838f6b
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
-@@ -0,0 +1,905 @@
+@@ -0,0 +1,911 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1314,12 +1314,18 @@ index 00000000..42c89e11
 +    }
 +    return real_[found->second[0]].Get(isolate_);
 +  }
-+  // An object of a template without a class.
++  // An object of a template without a class, such as one the embedder's own
++  // bindings hand out. It is an object of the embedder's to V8 too, and what it
++  // holds the recording shows being put on it.
++  if (name == "Object" && entity.kind == reb::EntityKind::kHostObject) {
++    v8::Local<v8::FunctionTemplate> made = v8::FunctionTemplate::New(isolate_);
++    Behave(made->InstanceTemplate(), name, 0);
++    return made->InstanceTemplate()->NewInstance(Context()).ToLocalChecked();
++  }
 +  auto behaves = behaviour_.classes.find("Object");
 +  if (name == "Object" && behaves != behaviour_.classes.end() &&
 +      !behaves->second.interceptors.empty() &&
-+      (entity.kind == reb::EntityKind::kHostObject ||
-+       entity.kind == reb::EntityKind::kOther)) {
++      entity.kind == reb::EntityKind::kOther) {
 +    v8::Local<v8::ObjectTemplate> made = v8::ObjectTemplate::New(isolate_);
 +    Behave(made, name, 0);
 +    return made->NewInstance(Context()).ToLocalChecked();
@@ -2849,7 +2855,7 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..47e0bc4f
+index 00000000..b48142f0
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
 @@ -0,0 +1,2113 @@
@@ -4060,9 +4066,9 @@ index 00000000..47e0bc4f
 +// it again, and every word of what follows is compared.
 +bool Replayer::LookUpBeforeWrite(const HostRecord& call,
 +                                 const HostRecord& write) {
-+  constexpr uint32_t kNamedGet = 12, kSetProperty = 1;
++  constexpr uint32_t kNamedGet = 12, kSetProperty = 1, kDefineProperty = 3;
 +  if (call.payload >> 42 != kNamedGet || write.kind != reb::kRecordWrite ||
-+      KindOf(write) != kSetProperty ||
++      (KindOf(write) != kSetProperty && KindOf(write) != kDefineProperty) ||
 +      !Is(call.words[0], Tag::kObject) ||
 +      !IsNamedProperties(reb::ObjectNumber(call.words[0]))) {
 +    return false;

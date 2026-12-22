@@ -174,6 +174,7 @@ enum AgentCoreChecks {
     let backend = api.deletingLastPathComponent().appendingPathComponent("origin-trace-backend")
     checkRoutes()
     checkPermissions()
+    await checkAgentConnections(api: api)
 
     // The proxy against a loopback stand-in: the key is added natively, the
     // page's credentials are dropped, and the stream arrives on event boundaries.
@@ -514,6 +515,61 @@ enum AgentCoreChecks {
 
   // The dock's saved choices: any level, Full access included, survives an
   // app run in a user-only file; anything unknown is dropped on load.
+  // Settings' Connect a coding agent: the copied command and configuration
+  // name a server that starts and lists tools at the chosen level.
+  @MainActor
+  static func checkAgentConnections(api: URL) async {
+    let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("reb agent's connection \(UUID().uuidString)")
+    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let live = StandIn()
+    let endpoint = folder.appendingPathComponent("reb-api.endpoint")
+    try! (live.url.absoluteString + "\n").write(to: endpoint, atomically: true, encoding: .utf8)
+    // The publisher holds this lock for as long as its session runs.
+    let published = open(endpoint.path, O_RDONLY)
+    check(published >= 0 && flock(published, LOCK_EX) == 0, "the endpoint file is published")
+    defer { close(published) }
+    check(AgentConnection.endpointPath(environment: [:], home: "/Users/x") == "/Users/x/.config/origin-trace/reb-api.endpoint"
+      && AgentConnection.endpointPath(environment: ["REB_ACTIVE_ENDPOINT_FILE": "/a/e"], home: "/Users/x") == "/a/e",
+      "the endpoint file live sessions publish")
+    for level in AgentPermission.allCases {
+      var connection = AgentConnection(client: .other, level: level, apiPath: api.path, endpointPath: endpoint.path)
+      let config = try! JSONSerialization.jsonObject(with: Data(connection.text.utf8)) as! [String: Any]
+      let server = (config["mcpServers"] as! [String: Any])["origin-trace"] as! [String: Any]
+      check(server["command"] as? String == api.path, "the configuration names the bundled reb-api")
+      // A shell reads the command back into the same words, spaces and quotes included.
+      for client in [AgentClient.claude, .codex] {
+        connection.client = client
+        let shell = Process(), output = Pipe()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.arguments = ["-c", "printf '%s\\n' \(connection.text)"]
+        shell.standardOutput = output
+        try! shell.run()
+        let words = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+          .split(separator: "\n").map(String.init)
+        shell.waitUntilExit()
+        check(words.first == (client == .claude ? "claude" : "codex")
+          && Array(words.drop { $0 != "--" }.dropFirst()) == [api.path] + connection.arguments,
+          "\(client.label) \(level.rawValue): \(words)")
+      }
+      live.enqueue(lines: [json(["status": "ok", "instance_id": "1:2", "capture_mode": "live", "broker_connected": true])])
+      let mcp = AgentMCPClient(
+        executable: URL(fileURLWithPath: server["command"] as! String), arguments: server["args"] as! [String],
+        onExit: { _, _ in })
+      try! mcp.start()
+      _ = try! await mcp.request("initialize", params: ["protocolVersion": "2025-06-18", "capabilities": [String: Any](),
+        "clientInfo": ["name": "check", "version": "1"]])
+      try! mcp.notify("notifications/initialized")
+      let listed = try! await mcp.request("tools/list", params: [:])
+      let names = Set((listed["tools"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String })
+      mcp.terminate()
+      check(names.contains("get_requests"), "\(level.rawValue) lists the reads: \(names.count)")
+      check(names.contains("capture_action") == (level >= .ask), "\(level.rawValue): actions from Ask for actions up")
+      check(names.contains("get_artifact_text") == (level == .full) && names.contains("start_live_session") == (level == .full),
+        "\(level.rawValue): content and sessions at Full access only")
+    }
+  }
+
   static func checkPreferences() {
     let support = URL(fileURLWithPath: "/Users/x/Library/Application Support", isDirectory: true)
     check(AgentPreferences.storeURL(environment: [:], applicationSupport: support).path

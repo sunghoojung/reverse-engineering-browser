@@ -254,14 +254,17 @@ pub(super) fn nested(inputs: &Inputs<'_>, derived: &mut Derived) {
     }
 }
 
-/// (session, process, thread, activation) of a native JavaScript row.
-type Activation = (String, u64, u64, u64);
+/// (session, process, thread, context, activation) of a native JavaScript row.
+/// Activation IDs restart in each isolate, and a thread ID is used again after
+/// a worker ends, so the context keeps two workers apart.
+type Activation = (String, u64, u64, String, u64);
 
 fn activation(row: &Value, id: u64) -> Option<Activation> {
     Some((
         row["event"]["session_id"].as_str()?.to_owned(),
         row["event"]["process_id"].as_u64()?,
         row["thread_id"].as_u64()?,
+        row["context_id"].as_str()?.to_owned(),
         id,
     ))
 }

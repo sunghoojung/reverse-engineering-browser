@@ -374,7 +374,9 @@ an interpreter-candidate site of the same metered classification:
 
 Producer 2.17.0 adds `native-js`. Each row of `native_js_observations` is one
 [native JavaScript dispatch record](native-js-dispatch-v1.md) of this
-artifact's script text, in the artifact's session and frame: the record's
+artifact's script text in the artifact's session. A document's record must
+also be of the artifact's frame; a worker's or worklet's joins the text
+wherever it was captured (see producer 2.23.0 below). The record's
 UTF-16LE SHA-256 and length equal the artifact decoded as strict UTF-8 with
 one leading U+FEFF removed. Its UTF-16 anchor and handler positions are mapped
 back to artifact bytes; a position that is not a UTF-16 boundary of that text
@@ -389,7 +391,13 @@ one). An indexed-call claim's static claim is the table entry for the opcode: it
 `agrees` when the entry's bytes contain the invoked function's span and
 `disagrees` otherwise, including a handler outside this script, as when a table
 entry was replaced at run time. `native_js_observation_count` counts every
-accepted record; at most 4096 rows are retained.
+accepted record; at most 4096 rows are retained. Producer 2.23.0 shares those
+rows evenly between the contexts the records ran in, and what a small context
+leaves goes to the larger ones, so a busy document cannot take a worker's
+rows. Each context keeps its first records. `native_js_contexts` lists every
+context in the order first seen, with its `realm`, `context_id`,
+`owner_context_id`, `accepted_count` and `retained_count`. Earlier producers
+kept the first 4096 records of all contexts together and have no such list.
 
 Producer 2.18.0 reads payload version 2, which records every dispatch of up to
 256 armed sites. Its rows take any `site_slot` from 0 to 255, its
@@ -406,6 +414,19 @@ claims are kept apart by read, so they show which handler picked the next one.
 A `compare-chain` row gives a `compare-case` claim with the compared value; it
 does not say which arm ran, and recovery names no handler for an if ladder, so
 its static claim is never `agrees` or `disagrees`.
+
+Producer 2.23.0 reads payload version 4 and adds three fields to every native
+JavaScript row. `realm` says where the dispatch ran (`document`,
+`dedicated-worker`, `shared-worker`, `service-worker`, `worklet` or
+`audio-worklet`). `context_id` is the record's `frame_id`: the document's frame,
+or the worker's own context, which is the execution context of its
+`script_compiled` records and a `frame_id` filter of `get_events`.
+`owner_context_id` is the `context_id` of the document or worker that created
+it, or null. A document's row needs an artifact of its frame; a worker's row
+joins every artifact of the session with its text, so a page and a worker that
+run one script share a workspace and its claims, and the rows tell them apart.
+Nesting links two activations only in one thread and one `context_id`. Rows of
+earlier producers have none of the three fields and were documents'.
 
 Producer 2.19.0 reads a native Wasm `sample_index` as its capture
 configuration's ordinal for that stream, from 0 to 4294967294, because the
@@ -481,12 +502,13 @@ Producers before 2.21.0 kept 256 claims and named the rest
 `native-js-observation-unsited` (no classified site of that shape at the
 anchor) and `native-js-selector-not-integer`; malformed records of this text
 are `native-js-observation-invalid`, and retention past 4096 rows is
-`native-js-observation-limit`. Renderer losses named by
+`native-js-observation-limit`, whose detail names the contexts that lost rows
+and how many each kept. Renderer losses named by
 `native_js_dispatch_*` gaps in the artifact's session become one
 `native-js-dispatch-incomplete` omission listing each reason and count. The
 analysis input coverage counts records whose script text no analyzed
-JavaScript artifact of their session and frame has as
-`native-js-observation-unmatched`.
+JavaScript artifact has as `native-js-observation-unmatched`: none of their
+session and frame for a document's record, none of their session for a worker's.
 
 `nested_guests` lists every inner interpreter. For WebAssembly, a
 native guest activation becomes a nested guest when its invocation marker
@@ -530,7 +552,7 @@ Lab acceptance.
 
 Producer 2.17.0 also links JavaScript nested guests through native JavaScript
 records, with `runtime` `javascript`. Rows group into activations by session,
-process, renderer thread and activation ID. An activation whose first retained
+process, renderer thread, `context_id` and activation ID. An activation whose first retained
 row names a nonzero `parent_activation_id` is a nested guest when the parent
 activation's rows are retained, the parent's last row before the child's first
 is at another interpreter-candidate site, and neither site is `threaded`: a
@@ -570,7 +592,10 @@ the chain; before 2.22.0 every aliased call, self call and if ladder),
 arms another site), `js-dispatch-site-limit` past the 256 sites a site file can
 arm (the record's one-byte slot), or
 `js-dispatch-source-not-utf8`. `omitted_refused_count` is always 0; earlier
-revisions listed 64 refused sites and counted the rest there. The file is served by `get_vm_opcode_workspace`;
+revisions listed 64 refused sites and counted the rest there. An if ladder that
+may be ordinary code over a buffer is not a candidate and is listed there too,
+with its [`js-dispatch-ladder-*` reason](vm-dispatch-classification-v1.md#if-ladders);
+a workspace with only such sites carries `js_dispatch_arming` with no sites. The file is served by `get_vm_opcode_workspace`;
 for example `reb-api get_vm_opcode_workspace` piped to
 `jq -r '.workspaces[] | select(.interpreter_artifact_id == "12") | .js_dispatch_arming.file'`
 writes it for `REB_NATIVE_JS_DISPATCH_SITES`. Exporting arms nothing.

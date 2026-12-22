@@ -982,6 +982,13 @@
           "type": "integer",
           "minimum": 0
         },
+        "native_js_contexts": {
+          "description": "Producer 2.23.0 and later: every document, worker and worklet the accepted records ran in, in the order first seen, with how many of its records were accepted and how many have a row.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/nativeJsContext"
+          }
+        },
         "js_dispatch_arming": {
           "$ref": "#/$defs/jsDispatchArming"
         }
@@ -2811,7 +2818,7 @@
             "multiplexer",
             "other"
           ],
-          "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
+          "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. An if ladder with selector.ladder_left_out is never a candidate. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
         },
         "confidence": {
           "const": "structural"
@@ -2935,6 +2942,14 @@
             "through_helper": {
               "type": "boolean",
               "description": "The selector is the value a statically bound helper call returns, followed into the helper: a JavaScript function, unreassigned binding or this method, or a Wasm function whose result is a fetch at a global or frame-slot position it advances. It does not change the role."
+            },
+            "ladder_left_out": {
+              "enum": [
+                "js-dispatch-ladder-walks-in-order",
+                "js-dispatch-ladder-scans-ahead",
+                "js-dispatch-ladder-position-unknown"
+              ],
+              "description": "JavaScript if ladders only: why a ladder that the other fields would make a candidate is not one. Present only then, and the role is other. VM detector producers before 1.17.0 never write it."
             }
           }
         },
@@ -4193,8 +4208,53 @@
         }
       ]
     },
+    "nativeJsContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "realm",
+        "context_id",
+        "owner_context_id",
+        "accepted_count",
+        "retained_count"
+      ],
+      "properties": {
+        "realm": {
+          "enum": [
+            "document",
+            "dedicated-worker",
+            "shared-worker",
+            "service-worker",
+            "worklet",
+            "audio-worklet"
+          ]
+        },
+        "context_id": {
+          "$ref": "#/$defs/nativeNonzeroUint64"
+        },
+        "owner_context_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nativeNonzeroUint64"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "accepted_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "retained_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4096
+        }
+      }
+    },
     "nativeJsObservation": {
-      "description": "Producer 2.17.0 and later: one native JavaScript dispatch record of this artifact's script text, in the artifact's session and frame. Offsets are artifact bytes; start and end are the UTF-16 positions V8 reported.",
+      "description": "Producer 2.17.0 and later: one native JavaScript dispatch record of this artifact's script text, in the artifact's session and, for a document, its frame. Offsets are artifact bytes; start and end are the UTF-16 positions V8 reported.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -4228,6 +4288,32 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 4294967295
+        },
+        "realm": {
+          "description": "Producer 2.23.0 and later: where the dispatch ran. Payload versions 1 to 3 were written for documents only.",
+          "enum": [
+            "document",
+            "dedicated-worker",
+            "shared-worker",
+            "service-worker",
+            "worklet",
+            "audio-worklet"
+          ]
+        },
+        "context_id": {
+          "description": "Producer 2.23.0 and later: the event's frame_id, the document's frame or the worker's own context.",
+          "$ref": "#/$defs/nativeNonzeroUint64"
+        },
+        "owner_context_id": {
+          "description": "Producer 2.23.0 and later: the context_id of the document or worker that created a dedicated worker or worklet; null when the record names none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/nativeNonzeroUint64"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "shape": {
           "enum": [
@@ -4545,7 +4631,10 @@
                   "js-dispatch-anchor-unresolved",
                   "js-dispatch-read-shared",
                   "js-dispatch-site-limit",
-                  "js-dispatch-source-not-utf8"
+                  "js-dispatch-source-not-utf8",
+                  "js-dispatch-ladder-walks-in-order",
+                  "js-dispatch-ladder-scans-ahead",
+                  "js-dispatch-ladder-position-unknown"
                 ]
               }
             }

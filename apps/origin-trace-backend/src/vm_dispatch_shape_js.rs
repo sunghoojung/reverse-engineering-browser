@@ -14,6 +14,8 @@ use std::{
 
 #[path = "vm_dispatch_shape_js/index.rs"]
 mod index;
+#[path = "vm_dispatch_shape_js/ladder.rs"]
+mod ladder;
 #[path = "vm_dispatch_shape_js/parse.rs"]
 mod parse;
 #[path = "vm_dispatch_shape_js/trace.rs"]
@@ -182,6 +184,8 @@ struct Write {
     span: Span,
     function: Option<NodeId>,
     arithmetic: bool,
+    /// Moves by a fixed amount: `++`, `+= 1`, `p = p - 4`.
+    step: bool,
 }
 /// One write of a binding: where it stands and the function it runs in.
 #[derive(Clone, Copy)]
@@ -198,6 +202,8 @@ struct Candidate<'a> {
     arms: Option<u64>,
     strings: bool,
     probe: Probe,
+    /// An if ladder only: the comparisons that make it one.
+    tests: Vec<NodeId>,
 }
 /// Where the native dispatch probe anchors a site, from the AST alone.
 #[derive(Clone, Copy)]
@@ -312,6 +318,10 @@ struct Facts<'s, 'a> {
     opaque_extends: bool,
     this_computed_write: bool,
     candidates: Vec<Candidate<'a>>,
+    /// Every indexed or accessor read of each resolved buffer, in AST order.
+    reads: HashMap<Key<'a>, Vec<NodeId>>,
+    /// Every call of a statically bound helper, in AST order.
+    helper_calls: Vec<(NodeId, NodeId)>,
 }
 impl<'s, 'a> Facts<'s, 'a> {
     fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {

@@ -165,7 +165,7 @@ console.log('PASS native Wasm launch is explicit opt-in, category-gated, and com
   const run = variables => {
     const result = spawnSync(shell, ['-c', `set -eu; ui_arguments=(); capture_canvas_images=0; console_document_start=0; request_stacks_state=off; complete_recording_state=off; light_recording_state=off;
       native_wasm_dispatch=0; native_wasm_call_indirect=0; native_wasm_samples_per_function=; native_wasm_samples_per_indirect_site=;
-      native_wasm_function_allow=; native_wasm_function_deny=; native_wasm_module_allowlist=; native_wasm_every_record=0; recording_directory=/session/recording; js_dispatch_left_out=0; ${variables}; ${labels}
+      native_wasm_function_allow=; native_wasm_function_deny=; native_wasm_module_allowlist=; native_wasm_every_record=0; recording_directory=/session/recording; js_dispatch_left_out=0; js_dispatch_workers=off; ${variables}; ${labels}
 printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trimEnd().split('\n').filter(Boolean);
@@ -195,6 +195,9 @@ printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
     'a session without a Wasm stream names no sampling policy');
   assert.deepEqual(run(`${quiet}; js_dispatch_left_out=2`), ['--session-js-dispatch-left-out', '2'],
     'sites left out for an older browser reach the session summary');
+  for (const [state, passed] of [['on', []], ['browser_unsupported', ['--session-js-dispatch-workers', 'browser-unsupported']],
+    ['unknown', ['--session-js-dispatch-workers', 'unknown']]])
+    assert.deepEqual(run(`${quiet}; js_dispatch_workers=${state}`), passed, `workers ${state} reach the session summary`);
   // No content budget, media switch or store size is read or passed on.
   for (const removed of [/REB_REQUEST_CONTENT_BUDGET_MIB/, /REB_RESPONSE_BODY_BUDGET_MIB/, /REB_CAPTURE_RESPONSE_MEDIA/,
     /--reb-request-content-budget-bytes/, /--reb-response-body-budget-bytes/, /--reb-capture-response-media/,
@@ -245,11 +248,13 @@ printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=off; light_recording_state=on'),
     ['--reb-capture-request-content', '--reb-complete-recording', '--reb-recorder-socket=/recorder.sock']);
   const summary = section('if [[ "${complete_recording_state}" == on ]]; then\n  echo "Complete recording: on', 'if [[ "${request_stacks_state}" == browser_unsupported ]]');
-  const say = (state, embedded, light = 'off') => spawnSync(shell, ['-c', `set -eu; ${section('switch_hint() {', 'echo "Origin Trace live session')}
-embedded_session=${embedded}; complete_recording_state=${state}; light_recording_state=${light}; ${summary}`], {encoding:'utf8'});
+  const say = (state, embedded, light = 'off', probes = 0) => spawnSync(shell, ['-c', `set -eu; ${section('switch_hint() {', 'echo "Origin Trace live session')}
+embedded_session=${embedded}; complete_recording_state=${state}; light_recording_state=${light}; native_wasm_dispatch=${probes}; native_wasm_call_indirect=${probes}; ${summary}`], {encoding:'utf8'});
   const on = say('on', 0);
   assert.equal(on.status, 0, on.stderr);
   assert.match(on.stdout, /Complete recording: on for this session; the page runs much slower, a script can notice that, and a busy page can fill the disk\. Only for a target you own or are authorized to test/);
+  assert.match(on.stdout, /^Wasm dispatch sampling: off, because the recording holds every branch\./m);
+  assert.match(say('on', 0, 'off', 1).stdout, /^Wasm dispatch sampling: on, as asked, beside the recording$/m);
   const light = say('off', 0, 'on');
   assert.equal(light.status, 0, light.stderr);
   assert.match(light.stdout, /^Light recording: on for this session; it stores the page's outside inputs and not its steps/);
@@ -262,13 +267,15 @@ embedded_session=${embedded}; complete_recording_state=${state}; light_recording
     assert.equal(off.stdout, '', 'the summary says nothing of a complete recording that is off');
   }
   const switchesLine = section('echo "Native switches:', 'echo "Wasm sample budgets:');
-  const switchesWith = (state, light = 'off') => spawnSync(shell, ['-c', `set -e; complete_recording_state=${state}; light_recording_state=${light}; native_debugger=0; ${switchesLine}`], {encoding:'utf8'});
+  const switchesWith = (state, {light = 'off', workers = 'off'} = {}) => spawnSync(shell, ['-c', `set -e; complete_recording_state=${state}; light_recording_state=${light}; js_dispatch_workers=${workers}; native_debugger=0; ${switchesLine}`], {encoding:'utf8'});
   const switchesOff = switchesWith('off');
   assert.equal(switchesOff.status, 0, switchesOff.stderr);
   assert.match(switchesOff.stdout, /native_debugger=0\n$/);
   assert.doesNotMatch(switchesOff.stdout, /complete_recording/, 'the switches line gains no key while the experiment is off');
   assert.match(switchesWith('on').stdout, / native_debugger=0 complete_recording=1\n$/);
-  assert.match(switchesWith('off', 'on').stdout, / native_debugger=0 light_recording=1\n$/);
+  assert.doesNotMatch(switchesOff.stdout, /js_dispatch_workers/, 'a session without dispatch sites names no worker state');
+  assert.match(switchesWith('off', {workers: 'browser_unsupported'}).stdout, / js_dispatch=0 js_dispatch_workers=browser_unsupported js_invocation=/);
+  assert.match(switchesWith('off', {light: 'on'}).stdout, / native_debugger=0 light_recording=1\n$/);
   console.log('PASS complete recording reaches Brave only as the launcher\'s verified state, and the summary says what it costs when it is on and nothing when it is off');
 }
 
@@ -887,10 +894,11 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     'without complete recording (REB_COMPLETE_RECORDING=0).';
   const completeScan = file => `-a -q -F -e ${completeName} ${file}`;
   const completeScans = result => result.allScans.filter(line => line.includes(`-e ${completeName}`));
-  // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last
-  // strict, V8's own stream writer, which a Brave without it would leave recording nothing, and the code cache
+  // Its V8 flags are the ones it implies: quiet mode and request stacks, the last strict, and no Wasm dispatch
+  // sampling, because the stream holds every branch. Then V8's own stream writer, which a Brave without it would leave recording nothing, and the code cache
   // source hash, which every V8 defines and which makes a cache check the text.
-  const completeFlags = [...packaged, '--reb-recording', '--reb-request-stacks', '--code-cache-source-hash-sha256'];
+  const completeFlags = ['--reb-ignore-debugger-statements', '--reb-recording', '--reb-request-stacks',
+    '--code-cache-source-hash-sha256'];
   const completeNames = [...allNames, 'reb_request_stacks', 'reb_recording', 'code_cache_source_hash_sha256'];
   const releaseWith = await braveApp({framework: [...completeNames, completeName]});
   const releaseResult = await launchWith(releaseWith.executable, completeSwitches);
@@ -902,6 +910,14 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   refused(releaseRefused, completeCause(releaseWithout.executable));
   assert.deepEqual([...releaseRefused.scans].sort(), completeFlags.map(flag => scanOf(flag, releaseWithout.framework)).sort(),
     'the V8 flags are checked first and the switch last, each in the one file that holds it');
+  // Sampling asked for beside the recording wins, with both probes or the one named.
+  for (const [asked, sampled] of [
+    [{REB_NATIVE_WASM_EVERY_RECORD:'1'}, ['--reb-wasm-br-table-dispatch', '--reb-wasm-call-indirect-dispatch']],
+    [{REB_NATIVE_WASM_DISPATCH:'1'}, ['--reb-wasm-br-table-dispatch']],
+  ]) {
+    accepted(await launchWith(releaseWith.executable, {...completeSwitches, ...asked}), [...completeFlags, ...sampled],
+      releaseWith.framework);
+  }
   // A Brave whose V8 does not define the code cache hash flag is refused for it, by name, though it has the recorder and
   // every other flag: a code cache that is accepted for any text of the same length would run a script other than the
   // text its record digests.
@@ -971,14 +987,13 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   // setting that would narrow it is refused rather than started as a lesser recording.
   const allowlist = join(dirname(releaseWith.executable), 'module-allowlist');
   await writeFile(allowlist, `${'a'.repeat(64)}\n`);
-  const complete = variable => `${prefix}REB_COMPLETE_RECORDING keeps request content, request stacks, Wasm dispatch and ` +
-    `every Wasm record, so it cannot start with ${variable}=0. Leave it unset.`;
+  const complete = variable => `${prefix}REB_COMPLETE_RECORDING keeps request content and request stacks, ` +
+    `so it cannot start with ${variable}=0. Leave it unset.`;
   for (const [options, cause] of [
     [{REB_CAPTURE_REQUEST_CONTENT:'0'}, complete('REB_CAPTURE_REQUEST_CONTENT')],
     [{REB_NATIVE_REQUEST_STACKS:'0'}, complete('REB_NATIVE_REQUEST_STACKS')],
-    [{REB_NATIVE_WASM_DISPATCH:'0'}, complete('REB_NATIVE_WASM_DISPATCH')],
-    [{REB_NATIVE_WASM_CALL_INDIRECT:'0'}, complete('REB_NATIVE_WASM_CALL_INDIRECT')],
-    [{REB_NATIVE_WASM_EVERY_RECORD:'0'}, complete('REB_NATIVE_WASM_EVERY_RECORD')],
+    [{REB_NATIVE_WASM_DISPATCH:'1', REB_NATIVE_WASM_EVERY_RECORD:'0'},
+      `${prefix}Wasm samples beside a complete recording keep every record, so it cannot start with REB_NATIVE_WASM_EVERY_RECORD=0. Leave it unset.`],
     [{REB_NATIVE_WASM_FUNCTION_DENY:'4'}, `${prefix}REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist.`],
     ...[{REB_NATIVE_WASM_FUNCTION_ALLOW:'4'}, {REB_NATIVE_WASM_MODULE_ALLOWLIST:allowlist}].map(options => [options,
       `${prefix}REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist.`]),
@@ -1136,10 +1151,27 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   assert.equal(nothingLeft.status, 1, nothingLeft.stderr);
   assert.match(nothingLeft.stderr, /cannot observe any site in REB_NATIVE_JS_DISPATCH_SITES: .*names no switch or indexed-call site/);
   assert.deepEqual(nothingLeft.receipts, []);
+  // A Brave that arms documents only says so whatever the shapes, and one that
+  // names the worker realms says nothing.
+  const realmNames = 'document, dedicated-worker, shared-worker, service-worker, worklet, audio-worklet';
+  const workerFixture = await braveApp({framework: [...allNames, `${shapeNames}. Known realms: ${realmNames}`]});
+  const workersSaid = /records JavaScript dispatch in documents only/;
+  await writeFile(shaped, '{"sites":[{"shape":"switch"}],"version":1}');
+  const withWorkers = await launchWith(workerFixture.executable, shapedSwitches);
+  assert.deepEqual(withWorkers.receipts, ['broker'], withWorkers.stderr);
+  assert.doesNotMatch(withWorkers.stdout, workersSaid);
+  assert.doesNotMatch(withWorkers.stdout, /left out/, 'the longer message still names the shapes');
+  for (const older of [release, readFixture]) {
+    const documentsOnly = await launchWith(older.executable, shapedSwitches);
+    assert.deepEqual(documentsOnly.receipts, ['broker'], documentsOnly.stderr);
+    assert.match(documentsOnly.stdout, workersSaid);
+  }
+  assert.doesNotMatch((await launchWith(release.executable, switches.packaged)).stdout, workersSaid, 'nothing is said without dispatch sites');
+  assert((await readFile(join(root, 'scripts/live-session/preflight.sh'), 'utf8')).includes(`'${realmNames}'`));
   // The text the launcher looks for is the one the browser code holds. Two
   // adjacent literals there become one string.
-  const sessionSource = await readFile(join(root, 'browser/integration/brave/overlay/components/reverse_engineering_browser/browser/native_probe_session.cc'), 'utf8');
-  assert(sessionSource.includes(`"${shapeNames}"`));
+  const sessionSource = (await readFile(join(root, 'browser/integration/brave/overlay/components/reverse_engineering_browser/browser/native_probe_session.cc'), 'utf8')).replaceAll(/"\s+"/g, '');
+  assert(sessionSource.includes(`Known shapes: ${shapeNames}. Known realms: ${realmNames}"`));
   assert((await readFile(join(root, 'scripts/live-session/preflight.sh'), 'utf8')).includes(`'${shapeNames}'`));
   console.log('PASS a Brave without the read and if ladder shapes is launched with the sites it knows and says how many were left out');
   console.log('PASS native probe files reach Brave as checked copies in the session folder; a broken one stops the launch with its cause before any helper');

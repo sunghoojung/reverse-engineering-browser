@@ -63,6 +63,9 @@ checks:
 - `js_dispatch_sites_left_out`: the running Brave is older than some of the
   armed JavaScript dispatch shapes, so `count` sites record nothing. That is
   not evidence that the code did not run.
+- `js_dispatch_workers_unsupported`: the running Brave arms JavaScript dispatch
+  sites in documents only, so workers that run them record nothing. With
+  `js_dispatch_workers_unknown` the launcher could not tell.
 - `browser_internal_excluded`: `chrome:`, `devtools:` and WebUI pages were
   counted, not recorded. Not a loss; see `exclusions`.
 - `final_headers_missing`: requests that ended with provisional headers only.
@@ -1000,9 +1003,14 @@ get_session_context {}
 get_session_summary {}
 ```
 
-`complete_recording` turns on request content, request stacks, Wasm dispatch
-sampling, every Wasm record and V8's code cache source hash, so a script that
-ran from a code cache ran the text its record digests. Name none of them `false`, and give no Wasm
+`complete_recording` turns on request content, request stacks and V8's code
+cache source hash, so a script that ran from a code cache ran the text its
+record digests. It takes no Wasm dispatch samples, because its stream holds
+every branch: read it with `list_recording_streams` and
+`get_recording_dispatchers`. To sample as well, pass `wasm_every_record`,
+`wasm_dispatch` or `wasm_call_indirect` `true`; samples beside a recording keep
+every record and multiply its size many times over. Name neither
+`request_content` nor `request_stacks` `false`, and give no Wasm
 count, filter, module allowlist or `category_mask` other than 4095: the start
 is refused and the message names the option that contradicts it. A Brave that
 has no recorder (it does not define `--reb-recorder-socket`) also refuses the

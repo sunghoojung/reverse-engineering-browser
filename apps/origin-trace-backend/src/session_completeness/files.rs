@@ -202,6 +202,20 @@ pub fn configuration(store: &Path) -> Record {
     json_record(&directory.join(CONFIGURATION_FILE), CONFIGURATION_BYTES)
 }
 
+/// Why a session with no Wasm samples may have none: it is a complete
+/// recording that armed no sampler, so its streams hold every branch.
+pub const SAMPLES_LEFT_TO_RECORDING: &str = "This session is a complete recording, which takes no Wasm dispatch samples unless asked. Its recording holds every branch: read it with list_recording_streams and get_recording_dispatchers, or start with wasm_every_record set to sample as well.";
+
+/// Whether the session beside `store` left its Wasm samples to the recording.
+pub fn samples_left_to_recording(store: &Path) -> bool {
+    let Record::Present(configuration) = configuration(store) else {
+        return false;
+    };
+    configuration["complete_recording"] == true
+        && configuration["captures"]["wasm_dispatch"] == false
+        && configuration["captures"]["wasm_call_indirect"] == false
+}
+
 /// The folder of `store`, with the artifact store at `artifacts`. The store's
 /// manifest is read until `deadline`, and the blobs it names are read back
 /// as well when `verify` is set.

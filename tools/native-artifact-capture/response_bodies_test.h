@@ -721,12 +721,20 @@ void ResponseBodyLimits(reb::ArtifactReceiver& receiver, const std::filesystem::
   transfers.clear();
   const std::vector<std::uint8_t> forty(40 * kKiB, 'f');
   const auto original = Ended(Respond(next++), forty);
+  auto& aborts = NativeArtifactSocketClient::Get().aborts;
+  aborts.clear();
   const auto repeat = Ended(Respond(next++), forty);
   const auto repeat_payload = ResponseRecord(repeat);
   Check(repeat.header.artifact_id == original.header.artifact_id && transfers.size() == 1 &&
             (repeat_payload.flags & reb::kResponseBodyShared) != 0 &&
             StateOf(repeat_payload) == reb::ResponseBodyState::kCaptured,
         "A repeated body names the first artifact and is not sent again");
+  Check(aborts == std::vector{reb::NativeArtifactStreamAbortReason::kAlreadyStored},
+        "The repeat's stream is closed as already stored");
+  aborts.clear();
+  Ended(Respond(next++), {});
+  Check(aborts == std::vector{reb::NativeArtifactStreamAbortReason::kNothingToStore},
+        "An empty body's stream is closed as holding nothing");
   drain();
 
   // Distinct bodies past what an older session's 512 MiB budget allowed are

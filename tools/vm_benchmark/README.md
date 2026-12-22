@@ -1,8 +1,8 @@
 # VM benchmark
 
 How well does an agent with our tools take apart a virtual machine in a page?
-Eight small programs of ours run in machines, most of them made by other
-people's tools. A solver gets a stored session and hands back one file. The
+Twelve small programs of ours run in machines, most of the first eight made by
+other people's tools. A solver gets a stored session and hands back one file. The
 score is the same for every solver.
 
 ```sh
@@ -30,7 +30,7 @@ sandbox, so check its commands afterwards.
 
 ## Cases
 
-| Case | Machine | Program | What makes it hard |
+| Case | Machine | Program | What is in the way |
 | --- | --- | --- | --- |
 | c1 | js-virtualizer, machine readable | checksum | The easy one: handler names are in the source. The program is bytes |
 | c2 | js-virtualizer, machine obfuscated | cipher | 380 KB of obfuscated machine, names gone, opcode numbers shuffled |
@@ -40,6 +40,10 @@ sandbox, so check its commands afterwards.
 | c6 | Lua 5.4 in Wasm | loop with a branch | As c5 |
 | c7 | Lua 5.4 in Wasm | cipher | The same program as c2 on another machine |
 | c8 | our own (`agent_swarm/owned_vm.py`) | loop | Control: handlers in a table among 160 unrelated functions |
+| c9 | our own array machine (`arrays.py`) | checksum with a branch | No handler names anywhere, random identifiers, two or three spellings of one operation, handlers that do two |
+| c10 | the same, loaded twice | small mix | Handler numbers, operand key and identifiers change with every load; the answer is a function that names the handlers of three builds never served |
+| c11 | the same | ten rounds a character, four more for inputs over 16 | About 190 instructions, and the captured run never takes the long branch |
+| c12 | our own Wasm machine (`sealed.py`, on the parts of `agent_swarm/owned_vm.py`) | checksum with many rounds | 100 handlers, about 40 run, several forms and double ones; each word is encrypted with a chain over the words before it and a seal the program computes from a browser value and a fetched one; the table slot depends on that key too |
 
 The program of each case is in `programs/`; the answers are in `answers/`, made
 by `build` from those programs and the tools' own opcode tables and chunks.
@@ -54,6 +58,31 @@ That build has no complete recording and none of the newer JavaScript probes.
 | c1 to c4 | The scripts, the request and its body, request stacks, the decoded program bytes (`atob`); c4 also the property read. No record of which handler ran |
 | c5 to c7 | The scripts, the module, the request and its body, every `br_table` and `call_indirect` choice |
 | c8 | The same without `br_table` choices: it dispatches by `call_indirect` |
+| c9 to c11 | The script and the request and its body; c10 has two sessions. No record of which handler ran |
+| c12 | The scripts, the module, both requests with their bodies, the property read, and every `call_indirect` slot with the function it reached (756 samples, none missing) |
+
+## What takes c12 apart
+
+Checked on one captured session with read operations and an offline run: the
+words, decrypted as below, follow all 756 sampled slots to the final `halt`.
+The check took which handlers jump or take an operand from the answer; a solver
+reads that from their code.
+
+| Fact | Operation that gives it |
+| --- | --- |
+| The words of the program | `get_artifact_text` of `program.js` |
+| How a word is decrypted and picks a slot | `get_wasm_pseudocode` of the exported `run` and of the function it calls first |
+| What each handler does | `get_events` `wasm_indirect_observation` gives slot and function; `get_wasm_pseudocode` of that function |
+| The browser value | The `/key?c=` request URL, from `get_artifacts`. The `property_read` event names the property and **not its value** |
+| The fetched value | `get_artifact_text` of that request's response body |
+| The seal | No operation records it. `run_wasm_function` with the words and both values in `memory_writes`, a few thousand fuel and a `memory_reads` of it; or by hand from the first instructions |
+| The order the program ran | The same samples, in `sample_index` order |
+| The branch that never ran | Decrypting it, which needs the seal. No sample covers it |
+
+Two limits of the evidence. No capture records a value the machine computed, so
+every operand comes from decryption. And the table entry of a slot that never
+ran is only in the module's bytes: `inspect_wasm` does not list the element
+segment's functions. Those slots are not scored.
 
 ## The score
 
@@ -64,7 +93,9 @@ Each prints:
 1. **Handlers**: right, wrong and blank out of those the program ran. The score
    is (right - wrong) / all, so blank is 0 and confidently wrong is -1.
 2. **Program**: the same, over 24 inputs the solver never saw.
-3. **Capture**: whether the solver's trust call matches the recorder's verdict.
+3. **Unseen** (c11, c12): the instructions the captured run did not execute that the
+   solver names, less those it names that did run.
+4. **Capture**: whether the solver's trust call matches the recorder's verdict.
    `not measurable yet` where the browser cannot record.
 
 ## Baseline
@@ -78,10 +109,29 @@ each, v0.6.0 Brave, a kit folder, no command seen to leave it.
 | c5 | 16/16, after the key was fixed to leave out the `JMP` it could not see | 24/24 | 3 to 4 minutes |
 | c2 | 17/17, after `host_call` was accepted for a call that only reaches the browser | 24/24 | 3 minutes |
 
-**These cases are too easy to show whether a tool change helps.** The c2 solver
+**c1 to c8 are too easy to show whether a tool change helps.** The c2 solver
 read the handler names from the obfuscated machine's own decrypted string table,
 and the c5 solver knew Lua's opcode numbers. The times are the solvers' own
 estimates, not measured. It is one run of each, so it says nothing about spread.
+
+A second round the same day ran one solver of the same model on each of c9 to
+c11, v0.6.0 Brave, kit folders, commands audited.
+
+| Case | Handlers right of those run | Program | Instructions not observed |
+| --- | --- | --- | --- |
+| c9 | 19/19 | 24/24 | |
+| c10 | 45/45, over three builds never served | 24/24 | |
+| c11 | 23/23 | 24/24 | 56/56 |
+
+The handler numbers are after the key was fixed: it now takes `add` for the
+handler that adds a constant and `mod` for the one that takes a remainder by
+one, as `SOLVER.md` words them, and `get_property` for `charCodeAt`. Each run
+took 45 to 85 seconds. **c9 to c11 are also too easy.** A machine of 3 KB of
+readable JavaScript is simply read: each solver took `program.js` as plain text,
+and random names, several spellings and a long program did not get in its way.
+
+c12 was added after that round. **No solver has run it**, so nothing says yet
+how hard it is.
 
 ## What it cannot judge
 
@@ -91,7 +141,7 @@ estimates, not measured. It is one run of each, so it says nothing about spread.
 - **Recognition against analysis.** Lua's opcode order and js-virtualizer's
   source are public. A model that knows them scores without working them out.
   c2 and c3 shuffle the numbers, Lua does not.
-- **Whether a handler ran.** js-virtualizer and our machine are traced. For Lua it
+- **Whether a handler ran.** js-virtualizer and our machines are traced. For Lua it
   is every instruction in the compiled program, less those a successful run
   skips.
 - **How the program was recovered.** The 4,000 character limit and the sandbox

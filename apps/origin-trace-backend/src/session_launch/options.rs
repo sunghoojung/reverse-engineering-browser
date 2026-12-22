@@ -115,8 +115,8 @@ impl StartOptions {
     /// launcher, a default whose categories category_mask lacks is off, while
     /// an explicit true still needs them and is refused. Content capture
     /// defaults on only for a start confirmed with confirm_sensitive_capture.
-    /// Complete recording turns on what it implies (request content, request
-    /// stacks, Wasm dispatch and every Wasm record) whatever the mask or the
+    /// Complete recording turns on what it implies (request content and request
+    /// stacks; Wasm samples only when asked for) whatever the mask or the
     /// confirmation, so a start that lacks either is refused by `validate`
     /// instead of recording less; a switch named false stays false and is
     /// refused there as a contradiction. Its request stacks are strict, so a
@@ -130,15 +130,22 @@ impl StartOptions {
         let complete = self.complete_recording;
         let invocation = self.js_invocation_sites.is_some() || self.js_invocation_saved_sites;
         let light = self.light_recording;
+        // A complete recording holds every branch, so it arms a probe only
+        // when one is asked for: by its switch, by every record, or by a guest
+        // adapter, which needs br_table's.
+        let every = self.wasm_every_record || switches.wasm_every_record == Some(true);
+        let sampled = if complete {
+            every
+        } else {
+            !light && holds(1536)
+        };
         self.wasm_dispatch = switches
             .wasm_dispatch
-            .unwrap_or(complete || (!light && holds(1536)));
-        self.wasm_call_indirect = switches
-            .wasm_call_indirect
-            .unwrap_or(complete || (!light && holds(1536)));
-        self.wasm_every_record = switches
-            .wasm_every_record
-            .unwrap_or(self.wasm_every_record || complete);
+            .unwrap_or(sampled || (complete && self.guest_adapter.is_some()));
+        self.wasm_call_indirect = switches.wasm_call_indirect.unwrap_or(sampled);
+        self.wasm_every_record = switches.wasm_every_record.unwrap_or(
+            self.wasm_every_record || (complete && (self.wasm_dispatch || self.wasm_call_indirect)),
+        );
         self.quiet = switches.quiet.unwrap_or(true);
         self.request_stacks = switches.request_stacks.unwrap_or(complete || holds(1280));
         self.request_stacks_if_supported = switches.request_stacks.is_none() && !complete;
@@ -439,15 +446,15 @@ impl StartOptions {
         for (name, on) in [
             ("request_content", self.request_content),
             ("request_stacks", self.request_stacks),
-            ("wasm_dispatch", self.wasm_dispatch),
-            ("wasm_call_indirect", self.wasm_call_indirect),
-            ("wasm_every_record", self.wasm_every_record),
         ] {
             if !on {
                 return Err(format!(
-                    "complete_recording keeps request content, request stacks, Wasm dispatch and every Wasm record, so it cannot start with {name} false. Leave {name} unset."
+                    "complete_recording keeps request content and request stacks, so it cannot start with {name} false. Leave {name} unset."
                 ));
             }
+        }
+        if (self.wasm_dispatch || self.wasm_call_indirect) && !self.wasm_every_record {
+            return Err("Wasm samples beside a complete recording keep every record, so it cannot start with wasm_every_record false. Leave wasm_every_record unset.".into());
         }
         if self.wasm_samples_per_function.is_some()
             || self.wasm_samples_per_indirect_site.is_some()

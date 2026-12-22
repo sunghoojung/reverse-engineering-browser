@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 
 from live_acceptance.evidence import Api, Session
@@ -188,11 +189,13 @@ fetch('/beacon?m=unsafe_eval');
         Case("inline_module", inline_module, KIND_MODULE, origin=ORIGIN_INLINE),
         Case("lone_surrogate", lone_stored, KIND_EVAL, lone_surrogates=1),
         Case("blocked_eval", blocked_eval, KIND_EVAL, outcome=BLOCKED),
-        # A refused Function keeps the body it was given: the wrapper is built only to compile.
-        Case("blocked_new_function", blocked_body, KIND_FUNCTION_CONSTRUCTOR, outcome=BLOCKED),
+        # A string is refused by the check on the assembled source, so V8 records
+        # the whole function text.
+        Case("blocked_new_function", function_source("", blocked_body), KIND_FUNCTION_CONSTRUCTOR,
+             outcome=BLOCKED),
         Case("inserted_script", inserted, KIND_SCRIPT),
         Case("blob_script", blob, KIND_SCRIPT),
-        Case("blob_worker", blob_worker, KIND_SCRIPT, worker=True),
+        Case("blob_worker", blob_worker, KIND_SCRIPT, worker=True, origin=ORIGIN_FETCHED),
         Case("worker_eval", worker_eval, KIND_EVAL, worker=True),
         Case("worker_new_function", function_source("", worker_body), KIND_FUNCTION_CONSTRUCTOR, worker=True),
         Case("service_worker_eval", service_eval, KIND_EVAL, worker=True),
@@ -202,10 +205,10 @@ fetch('/beacon?m=unsafe_eval');
         Case("unsafe_eval", unsafe_eval, KIND_EVAL),
         Case("large_eval", large_eval, KIND_EVAL),
         Case("external_script", external, KIND_SCRIPT, fetched=True, origin=ORIGIN_FETCHED),
-        Case("worker_entry", worker, KIND_SCRIPT, fetched=True, worker=True),
-        Case("worker_import", worker_import, KIND_SCRIPT, fetched=True, worker=True),
-        Case("service_worker_entry", service, KIND_SCRIPT, fetched=True, worker=True),
-        Case("service_worker_import", service_import, KIND_SCRIPT, fetched=True, worker=True),
+        Case("worker_entry", worker, KIND_SCRIPT, fetched=True, worker=True, origin=ORIGIN_FETCHED),
+        Case("worker_import", worker_import, KIND_SCRIPT, fetched=True, worker=True, origin=ORIGIN_FETCHED),
+        Case("service_worker_entry", service, KIND_SCRIPT, fetched=True, worker=True, origin=ORIGIN_FETCHED),
+        Case("service_worker_import", service_import, KIND_SCRIPT, fetched=True, worker=True, origin=ORIGIN_FETCHED),
     ]
     beacons = {"delayed", "worker", "blob_worker", "service_worker", "report_only", "unsafe_eval", "blocked"}
     return pages, cases, beacons
@@ -247,6 +250,25 @@ def api(endpoint: str, instance: str, path: str, body: dict | None = None) -> di
     )
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
+
+
+def open_page(endpoint: str, instance: str, url: str) -> None:
+    """Open a test page, waiting while the session is not ready for one.
+
+    Right after start the backend can answer 409 (no capture or browser yet) or
+    502 (the browser did not take the URL). A page that did open and is opened
+    again only adds duplicate records.
+    """
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            api(endpoint, instance, "/api/session/actions", {"action": "open_url", "url": url})
+            return
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", "replace")[:500]
+            if error.code not in (409, 502) or time.monotonic() >= deadline:
+                raise RuntimeError(f"open_url failed: HTTP {error.code}: {detail}") from error
+        time.sleep(0.5)
 
 
 def decode(event: dict) -> dict:
@@ -356,8 +378,7 @@ def main() -> int:
         endpoint, instance = session["endpoint"], session["instance_id"]
         try:
             for page in ("report-only.html", "unsafe-eval.html", "blocked.html"):
-                api(endpoint, instance, "/api/session/actions",
-                    {"action": "open_url", "url": f"{origin}/{page}"})
+                open_page(endpoint, instance, f"{origin}/{page}")
             wait_for(seen, beacons, 30)
             time.sleep(2)
             events = api(endpoint, instance, "/api/events?type=script_compiled&limit=5000")["events"]

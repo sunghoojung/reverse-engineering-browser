@@ -160,9 +160,12 @@
           item.append(summary, textElement('pre', 'vm-effect-detail vm-evidence-audit', JSON.stringify(row, null, 2)));
           return item;
         };
+        // The backend says when the session left its samples to the recording.
+        const recorded = workspace.coverage?.omissions?.find(row => row?.reason === 'sampler-unavailable' &&
+          row.detail?.includes('complete recording'))?.detail;
         const rows = Array.isArray(workspace.native_wasm_observations) ? workspace.native_wasm_observations : [];
         appendVmPagedRows(panel, rows, 'native Wasm observations', row => nativeRow(row, vmNativeWasmPositionText(row)));
-        if (!rows.length) panel.append(textElement('p', 'vm-selection-empty', 'No native Wasm dispatch observations retained.'));
+        if (!rows.length) panel.append(textElement('p', 'vm-selection-empty', recorded ?? 'No native Wasm dispatch observations retained.'));
         const physicalCount = vmNativeAcceptedCount(workspace.native_wasm_observation_count, rows.length);
         if (physicalCount > rows.length) panel.append(textElement('p', 'vm-workspace-notice',
           `${physicalCount - rows.length} accepted observations are outside the retained window.`));
@@ -170,7 +173,7 @@
         panel.append(textElement('h4', '', 'Native call_indirect observations'),
           textElement('p', 'vm-workspace-notice', 'A slot is the dynamic table index of one indirect call and the callee is the table entry it was about to use. Neither is a guest opcode or guest PC.'));
         appendVmPagedRows(panel, indirectRows, 'native call_indirect observations', row => nativeRow(row, vmNativeWasmIndirectPositionText(row)));
-        if (!indirectRows.length) panel.append(textElement('p', 'vm-selection-empty', 'No native call_indirect observations retained.'));
+        if (!indirectRows.length) panel.append(textElement('p', 'vm-selection-empty', recorded ?? 'No native call_indirect observations retained.'));
         const indirectCount = vmNativeAcceptedCount(workspace.native_wasm_indirect_observation_count, indirectRows.length);
         if (indirectCount > indirectRows.length) panel.append(textElement('p', 'vm-workspace-notice',
           `${indirectCount - indirectRows.length} accepted call_indirect observations are outside the retained window.`));
@@ -234,6 +237,20 @@
         const listed = events.map(event => `process ${event.process_id} seq ${event.sequence_number}`).join(', ');
         return `Events ${listed}${total > events.length ? `, and ${total - events.length} more retained rows` : ''}`;
       }
+      // Where the native JavaScript records ran, or null when only documents
+      // did: a claim counts the retained rows of every realm together.
+      function vmNativeJsRealmText(workspace) {
+        const contexts = workspace.native_js_contexts ?? [];
+        const workers = contexts.filter(entry => entry.realm !== 'document');
+        if (!workers.length) return null;
+        const count = entry => `${entry.accepted_count}${entry.retained_count === entry.accepted_count ? '' : ` (${entry.retained_count} kept)`}`;
+        const documents = contexts.filter(entry => entry.realm === 'document');
+        const named = workers.slice(0, 8).map(entry => `${count(entry)} in ${entry.realm.replaceAll('-', ' ')} ${entry.context_id}${
+          entry.owner_context_id ? ` created by ${entry.owner_context_id}` : ''}`);
+        return `Of ${vmCountText(workspace.native_js_observation_count, 'dispatch record')}, ${
+          documents.length ? documents.map(count).join(' and ') : 0} ran in documents, ${named.join(', ')}${
+          workers.length > 8 ? ` and more in ${workers.length - 8} other workers` : ''}. Claims count the kept ones together.`;
+      }
       function vmGuestBufferText(side) {
         return `memory ${side.memory_index} at ${side.memory_base}, ${side.memory_length} bytes, snapshot ${side.bytecode_artifact_id}`;
       }
@@ -242,6 +259,8 @@
         const panel = document.createElement('section'); panel.className = 'vm-workspace-card';
         panel.append(textElement('h4', '', 'Observed dispatch claims'),
           textElement('p', 'vm-workspace-notice', 'Runtime claims from retained native rows at interpreter-candidate sites. They sit beside the static handler list and never replace it. Each claim names its supporting events and how it compares with the static claim.'));
+        const realms = vmNativeJsRealmText(workspace);
+        if (realms) panel.append(textElement('p', 'vm-workspace-notice', realms));
         const claims = workspace.observed_claims ?? [];
         appendVmPagedRows(panel, claims, 'observed claims', claim => {
           const row = document.createElement('details'); row.className = 'vm-effect-row';

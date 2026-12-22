@@ -102,6 +102,7 @@ impl App {
         let store = self.options.store.clone();
         let instance = self.instance_id.clone();
         let left_out = self.options.session_js_dispatch_left_out;
+        let workers = self.options.session_js_dispatch_workers;
         let mut summary = self
             .blocking(move || {
                 let mut indexes = indexes
@@ -123,6 +124,7 @@ impl App {
                 )?;
                 session_summary::add_response_bodies(&mut summary, counts);
                 session_summary::add_js_dispatch_left_out(&mut summary, left_out);
+                session_summary::add_js_dispatch_workers(&mut summary, workers);
                 Ok(summary)
             })
             .await?;

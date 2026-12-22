@@ -212,7 +212,7 @@ pub(super) fn parsed(
             }
             Probe::Optional | Probe::Unobservable => (None, Some(ANCHOR_UNOBSERVABLE.into())),
         };
-        let site = Site {
+        let mut site = Site {
             strength: strengths[*index],
             kind: candidate.kind,
             source: trace.source,
@@ -247,7 +247,13 @@ pub(super) fn parsed(
             anchor_refusal,
             read_anchors,
             table: None,
+            ladder_left_out: None,
         };
+        // Ordinary loops over data have this form too, so a ladder is kept
+        // only when its position moves like a program counter.
+        if candidate.instruction == "if ladder" && site.role() == Role::InterpreterCandidate {
+            site.ladder_left_out = facts.ladder_left_out(candidate, &trace).map(Into::into);
+        }
         if !meter.retain(site.retained_bytes()) {
             meter.count_unclassified(1);
             continue;

@@ -18,7 +18,8 @@ from .serve import Server
 ROOT = Path(__file__).resolve().parents[2]
 # What a session records for each machine. A newer build adds the recording with --complete-recording.
 FLAGS = {"jsv": [], "lua": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"],
-         "control": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"]}
+         "control": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"], "array": [],
+         "sealed": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"]}
 STORE = ("events.jsonl", "origin-trace.jsonl", "request-signals.jsonl", "artifacts")
 
 
@@ -59,7 +60,18 @@ def evidence(session: Path) -> dict:
 
 def capture(case: corpus.Case, pages: Path, out: Path, brave: Path, complete: bool = False,
             seconds: float = 8) -> dict:
-    folder = pages / case.id
+    """One session for each load of the case. The record is that of the first."""
+    given = out / "solver" / case.id
+    shutil.rmtree(given, ignore_errors=True)
+    records = [load(case, pages / name, out, given, "" if index == 0 else f"-{index + 1}", brave, complete, seconds)
+               for index, name in enumerate(corpus.folders(case))]
+    (out / "records").mkdir(exist_ok=True)
+    (out / "records" / f"{case.id}.json").write_text(json.dumps(records[0], indent=1) + "\n")
+    return records[0]
+
+
+def load(case: corpus.Case, folder: Path, out: Path, given: Path, suffix: str, brave: Path, complete: bool,
+         seconds: float) -> dict:
     if not (folder / "index.html").is_file():
         raise RuntimeError(f"no page at {folder}; run `build` first")
     if out.resolve().is_relative_to(ROOT):
@@ -101,17 +113,14 @@ def capture(case: corpus.Case, pages: Path, out: Path, brave: Path, complete: bo
     record = {"case": case.id, "brave": str(brave), "recorder": verdict_path.is_file(), "verdict": verdict,
               "options": flags, "evidence": evidence(stored)}
     # What the solver gets: the store and the page, without logs, profile or anything of ours.
-    given = out / "solver" / case.id
-    shutil.rmtree(given, ignore_errors=True)
-    given.mkdir(parents=True)
+    given.mkdir(parents=True, exist_ok=True)
+    session_folder = given / f"session{suffix}"
     for name in (*STORE, "recording", "recording-verification.json"):
         if (stored / name).is_dir():
-            shutil.copytree(stored / name, given / "session" / name)
+            shutil.copytree(stored / name, session_folder / name)
         elif (stored / name).is_file():
-            (given / "session").mkdir(exist_ok=True)
-            shutil.copy(stored / name, given / "session" / name)
-    shutil.copytree(folder, given / "page")
-    (out / "records").mkdir(exist_ok=True)
-    (out / "records" / f"{case.id}.json").write_text(json.dumps(record, indent=1) + "\n")
+            session_folder.mkdir(exist_ok=True)
+            shutil.copy(stored / name, session_folder / name)
+    shutil.copytree(folder, given / f"page{suffix}")
     shutil.rmtree(work)
     return record

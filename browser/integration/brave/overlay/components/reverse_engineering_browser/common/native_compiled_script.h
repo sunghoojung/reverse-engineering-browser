@@ -326,30 +326,13 @@ struct NativeCompiledScriptHandlerName final {
       script.kind == NativeCompiledScriptKind::kWasmModule || script.script_url.empty()) {
     return true;
   }
+  // Only a script a request fetched can be in a response body. One of unknown
+  // origin, such as a worker script read from installed service worker storage,
+  // is kept: a second copy costs space, a missing one is lost.
   const bool not_on_network = script.script_url.starts_with("blob:") ||
                               script.script_url.starts_with("data:") ||
                               script.script_url.starts_with("about:");
-  switch (script.origin) {
-    case NativeCompiledScriptOrigin::kFetched:
-      return not_on_network;
-    case NativeCompiledScriptOrigin::kInline:
-    case NativeCompiledScriptOrigin::kScheduledString:
-    case NativeCompiledScriptOrigin::kHandlerAttribute:
-    case NativeCompiledScriptOrigin::kJavascriptUrl:
-    case NativeCompiledScriptOrigin::kEmbedder:
-    case NativeCompiledScriptOrigin::kWasmCompile:
-    case NativeCompiledScriptOrigin::kWasmModule:
-    case NativeCompiledScriptOrigin::kWasmInstantiate:
-    case NativeCompiledScriptOrigin::kWasmStreaming:
-    case NativeCompiledScriptOrigin::kWasmEmbedderCompile:
-    case NativeCompiledScriptOrigin::kWasmImported:
-    case NativeCompiledScriptOrigin::kWasmDeserialized:
-    case NativeCompiledScriptOrigin::kWasmValidate:
-      return true;
-    case NativeCompiledScriptOrigin::kUnknown:
-      break;
-  }
-  return (script.is_document && script.script_url == script.context_url) || not_on_network;
+  return script.origin != NativeCompiledScriptOrigin::kFetched || not_on_network;
 }
 
 // The kinds each feature can hand to the compiler. The wire validator refuses

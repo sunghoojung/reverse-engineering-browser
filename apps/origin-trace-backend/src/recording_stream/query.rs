@@ -1,5 +1,6 @@
-//! Questions put to one stream: steps from any place, every execution of one
-//! site, where an event stands in the flow, and a function's summary.
+//! Questions put to one stream: every execution of one site, where an event
+//! stands in the flow, and a function's summary. The steps of the execution are
+//! in `steps`.
 //!
 //! Every answer is bounded: a page holds at most the limit it was asked for,
 //! and a search that has not finished says where it stopped so the caller
@@ -15,37 +16,16 @@ use super::{
     registry::{Registry, script_flag},
     stats::EventRow,
     verify::Verdict,
-    walk::{Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Walker, counts_as_wasm},
+    walk::{Flow, Frame, FrameKind, FuncKey, Sink, Walker, counts_as_wasm},
     wasm_map::WKind,
     words::Pos,
 };
-use serde::Serialize;
-use std::{
-    collections::VecDeque,
-    time::{Duration, Instant},
-};
+use serde::{Serialize, Serializer};
+use std::time::{Duration, Instant};
 
 pub const MAX_PAGE: usize = 1000;
 /// Stretches a search visits before it reports where it got to.
 const MAX_STRETCHES: usize = 4096;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Detail {
-    Call,
-    Branch,
-    Instruction,
-}
-
-impl Detail {
-    pub fn parse(text: &str) -> Option<Self> {
-        match text {
-            "call" => Some(Detail::Call),
-            "branch" => Some(Detail::Branch),
-            "instruction" => Some(Detail::Instruction),
-            _ => None,
-        }
-    }
-}
 
 /// A function as the stream names it, with what a join needs.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -54,8 +34,10 @@ pub struct FnDesc {
     pub kind: &'static str,
     /// Wasm: the module number in the stream; JavaScript: the function number.
     pub id: u32,
-    /// Wasm: the function index in the module. JavaScript: 0.
-    pub function: u32,
+    /// Wasm: the function index in the module. Absent for JavaScript, whose
+    /// functions have only a number (`id`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<u32>,
     /// Wasm: the SHA-256 of the module's bytes, which joins with the module's
     /// artifact.
     pub module_sha256: Option<String>,
@@ -130,7 +112,7 @@ pub fn describe(reg: &Registry, key: FuncKey) -> FnDesc {
         FnDesc {
             kind: "wasm",
             id: key.id,
-            function: key.func,
+            function: Some(key.func),
             module_sha256: reg.module(key.id).map(|m| hex(&m.sha256)),
             script_id: None,
             literal_id: None,
@@ -143,7 +125,7 @@ pub fn describe(reg: &Registry, key: FuncKey) -> FnDesc {
         FnDesc {
             kind: "js",
             id: key.id,
-            function: 0,
+            function: None,
             module_sha256: None,
             script_id: f.map(|f| f.script_id),
             literal_id: f.map(|f| f.literal_id),
@@ -154,57 +136,34 @@ pub fn describe(reg: &Registry, key: FuncKey) -> FnDesc {
     }
 }
 
-/// One thing a page reports.
-#[derive(Clone, Debug, Serialize)]
-pub struct Item {
-    pub step: u64,
-    /// Where the walker stood in the stream.
-    pub word: u64,
-    pub bits: u32,
-    /// `instruction`, `branch`, `call`, `return`, `unwind` or `tail_call`.
-    pub kind: &'static str,
-    /// Frames on the stack when it happened, the new frame included for a
-    /// call.
-    pub depth: u32,
-    pub function: FnDesc,
-    /// Wasm: the instance. Absent for JavaScript.
-    pub instance: Option<u32>,
-    /// Module offset or bytecode offset of the instruction.
-    pub offset: Option<u32>,
-    /// JavaScript: the source position of the bytecode.
-    pub source_position: Option<u32>,
-    /// A branch's decision: 0 or 1, a `br_table` index, a switch index.
-    pub outcome: Option<u32>,
-    /// A call: the function it called.
-    pub callee: Option<FnDesc>,
+/// The outcome of a switch that found no case and went on to the next
+/// bytecode, as the walker reports it. An answer writes it as `none`, so that
+/// it is not read as a case of that number.
+const NO_CASE: u32 = u32::MAX;
+
+fn outcome_value(outcome: u32) -> serde_json::Value {
+    match outcome {
+        NO_CASE => "none".into(),
+        taken => taken.into(),
+    }
 }
 
-/// Where the next page of a forward walk starts: a step, and how many of the
-/// items that share it were already returned (a return and the next call
-/// both stand at one step).
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
-pub struct Cursor {
-    pub step: u64,
-    pub skip: usize,
+pub(super) fn outcome_or_none<S: Serializer>(
+    outcome: &Option<u32>,
+    s: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    outcome.map(outcome_value).serialize(s)
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct Page {
-    pub items: Vec<Item>,
-    /// Where the next page starts, when there is one.
-    pub next: Option<Cursor>,
-    /// A backward page: where the page before it ends. Pass it as the
-    /// `before` cursor.
-    pub previous: Option<Cursor>,
-    /// The walk stopped at the last word the stream holds now.
-    pub at_end: bool,
-    /// The page was cut short by its time budget and holds fewer items than
-    /// were asked for; `next` continues it.
-    pub budget_exhausted: bool,
+fn counted_outcomes<S: Serializer>(
+    outcomes: &[(u32, u64)],
+    s: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    s.collect_seq(outcomes.iter().map(|(o, count)| (outcome_value(*o), count)))
 }
 
 /// The place a frame is at, as offsets.
-fn frame_site(w: &Walker, f: &Frame) -> (Option<u32>, Option<u32>) {
+pub(super) fn frame_site(w: &Walker, f: &Frame) -> (Option<u32>, Option<u32>) {
     match f.kind {
         FrameKind::Wasm => (
             w.wasm_fn(f.id, f.func)
@@ -222,234 +181,6 @@ fn frame_site(w: &Walker, f: &Frame) -> (Option<u32>, Option<u32>) {
             },
             Err(_) => (None, None),
         },
-    }
-}
-
-struct PageSink {
-    detail: Detail,
-    place: Place,
-    /// A backward page reports only what stands before this step, and at
-    /// the step itself only the first `cap` items.
-    upper: Option<(u64, usize)>,
-    /// The index each ring item had among the items of its step.
-    ring_index: VecDeque<usize>,
-    /// Items wanted; one more is read to know where the next page starts.
-    limit: usize,
-    ring: bool,
-    items: VecDeque<Item>,
-    /// A word place has been reached.
-    started: bool,
-    /// Items at the first step that an earlier page returned already.
-    skip: usize,
-    /// The last step seen and how many items stood at it.
-    last: (u64, usize),
-    next: Option<Cursor>,
-    deadline: Option<Instant>,
-    budget_hit: bool,
-    done: bool,
-}
-
-impl PageSink {
-    fn new(detail: Detail, place: Place, limit: usize) -> Self {
-        Self {
-            detail,
-            place,
-            upper: None,
-            ring_index: VecDeque::new(),
-            limit,
-            ring: false,
-            items: VecDeque::new(),
-            started: false,
-            skip: 0,
-            last: (u64::MAX, 0),
-            next: None,
-            deadline: None,
-            budget_hit: false,
-            done: false,
-        }
-    }
-
-    /// Whether a step is wanted at all.
-    fn wants(&mut self, w: &Walker, step: u64) -> bool {
-        if self.done {
-            return false;
-        }
-        if let Some((at, cap)) = self.upper {
-            if step > at {
-                self.done = true;
-                return false;
-            }
-            let seen = if self.last.0 == step { self.last.1 } else { 0 };
-            if step == at && seen >= cap {
-                return false;
-            }
-        }
-        match self.place {
-            Place::Step(from) => step >= from,
-            Place::Word(word) => {
-                if !self.started {
-                    if w.pos() < Pos::new(word, 0) {
-                        return false;
-                    }
-                    self.started = true;
-                }
-                true
-            }
-        }
-    }
-
-    fn push(&mut self, item: Item) -> Flow {
-        let already = if self.last.0 == item.step {
-            self.last.1
-        } else {
-            0
-        };
-        if self.ring {
-            // A backward page keeps the last `limit` items it passes.
-            self.last = (item.step, already + 1);
-            if self.items.len() == self.limit {
-                self.items.pop_front();
-                self.ring_index.pop_front();
-            }
-            self.items.push_back(item);
-            self.ring_index.push_back(already);
-            return Flow::Go;
-        }
-        if self.skip > 0 && matches!(self.place, Place::Step(from) if from == item.step) {
-            self.skip -= 1;
-            self.last = (item.step, already + 1);
-            return Flow::Go;
-        }
-        if self.items.len() == self.limit {
-            self.next = Some(Cursor {
-                step: item.step,
-                skip: already,
-            });
-            self.done = true;
-            return Flow::Stop;
-        }
-        self.last = (item.step, already + 1);
-        self.items.push_back(item);
-        Flow::Go
-    }
-
-    fn item(&self, w: &Walker, f: &Frame, step: u64, kind: &'static str) -> Item {
-        let pos = w.pos();
-        let (offset, source_position) = frame_site(w, f);
-        let key = w.func_key(f);
-        Item {
-            step,
-            word: pos.word,
-            bits: pos.bits,
-            kind,
-            depth: w.depth(),
-            function: describe(&w.reg, key),
-            instance: (f.kind == FrameKind::Wasm).then_some(f.id),
-            offset,
-            source_position,
-            outcome: None,
-            callee: None,
-        }
-    }
-}
-
-impl Sink for PageSink {
-    fn boundary(&mut self, w: &Walker) -> Flow {
-        if self.done {
-            return Flow::Stop;
-        }
-        if self.deadline.is_some_and(|d| Instant::now() >= d) && !self.ring {
-            // The walk has gone on long enough without filling a page: say
-            // where it is, and let the caller ask again from there.
-            let already = if self.last.0 == w.step {
-                self.last.1
-            } else {
-                0
-            };
-            self.next = Some(Cursor {
-                step: w.step,
-                skip: already,
-            });
-            self.budget_hit = true;
-            self.done = true;
-            return Flow::Stop;
-        }
-        Flow::Go
-    }
-    fn run(&mut self, w: &Walker, f: &Frame, from: u32, to: u32) -> Flow {
-        if self.detail != Detail::Instruction {
-            return Flow::Go;
-        }
-        for ordinal in from..to {
-            let step = w.step + (ordinal - from) as u64;
-            if !self.wants(w, step) {
-                if self.done {
-                    return Flow::Stop;
-                }
-                continue;
-            }
-            let at = Frame { pc: ordinal, ..*f };
-            let item = self.item(w, &at, step, "instruction");
-            if self.push(item) == Flow::Stop {
-                return Flow::Stop;
-            }
-        }
-        Flow::Go
-    }
-    fn insn(&mut self, w: &Walker, f: &Frame) -> Flow {
-        if self.detail != Detail::Instruction || !self.wants(w, w.step) {
-            return if self.done { Flow::Stop } else { Flow::Go };
-        }
-        let item = self.item(w, f, w.step, "instruction");
-        self.push(item)
-    }
-    fn outcome(&mut self, w: &Walker, f: &Frame, outcome: u32) -> Flow {
-        match self.detail {
-            Detail::Instruction => {
-                // The decision belongs to the instruction just reported.
-                if let Some(last) = self.items.back_mut()
-                    && last.step == w.step
-                {
-                    last.outcome = Some(outcome);
-                }
-                Flow::Go
-            }
-            Detail::Branch => {
-                if !self.wants(w, w.step) {
-                    return if self.done { Flow::Stop } else { Flow::Go };
-                }
-                let mut item = self.item(w, f, w.step, "branch");
-                item.outcome = Some(outcome);
-                self.push(item)
-            }
-            Detail::Call => Flow::Go,
-        }
-    }
-    fn enter(&mut self, w: &Walker, caller: Option<&Frame>, callee: &Frame) -> Flow {
-        if self.detail != Detail::Call || !self.wants(w, w.step) {
-            return if self.done { Flow::Stop } else { Flow::Go };
-        }
-        let mut item = self.item(w, caller.unwrap_or(callee), w.step, "call");
-        item.callee = Some(describe(&w.reg, w.func_key(callee)));
-        if caller.is_none() {
-            item.function = describe(&w.reg, w.func_key(callee));
-            item.offset = None;
-            item.instance = (callee.kind == FrameKind::Wasm).then_some(callee.id);
-            item.callee = None;
-        }
-        self.push(item)
-    }
-    fn leave(&mut self, w: &Walker, f: &Frame, how: Leave) -> Flow {
-        if self.detail != Detail::Call || !self.wants(w, w.step) {
-            return if self.done { Flow::Stop } else { Flow::Go };
-        }
-        let kind = match how {
-            Leave::Return => "return",
-            Leave::Unwind => "unwind",
-            Leave::Replaced => "tail_call",
-        };
-        let item = self.item(w, f, w.step, kind);
-        self.push(item)
     }
 }
 
@@ -471,6 +202,7 @@ pub struct SiteHit {
     pub bits: u32,
     pub depth: u32,
     /// The decision the site took, when it takes one.
+    #[serde(serialize_with = "outcome_or_none")]
     pub outcome: Option<u32>,
 }
 
@@ -599,6 +331,7 @@ pub struct StackFrame {
 pub struct BranchSite {
     pub offset: u32,
     /// Outcome and how many times it was taken.
+    #[serde(serialize_with = "counted_outcomes")]
     pub outcomes: Vec<(u32, u64)>,
     /// The site jumps back: its taken count is the loop's iterations.
     pub loop_site: bool,
@@ -624,114 +357,36 @@ pub struct FunctionSummary {
     pub indexed_words: u64,
 }
 
-fn limit_of(limit: usize) -> usize {
+pub(super) fn limit_of(limit: usize) -> usize {
     limit.clamp(1, MAX_PAGE)
 }
 
 impl StreamReader {
-    /// Steps from a place, forward. `place` picks the checkpoint to start
-    /// from, so a place deep in a stream of gigabytes opens after reading
-    /// at most one stretch. `skip` is the cursor's count of items at the
-    /// first step that an earlier page returned.
-    pub fn steps(
-        &self,
-        place: Place,
-        skip: usize,
-        detail: Detail,
-        limit: usize,
-        budget: Duration,
-    ) -> Result<Page> {
-        let limit = limit_of(limit);
-        let start = self.start_for(place)?;
-        let mut walker = self.walker_at(&start)?;
-        let mut sink = PageSink::new(detail, place, limit);
-        sink.skip = skip;
-        sink.deadline = Some(Instant::now() + budget);
-        let outcome = walker.run(&mut sink)?;
-        let at_end = matches!(outcome, Prog::End);
-        Ok(Page {
-            items: sink.items.into_iter().collect(),
-            at_end: at_end && sink.next.is_none(),
-            budget_exhausted: sink.budget_hit,
-            next: sink.next,
-            previous: None,
-        })
-    }
-
-    /// The last `limit` items that stand before `before`, oldest first. A
-    /// cursor names a step and how many of that step's items come first, so
-    /// a step with many items (a long unwinding) is read in parts.
-    pub fn steps_before(
-        &self,
-        before: Cursor,
-        detail: Detail,
-        limit: usize,
-        budget: Duration,
-    ) -> Result<Page> {
-        let limit = limit_of(limit);
-        let began = Instant::now();
-        // One more than a page, to know whether anything stands before it.
-        let want = limit + 1;
-        let mut items: VecDeque<(Item, usize)> = VecDeque::new();
-        let mut cap = (before.step, before.skip);
-        let mut upper = before.step + (before.skip > 0) as u64;
-        let (mut exhausted, mut complete) = (false, false);
-        while upper > 0 || cap.1 > 0 {
-            if began.elapsed() > budget {
-                exhausted = true;
-                break;
-            }
-            let start = self.start_for(Place::Step(upper.saturating_sub(1)))?;
-            let mut walker = self.walker_at(&start)?;
-            let mut sink = PageSink::new(detail, Place::Step(start.step()), want);
-            sink.upper = Some(cap);
-            sink.ring = true;
-            walker.run(&mut sink)?;
-            let first = start.word() == 0;
-            let mut found: VecDeque<(Item, usize)> =
-                sink.items.into_iter().zip(sink.ring_index).collect();
-            if !first {
-                // Items at the checkpoint's own step may stand before the
-                // checkpoint too: the next scan finds all of them.
-                while found.front().is_some_and(|(i, _)| i.step <= start.step()) {
-                    found.pop_front();
-                }
-            }
-            found.extend(items.drain(..));
-            items = found;
-            while items.len() > want {
-                items.pop_front();
-            }
-            if first {
-                complete = true;
-                break;
-            }
-            if items.len() > limit {
-                break;
-            }
-            upper = start.step() + 1;
-            cap = (start.step(), usize::MAX);
-        }
-        let _ = complete;
-        let more = items.len() > limit;
-        while items.len() > limit {
-            items.pop_front();
-        }
-        let previous = if more || exhausted {
-            Some(items.front().map_or(before, |(item, index)| Cursor {
-                step: item.step,
-                skip: *index,
-            }))
+    /// Refuses a function the stream does not define. That is the request's
+    /// mistake, and what the decoder says about a missing definition is about
+    /// a stream that runs one.
+    pub(super) fn expect_function(&self, indexed: &Indexed, key: FuncKey) -> Result<()> {
+        let reg = &indexed.reg;
+        let defined = if key.wasm {
+            reg.module(key.id).is_some()
+                && self
+                    .codes
+                    .module(&self.files, reg, key.id)?
+                    .defines(key.func)
         } else {
-            None
+            reg.function(key.id).is_some()
         };
-        Ok(Page {
-            items: items.into_iter().map(|(item, _)| item).collect(),
-            next: Some(before),
-            previous,
-            at_end: false,
-            budget_exhausted: exhausted,
-        })
+        if defined {
+            return Ok(());
+        }
+        Err(StreamError::new(
+            Reason::Undefined,
+            if indexed.progress.complete {
+                "The stream does not show that function running"
+            } else {
+                "The part of the stream that is indexed does not show that function running"
+            },
+        ))
     }
 
     /// Every execution of the instruction at `offset` of one function, in
@@ -746,6 +401,7 @@ impl StreamReader {
     ) -> Result<SitePage> {
         let limit = limit_of(limit);
         let indexed = self.indexed()?;
+        self.expect_function(&indexed, key)?;
         let reg = indexed.reg.clone();
         let ordinal = if key.wasm {
             self.codes

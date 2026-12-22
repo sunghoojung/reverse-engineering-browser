@@ -4,30 +4,45 @@
 //! stands in the flow.
 //!
 //! The recording is read where the session keeps it, beside the event store.
-//! A result never carries source, bytecode, module bytes or values: functions
-//! are named by module hash and function index, or by function number and
-//! source range, so they join with `get_artifacts` (`sha256`), the Wasm tools
-//! and the source tools, which keep those behind the content permission. A
-//! request never waits for an index: it answers from what is indexed and
-//! says how much that is, while one background worker goes on.
+//! Only `recording_source_route` returns source text, and no result carries
+//! bytecode, module bytes or values: functions are named by module hash and
+//! function index, or by function number and source range, so they join with
+//! `get_artifacts` (`sha256`), the Wasm tools and the source tools, which keep
+//! those behind the content permission. A request answers from what is indexed
+//! and says how much that is, while one background worker goes on; one with
+//! `wait_ms` waits for that worker first.
 
 use super::{App, Query};
 use crate::{
+    artifact_lookup::{self, Content},
     error::{Code, Error, Result},
+    event_query,
     recording_stream::{
-        dispatch::{From, PageCursor},
+        dispatch::{Dispatcher, From, MAX_CHOICES, PageCursor, Sequence},
         error::{Reason, StreamError},
-        query::{Cursor, Detail, MAX_PAGE},
-        reader::{Place, StreamReader},
+        query::MAX_PAGE,
+        reader::{Place, Progress, StreamReader},
+        script_text::SourceRange,
+        service::{Listing, Service},
+        source_read,
+        steps::{Cursor, Detail, Item},
         walk::FuncKey,
     },
 };
+use hex::FromHex;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const WAIT_POLL: Duration = Duration::from_millis(100);
 
 /// How long a walk may take when the request does not say.
 const DEFAULT_BUDGET_MS: u64 = 2_000;
-const MAX_BUDGET_MS: u64 = 10_000;
+pub(super) const MAX_BUDGET_MS: u64 = 10_000;
 const EDGE_LIMIT: usize = 64;
 /// Candidates one answer lists: each holds up to 128 handlers.
 const MAX_DISPATCHERS: usize = 20;
@@ -42,10 +57,84 @@ fn failure(error: StreamError) -> Error {
         Reason::Changed | Reason::StepsNotRecorded => (409, Code::StateConflict),
         _ => (422, Code::ProtocolError),
     };
-    Error::new(status, error.to_string()).with_code(code)
+    // What the caller named is not there: the message says it, and the
+    // reader's own word for it would only puzzle.
+    let message = match error.reason {
+        Reason::Undefined => error.message.clone(),
+        _ => error.to_string(),
+    };
+    Error::new(status, message).with_code(code)
+}
+
+/// Where the stored artifacts of a session are, to name the one of a script.
+struct Artifacts {
+    recordings: Arc<Service>,
+    folder: PathBuf,
+    root: PathBuf,
+}
+
+impl Artifacts {
+    /// Sets the stored artifact of each script a source range names, when the
+    /// session holds one, or says why the manifest could not be asked.
+    fn name(&self, ranges: Vec<&mut Option<SourceRange>>) -> Option<String> {
+        let mut wanted: Vec<[u8; 32]> = ranges
+            .iter()
+            .filter_map(|r| <[u8; 32]>::from_hex(&r.as_ref()?.sha256).ok())
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        if wanted.is_empty() {
+            return None;
+        }
+        let found = (|| -> Result<HashMap<String, String>> {
+            let Some(session) = self
+                .recordings
+                .recording(&self.folder)
+                .map_err(failure)?
+                .and_then(|r| r.manifest)
+                .and_then(|m| m.session_id.parse().ok())
+            else {
+                return Ok(HashMap::new());
+            };
+            let digests = artifact_lookup::by_digest(
+                &self.root,
+                session,
+                Content::Source,
+                &wanted,
+                Instant::now() + artifact_lookup::LOOKUP_DEADLINE,
+            )?;
+            Ok(digests
+                .found
+                .into_iter()
+                .filter_map(|(sha, record)| {
+                    Some((
+                        hex::encode(sha),
+                        record["artifact_id"].as_str()?.to_string(),
+                    ))
+                })
+                .collect())
+        })();
+        match found {
+            Ok(found) => {
+                for range in ranges.into_iter().flatten() {
+                    range.artifact_id = found.get(&range.sha256).cloned();
+                }
+                None
+            }
+            Err(error) => Some(error.to_string()),
+        }
+    }
 }
 
 impl App {
+    fn stored_artifacts(&self) -> Result<Artifacts> {
+        Ok(Artifacts {
+            recordings: self.recordings.clone(),
+            folder: self.session_folder()?,
+            root: self.options.artifacts.clone(),
+        })
+    }
+
     /// The session folder the recording sits in: the event store's own.
     fn session_folder(&self) -> Result<PathBuf> {
         self.options
@@ -87,18 +176,72 @@ impl App {
     }
 
     pub(super) async fn recording_streams_route(&self, q: Query) -> Result<Value> {
-        q.only(&[], &[])?;
-        let (folder, service) = (self.session_folder()?, self.recordings.clone());
-        let listed = self
-            .blocking(move || service.list(&folder).map_err(failure))
-            .await?;
-        Ok(match listed {
-            None => json!({"schema": "recording-streams-v1", "recorded": false, "streams": []}),
-            Some(listing) => json!({
-                "schema": "recording-streams-v1", "recorded": true,
-                "recording": listing.recording, "streams": listing.streams,
-            }),
+        q.only(&["wait_ms"], &[])?;
+        let wait = wait_of(&q)?;
+        let began = Instant::now();
+        let _waiter = self.recording_waiter(wait)?;
+        let listed = loop {
+            let (folder, service) = (self.session_folder()?, self.recordings.clone());
+            let listed = self
+                .blocking(move || service.list(&folder).map_err(failure))
+                .await?;
+            let behind = listed.as_ref().is_some_and(|l| {
+                l.streams
+                    .iter()
+                    .any(|s| s.progress.as_ref().is_some_and(|p| !p.complete))
+            });
+            if !behind || wait.is_none_or(|w| began.elapsed() >= w) {
+                break listed;
+            }
+            tokio::time::sleep(WAIT_POLL).await;
+        };
+        let Some(listing) = listed else {
+            return Ok(json!({"schema": "recording-streams-v1", "recorded": false, "streams": []}));
+        };
+        let mut answer = json!({
+            "schema": "recording-streams-v1", "recorded": true,
+            "recording": listing.recording, "streams": listing.streams,
+            "index": index_summary(&listing),
+        });
+        note_wait(&mut answer, wait, began);
+        Ok(answer)
+    }
+
+    /// A slot for a request that waits, shared with the event waits.
+    fn recording_waiter(
+        &self,
+        wait: Option<Duration>,
+    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+        wait.map(|_| {
+            self.waiters
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| event_query::waiters_full())
         })
+        .transpose()
+    }
+
+    /// Waits until the index covers every word the stream holds, or `wait`
+    /// has gone by.
+    async fn wait_for_recording_index(
+        &self,
+        reader: &Arc<StreamReader>,
+        wait: Option<Duration>,
+        began: Instant,
+    ) -> Result<()> {
+        let Some(wait) = wait else {
+            return Ok(());
+        };
+        loop {
+            let asked = reader.clone();
+            let progress = self
+                .blocking(move || asked.progress().map_err(failure))
+                .await?;
+            if progress.complete || began.elapsed() >= wait {
+                return Ok(());
+            }
+            tokio::time::sleep(WAIT_POLL).await;
+        }
     }
 
     pub(super) async fn recording_functions_route(&self, q: Query) -> Result<Value> {
@@ -109,7 +252,8 @@ impl App {
         let (stream, reader) = self.recording_reader(&q).await?;
         let kind = optional_kind(&q)?;
         let id = optional_u32(&q, "id")?;
-        let function = optional_u32(&q, "function")?;
+        // A JavaScript function has none, and 0 says nothing more.
+        let function = optional_u32(&q, "function")?.filter(|f| *f != 0 || kind != Some(false));
         let limit = q.limit(100, MAX_PAGE)?;
         if function.is_some() && (kind != Some(true) || id.is_none()) {
             return Err(Error::bad(
@@ -131,6 +275,7 @@ impl App {
             }),
             _ => None,
         };
+        let artifacts = self.stored_artifacts()?;
         if let Some(key) = one {
             if q.one("cursor")?.is_some() {
                 return Err(Error::bad("A function summary takes no cursor"));
@@ -144,12 +289,19 @@ impl App {
                             "The stream does not show that function running",
                         ));
                     };
-                    Ok(json!({
+                    let mut summaries = [json!(summary)];
+                    let lookup = add_source_ranges(&reader, &artifacts, &mut summaries)?;
+                    let [summary] = summaries;
+                    let mut answer = json!({
                         "schema": "recording-function-summary-v1",
                         "stream": stream,
                         "summary": summary,
                         "index": reader.progress().map_err(failure)?,
-                    }))
+                    });
+                    if let Some(error) = lookup {
+                        answer["artifact_lookup_error"] = json!(error);
+                    }
+                    Ok(answer)
                 })
                 .await;
         }
@@ -168,22 +320,27 @@ impl App {
                         "{}:{}:{}",
                         if function.kind == "wasm" { 1 } else { 0 },
                         function.id,
-                        function.function
+                        function.function.unwrap_or(0)
                     )
                 });
-            let functions: Vec<Value> = found
+            let mut functions: Vec<Value> = found
                 .into_iter()
                 .map(|(function, entered, steps)| {
                     json!({"function": function, "entered": entered, "steps": steps})
                 })
                 .collect();
-            Ok(json!({
+            let lookup = add_source_ranges(&reader, &artifacts, &mut functions)?;
+            let mut answer = json!({
                 "schema": "recording-functions-v1",
                 "stream": stream,
                 "functions": functions,
                 "next_cursor": next,
                 "index": reader.progress().map_err(failure)?,
-            }))
+            });
+            if let Some(error) = lookup {
+                answer["artifact_lookup_error"] = json!(error);
+            }
+            Ok(answer)
         })
         .await
     }
@@ -240,6 +397,7 @@ impl App {
                 reader.steps(place, skip, detail, limit, budget)
             }
             .map_err(failure)?;
+            let names = function_names(&reader, &page.items)?;
             Ok(json!({
                 "schema": "recording-steps-v1",
                 "stream": stream,
@@ -249,6 +407,7 @@ impl App {
                     Detail::Instruction => "instruction",
                 },
                 "items": page.items,
+                "function_names": names,
                 "next": page.next,
                 "previous": page.previous,
                 "at_end": page.at_end,
@@ -307,33 +466,66 @@ impl App {
                 "cursor",
                 "limit",
                 "budget_ms",
+                "format",
+                "wait_ms",
             ],
             &[],
         )?;
+        let compact = match q.one("format")? {
+            None | Some("full") => false,
+            Some("compact") => true,
+            Some(_) => return Err(Error::bad("format must be full or compact")),
+        };
+        let wait = wait_of(&q)?;
+        let began = Instant::now();
+        let _waiter = self.recording_waiter(wait)?;
         let (stream, reader) = self.recording_reader(&q).await?;
+        self.wait_for_recording_index(&reader, wait, began).await?;
         if q.one("offset")?.is_none() {
-            if q.any(&["kind", "id", "function", "after_step", "cursor"]) {
+            if compact || q.any(&["kind", "id", "function", "after_step", "cursor"]) {
                 return Err(Error::bad(
-                    "kind, id, function, after_step and cursor need offset: they name one dispatcher",
+                    "kind, id, function, after_step, cursor and format=compact need offset: they name one dispatcher",
                 ));
             }
             let limit = q.limit(5, MAX_DISPATCHERS)?;
             let budget = budget_of(&q)?;
-            return self
+            let artifacts = self.stored_artifacts()?;
+            let mut answer = self
                 .blocking(move || {
-                    let ranking = reader.dispatchers(limit, budget).map_err(failure)?;
-                    Ok(json!({
+                    let mut ranking = reader.dispatchers(limit, budget).map_err(failure)?;
+                    let ranges = ranking
+                        .dispatchers
+                        .iter_mut()
+                        .flat_map(|d| {
+                            std::iter::once(&mut d.source_range)
+                                .chain(d.handlers.iter_mut().map(|h| &mut h.source_range))
+                        })
+                        .collect();
+                    let lookup = artifacts.name(ranges);
+                    let rows = ranking
+                        .dispatchers
+                        .iter()
+                        .map(|d| dispatcher_row(stream, d))
+                        .collect::<Result<Vec<_>>>()?;
+                    let mut answer = json!({
                         "schema": "recording-dispatchers-v1",
                         "stream": stream,
-                        "dispatchers": ranking.dispatchers,
+                        "dispatchers": rows,
                         "candidate_functions": ranking.candidate_functions,
                         "examined_functions": ranking.examined_functions,
                         "budget_exhausted": ranking.budget_exhausted,
                         "complete": ranking.complete,
                         "index": ranking.progress,
-                    }))
+                    });
+                    if let Some(error) = lookup {
+                        answer["artifact_lookup_error"] = json!(error);
+                    }
+                    note_partial(&mut answer, &ranking.progress);
+                    Ok(answer)
                 })
-                .await;
+                .await?;
+            note_wait(&mut answer, wait, began);
+            return Ok(answer);
         }
         let key = required_function(&q)?;
         let offset = q.number("offset", None, 32, false)? as u32;
@@ -348,18 +540,88 @@ impl App {
                 return Err(Error::bad("Specify after_step or cursor, not both"));
             }
         };
-        let limit = q.limit(100, MAX_PAGE)?;
+        let limit = if compact {
+            q.limit(MAX_PAGE, MAX_CHOICES)?
+        } else {
+            q.limit(100, MAX_PAGE)?
+        };
         let budget = budget_of(&q)?;
+        let mut answer = self
+            .blocking(move || {
+                let sequence = reader
+                    .dispatch_sequence(key, offset, from, limit, budget)
+                    .map_err(failure)?;
+                let returned = sequence.choices.len();
+                let mut answer = json!({
+                    "schema": "recording-dispatch-sequence-v1",
+                    "stream": stream,
+                    "returned": returned,
+                    "total_choices": sequence.total_choices,
+                    "budget_exhausted": sequence.budget_exhausted,
+                    "sequence": if compact { compact_sequence(&sequence) } else { json!(sequence) },
+                    "index": sequence.progress,
+                });
+                if !sequence.exhausted {
+                    answer["more"] = json!(rest_of_sequence(&sequence, compact, limit, budget));
+                }
+                note_partial(&mut answer, &sequence.progress);
+                Ok(answer)
+            })
+            .await?;
+        note_wait(&mut answer, wait, began);
+        Ok(answer)
+    }
+
+    /// The source text of one recorded JavaScript function, or of every
+    /// handler of one dispatcher, in pages. Captured content.
+    pub(super) async fn recording_source_route(&self, q: Query) -> Result<Value> {
+        q.only(&["stream", "kind", "id", "offset", "cursor", "limit"], &[])?;
+        if optional_kind(&q)? == Some(true) {
+            return Err(Error::bad(
+                "A Wasm function has no source text: read it with get_wasm_pseudocode or inspect_wasm",
+            ));
+        }
+        let (stream, reader) = self.recording_reader(&q).await?;
+        let key = required_function(&q)?;
+        let offset = optional_u32(&q, "offset")?;
+        let cursor = q
+            .one("cursor")?
+            .map(|text| {
+                source_read::parse_cursor(text)
+                    .ok_or_else(|| Error::bad("cursor must be the next_cursor of a page"))
+            })
+            .transpose()?;
+        let limit = q.limit(source_read::DEFAULT_TEXT, source_read::MAX_TEXT)?;
+        let artifacts = self.stored_artifacts()?;
         self.blocking(move || {
-            let sequence = reader
-                .dispatch_sequence(key, offset, from, limit, budget)
+            let mut page = reader
+                .source_page(key, offset, cursor, limit)
                 .map_err(failure)?;
-            Ok(json!({
-                "schema": "recording-dispatch-sequence-v1",
+            let ranges = page
+                .functions
+                .iter_mut()
+                .map(|f| &mut f.source_range)
+                .collect();
+            let lookup = artifacts.name(ranges);
+            let mut answer = json!({
+                "schema": "recording-function-source-v1",
                 "stream": stream,
-                "sequence": sequence,
-                "index": sequence.progress,
-            }))
+                "functions": page.functions,
+                "total_functions": page.total_functions,
+                "next_cursor": page.next_cursor,
+                "index": page.progress,
+            });
+            if page.wasm_handlers > 0 {
+                answer["not_javascript"] = json!(format!(
+                    "{} handlers are Wasm functions and have no source text: read them with get_wasm_pseudocode",
+                    page.wasm_handlers
+                ));
+            }
+            if let Some(error) = lookup {
+                answer["artifact_lookup_error"] = json!(error);
+            }
+            note_partial(&mut answer, &page.progress);
+            Ok(answer)
         })
         .await
     }
@@ -388,6 +650,213 @@ impl App {
     }
 }
 
+/// Gives each row about a JavaScript function its `source_range`, or
+/// `source_unavailable`, and returns why the artifact manifest could not be
+/// asked, if it could not.
+fn add_source_ranges(
+    reader: &StreamReader,
+    artifacts: &Artifacts,
+    rows: &mut [Value],
+) -> Result<Option<String>> {
+    let number = |row: &Value| {
+        (row["function"]["kind"] == "js")
+            .then(|| row["function"]["id"].as_u64())
+            .flatten()
+            .and_then(|id| u32::try_from(id).ok())
+    };
+    let found = reader
+        .source_ranges(rows.iter().filter_map(number))
+        .map_err(failure)?;
+    let mut ranges: HashMap<u32, Option<SourceRange>> = HashMap::new();
+    let mut unavailable: HashMap<u32, &'static str> = HashMap::new();
+    for (id, range) in found {
+        match range {
+            Ok(range) => drop(ranges.insert(id, Some(range))),
+            Err(why) => drop(unavailable.insert(id, why)),
+        }
+    }
+    let lookup = artifacts.name(ranges.values_mut().collect());
+    for row in rows {
+        let Some(id) = number(row) else { continue };
+        if let Some(range) = ranges.get(&id) {
+            row["source_range"] = json!(range);
+        } else if let Some(why) = unavailable.get(&id) {
+            row["source_unavailable"] = json!(why);
+        }
+    }
+    Ok(lookup)
+}
+
+/// The name of each JavaScript function of a page of steps that the source
+/// gives one, by `js:<function number>`: a step names a function by number,
+/// and a page repeats few of them many times.
+fn function_names(reader: &StreamReader, items: &[Item]) -> Result<BTreeMap<String, String>> {
+    let numbers = items
+        .iter()
+        .flat_map(|item| std::iter::once(&item.function).chain(&item.callee))
+        .filter(|function| function.kind == "js")
+        .map(|function| function.id);
+    Ok(reader
+        .source_ranges(numbers)
+        .map_err(failure)?
+        .into_iter()
+        .filter_map(|(id, range)| Some((format!("js:{id}"), range.ok()?.name?)))
+        .collect())
+}
+
+/// A ranked dispatcher with the parameters of the calls that read it.
+fn dispatcher_row(stream: u64, dispatcher: &Dispatcher) -> Result<Value> {
+    let function = &dispatcher.function;
+    let mut call = json!({
+        "stream": stream.to_string(),
+        "kind": function.kind,
+        "id": function.id.to_string(),
+        "offset": dispatcher.offset.to_string(),
+    });
+    let mut row = json!(dispatcher);
+    if let Some(index) = function.function {
+        call["function"] = json!(index.to_string());
+    } else {
+        row["source_call"] = json!({"tool": "get_recording_function_source", "arguments": call});
+    }
+    row["sequence_call"] = json!({"tool": "get_recording_dispatchers", "arguments": call});
+    Ok(row)
+}
+
+/// How to get the rest of a sequence, by what ended the page: a larger limit
+/// does nothing for a page that ran out of time.
+pub(super) fn rest_of_sequence(
+    sequence: &Sequence,
+    compact: bool,
+    limit: usize,
+    budget: Duration,
+) -> String {
+    let larger = if sequence.budget_exhausted {
+        let ms = budget.as_millis() as u64;
+        let or = if ms < MAX_BUDGET_MS {
+            format!(", or budget_ms up to {MAX_BUDGET_MS}")
+        } else {
+            String::new()
+        };
+        format!("{or} (the page ended at budget_ms={ms}, not at its limit)")
+    } else if !compact {
+        format!(", or format=compact with limit up to {MAX_CHOICES}")
+    } else if limit < MAX_CHOICES {
+        format!(", or limit up to {MAX_CHOICES}")
+    } else {
+        String::new()
+    };
+    format!(
+        "{} of {} choices on this page: pass cursor=sequence.next_cursor{larger}",
+        sequence.choices.len(),
+        sequence.total_choices
+    )
+}
+
+/// A page of choices as columns, so that thousands fit in one answer.
+fn compact_sequence(sequence: &Sequence) -> Value {
+    let mut names: Vec<&str> = Vec::new();
+    let mut indexes: HashMap<&str, usize> = HashMap::new();
+    let choices: Vec<i64> = sequence
+        .choices
+        .iter()
+        .map(|choice| match &choice.handler {
+            None => -1,
+            Some(name) => *indexes.entry(name).or_insert_with(|| {
+                names.push(name);
+                names.len() - 1
+            }) as i64,
+        })
+        .collect();
+    let mut previous = 0;
+    let steps: Vec<u64> = sequence
+        .choices
+        .iter()
+        .map(|choice| {
+            let delta = choice.step - previous;
+            previous = choice.step;
+            delta
+        })
+        .collect();
+    let first = sequence.choices.first().map(|c| c.depth);
+    let depth = if sequence.choices.iter().all(|c| Some(c.depth) == first) {
+        json!(first)
+    } else {
+        json!(sequence.choices.iter().map(|c| c.depth).collect::<Vec<_>>())
+    };
+    json!({
+        "function": sequence.function,
+        "offset": sequence.offset,
+        "form": sequence.form,
+        "handlers": names,
+        "choices": choices,
+        "step_deltas": steps,
+        "depth": depth,
+        "next_cursor": sequence.next_cursor,
+        "exhausted": sequence.exhausted,
+        "index_complete": sequence.index_complete,
+    })
+}
+
+fn percent(indexed: u64, words: u64) -> u64 {
+    if words == 0 {
+        100
+    } else {
+        (u128::from(indexed) * 100 / u128::from(words)) as u64
+    }
+}
+
+/// How far the index is over all streams.
+fn index_summary(listing: &Listing) -> Value {
+    let progress: Vec<&Progress> = listing
+        .streams
+        .iter()
+        .filter_map(|s| s.progress.as_ref())
+        .collect();
+    let words: u64 = progress.iter().map(|p| p.words).sum();
+    let indexed: u64 = progress.iter().map(|p| p.indexed_words.min(p.words)).sum();
+    json!({
+        "words": words,
+        "indexed_words": indexed,
+        "percent": percent(indexed, words),
+        "complete": progress.iter().all(|p| p.complete),
+    })
+}
+
+/// Marks an answer read from part of a stream, as an answer of the request
+/// index is marked: `reb-api mcp` repeats the sentence as its own text block.
+fn note_partial(answer: &mut Value, progress: &Progress) {
+    if !progress.complete {
+        answer["incomplete"] = json!(format!(
+            "{}% of the stream is indexed: counts and rankings will change. Ask again with wait_ms.",
+            percent(progress.indexed_words, progress.words)
+        ));
+    }
+}
+
+/// Adds to the answer's `index` what waiting for it came to.
+fn note_wait(answer: &mut Value, wait: Option<Duration>, began: Instant) {
+    if let Some(wait) = wait {
+        answer["index"]["wait"] = json!({
+            "timed_out": answer["index"]["complete"] != true,
+            "timeout_ms": wait.as_millis() as u64,
+            "waited_ms": began.elapsed().as_millis() as u64,
+        });
+    }
+}
+
+/// How long the request waits for the index, none when it does not.
+fn wait_of(q: &Query) -> Result<Option<Duration>> {
+    let ms = q.number("wait_ms", Some("0"), 64, false)?;
+    if ms > event_query::MAX_WAIT_MS {
+        return Err(Error::bad(format!(
+            "wait_ms must be between 0 and {}",
+            event_query::MAX_WAIT_MS
+        )));
+    }
+    Ok((ms > 0).then(|| Duration::from_millis(ms)))
+}
+
 /// `kind=wasm` is true, `kind=js` is false, absent is none.
 fn optional_kind(q: &Query) -> Result<Option<bool>> {
     match q.one("kind")? {
@@ -411,8 +880,10 @@ fn required_function(q: &Query) -> Result<FuncKey> {
     let func = if wasm {
         q.number("function", None, 32, false)? as u32
     } else {
-        if q.one("function")?.is_some() {
-            return Err(Error::bad("A JavaScript function has no function index"));
+        if q.one("function")?.is_some_and(|f| f != "0") {
+            return Err(Error::bad(
+                "A JavaScript function has no function index: leave function out",
+            ));
         }
         0
     };

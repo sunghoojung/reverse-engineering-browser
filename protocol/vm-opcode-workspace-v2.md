@@ -509,6 +509,10 @@ and how many each kept. Renderer losses named by
 analysis input coverage counts records whose script text no analyzed
 JavaScript artifact has as `native-js-observation-unmatched`: none of their
 session and frame for a document's record, none of their session for a worker's.
+The workspace of a script an armed site names also carries a
+`native-js-dispatch-quiet` omission when a context of its session compiled it
+and has neither a record nor a gap for one of its armed sites
+([quiet sites](native-js-dispatch-v1.md#quiet-sites)). It is not a known loss.
 
 `nested_guests` lists every inner interpreter. For WebAssembly, a
 native guest activation becomes a nested guest when its invocation marker

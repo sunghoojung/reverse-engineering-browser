@@ -66,6 +66,15 @@ checks:
 - `js_dispatch_workers_unsupported`: the running Brave arms JavaScript dispatch
   sites in documents only, so workers that run them record nothing. With
   `js_dispatch_workers_unknown` the launcher could not tell.
+- `js_dispatch_sites_quiet`: `count` documents or workers compiled a script
+  that holds an armed site and have no record and no gap for it;
+  `js_dispatch_sites.contexts` names each with its `site_slots`, the places in
+  your site file. The site may simply not have run: make the page do the work
+  that needs it, then read the summary again.
+- `js_dispatch_sites_compile_not_recorded`: the session stores the script of
+  `count` armed sites and recorded no compile of it. Nothing compiled it, or a
+  worker compiled it before capture reached its process, and then its silence
+  says nothing. Load the page again to tell.
 - `browser_internal_excluded`: `chrome:`, `devtools:` and WebUI pages were
   counted, not recorded. Not a loss; see `exclusions`.
 - `final_headers_missing`: requests that ended with provisional headers only.

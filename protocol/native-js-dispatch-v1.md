@@ -73,7 +73,8 @@ and is a script of its own, with its own text and sites.
   to have stopped dispatching.
 - A site the worker compiled before the configuration arrived is reported at
   that isolate's next compile. A worker that compiles nothing more never
-  reports it. A document has the same limit.
+  reports it. A document has the same limit. The session names such a context
+  as a [quiet site](#quiet-sites).
 - `tab_id` is usually 0, because the browser finds a tab through a frame. A
   dedicated worker's tab is that of the document its owner chain ends in.
 - Complete recording and JavaScript invocation sites do not follow this table;
@@ -178,6 +179,39 @@ earlier builds also wrote `native_js_dispatch_budget_incomplete` (256 per
 configuration) and `native_js_dispatch_site_budget_incomplete` (64 per site);
 readers still name them.
 
+## Quiet sites
+
+A session can look armed and say nothing about a script that holds an armed
+site. The backend therefore names each execution context that has a
+`script_compiled` record of an armed site's text and neither a record nor a
+`compiled_before_arming` gap for that site. It says only that: compiled here,
+no record and no gap. The site may not have run, and in a live session its
+record may not have arrived yet. It is not a known loss and does not change the
+completeness verdict.
+
+- The armed sites are the launcher's copy of the site file beside the event
+  store, so a stored session opened later is checked too.
+- A context is a frame or a worker. The documents a frame shows in one process
+  share it, so a record from any of them counts for it. A gap names a thread
+  and no context, so it counts for every context of that thread.
+- The compile record has the digest of the UTF-8 text V8 saw and the site file
+  that of its UTF-16 units, so the two are joined through the site's
+  `artifact_sha256`. Where that artifact starts with a byte order mark, the
+  digest without it is computed from the stored bytes.
+- **A script compiled before the configuration reached its process has no
+  compile record either**, because the sites and the compile records start with
+  the same configuration. Its context cannot be named. What is left is a site
+  whose text the session stores with no compile of it recorded, which is
+  reported as `stored_without_compile`. When another context's compile of the
+  same text was recorded, nothing shows the earlier one.
+
+The session summary has the contexts in `js_dispatch_sites`, with the checks
+`js_dispatch_sites_quiet` and `js_dispatch_sites_compile_not_recorded`
+([HTTP API](http-api.md#session-summary)). The opcode workspace of an armed
+script names its contexts in a `native-js-dispatch-quiet` omission. A summary
+looks up only the armed texts and the contexts and threads that compiled them,
+so its cost does not grow with the session's other scripts.
+
 ## Wire contract
 
 Event type `js_dispatch_observation` (numeric 21), category `vm`, envelope
@@ -254,7 +288,10 @@ context (a script a request stack named) or frame 0 (a compiled source), and a
 text already stored leaves no second compiled source. The row's `realm` and
 `context_id` say where it ran. It then joins the row to the
 classified site whose `location.anchor_offset` (VM detector producer 1.10.0)
-maps to the record's UTF-16 anchor and has the same shape. A record that no
+maps to the record's UTF-16 anchor and has the same shape. A malformed record is counted
+as the workspace omission `native-js-observation-invalid` where its key names
+the artifact's text: a document's in the artifact's frame, a worker's or
+worklet's in any frame. A record that no
 analyzed artifact matches is counted as the analysis input-coverage omission
 `native-js-observation-unmatched`; it is never attached by URL or by guessing.
 A self call has several anchors, listed as `location.read_anchor_offsets` (VM

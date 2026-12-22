@@ -23,6 +23,7 @@ use std::{
 };
 
 mod completeness;
+mod dispatch_sites;
 mod event_counts;
 mod exclusions;
 mod header_coverage;
@@ -161,6 +162,7 @@ pub(crate) struct Fold {
     refusals: Refusals,
     header_coverage: HeaderCoverage,
     script_sources: ScriptSources,
+    dispatch_sites: dispatch_sites::Folded,
 }
 impl Fold {
     pub(crate) fn record(&mut self, event: &Value) {
@@ -170,6 +172,7 @@ impl Fold {
         self.refusals.record(event);
         self.header_coverage.record(event);
         self.script_sources.record(event);
+        self.dispatch_sites.record(event);
     }
 
     pub(crate) fn write(&mut self, transaction: &Transaction<'_>) -> Result<()> {
@@ -178,7 +181,8 @@ impl Fold {
         self.request_tabs.write(transaction)?;
         self.refusals.write(transaction)?;
         self.header_coverage.write(transaction)?;
-        self.script_sources.write(transaction)
+        self.script_sources.write(transaction)?;
+        self.dispatch_sites.write(transaction)
     }
 }
 
@@ -199,12 +203,13 @@ pub fn build(
     let manifest = artifact_lookup::summary(artifacts, ARTIFACTS, deadline)?;
     // Read before the event index is, as the verdict's own read does.
     let files = completeness::read_files(state.store, artifacts, false);
-    let (position, stopped, stored, scripts, script_checks, ends, names, indexed) =
+    let (position, stopped, stored, scripts, script_checks, dispatch, ends, names, indexed) =
         match indexes.summary_index(deadline)? {
             Some(index) => {
                 let stored = Stored::read(index.connection, &index.position)?;
                 let (scripts, script_checks) =
                     script_sources::document(index.connection, artifacts, deadline)?;
+                let dispatch = dispatch_sites::document(index.connection, state.store, artifacts, deadline)?;
                 let ends = event_index::ends(index.connection)?;
                 let names = completeness::names(
                     index.connection,
@@ -218,6 +223,7 @@ pub fn build(
                     stored,
                     scripts,
                     script_checks,
+                    dispatch,
                     ends,
                     names,
                     true,
@@ -235,6 +241,7 @@ pub fn build(
                 Stored::empty(),
                 script_sources::empty_document(),
                 Vec::new(),
+                (None, Vec::new()),
                 event_index::Ends::default(),
                 None,
                 false,
@@ -373,6 +380,8 @@ pub fn build(
         checks.push(missing_check(reason, *count));
     }
     checks.extend(script_checks);
+    let (dispatch_sites, dispatch_checks) = dispatch;
+    checks.extend(dispatch_checks);
     let totals = &stored.totals;
     let drops = totals.queue_drops;
     if drops > 0 {
@@ -637,7 +646,7 @@ pub fn build(
     } else {
         session_completeness::no_store()
     });
-    Ok(json!({
+    let mut summary = json!({
         "protocol_version": 2,
         "instance_id": state.instance_id,
         "completeness": completeness,
@@ -664,7 +673,11 @@ pub fn build(
             "items": items,
         },
         "checks": checks,
-    }))
+    });
+    if let Some(section) = dispatch_sites {
+        summary["js_dispatch_sites"] = section;
+    }
+    Ok(summary)
 }
 
 /// Says that the launch left out dispatch sites this Brave cannot observe. The

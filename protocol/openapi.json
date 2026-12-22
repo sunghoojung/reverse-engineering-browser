@@ -52017,6 +52017,87 @@
                 }
               }
             },
+            "js_dispatch_sites": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Present when the session armed JavaScript dispatch sites: the execution contexts that compiled a script holding an armed site and have neither a dispatch record nor a compiled_before_arming gap for it (protocol/native-js-dispatch-v1.md). This is what is known, not a loss: a site may not have run.",
+              "required": [
+                "armed",
+                "without_compiled_script",
+                "stored_without_compile",
+                "quiet_contexts",
+                "contexts_omitted",
+                "contexts"
+              ],
+              "properties": {
+                "armed": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "without_compiled_script": {
+                  "$ref": "#/components/schemas/Uint64String",
+                  "description": "Armed sites whose script text no script_compiled record of the session matches."
+                },
+                "stored_without_compile": {
+                  "type": "array",
+                  "maxItems": 256,
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "Those of without_compiled_script whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process."
+                },
+                "quiet_contexts": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "contexts_omitted": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "contexts": {
+                  "type": "array",
+                  "maxItems": 256,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "session_id",
+                      "execution_context_id",
+                      "realm",
+                      "process_id",
+                      "thread_id",
+                      "site_slots"
+                    ],
+                    "properties": {
+                      "session_id": {
+                        "$ref": "#/components/schemas/Uint64String"
+                      },
+                      "execution_context_id": {
+                        "$ref": "#/components/schemas/Uint64String"
+                      },
+                      "realm": {
+                        "type": "string",
+                        "enum": [
+                          "document",
+                          "worker_or_worklet"
+                        ]
+                      },
+                      "process_id": {
+                        "type": "integer"
+                      },
+                      "thread_id": {
+                        "type": "integer"
+                      },
+                      "site_slots": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                          "type": "integer"
+                        },
+                        "description": "Indexes in the armed site file, from 0."
+                      }
+                    }
+                  }
+                }
+              }
+            },
             "script_sources": {
               "type": "object",
               "additionalProperties": false,

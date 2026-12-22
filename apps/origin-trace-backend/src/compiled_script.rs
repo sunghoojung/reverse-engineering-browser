@@ -23,7 +23,7 @@ pub const KINDS: [&str; 6] = [
     "function_constructor",
     "wasm_module",
 ];
-const WASM_KIND: u8 = 6;
+pub(crate) const WASM_KIND: u8 = 6;
 pub const OUTCOMES: [&str; 5] = ["compiled", "syntax_error", "blocked", "failed", "validated"];
 /// What outcome 1 is called for a module: its bytes did not decode or validate.
 const WASM_INVALID: &str = "invalid";

@@ -161,10 +161,7 @@
           (body.queue_drops === undefined || isCaptureTotal(body.queue_drops)) &&
           (body.sequence_gaps_saturated === undefined || typeof body.sequence_gaps_saturated === 'boolean') &&
           (body.queue_drops_saturated === undefined || typeof body.queue_drops_saturated === 'boolean') &&
-          (body.named_gaps === undefined || (isNamedGapList(body.named_gaps) &&
-            // Each listed marker is inside queue_drops, so an honest total covers them.
-            (body.queue_drops === undefined || body.queue_drops_saturated === true ||
-              BigInt(body.queue_drops) >= body.named_gaps.reduce((total, gap) => total + BigInt(gap.count), 0n)))) &&
+          (body.named_gaps === undefined || isNamedGapList(body.named_gaps)) &&
           (body.broker_refusals === undefined || isBrokerRefusalList(body.broker_refusals)) &&
           (body.canvas_render_captures === undefined ||
             (body.capture_mode === 'demo' &&

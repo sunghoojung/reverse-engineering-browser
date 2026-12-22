@@ -263,13 +263,18 @@ SIDE="$WT-replay"                             # same APFS volume
 BROWSER_OUT=out/Static_arm64                  # the folder the browser was built in
 cp -c -R "$WT" "$SIDE"
 find "$SIDE" -type l -lname "$WT/*"           # must print nothing: such a link leads back
-git -C "$SIDE/src/v8" apply --exclude='test/*' \
-  "$REPO/browser/integration/brave/patches/v8/0039-replay-a-recording-offline.patch"
+ls "$SIDE/src/v8/src/reb-replay"               # the sync applied 0039 with the other patches
 mkdir "$SIDE/src/out/Replay"
 cp "$SIDE/src/$BROWSER_OUT/args.gn" "$SIDE/src/out/Replay/"
 ```
 
-Patch `0039` applies with or without `0038` once the test files are left out. In
+If that folder is missing or older than this checkout, sync the browser worktree
+with this checkout before you clone it. **Build the program with the same patches
+as the browser that recorded.** The program writes the recording again with its
+own recorder and compares the two, so one with patch `0042` stops at word 47 on
+every recording of a browser without it.
+
+In
 `out/Replay/args.gn`, keep every argument of the browser. Set only
 `is_component_build=false` (a component build has no `reb-replay` target; change
 the line, or add it) and, if a warning stops the build,
@@ -302,9 +307,10 @@ python3 tools/replay-recording.py --session "$SESSION" --stream 1 \
 
 Write down, from the `replay.json` the last line names:
 
-1. `verdict`. A browser that is closed with its page leaves no `stream_end`, so
-   the best verdict there is `matched_incomplete` (exit 5), with `recording_lacks`
-   saying so. With `left` or `refused`, note the `why`, `word` and `place`. That
+1. `verdict` and `ended_by`. A browser that is closed with its page ends the
+   main stream with its process (`process_exit`), and a whole one can be
+   `matched`, [by these rules](../product/replay-tool-v1.md#when-a-match-is-whole).
+   With `matched_incomplete`, `recording_lacks` says why. With `left` or `refused`, note the `why`, `word` and `place`. That
    sentence is the finding: it names the first thing a real page needs that the
    tool lacks. How far it came is `compared_words` of `recording.words`.
 2. `flag_hash`: when the two differ, the browser ran V8 with flags the replay did
@@ -312,6 +318,29 @@ Write down, from the `replay.json` the last line names:
 3. `global.problems` and `callbacks_with_more_than_one_function`.
 4. The same page with its script reduced to one line. If that is refused too, the
    cause is the global or the start of the page and not the program.
+
+### The Wasm VM page
+
+`wasm-vm` is the page that depended on how the program was built. A recording of
+a browser without patch `0042` holds a V8 type number for a Module and an
+Instance, and V8's build arguments decide those numbers. The standalone V8 this
+program was written against numbers them 8 lower than Brave, so it refuses such a
+recording by that reason. `0042` records them by module and instance number
+instead. **No program built in a browser's tree has replayed either kind.**
+
+With a browser that has `0042`, build `reb-replay` as above, dump the global as
+above, then record and replay the one page:
+
+```sh
+cd "$REPO"
+make broker artifact-receiver recorder recording-verify heap-snapshot decoder origin-trace-backend
+python3 tools/first-real-recording.py --brave-binary "$REB_BRAVE_BINARY" --case wasm-vm \
+  --replay-program "$SIDE/src/out/Replay/reb-replay" \
+  --replay-global "$HOME/reb-shape/bare.json"
+```
+
+The case passes when every replay matched. Any refusal or `left` is a new finding;
+send the `replay.json`.
 
 ## Clearing a session
 

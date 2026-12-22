@@ -28,6 +28,7 @@ STAND_IN = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 static const char* option(int argc, char** argv, const char* name) {
@@ -56,11 +57,32 @@ int main(int argc, char** argv) {
   if (s >= 0) called = connect(s, (struct sockaddr*)&to, sizeof to);
   snprintf(path, sizeof path, "%s/../outside", out);
   int outside = open(path, O_WRONLY | O_CREAT, 0600);
+  /* What a program that got out of V8 could leave in place of its files. */
+  if (!strcmp(line, "report-link") || !strcmp(line, "report-fifo") || !strcmp(line, "log-link")) {
+    printf("reb-replay: %s\n", line);
+    fflush(stdout);
+    snprintf(path, sizeof path, "%s/%s", out, strcmp(line, "log-link") ? "replay.json" : "program.log");
+    unlink(path);
+    if (!strcmp(line, "report-fifo")) return mkfifo(path, 0600) ? 2 : 0;
+    if (symlink(secret, path)) return 2;
+    if (!strcmp(line, "report-link")) return 0;
+    snprintf(path, sizeof path, "%s/replay.json", out);
+    FILE* told = fopen(path, "wx");
+    if (!told) return 2;
+    fprintf(told, "{\"verdict\": \"matched\"}\n");
+    fclose(told);
+    return 0;
+  }
   snprintf(path, sizeof path, "%s/replay.json", out);
   FILE* report = fopen(path, "wx");
   if (!report) return 2;
-  fprintf(report, "{\"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"global\": \"%s\"}\n",
-          line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
+  /* What the launcher says the recording lacks, as it was handed over. */
+  char lacks[2048] = "";
+  for (int at = 1; at + 1 < argc; ++at)
+    if (!strcmp(argv[at], "--recording-lacks"))
+      snprintf(lacks + strlen(lacks), sizeof lacks - strlen(lacks), "[%s]", argv[at + 1]);
+  fprintf(report, "{\"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"global\": \"%s\"}\n",
+          lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
           getenv("REB_TEST_SECRET") ? "true" : "false", signalled ? "true" : "false",
           read_it ? "true" : "false", strrchr(option(argc, argv, "--global"), '/') ?
           strrchr(option(argc, argv, "--global"), '/') + 1 : "");
@@ -71,13 +93,20 @@ int main(int argc, char** argv) {
 """
 
 
+def verification(session="7", words=4, reasons=()):
+    """The report of make_session's recording: one stream of 100 bytes."""
+    return json.dumps({"session_id": session, "browser_reasons": list(reasons),
+                       "streams": [{"stream": 1, "words": words}]})
+
+
 def make_session(parent, name, script):
     recording = parent / name / "recording"
     (recording / "streams/1").mkdir(parents=True)
     (recording / "streams/1/0.rebr").write_bytes(b"x" * 100)
     (recording / "recorder.lock").touch()
-    (recording / "manifest.json").write_text("{}")
+    (recording / "manifest.json").write_text('{"session_id": "7"}')
     (recording / "script").write_text(script)
+    (parent / name / "recording-verification.json").write_text(verification())
     recording.chmod(0o700)
     return parent / name
 
@@ -138,6 +167,7 @@ def check(scratch):
     assert (first / told["global"]).read_bytes() == b'{"schema": "x"}'
     record = json.loads((first / "run.json").read_text())
     assert record["derived"] is True and record["verdict"] == "matched" and record["exit_code"] == 0, record
+    assert told["lacks"] == "" and record["ended_by"] == "process_exit", (told, record)
     after = snapshot(session)
     assert {name: after[name] for name in before} == before, "the session's own files changed"
     assert all(name.startswith("recording-replays/") for name in after.keys() - before.keys()), after.keys()
@@ -165,6 +195,22 @@ def check(scratch):
     assert {path.name for path in (session / "recording-replays").iterdir()} >= {"1", "2", "3", "4", "5"}
     assert json.loads((session / "recording-replays/4/run.json").read_text())["verdict"] == "refused"
 
+    # What the browser said of the recorder is in the session's verification report
+    # and nowhere in the recording; without the report it is unknown.
+    for name, report, said in (("browser", verification(reasons=["no ring"]), "[step 1: no ring]"),
+                               ("unverified", None, "no verification report"),
+                               ("damaged", "{", "no verification report"),
+                               ("another session", verification(session="8"), "of another recording"),
+                               ("other words", verification(words=5), "of another recording")):
+        other = make_session(scratch, name, f"matched 0 {port}")
+        if report is None:
+            (other / "recording-verification.json").unlink()
+        else:
+            (other / "recording-verification.json").write_text(report)
+        assert run(other, program).returncode == 0
+        told = json.loads((other / "recording-replays/1/replay.json").read_text())
+        assert said in told["lacks"], (name, told)
+
     # A report that says another thing than the exit code is no verdict.
     (session / "recording/script").write_text(f"left 0 {port}")
     assert run(session, program).returncode == 1
@@ -172,6 +218,18 @@ def check(scratch):
     (session / "recording/script").write_text(f"sleep 0 {port}")
     done = run(session, program, "--seconds", "1")
     assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done
+
+    # What the program leaves is not followed: a link to a file of the user's in
+    # place of its report or its log, and a FIFO that would never be written.
+    private.write_text('{"verdict": "matched", "kept": "SECRET-OF-THE-USER"}')
+    for mode in ("report-link", "report-fifo"):
+        (session / "recording/script").write_text(f"{mode} 0 {port} 0 {private}")
+        done = run(session, program, "--seconds", "20")
+        assert done.returncode == 1 and "SECRET" not in done.stdout + done.stderr, (mode, done)
+    (session / "recording/script").write_text(f"log-link 0 {port} 0 {private}")
+    done = run(session, program, "--seconds", "20")
+    assert done.returncode == 0 and "SECRET" not in done.stdout + done.stderr, done
+    assert "reb-replay: log-link" in done.stdout, done.stdout
 
     # A recorder that still writes, and a recording that is a link or readable.
     busy = make_session(scratch, "busy", f"matched 0 {port}")

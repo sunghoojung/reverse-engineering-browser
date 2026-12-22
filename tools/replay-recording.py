@@ -43,7 +43,13 @@ MIB = 1 << 20
 # receiver's reserve, so that a replay never takes the disk a session needs.
 RESERVE = 4096 * MIB
 # The largest dump of a browser's global is under 6 MiB.
+MOST_REPORT = 16 * 1024 * 1024
+MOST_LOG = 1024 * 1024
 MOST_INPUT = 64 * MIB
+ENDINGS = ("stream_end", "process_exit", "neither")
+# Enough for every reason reb-recording-verify has for what the browser said.
+MOST_REASONS = 8
+MOST_REASON = 300
 
 
 class Refused(Exception):
@@ -157,13 +163,66 @@ def new_folder(replays):
             number += 1
 
 
-def write_new(path, data):
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as file:
+def write_new(path, data, folder=None):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    with open(os.open(path, flags, 0o600, dir_fd=folder), "wb") as file:
         file.write(data)
+
+
+# What the program left in its folder is its word, not ours: recorded code that
+# got out of V8 could put a link to a file the sandbox keeps from it, or a FIFO,
+# where a file is expected. Nothing is followed or waited for.
+def left_behind(folder, name):
+    """A regular file of the run's folder, given as its descriptor."""
+    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    with open(descriptor, "rb") as file:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"{name} is no regular file")
+        data = file.read(MOST_REPORT + 1)
+    if len(data) > MOST_REPORT:
+        raise OSError(f"{name} is larger than {MOST_REPORT // MIB} MiB")
+    return data
+
+
+def tail(log, most):
+    """The end of the log, read from the descriptor it was written through."""
+    log.seek(max(os.fstat(log.fileno()).st_size - most, 0))
+    return log.read(most).decode(errors="replace").strip()
 
 
 def recorded_bytes(recording):
     return sum(path.stat().st_size for path in (recording / "streams").glob("*/*.rebr"))
+
+
+def stored_words(recording):
+    """The words of each stream as its chunk files hold them, 64 bytes of header each."""
+    words = {}
+    for chunk in (recording / "streams").glob("*/*.rebr"):
+        words[chunk.parent.name] = words.get(chunk.parent.name, 0) + max(chunk.stat().st_size - 64, 0) // 8
+    return words
+
+
+def browser_reasons(session):
+    """What the browser said of its dealings with the recorder, as the end of the
+    session's verification kept it: step 1 of "Complete" in the protocol asks for
+    it, and the recording's folder does not hold it. A report of another session,
+    or of other words than are stored, says nothing about this recording."""
+    recording = session / "recording"
+    try:
+        with open(session / "recording-verification.json", "rb") as file:
+            report = json.loads(file.read(MOST_REPORT))
+        said = report["browser_reasons"]
+        if not isinstance(said, list):
+            raise ValueError
+        checked = {str(stream["stream"]): stream["words"] for stream in report["streams"]}
+        with open(recording / "manifest.json", "rb") as file:
+            made_by = json.loads(file.read(MOST_INPUT))["session_id"]
+        if report["session_id"] != made_by or checked != stored_words(recording):
+            return ["step 1: the session's verification report is of another recording, "
+                    "so what the browser said of the recorder is unknown"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return ["step 1: the session has no verification report to say how the browser fared with the recorder"]
+    return [f"step 1: {str(reason)[:MOST_REASON]}" for reason in said[:MOST_REASONS]]
 
 
 def replay(options):
@@ -195,10 +254,15 @@ def replay(options):
             command += [f"--{name}", str(path)]
         if options.v8_flags:
             command += ["--v8-flags", options.v8_flags]
+        for reason in browser_reasons(session):
+            command += ["--recording-lacks", reason]
         run, isolation = isolated(command, recording, folder)
         began = time.time()
         problem = None
-        with open(folder / "program.log", "xb") as log:
+        # The folder is held from before the program runs, so that what is read
+        # and written afterwards stays in it whatever the program does to its name.
+        held_folder = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        with open(folder / "program.log", "x+b") as log:
             try:
                 # The page's own code is what runs, so it gets nothing of this
                 # process: no variable, no input, no open file.
@@ -207,25 +271,29 @@ def replay(options):
                                       check=False).returncode
             except subprocess.TimeoutExpired:
                 code, problem = None, f"stopped after {options.seconds} seconds"
+            said = tail(log, MOST_LOG)
         verdict = VERDICTS.get(code)
-        report = folder / "replay.json"
+        ended_by = None
         if verdict is not None:
             try:
-                told = json.loads(report.read_text())["verdict"]
-            except (OSError, ValueError, KeyError, TypeError):
+                report = json.loads(left_behind(held_folder, "replay.json"))
+                told = report["verdict"]
+                ended_by = report.get("ended_by")
+                ended_by = ended_by if ended_by in ENDINGS else None
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
                 told = None
             if told != verdict:
                 verdict, problem = None, "the program's report and its exit code are not the same answer"
         elif problem is None:
-            problem = f"the program ended with {code}: " + \
-                (folder / "program.log").read_text(errors="replace")[-2000:].strip()
+            problem = f"the program ended with {code}: {said[-2000:]}"
         manifest = recording / "manifest.json"
-        write_new(folder / "run.json", (json.dumps({
+        write_new("run.json", (json.dumps({
             "schema": "reb-recording-replay-run-v1",
             "derived": True,
             "produced_by": "a replay of this session's recording; nothing here was captured from a page",
             "verdict": verdict or "failed",
             "problem": problem,
+            "ended_by": ended_by,
             "exit_code": code,
             "stream": options.stream,
             "began": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(began)),
@@ -235,11 +303,12 @@ def replay(options):
             "recording_manifest_sha256": digest(manifest) if manifest.is_file() else None,
             "inputs": {name: {"sha256": hashlib.sha256(data).hexdigest()} for name, data in inputs.items()},
             "v8_flags": options.v8_flags,
-        }, indent=1) + "\n").encode())
+        }, indent=1) + "\n").encode(), held_folder)
+        os.close(held_folder)
     if verdict is None:
         print(f"The replay failed: {problem}\n{folder}")
         return CANNOT_START if code == CANNOT_START else FAILED
-    print(f"{(folder / 'program.log').read_text(errors='replace').strip()}\nisolation: {isolation}\n{folder}")
+    print(f"{said}\nisolation: {isolation}\n{folder}")
     return code
 
 

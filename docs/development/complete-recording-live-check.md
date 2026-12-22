@@ -28,15 +28,19 @@ another site.
 gave the same answer recorded as in their ordinary sessions, and no recording was
 judged complete:
 
-- every page: the browser's own objects (DOM wrappers and the like) and the
-  `v8::External` of its extension bindings were recorded as objects whose content
-  is missing (flag bit 6);
-- the Wasm VM: the same for a `WebAssembly.Module` and `Instance`;
+- every page: objects were recorded as ones whose content is missing (flag bit
+  6). They are of four kinds: the browser's own wrappers (`HTMLDocument`,
+  `NodeList`, `Response` and others); two `Object`s on every page that the
+  extension bindings set on each global, taken to be `v8::External` values; and,
+  on the Wasm VM page, one `WebAssembly.Module` and one
+  `WebAssembly.Instance`. Nothing else left any page's inputs not held;
 - the iframe page: the decoder also stopped reading one of the frame's streams
   ([#691](https://github.com/sunghoojung/reverse-engineering-browser/issues/691)).
 
-V8 patch `0042` is the fix for the first two. It needs a new Brave build, and no
-recording has been made with it. The third is open. The command's judging is
+V8 patch `0042` is the fix for the flagged objects. It needs a new Brave build,
+and no recording has been made with it. The stream the decoder stopped at was
+the reader's own fault, fixed since: it kept one code cache for all of a
+session's streams, which number their code alike. The command's judging is
 checked with made-up answers (`tools/check-first-real-recording.py`, in
 `make check`).
 

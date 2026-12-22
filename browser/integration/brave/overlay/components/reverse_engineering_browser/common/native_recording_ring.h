@@ -48,6 +48,21 @@
 #define REB_RING_UNSAFE_BUFFERS(...) __VA_ARGS__
 #endif
 
+// The ring's pointers address the mapped file, which PartitionAlloc does not
+// own, so raw_ptr could not protect them, and the producer follows them for
+// every word it appends. Chromium's plugin is told so; outside Chromium the
+// macro is empty.
+#if defined(__has_include)
+#if __has_include("base/memory/raw_ptr_exclusion.h")
+#include "base/memory/raw_ptr_exclusion.h"
+#endif
+#endif
+#if defined(RAW_PTR_EXCLUSION)
+#define REB_RING_RAW_PTR_EXCLUSION RAW_PTR_EXCLUSION
+#else
+#define REB_RING_RAW_PTR_EXCLUSION
+#endif
+
 #if defined(__APPLE__)
 extern "C" {
 // The shared compare-and-wait operations behind os_sync_wait_on_address, which
@@ -232,8 +247,8 @@ inline void WakeRingWord(std::atomic<std::uint32_t>* word) noexcept {
 // -- A mapped ring -----------------------------------------------------------
 
 struct RingWords final {
-  std::atomic<std::uint64_t>* begin = nullptr;
-  std::atomic<std::uint64_t>* end = nullptr;
+  REB_RING_RAW_PTR_EXCLUSION std::atomic<std::uint64_t>* begin = nullptr;
+  REB_RING_RAW_PTR_EXCLUSION std::atomic<std::uint64_t>* end = nullptr;
 };
 
 // Where one ring's words are, in a mapping of the whole file. Does not own the
@@ -306,9 +321,9 @@ class RingView final {
   }
 
  private:
-  RingHeader* header_ = nullptr;
+  REB_RING_RAW_PTR_EXCLUSION RingHeader* header_ = nullptr;
   std::uint64_t capacity_ = 0;
-  std::atomic<std::uint64_t>* words_ = nullptr;
+  REB_RING_RAW_PTR_EXCLUSION std::atomic<std::uint64_t>* words_ = nullptr;
 };
 
 // -- The producer side --------------------------------------------------------

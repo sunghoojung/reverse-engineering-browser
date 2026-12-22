@@ -58,6 +58,9 @@ NativeRecordingRelay& NativeRecordingRelay::Get() {
   return *relay;
 }
 
+NativeRecordingRelay::NativeRecordingRelay() = default;
+NativeRecordingRelay::~NativeRecordingRelay() = default;
+
 bool NativeRecordingRelay::StartSession(const std::uint64_t session_id) {
   const base::CommandLine& command_line = *base::CommandLine::ForCurrentProcess();
   base::AutoLock lock(lock_);
@@ -332,6 +335,9 @@ NativeRecordingRelay& NativeRecordingRelay::Get() {
   static NativeRecordingRelay* const relay = new NativeRecordingRelay();
   return *relay;
 }
+
+NativeRecordingRelay::NativeRecordingRelay() = default;
+NativeRecordingRelay::~NativeRecordingRelay() = default;
 bool NativeRecordingRelay::StartSession(std::uint64_t) {
   return false;
 }

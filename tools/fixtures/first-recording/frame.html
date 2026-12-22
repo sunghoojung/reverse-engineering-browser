@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>the frame</title>
+<script>
+let fixed = Number(new URLSearchParams(location.search).get("seed"));
+let mixed = fixed;
+for (let i = 0; i < 500000; i += 1) fixed = (fixed * 31 + i) % 1000003;
+for (let i = 0; i < 100; i += 1) mixed = (mixed * 31 + Math.floor(Math.random() * 1000)) % 1000003;
+parent.postMessage({ fixed, mixed }, "*");
+</script>

@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a dedicated worker</title>
+<script src="answer.js"></script>
+<script>
+const worker = new Worker("worker.js");
+worker.onerror = (event) => send({ error: String(event.message) });
+worker.onmessage = (event) => answer(event.data.fixed, event.data.mixed);
+worker.postMessage(seed);
+</script>

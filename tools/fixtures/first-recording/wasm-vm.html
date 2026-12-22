@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a small Wasm VM</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  const bytes = await (await fetch("/dispatch-shapes/cursor-interpreter.wasm")).arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bytes);
+  const code = new Uint8Array(instance.exports.memory.buffer, 0, 4001);
+  // The fixture dispatches on br_table: 0 nothing, 1 add one, 2 take one, 3 halt.
+  const run = (next) => {
+    for (let i = 0; i < 4000; i += 1) code[i] = next(i) % 3;
+    code[4000] = 3;
+    return instance.exports.run(0, 4001);
+  };
+  let fixed = seed, mixed = seed;
+  for (let round = 0; round < 100; round += 1) {
+    fixed = step(fixed, run((i) => i * seed + round) + 5000);
+    mixed = step(mixed, run(() => Math.floor(Math.random() * 3)) + 5000);
+  }
+  answer(fixed, mixed);
+})();
+</script>

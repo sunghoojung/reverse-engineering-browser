@@ -144,3 +144,66 @@ fn a_reader_opened_after_the_recording_is_gone_leaves_no_index() {
     assert!(service.reader(disk.session(), 1).is_err());
     assert!(!disk.session().join("recording-index").exists());
 }
+
+/// Blob numbers count up in each stream on its own, so two streams give the
+/// same number to different code. The service decodes them all.
+#[test]
+fn streams_that_number_their_blobs_alike_are_each_decoded_with_their_own_code() {
+    use super::{
+        asm::Asm,
+        js_ref::{JI::*, func, i},
+        reference::{NO_CALLER, World},
+    };
+    let javascript = |ins| {
+        let mut w = World::new();
+        let f = w.define_js(vec![func(ins)])[0];
+        let _ = w.js_call(f, 2, NO_CALLER, 1);
+        w.finish().0
+    };
+    let wasm = |body: Asm| {
+        let mut w = World::new();
+        let module = w.module(0, &[body], 0);
+        let instance = w.instance(module, Vec::new());
+        let _ = w.call_export(instance, 0);
+        w.finish().0
+    };
+    let straight = javascript(vec![i(Ldar(0)), i(Return)]);
+    let branching = javascript(vec![
+        i(Ldar(0)),
+        i(JumpIfFalse(0)),
+        i(Inc),
+        i(Label(0)),
+        i(Return),
+    ]);
+    let plain = wasm(Asm::new().const_(1).drop_());
+    let looping = wasm(
+        Asm::new()
+            .const_(3)
+            .lset(0)
+            .loop_()
+            .lget(0)
+            .const_(1)
+            .sub()
+            .lset(0)
+            .lget(0)
+            .br_if(0)
+            .end(),
+    );
+    let disk = Disk::new();
+    disk.write(
+        &[
+            StreamSpec::new(1, straight, "ended"),
+            StreamSpec::new(2, branching, "ended"),
+            StreamSpec::new(3, plain, "ended"),
+            StreamSpec::new(4, looping, "ended"),
+        ],
+        true,
+    );
+    let service = Service::new();
+    for stream in 1..=4 {
+        let reader = service.reader(disk.session(), stream).unwrap();
+        reader.build(None).unwrap();
+        let verdict = reader.verdict(None).unwrap();
+        assert!(verdict.whole, "stream {stream}: {verdict:#?}");
+    }
+}

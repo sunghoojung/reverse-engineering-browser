@@ -175,14 +175,32 @@ extension OriginTraceRenderedUITests {
         + ["request_stacks", "promise_stacks", "wasm_dispatch", "wasm_every_record", "ignore_debugger_statements", "canvas_images",
            "invocation_digests", "document_start", "browser_internal", "extension_traffic"].map { "settings-option-\($0)" }
         + ["settings-data-sharing"]
+        + ["sort-size", "sort-date", "refresh", "sessions"].map { "settings-storage-\($0)" }
       for id in order.dropFirst() + [order[0]] {
         try nativeKey(settings, 48, "\t")
-        let focused = settings.firstResponder as? NSButton
+        let focused = settings.firstResponder as? NSView
         XCTAssertEqual(focused?.identifier?.rawValue, id, "Tab order")
-        XCTAssertEqual(focused?.cell?.showsFirstResponder, true, "\(id) draws its focus ring")
+        if let button = focused as? NSButton {
+          XCTAssertEqual(button.cell?.showsFirstResponder, true, "\(id) draws its focus ring")
+        }
       }
       try nativeKey(settings, 48, "\u{19}", modifiers: .shift)
-      XCTAssertEqual((settings.firstResponder as? NSButton)?.identifier?.rawValue, "settings-data-sharing", "Shift-Tab goes back")
+      XCTAssertEqual((settings.firstResponder as? NSView)?.identifier?.rawValue, "settings-storage-sessions", "Shift-Tab goes back")
+
+      // Storage lists the recorded sessions, measures them, and offers its
+      // actions for a selected one.
+      let sessions: NSTableView = try settingsView(settings, "settings-storage-sessions")
+      let total: NSTextField = try settingsView(settings, "settings-storage-total")
+      let reveal: NSButton = try settingsView(settings, "settings-storage-reveal")
+      let trash: NSButton = try settingsView(settings, "settings-storage-trash")
+      XCTAssertFalse(reveal.isEnabled || trash.isEnabled, "nothing is selected")
+      try await waitFor("Storage did not measure the recorded sessions") {
+        sessions.numberOfRows > 0 && total.stringValue.contains("session") && !total.stringValue.contains("measuring")
+      }
+      sessions.selectRowIndexes([0], byExtendingSelection: false)
+      XCTAssertTrue(reveal.isEnabled, "a selected session can be revealed")
+      try await settingsScreenshot(ui, settings, "settings-storage", showing: trash)
+      sessions.deselectAll(nil)
 
       // Space changes a capture default, saved for later sessions and named
       // beside the start panel option and variable it mirrors.

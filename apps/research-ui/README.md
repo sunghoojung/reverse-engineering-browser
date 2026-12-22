@@ -765,7 +765,7 @@ concurrency.
 ## Settings
 
 **Origin Trace > Settings…** (⌘,) opens a native window
-([`SettingsWindow.swift`](macos/SettingsWindow.swift)) with three sections:
+([`SettingsWindow.swift`](macos/SettingsWindow.swift)) with four sections:
 
 - **Capture defaults**: the capture mode and every saved session option, the
   values the start panel starts from and a session started at launch uses.
@@ -781,6 +781,7 @@ concurrency.
   offer no Keychain choice, `REB_AUTOMATIC_USE_SYSTEM_KEYCHAIN=1` stays the
   only route to the macOS Keychain, and an explicit `REB_BRAVE_BINARY` is used
   exactly.
+- **Storage**: the [recorded sessions](#storage) and the disk they take.
 
 Settings keeps two small versioned files under
 `~/Library/Application Support/Origin Trace/`, both user-only (`0600`, written
@@ -851,6 +852,41 @@ Data sharing does not gate `reb-api mcp`. Coding agents connected through
 flags, chosen for each connection, and send what those flags allow to their
 own model provider. Settings says so beside the switch, and the dock's notice
 says so while sharing is off.
+
+### Storage
+
+**Storage** ([`SettingsStoragePane.swift`](macos/SettingsStoragePane.swift),
+[`SessionStorage.swift`](macos/SessionStorage.swift)) shows the sessions folder,
+its size on disk, the free disk space and the reserve capture keeps free
+(`REB_ARTIFACT_DISK_RESERVE_MIB`, or 4 GiB). Nothing is deleted automatically
+and there is no retention timer.
+
+A session in the list is a real folder in the sessions folder, named with the
+launcher's session number, that holds `events.jsonl` or its broker lock.
+Anything else, symbolic links included, is counted in the total size and never
+listed or touched. That includes a session that has not started its broker yet.
+Links inside a session are not followed. Rows sort largest or newest first;
+listing and measuring run off the main thread, and the largest-first order
+applies once every size is known. Each row shows:
+
+- when the session started, its size on disk, and the capture mode its
+  configuration recorded;
+- **First page**, the host of the first main-frame request found in the first
+  2 MiB of the event store, when there is one;
+- **Status**: **In use** while another process holds one of the session's
+  locks, **Open here**, **Lock unreadable**, **Events missing**, or else how it
+  ended: the recording verifier's verdict, or whether the broker and receiver
+  recorded a clean stop. A clean stop is not the
+  [completeness verdict](../../protocol/capture-completeness-v1.md), which only
+  the open session computes.
+
+**Reveal in Finder** and **Open for Review** (the same route as Open Session)
+act on the selection. **Move to Trash…** asks first, naming the count and size,
+moves only ended sessions, and checks each again while holding its locks. It
+never unlinks a file: a volume without a Trash refuses, and every session not
+moved is named with the reason. Disk space is freed when the Trash is emptied.
+[`check-session-storage.swift`](../../tools/check-session-storage.swift) runs
+these rules against made-up session folders.
 
 ## In-app agent
 

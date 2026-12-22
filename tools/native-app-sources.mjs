@@ -19,6 +19,8 @@ export const nativeAppSourceFiles = [
   'LocalContentHandler+RequestSignals.swift',
   'OriginTraceApp+Menus.swift',
   'OriginTraceApp+Settings.swift',
+  'SettingsStoragePane.swift',
+  'SessionStorage.swift',
   'OriginTraceApp+SessionReview.swift',
   'OriginTraceApp+LiveSession.swift',
   'OriginTraceApp+Navigation.swift',

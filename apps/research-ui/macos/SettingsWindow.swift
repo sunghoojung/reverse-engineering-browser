@@ -1,7 +1,7 @@
 import Cocoa
 
-// Origin Trace > Settings… (Command-comma): the capture defaults, data sharing
-// and the browser profile, over PreferencesStore (Preferences.swift has the
+// Origin Trace > Settings… (Command-comma): the capture defaults, data sharing,
+// the browser profile and recorded sessions (SettingsStoragePane.swift), over PreferencesStore (Preferences.swift has the
 // files and the precedence). Settings edits only what later sessions start
 // from. Beside each value it names the start-panel option or environment
 // variable it mirrors, shows a value the environment holds as held, and says
@@ -35,6 +35,7 @@ final class SettingsWindow: NSObject {
   let window: NSWindow
   private let store: PreferencesStore
   private let context: () -> SettingsContext
+  private let storage: SettingsStoragePane
   // The saved capture defaults changed: the next session starts from them.
   var captureChanged: (() -> Void)?
   // The saved data sharing changed: the app applies it to the running session.
@@ -59,8 +60,14 @@ final class SettingsWindow: NSObject {
   private let braveValue = SettingsWindow.value(id: "settings-brave")
   private var saveError: String?
 
-  init(store: PreferencesStore, context: @escaping () -> SettingsContext) {
+  init(
+    store: PreferencesStore, sessionsRoot: URL, openPaths: @escaping () -> [URL],
+    openForReview: @escaping (URL) -> Void, context: @escaping () -> SettingsContext
+  ) {
     self.store = store
+    storage = SettingsStoragePane(
+      width: Self.textWidth, root: sessionsRoot, environment: store.environment,
+      openPaths: openPaths, openForReview: openForReview)
     self.context = context
     window = SettingsPanelWindow(
       contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 640),
@@ -78,6 +85,8 @@ final class SettingsWindow: NSObject {
     // A session can start or end while Settings is behind the workspace.
     NotificationCenter.default.addObserver(
       self, selector: #selector(windowBecameKey(_:)), name: NSWindow.didBecomeKeyNotification, object: window)
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(windowWillClose(_:)), name: NSWindow.willCloseNotification, object: window)
     build()
     refresh()
     window.center()
@@ -89,11 +98,18 @@ final class SettingsWindow: NSObject {
     refresh()
     let opening = !window.isVisible
     window.makeKeyAndOrderFront(nil)
+    storage.reload(measuringAgain: opening)
     if opening, let first = firstControl() { window.makeFirstResponder(first) }
   }
 
+  // A session may have ended, or been opened, since Settings was last in front.
   @objc private func windowBecameKey(_ notification: Notification) {
     refresh()
+    storage.reload()
+  }
+
+  @objc private func windowWillClose(_ notification: Notification) {
+    storage.stop()
   }
 
   private func firstControl() -> NSView? {
@@ -202,6 +218,9 @@ final class SettingsWindow: NSObject {
         + "to the session started at launch or reopen, with its own profile, because cookies saved under one Keychain "
         + "cannot be read under the other."), after: 10)
     row("Brave", braveValue)
+    separate()
+
+    add(storage.view)
   }
 
   private func add(_ view: NSView, after spacing: CGFloat = 6) {
@@ -465,7 +484,7 @@ private final class SettingsPanelWindow: NSWindow {
 // Plain Tab reaches every control here, as it does in the start panel,
 // whether or not the system's keyboard navigation setting is on, and the
 // focused control always draws its focus ring.
-private final class KeyboardButton: NSButton {
+final class KeyboardButton: NSButton {
   override var canBecomeKeyView: Bool { isEnabled && !isHiddenOrHasHiddenAncestor }
   override var acceptsFirstResponder: Bool { isEnabled }
 

@@ -12,10 +12,35 @@ extension OriginTraceApp {
   }
 
   private func makeSettingsWindow() -> SettingsWindow {
-    let settings = SettingsWindow(store: preferences) { [weak self] in self?.settingsContext() ?? SettingsContext() }
+    let settings = SettingsWindow(
+      store: preferences,
+      sessionsRoot: RecordedSession.root(
+        environment: ProcessInfo.processInfo.environment, originTrace: originTraceSupportURL()),
+      openPaths: { [weak self] in self?.openSessionPaths() ?? [] },
+      openForReview: { [weak self] folder in
+        self?.presentOriginTraceWindow()
+        self?.reviewSession(folder)
+      }
+    ) { [weak self] in self?.settingsContext() ?? SettingsContext() }
     settings.captureChanged = { [weak self] in self?.savedCaptureChanged() }
     settings.sharingChanged = { [weak self] in self?.savedSharingChanged() }
     return settings
+  }
+
+  // The evidence this window shows from files, and an ended live workspace's
+  // folder, which Settings never moves to the Trash. A running session holds
+  // its own locks.
+  private func openSessionPaths() -> [URL] {
+    var paths: [URL] = []
+    let stored = webView?.url?.scheme == "reb"
+    if stored, let stores = contentHandler?.stores {
+      paths += [stores.events, stores.trace, stores.signals, stores.artifacts]
+    }
+    if case .failed(let failure) = liveSessionCoordinator.phase, let folder = failure.sessionDirectory,
+      isEndedLiveWorkspace(webView?.url) {
+      paths.append(folder)
+    }
+    return paths
   }
 
   private func settingsContext() -> SettingsContext {

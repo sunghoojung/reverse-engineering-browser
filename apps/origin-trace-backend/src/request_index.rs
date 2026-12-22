@@ -400,12 +400,7 @@ impl RequestIndex {
             // A read-only evidence directory keeps its old file.
             let _ = self.remove_legacy();
         }
-        let suspected = index_db::suspected();
-        match self.fold_for(slice) {
-            // A damaged index is built again when it is next opened.
-            Err(_) if index_db::suspected() != suspected => self.fold_for(slice),
-            folded => folded,
-        }
+        index_db::again(|| self.fold_for(slice))
     }
 
     fn fold_for(&mut self, slice: Duration) -> Result<()> {

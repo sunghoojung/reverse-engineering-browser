@@ -108,6 +108,15 @@ fn index(root: &Path) -> Shared {
     index
 }
 
+/// What `read` answers from the index of the manifest under `root`, once more
+/// when the first try meets a damaged index. Every caller reads this way, so
+/// an action that needs a record gets it without being run twice itself.
+fn with<T>(root: &Path, mut read: impl FnMut(&mut ArtifactIndex) -> Result<T>) -> Result<T> {
+    let index = index(root);
+    let mut index = lock(&index);
+    index_db::again(|| read(&mut index))
+}
+
 /// Closes the open indexes, for a backend that ends: nothing else drops a
 /// static, and an index kept in a temporary folder would leave it behind.
 pub fn close() {
@@ -116,35 +125,25 @@ pub fn close() {
 
 /// The validated manifest record of `id`, from the whole manifest.
 pub fn find(root: &Path, id: &str, deadline: Instant) -> Result<Value> {
-    let index = index(root);
-    let mut index = lock(&index);
-    index.find(id, deadline)
+    with(root, |index| index.find(id, deadline))
 }
 
 /// The validated manifest records of `ids` the manifest has, keyed by ID,
 /// after one catch-up for all of them.
 pub fn find_many(root: &Path, ids: &[&str], deadline: Instant) -> Result<HashMap<String, Value>> {
-    let index = index(root);
-    let mut index = lock(&index);
-    index.find_many(ids, deadline)
+    with(root, |index| index.find_many(ids, deadline))
 }
 
 /// Brings the index of `root` up to its manifest within `deadline`, for the
 /// backend's background indexer. Returns whether it is caught up.
 pub fn catch_up(root: &Path, deadline: Instant) -> Result<bool> {
-    let index = index(root);
-    let mut index = lock(&index);
-    let Some((_, position)) = index.refresh(deadline)? else {
-        return Ok(true);
-    };
-    Ok(position.caught_up(RECORD_BYTES as u64))
+    let refreshed = with(root, |index| index.refresh(deadline))?;
+    Ok(refreshed.is_none_or(|(_, position)| position.caught_up(RECORD_BYTES as u64)))
 }
 
 /// The validated records whose parent is `parent`, in manifest order.
 pub fn children(root: &Path, parent: u64, deadline: Instant) -> Result<Vec<Value>> {
-    let index = index(root);
-    let mut index = lock(&index);
-    index.children(parent, deadline)
+    with(root, |index| index.children(parent, deadline))
 }
 
 /// The validated JavaScript records whose content has `sha256` or whose URL
@@ -155,9 +154,7 @@ pub fn scripts(
     url: Option<&str>,
     deadline: Instant,
 ) -> Result<Vec<Value>> {
-    let index = index(root);
-    let mut index = lock(&index);
-    index.scripts(sha256, url, deadline)
+    with(root, |index| index.scripts(sha256, url, deadline))
 }
 
 /// `lines` could not be read, and one of them may be the artifact's record.
@@ -198,16 +195,8 @@ fn read(file: &mut File, start: u64, end: u64) -> Result<Vec<u8>> {
 impl ArtifactIndex {
     /// The manifest and the index brought up to it until `deadline`, which
     /// the time to open the index does not count against; None when there is
-    /// no manifest. A damaged index is built again, from byte 0.
+    /// no manifest.
     fn refresh(&mut self, deadline: Instant) -> Result<Option<(File, Position)>> {
-        let suspected = index_db::suspected();
-        match self.fold_until(deadline) {
-            Err(_) if index_db::suspected() != suspected => self.fold_until(deadline),
-            folded => folded,
-        }
-    }
-
-    fn fold_until(&mut self, deadline: Instant) -> Result<Option<(File, Position)>> {
         let Some((mut file, position, deadline)) = self.index.open_by(deadline)? else {
             return Ok(None);
         };
@@ -572,8 +561,18 @@ pub fn by_digest(
     digests: &[[u8; 32]],
     deadline: Instant,
 ) -> Result<Digests> {
-    let index = index(root);
-    let mut index = lock(&index);
+    with(root, |index| {
+        digests_in(index, session, content, digests, deadline)
+    })
+}
+
+fn digests_in(
+    index: &mut ArtifactIndex,
+    session: u64,
+    content: Content,
+    digests: &[[u8; 32]],
+    deadline: Instant,
+) -> Result<Digests> {
     let Some((mut file, position)) = index.refresh(deadline)? else {
         return Ok(Digests {
             epoch: String::new(),
@@ -637,8 +636,15 @@ pub fn presence(
     wanted: &[(u64, [u8; 32])],
     deadline: Instant,
 ) -> Result<Presence> {
-    let index = index(root);
-    let mut index = lock(&index);
+    with(root, |index| presence_in(index, contents, wanted, deadline))
+}
+
+fn presence_in(
+    index: &mut ArtifactIndex,
+    contents: &[Content],
+    wanted: &[(u64, [u8; 32])],
+    deadline: Instant,
+) -> Result<Presence> {
     let Some((_, position)) = index.refresh(deadline)? else {
         return Ok(Presence {
             caught_up: true,
@@ -726,7 +732,7 @@ pub struct Summary {
 /// The manifest's counts and its `items` newest records, from the index
 /// brought up to the manifest until `deadline`.
 pub fn summary(root: &Path, items: usize, deadline: Instant) -> Result<Summary> {
-    counted(root, deadline, |connection, file, summary| {
+    counted(root, deadline, &|connection, file, summary| {
         let pairs = |sql: &str| -> Result<Vec<(String, u64)>> {
             connection
                 .prepare_cached(sql)
@@ -755,7 +761,7 @@ pub fn summary(root: &Path, items: usize, deadline: Instant) -> Result<Summary> 
 /// `total` and `by_kind`, and the `items` newest as `newest`, in the
 /// summary's form.
 pub fn wasm(root: &Path, items: usize, deadline: Instant) -> Result<Summary> {
-    counted(root, deadline, |connection, file, summary| {
+    counted(root, deadline, &|connection, file, summary| {
         summary.total = connection
             .query_row("SELECT count FROM kinds WHERE kind = 'wasm'", [], |row| {
                 row.get::<_, i64>(0)
@@ -778,14 +784,15 @@ pub fn wasm(root: &Path, items: usize, deadline: Instant) -> Result<Summary> {
 /// Brings the index up to the manifest until `deadline`, then lets `fill`
 /// read its counts. A bad row is left out of the counts and named. An index
 /// that cannot be brought up to the manifest is counted as far as it stands.
-fn counted(
-    root: &Path,
-    deadline: Instant,
-    fill: impl FnOnce(&rusqlite::Connection, &mut File, &mut Summary) -> Result<()>,
-) -> Result<Summary> {
-    let index = index(root);
-    let mut index = lock(&index);
-    let refreshed = match index.refresh(deadline) {
+fn counted(root: &Path, deadline: Instant, fill: Fill<'_>) -> Result<Summary> {
+    with(root, |index| counted_in(index, deadline, fill))
+}
+
+type Fill<'a> = &'a dyn Fn(&rusqlite::Connection, &mut File, &mut Summary) -> Result<()>;
+
+fn counted_in(index: &mut ArtifactIndex, deadline: Instant, fill: Fill<'_>) -> Result<Summary> {
+    // The error is an answer here, so a damaged index is tried again first.
+    let refreshed = match index_db::again(|| index.refresh(deadline)) {
         Ok(refreshed) => refreshed.map(|(file, position)| (file, position, None)),
         Err(error) => index
             .index

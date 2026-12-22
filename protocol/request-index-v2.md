@@ -181,14 +181,18 @@ edit that is followed by an append before the next call is noticed only when a
 read reaches a record it moved. A matching index is reopened after a
 restart (`index.reopened`), so reopening a session reads only records appended
 since. When the store's directory cannot hold the database, such as read-only
-evidence, the index lives in a private temporary directory for as long as the
-backend runs: it starts from a copy of the index the folder already has,
-`index.persisted` is false and `index.persist_error` says why.
+evidence or a full disk, the index lives in a private temporary directory for as
+long as the backend runs: it starts from a copy of the index the folder already
+has, `index.persisted` is false and `index.persist_error` says why. When that
+directory cannot hold it either, as on a machine whose only disk is full, the
+index is kept in memory. A disk that fills while the index grows does the same,
+and the read that met it is answered.
 
 The index is a cache of the store, so it never stands in the way of it. A file
 that is damaged, cut off or another program's is deleted and built again, when
 it is opened or, for damage that only a later read reaches, before that read is
-answered. The same holds for the other indexes: `<store>.events-v1`,
+answered. An action (POST) is never run twice for it: only its look into the
+index is. The same holds for the other indexes: `<store>.events-v1`,
 `<trace store>.edges-v1`, `<signal store>.profiles-v1` and
 `manifest.jsonl.lookup-v1`. Each can be deleted at any time while no backend
 runs; the next one builds it again.

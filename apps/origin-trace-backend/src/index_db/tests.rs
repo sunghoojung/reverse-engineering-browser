@@ -1,5 +1,5 @@
 use super::*;
-use std::io::Write;
+use std::{io::Write, time::Duration};
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS lines(
     start INTEGER PRIMARY KEY, end INTEGER NOT NULL, seen INTEGER NOT NULL)";
@@ -46,23 +46,30 @@ fn fold_file(
     budget: u64,
     deadline: Instant,
 ) -> Position {
-    sidecar
-        .fold(
-            file,
-            position,
-            budget,
-            deadline,
-            64,
-            &mut |tx: &Transaction<'_>, line: &[u8], start: u64, end: u64| {
-                tx.execute(
-                    "INSERT INTO lines VALUES (?1, ?2, ?3)",
-                    params![start as i64, end as i64, line.len() as i64],
-                )
-                .sql()?;
-                Ok(())
-            },
-        )
-        .unwrap()
+    try_fold(sidecar, file, position, budget, deadline).unwrap()
+}
+fn try_fold(
+    sidecar: &mut Sidecar,
+    file: &mut File,
+    position: &Position,
+    budget: u64,
+    deadline: Instant,
+) -> Result<Position> {
+    sidecar.fold(
+        file,
+        position,
+        budget,
+        deadline,
+        64,
+        &mut |tx: &Transaction<'_>, line: &[u8], start: u64, end: u64| {
+            tx.execute(
+                "INSERT INTO lines VALUES (?1, ?2, ?3)",
+                params![start as i64, end as i64, line.len() as i64],
+            )
+            .sql()?;
+            Ok(())
+        },
+    )
 }
 /// Each folded line: its range and how many of its bytes the fold saw, up to
 /// one more than a record may have.
@@ -515,6 +522,51 @@ fn a_read_only_folder_starts_from_the_index_it_has() {
     fold_all(&mut sidecar, &path);
     assert_eq!(count(&sidecar), 3);
     mode(root.path(), 0o700);
+}
+
+/// A disk that fills while an index grows leaves the store readable: the
+/// index moves to a temporary folder with what it had, and to memory when
+/// that fills too. What it had beside the store stays for a later backend.
+#[test]
+fn an_index_whose_disk_fills_is_kept_elsewhere() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("store.jsonl");
+    std::fs::write(&path, "a\n".repeat(1000)).unwrap();
+    let mut indexed = Indexed::new(&path, ".test-v1", "test-v1", SCHEMA);
+    let fold = |indexed: &mut Indexed| {
+        again(|| {
+            let (mut file, position) = indexed.open()?.unwrap();
+            try_fold(indexed.sidecar(), &mut file, &position, u64::MAX, far())
+        })
+    };
+    // SQLite then fails as it does on a full disk.
+    let fill = |indexed: &Indexed| {
+        let connection = indexed.connection().unwrap();
+        connection
+            .query_row("PRAGMA max_page_count=1", [], |_| Ok(()))
+            .unwrap();
+    };
+    let first = fold(&mut indexed).unwrap();
+    for (lines, place) in [(20_000, "a temporary folder"), (20_000, "memory")] {
+        fill(&indexed);
+        append(&path, "b\n".repeat(lines).as_bytes());
+        let position = fold(&mut indexed).unwrap();
+        assert_eq!(position.indexed_to, path.metadata().unwrap().len());
+        assert_eq!(
+            indexed.temporary_reason().unwrap(),
+            format!(
+                "The index cannot be written beside the evidence, so it is kept in {place} until the backend stops: the disk is full"
+            )
+        );
+        if place != "memory" {
+            assert_eq!(position.epoch, first.epoch);
+        }
+    }
+    assert_eq!(count(indexed.sidecar()), 41_000);
+    drop(indexed);
+    let left = open(&path);
+    assert!(left.reopened);
+    assert_eq!(count(&left), 1000);
 }
 
 /// The time a caller gives is for reading the store. An open that waits, for

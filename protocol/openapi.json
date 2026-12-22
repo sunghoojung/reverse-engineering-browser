@@ -26985,7 +26985,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Why the index lives in a private temporary directory instead, such as a read-only evidence directory."
+                "description": "Why the index lives in a private temporary directory or in memory instead, such as a read-only evidence directory or a full disk."
               },
               "wait": {
                 "type": "object",

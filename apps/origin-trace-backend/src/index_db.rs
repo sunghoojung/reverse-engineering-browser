@@ -13,34 +13,33 @@
 //! fold is never described by the rows of the file it replaced. Rows and the
 //! indexed position commit in one transaction, so a crash leaves the position
 //! the rows describe. A damaged or foreign database is deleted and built again
-//! (`health`). A directory that cannot be written, such as a read-only bundle,
-//! gets one in a private temporary directory that lives as long as the index.
+//! (`health`). Where the folder cannot hold one, as in a read-only bundle or
+//! on a full disk, it is kept elsewhere for as long as it is open (`open`).
 //!
 //! A line longer than any record, or one an index cannot read, hides only
 //! itself: the lines before and after it are folded, and its byte range is
 //! kept (`unreadable`) so that an answer can name it.
-use crate::{
-    error::{Error, Result},
-    file_stamp::Stamp,
-};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
+use crate::{error::Result, file_stamp::Stamp};
+use rusqlite::{Connection, Transaction, params};
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 mod anchors;
 mod health;
+mod open;
 #[cfg(test)]
 mod tests;
 pub mod unreadable;
 
 use anchors::{Folded, anchors, ends};
 use health::Cause;
-pub use health::{distrust, suspected};
+pub use health::{again, distrust, suspected};
+use open::{Place, Refused};
 pub use unreadable::{Unreadable, leave_out};
 
 /// Bytes read from the file at a time while folding; the page cache, not
@@ -129,11 +128,9 @@ struct Meta {
 
 pub struct Sidecar {
     connection: Connection,
-    /// The private directory holding the database when its file's own
-    /// directory cannot, as for read-only evidence. It lives as long as the index.
-    _temporary: Option<tempfile::TempDir>,
-    /// Why the database is not beside its file, when it is not.
-    temporary_reason: Option<String>,
+    place: Place,
+    /// Why it can hold no more where it is, once a write failed on that.
+    unwritable: Option<String>,
     format: &'static str,
     schema: &'static str,
     reopened: bool,
@@ -223,115 +220,6 @@ fn new_epoch(seed: &str) -> String {
     hex::encode(&Sha256::digest(seed)[..8])
 }
 
-/// Creates the database file private (0600) before SQLite opens it; SQLite
-/// gives its write-ahead files the database's permissions. A link or other
-/// non-file at the path is refused, never followed.
-fn create_private(path: &Path) -> Result<()> {
-    match path.symlink_metadata() {
-        Ok(metadata) if metadata.is_file() => return Ok(()),
-        Ok(_) => return Err(Error::new(500, "Evidence index path is not a regular file")),
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
-        Err(_) => {}
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-    }
-    match options.open(path) {
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => create_private(path),
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// Why an index file cannot be used.
-struct Refused {
-    cause: Cause,
-    message: String,
-}
-impl Refused {
-    fn damaged(message: &str) -> Self {
-        Self {
-            cause: Cause::Damaged,
-            message: message.to_owned(),
-        }
-    }
-}
-impl From<rusqlite::Error> for Refused {
-    fn from(error: rusqlite::Error) -> Self {
-        Self {
-            cause: health::cause(&error),
-            message: error.to_string(),
-        }
-    }
-}
-impl From<Error> for Refused {
-    fn from(error: Error) -> Self {
-        Self {
-            cause: Cause::Other,
-            message: error.message,
-        }
-    }
-}
-
-fn connect(
-    path: &Path,
-    format: &str,
-    schema: &str,
-) -> std::result::Result<(Connection, bool), Refused> {
-    create_private(path)?;
-    let connection = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    connection.busy_timeout(Duration::from_secs(5))?;
-    // Derived data: a crash may lose the last transaction, never corrupt one.
-    let mode: String = connection.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
-    if !mode.eq_ignore_ascii_case("wal") {
-        return Err(Error::new(500, "Evidence index cannot use a write-ahead log").into());
-    }
-    connection.execute_batch(&format!(
-        "PRAGMA synchronous=NORMAL; PRAGMA cache_size=-{CACHE_KIB}; PRAGMA temp_store=FILE; {META};"
-    ))?;
-    // An index opens from a read-only folder too, and would fail at its first
-    // write instead of here.
-    health::writable(&connection)?;
-    let stored: Option<String> = connection
-        .query_row("SELECT format FROM meta WHERE id = 0", [], |row| row.get(0))
-        .optional()?;
-    let reopened = match stored {
-        Some(stored) if stored == format => {
-            // A table that is gone would come back empty below, and the index
-            // would answer for a store it no longer describes.
-            if health::objects(&connection)? != health::expected(schema)? {
-                return Err(Refused::damaged("its tables are not the index's own"));
-            }
-            true
-        }
-        Some(_) => {
-            // Another format or layout: rebuild rather than migrate.
-            drop_tables(&connection)?;
-            false
-        }
-        None if !health::objects(&connection)?.is_empty() => {
-            return Err(Refused::damaged("it holds other tables than an index"));
-        }
-        None => false,
-    };
-    connection.execute_batch(schema)?;
-    if !reopened {
-        connection.execute(
-            "INSERT OR REPLACE INTO meta(id, format, epoch, identity, indexed_to, head, tail)
-             VALUES (0, ?1, ?2, '', 0, '', '')",
-            params![format, new_epoch(&path.display().to_string())],
-        )?;
-    }
-    Ok((connection, reopened))
-}
-
 fn drop_tables(connection: &Connection) -> Result<()> {
     let tables: Vec<String> = connection
         .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
@@ -349,63 +237,6 @@ fn drop_tables(connection: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// An index for a folder that cannot hold one, in a private directory. It
-/// starts from the index the folder already has, so evidence made read-only
-/// after it was indexed is not indexed again.
-fn temporary(
-    path: &Path,
-    refused: &Refused,
-    format: &str,
-    schema: &str,
-) -> Result<(Connection, bool, tempfile::TempDir)> {
-    let directory = tempfile::Builder::new()
-        .prefix("reb-evidence-index-")
-        .tempdir()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
-    }
-    let fallback = directory.path().join("index.sqlite");
-    let failed = |refused: Refused| Error::new(500, refused.message);
-    if refused.cause == Cause::ReadOnly && copy_index(path, &fallback).is_ok() {
-        if let Ok((connection, reopened)) = connect(&fallback, format, schema) {
-            return Ok((connection, reopened, directory));
-        }
-        remove(&fallback, "")?;
-    }
-    let (connection, reopened) = connect(&fallback, format, schema).map_err(failed)?;
-    Ok((connection, reopened, directory))
-}
-
-/// Copies an index nothing can write, with the transactions its write-ahead
-/// log still holds.
-fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
-    for extra in ["", "-wal"] {
-        let named = |path: &Path| {
-            let mut name = path.as_os_str().to_owned();
-            name.push(extra);
-            PathBuf::from(name)
-        };
-        let (from, to) = (named(from), named(to));
-        match from.symlink_metadata() {
-            Ok(metadata) if metadata.is_file() => {}
-            Err(error) if extra == "-wal" && error.kind() == std::io::ErrorKind::NotFound => {
-                continue;
-            }
-            Ok(_) => return Err(std::io::ErrorKind::InvalidInput.into()),
-            Err(error) => return Err(error),
-        }
-        std::fs::copy(from, &to)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o600))?;
-        }
-    }
-    Ok(())
-}
-
 impl Sidecar {
     /// Opens or creates the index `suffix` names for `source`. `format` names
     /// the row layout; an index of another format is rebuilt. `schema` is
@@ -416,57 +247,54 @@ impl Sidecar {
         format: &'static str,
         schema: &'static str,
     ) -> Result<Self> {
-        let path = sidecar_path(source, suffix);
-        let mut opened = connect(&path, format, schema);
-        if let Err(refused) = &opened
-            && refused.cause == Cause::Damaged
-            && remove(source, suffix).is_ok()
-        {
-            eprintln!("Building {} again: {}", path.display(), refused.message);
-            opened = connect(&path, format, schema);
-        }
-        let (connection, reopened, temporary) = match opened {
-            Ok((connection, reopened)) => (connection, reopened, None),
-            Err(refused) => {
-                eprintln!(
-                    "Indexing {} in a temporary directory: {}",
-                    source.display(),
-                    refused.message
-                );
-                let (connection, reopened, directory) = temporary(&path, &refused, format, schema)?;
-                let reason = format!(
-                    "The index cannot be written beside the evidence, so it is kept in a temporary folder until the backend stops: {}",
-                    refused.message
-                );
-                (connection, reopened, Some((directory, reason)))
-            }
-        };
-        let (directory, temporary_reason) = temporary.unzip();
-        Ok(Self {
-            connection,
-            _temporary: directory,
-            temporary_reason,
+        Ok(Self::new(
+            open::open(source, suffix, format, schema)?,
             format,
             schema,
-            reopened,
+        ))
+    }
+
+    fn new(opened: open::Opened, format: &'static str, schema: &'static str) -> Self {
+        Self {
+            connection: opened.connection,
+            place: opened.place,
+            unwritable: None,
+            format,
+            schema,
+            reopened: opened.reopened,
             checked: Stamp::default(),
             stamped: None,
             long_line: None,
-        })
+        }
     }
 
     pub fn connection(&self) -> &Connection {
         &self.connection
     }
 
-    /// Why the database lives in a temporary directory, when it does.
+    /// Why the database is not beside its file, when it is not.
     pub fn temporary_reason(&self) -> Option<&str> {
-        self.temporary_reason.as_deref()
+        self.place.reason()
     }
 
-    /// Whether the index can still be read whole and written.
-    fn sound(&self) -> bool {
-        health::sound(&self.connection, self.format, self.schema)
+    /// Why the index cannot be read whole or written any more, if so.
+    fn refused(&self) -> Option<Refused> {
+        match &self.unwritable {
+            Some(message) => Some(Refused::unwritable(message.clone())),
+            None => health::refused(&self.connection, self.format, self.schema),
+        }
+    }
+
+    /// Runs what writes to the index, and notes when it can hold no more, as
+    /// on a full disk. A probe later could not tell: a small write may still
+    /// succeed where the next fold's does not.
+    fn writing<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        health::take_unwritable();
+        let written = write(self);
+        if written.is_err() {
+            self.unwritable = health::take_unwritable();
+        }
+        written
     }
 
     fn meta(&self) -> Result<Meta> {
@@ -525,6 +353,10 @@ impl Sidecar {
     /// One followed by an append before the next check is noticed only by a
     /// read of a line it moved (`record`).
     pub fn check(&mut self, file: &mut File) -> Result<Position> {
+        self.writing(|index| index.checked(file))
+    }
+
+    fn checked(&mut self, file: &mut File) -> Result<Position> {
         let metadata = file.metadata()?;
         let identity = identity_of(&metadata);
         self.checked = Stamp::of(&metadata);
@@ -562,6 +394,10 @@ impl Sidecar {
 
     /// The position of an index whose file does not exist: empty.
     pub fn missing(&mut self) -> Result<Position> {
+        self.writing(Self::emptied)
+    }
+
+    fn emptied(&mut self) -> Result<Position> {
         let meta = self.meta()?;
         if meta.indexed_to > 0 || !meta.identity.is_empty() {
             self.reset("")?;
@@ -585,6 +421,18 @@ impl Sidecar {
     /// changed under the fold commits nothing and is checked again, which
     /// rebuilds an index whose prefix it no longer holds.
     pub fn fold(
+        &mut self,
+        file: &mut File,
+        position: &Position,
+        budget: u64,
+        deadline: Instant,
+        max_line: usize,
+        each: &mut dyn Fold,
+    ) -> Result<Position> {
+        self.writing(|index| index.fold_lines(file, position, budget, deadline, max_line, each))
+    }
+
+    fn fold_lines(
         &mut self,
         file: &mut File,
         position: &Position,
@@ -820,15 +668,10 @@ impl Indexed {
             }
             Err(error) => return Err(error.into()),
         };
-        let suspected = suspected();
-        self.trust()?;
-        let position = match self.sidecar().check(&mut file) {
-            Err(_) if self::suspected() != suspected => {
-                self.trust()?;
-                self.sidecar().check(&mut file)?
-            }
-            checked => checked?,
-        };
+        let position = again(|| {
+            self.trust()?;
+            self.sidecar().check(&mut file)
+        })?;
         Ok(Some((file, position)))
     }
 
@@ -836,25 +679,39 @@ impl Indexed {
     /// since its last use shows to be damaged.
     fn trust(&mut self) -> Result<()> {
         let suspected = suspected();
-        if self.trusted_at != suspected
-            && self
-                .sidecar
-                .as_ref()
-                .is_some_and(|sidecar| !sidecar.sound())
-        {
-            let path = sidecar_path(&self.source, self.suffix);
-            eprintln!(
-                "Building {} again: it is damaged or cannot be written",
-                path.display()
-            );
+        let refused = match &self.sidecar {
+            Some(sidecar) if self.trusted_at != suspected => sidecar.refused(),
+            _ => None,
+        };
+        let mut moved = None;
+        if let Some(refused) = refused {
+            let beside = self.temporary_reason().is_none();
             self.sidecar = None;
-            // Where it cannot be deleted, opening it finds the damage again
-            // and builds one in a temporary directory.
-            let _ = remove(&self.source, self.suffix);
+            if refused.cause == Cause::Unwritable {
+                // The index beside the store keeps what it has, for a backend
+                // that finds room again.
+                moved = Some(open::elsewhere(
+                    &self.source,
+                    self.suffix,
+                    &refused,
+                    beside,
+                    self.format,
+                    self.schema,
+                )?);
+            } else {
+                let path = sidecar_path(&self.source, self.suffix);
+                eprintln!("Building {} again: {}", path.display(), refused.message);
+                // Where it cannot be deleted, opening it finds the damage
+                // again and builds one elsewhere.
+                let _ = remove(&self.source, self.suffix);
+            }
         }
         self.trusted_at = suspected;
         if self.sidecar.is_none() {
-            let sidecar = Sidecar::open(&self.source, self.suffix, self.format, self.schema)?;
+            let sidecar = match moved {
+                Some(opened) => Sidecar::new(opened, self.format, self.schema),
+                None => Sidecar::open(&self.source, self.suffix, self.format, self.schema)?,
+            };
             if let Some(setup) = self.setup {
                 setup(sidecar.connection()).sql()?;
             }
@@ -868,7 +725,7 @@ impl Indexed {
         self.sidecar.as_mut().expect("an opened index")
     }
 
-    /// Why the open index lives in a temporary directory, when it does.
+    /// Why the open index is not beside its file, when it is not.
     pub fn temporary_reason(&self) -> Option<&str> {
         self.sidecar.as_ref().and_then(Sidecar::temporary_reason)
     }

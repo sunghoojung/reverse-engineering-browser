@@ -152,11 +152,7 @@ impl StoreIndex {
     /// where the index stands, or None when there is no store. A damaged index
     /// is built again, so what it still held is read from byte 0.
     fn refresh(&mut self, deadline: Instant) -> Result<Option<(File, Position)>> {
-        let suspected = index_db::suspected();
-        match self.fold_until(deadline) {
-            Err(_) if index_db::suspected() != suspected => self.fold_until(deadline),
-            folded => folded,
-        }
+        index_db::again(|| self.fold_until(deadline))
     }
 
     fn fold_until(&mut self, deadline: Instant) -> Result<Option<(File, Position)>> {

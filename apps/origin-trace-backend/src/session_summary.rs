@@ -308,7 +308,7 @@ pub fn build(
         .iter()
         .any(|check| check["code"] == "store_missing");
     checks.extend(missing_files);
-    if stored.total == 0 && !store_gone {
+    if stored.total == 0 && events_scope == "store" && !store_gone {
         checks.push(check(
             "no_events",
             "warning",

@@ -210,6 +210,38 @@ async fn a_damaged_index_file_answers_as_the_whole_one_did() {
     }
 }
 
+/// Damage only a lookup reaches is found by the first one that does. A POST is
+/// not run twice, as it may have changed something, so its lookup is.
+#[tokio::test]
+async fn an_action_whose_lookup_meets_a_damaged_index_is_answered() {
+    let root = tempfile::tempdir().unwrap();
+    fill(root.path());
+    let server = Server::start_in(root, &[]).await;
+    answers(&server).await;
+    let root = stop(server);
+    let index = root.path().join("artifacts/manifest.jsonl.lookup-v1");
+    // The first pages hold every table's root, so the index still opens.
+    let kept = 32 * 4096;
+    let length = index.metadata().unwrap().len();
+    overwrite(&index, kept, &vec![0; (length - kept) as usize]);
+    let server = Server::start_in(root, &[]).await;
+    let source = b"const value = 1;";
+    let input = json!({"representation":"float32-le","channels":1,"frames":4,"source":{
+        "kind":"artifact","session_id":"1","artifact_id":"1200",
+        "sha256":hex::encode(Sha256::digest(source)),"byte_length":source.len()}});
+    let response = server
+        .action(
+            "/api/float32/compare",
+            json!({"protocol_version":1,"input":input,"reference":input,
+                "tolerances":{"absolute":0,"relative":0,"ulps":0},
+                "detail":{"start":0,"limit":4}}),
+        )
+        .await;
+    let status = response.status();
+    let answer: Value = response.json().await.unwrap();
+    assert_eq!(status, 200, "{answer}");
+}
+
 /// A session handed over as read-only evidence is read whole, whether it was
 /// indexed before or not, and nothing in it changes.
 #[tokio::test]

@@ -29,7 +29,7 @@ pub fn key_of(d: &Dispatcher) -> FuncKey {
     FuncKey {
         wasm: d.function.kind == "wasm",
         id: d.function.id,
-        func: d.function.function,
+        func: d.function.function.unwrap_or(0),
     }
 }
 
@@ -217,7 +217,12 @@ fn a_place_that_chooses_nothing_is_not_found() {
     let error = reader
         .dispatch_sequence(key, 0, From::Start, 10, Duration::from_secs(1))
         .unwrap_err();
-    assert!(error.to_string().contains("no place"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("no offset of that function does"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -327,7 +332,7 @@ fn a_tail_call_that_chooses_is_a_dispatcher_itself() {
     let (_disk, reader, found) = wasm_found(Vec::new(), &bodies);
     assert_eq!(found.len(), 1, "{found:#?}");
     let best = &found[0];
-    assert_eq!((best.function.function, best.form), (4, "call"));
+    assert_eq!((best.function.function, best.form), (Some(4), "call"));
     let page = read(&reader, best, From::Start, 10, LONG);
     let names: Vec<&str> = page
         .choices

@@ -231,6 +231,8 @@ pub struct Insn {
     pub a: u32,
     /// Table length of a switch.
     pub b: u32,
+    /// The case value of the first entry of a `switch`'s table.
+    pub case_base: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,7 +383,7 @@ impl JsCode {
             let mut pos = op_off + 1;
             let mut first_value = 0i64;
             let mut seen_const = false;
-            let (mut table_start, mut table_len) = (0u32, 0u32);
+            let (mut table_start, mut table_len, mut case_base) = (0u32, 0u32, 0i32);
             for (k, size) in sizes.iter().enumerate() {
                 let raw = &code[pos..pos + *size as usize];
                 let mut word = 0u64;
@@ -404,6 +406,9 @@ impl JsCode {
                         table_start = word as u32;
                     }
                     Operand::UImm if info.class == JClass::Switch => table_len = word as u32,
+                    Operand::Imm if info.name == "SwitchOnSmiNoFeedback" => {
+                        case_base = value as i32;
+                    }
                     _ => {}
                 }
                 pos += *size as usize;
@@ -422,6 +427,7 @@ impl JsCode {
                 call: info.call,
                 a,
                 b,
+                case_base,
             });
             raws.push((
                 info.through_pool as u32,

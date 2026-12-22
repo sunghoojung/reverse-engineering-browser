@@ -57,6 +57,10 @@ async fn ask(app: &App, route: &str, query: &str) -> Result<Value> {
                 "RecordingDispatchers".to_owned()
             },
         ),
+        "source" => (
+            app.recording_source_route(q).await,
+            "RecordingFunctionSource".to_owned(),
+        ),
         "locate" => (
             app.recording_locate_route(q).await,
             "RecordingLocate".to_owned(),
@@ -67,7 +71,10 @@ async fn ask(app: &App, route: &str, query: &str) -> Result<Value> {
     validation::schema(&schema, &value, 500).unwrap_or_else(|error| {
         panic!("{route}?{query} does not fit {schema}: {error:?}\n{value:#}")
     });
-    keys_name_no_content(&value);
+    // The one read of captured text is listed only with content.
+    if route != "source" {
+        keys_name_no_content(&value);
+    }
     Ok(value)
 }
 
@@ -218,6 +225,7 @@ async fn app_route(app: &App, route: &str, query: &str) -> Result<Value> {
         "site" => app.recording_site_route(q).await,
         "dispatchers" => app.recording_dispatchers_route(q).await,
         "locate" => app.recording_locate_route(q).await,
+        "source" => app.recording_source_route(q).await,
         _ => unreachable!(),
     }
 }
@@ -398,7 +406,7 @@ async fn the_routes_walk_the_recorded_execution_and_refuse_what_is_not_asked_wel
         ("functions", "stream=1&cursor=bogus"),
         ("functions", "stream=1&kind=x"),
         ("site", "stream=1&id=1&function=0&offset=0"),
-        ("site", "stream=1&kind=js&id=1&function=0&offset=0"),
+        ("site", "stream=1&kind=js&id=1&function=1&offset=0"),
         ("locate", "stream=1&process_id=1"),
         ("streams", "stream=1"),
     ];
@@ -498,7 +506,7 @@ async fn the_dispatcher_and_the_order_of_its_handlers_are_answers_without_conten
         "stream=1&kind=js&id=0&offset=1&after_step=1&cursor=1.0123456789abcdef",
         "stream=1&limit=nope",
         "stream=1&offset=1",
-        "stream=1&kind=js&id=0&function=0&offset=1",
+        "stream=1&kind=js&id=0&function=1&offset=1",
         "",
     ] {
         let answer = app_route(&app, "dispatchers", query).await;
@@ -510,5 +518,148 @@ async fn the_dispatcher_and_the_order_of_its_handlers_are_answers_without_conten
     assert_eq!(status(app_route(&app, "dispatchers", &other).await), 409);
     let nowhere = app_route(&app, "dispatchers", "stream=1&kind=js&id=0&offset=1").await;
     assert_eq!(status(nowhere), 404);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn a_dispatcher_names_the_next_calls_its_keys_and_its_text() {
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, switched(), "ended")], true);
+    let app = app_in(disk.session()).await;
+
+    // A waited read has the whole index, with no mark of a partial one.
+    let ranked = ask(&app, "dispatchers", "stream=1&timeout_ms=60000")
+        .await
+        .unwrap();
+    assert_eq!(ranked["complete"], true, "{ranked:#}");
+    assert_eq!(ranked["wait"]["timed_out"], false);
+    assert!(ranked.get("_partial").is_none(), "{ranked:#}");
+    let streams = ask(&app, "streams", "timeout_ms=60000").await.unwrap();
+    assert_eq!(streams["index"]["percent"], 100, "{streams:#}");
+    assert_eq!(streams["index"]["complete"], true);
+    let rests = streams["recording"]["verdict_rests_on"].as_str().unwrap();
+    assert!(rests.contains("conditions 1 to 5"), "{rests}");
+
+    // A row's own arguments are accepted as they stand.
+    let best = &ranked["dispatchers"][0];
+    let arguments = best["sequence_call"]["arguments"].as_object().unwrap();
+    assert!(!arguments.contains_key("function"), "{best:#}");
+    assert!(best["function"].get("function").is_none(), "{best:#}");
+    let place: Vec<String> = arguments
+        .iter()
+        .map(|(key, value)| format!("{key}={}", value.as_str().unwrap()))
+        .collect();
+    let place = place.join("&");
+    let full = ask(&app, "dispatchers", &place).await.unwrap();
+    assert_eq!(full["total_choices"], 6, "{full:#}");
+    assert_eq!(full["returned"], 6);
+    assert!(full.get("more").is_none());
+    // A function index of 0 says nothing and is taken.
+    let zero = ask(&app, "dispatchers", &format!("{place}&function=0"))
+        .await
+        .unwrap();
+    assert_eq!(zero["sequence"], full["sequence"]);
+    let page = ask(&app, "dispatchers", &format!("{place}&limit=4"))
+        .await
+        .unwrap();
+    assert_eq!(page["total_choices"], 6);
+    assert!(page["more"].as_str().unwrap().starts_with("4 of 6 choices"));
+
+    // The compact form is the same order as columns.
+    let compact = ask(&app, "dispatchers", &format!("{place}&format=compact"))
+        .await
+        .unwrap();
+    let columns = &compact["sequence"];
+    let mut step = 0;
+    for (n, choice) in full["sequence"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        step += columns["step_deltas"][n].as_u64().unwrap();
+        assert_eq!(choice["step"], step);
+        let index = columns["choices"][n].as_u64().unwrap() as usize;
+        assert_eq!(choice["handler"], columns["handlers"][index]);
+        assert_eq!(choice["depth"], columns["depth"]);
+    }
+
+    // A switch's case values are recorded, so they are the keys.
+    assert!(
+        best["handler_keys"]
+            .as_str()
+            .unwrap()
+            .starts_with("recorded"),
+        "{best:#}"
+    );
+    let mut keys: Vec<i64> = Vec::new();
+    let mut defaults = 0;
+    for handler in best["handlers"].as_array().unwrap() {
+        let selected = &handler["selected_by"];
+        assert_eq!(selected["kind"], "switch_case", "{best:#}");
+        keys.extend(
+            selected["values"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_i64),
+        );
+        defaults += u32::from(selected["default"] == true);
+    }
+    keys.sort_unstable();
+    assert_eq!((keys, defaults), (vec![1, 2, 3], 1));
+
+    // A wrong offset names the right ones, with no stray word before it.
+    let wrong = app_route(&app, "dispatchers", "stream=1&kind=js&id=0&offset=1")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        wrong.message,
+        format!(
+            "offset 1 chooses between no handlers in that function; the offsets that do are {}",
+            best["offset"]
+        )
+    );
+
+    // The range cuts the script's own bytes, and the text is that cut.
+    let range = &best["source_range"];
+    assert_eq!(range["name"], "f0", "{best:#}");
+    assert_eq!(range["artifact_id"], Value::Null);
+    let script = "function f0(a) { return a + 0; }";
+    assert_eq!(range["start_byte"], 0);
+    assert_eq!(range["end_byte"], script.len());
+    let source = ask(&app, "source", "stream=1&kind=js&id=0").await.unwrap();
+    assert_eq!(source["functions"][0]["source_text"], script, "{source:#}");
+    assert_eq!(source["next_cursor"], Value::Null);
+    // The handlers of this dispatcher are places inside it.
+    let offset = best["offset"].as_u64().unwrap();
+    let handlers = ask(
+        &app,
+        "source",
+        &format!("stream=1&kind=js&id=0&offset={offset}"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(handlers["total_functions"], 1);
+    assert_eq!(handlers["functions"][0]["role"], "dispatcher");
+
+    for (query, expected) in [
+        ("stream=1&kind=wasm&id=1", 400),
+        ("stream=1&kind=js&id=0&cursor=x", 400),
+        ("stream=1&kind=js&id=9", 404),
+        ("stream=1&kind=js&id=0&offset=1", 404),
+    ] {
+        let answer = app_route(&app, "source", query).await;
+        assert_eq!(status(answer), expected, "{query}");
+    }
+    for query in [
+        "stream=1&timeout_ms=0",
+        "stream=1&timeout_ms=60001",
+        "stream=1&format=compact",
+        "stream=1&format=short",
+    ] {
+        let answer = app_route(&app, "dispatchers", query).await;
+        assert_eq!(status(answer), 400, "{query}");
+    }
     app.stop().await;
 }

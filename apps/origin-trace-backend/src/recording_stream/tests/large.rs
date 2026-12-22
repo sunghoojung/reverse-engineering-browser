@@ -215,7 +215,7 @@ fn the_large_stream_work() {
             assert_eq!(
                 (
                     item.instance.unwrap(),
-                    item.function.function,
+                    item.function.function.unwrap_or(0),
                     item.offset.unwrap()
                 ),
                 want,
@@ -239,7 +239,13 @@ fn the_large_stream_work() {
     let last: Vec<_> = back
         .items
         .iter()
-        .map(|i| (i.instance.unwrap(), i.function.function, i.offset.unwrap()))
+        .map(|i| {
+            (
+                i.instance.unwrap(),
+                i.function.function.unwrap_or(0),
+                i.offset.unwrap(),
+            )
+        })
         .collect();
     assert_eq!(last, truth[truth.len() - last.len()..]);
     // Events anywhere in the stream are found again with the frames around

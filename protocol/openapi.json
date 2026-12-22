@@ -165,7 +165,8 @@
         "get_wasm_runs",
         "get_wasm_run_memory",
         "export_requests_har",
-        "get_browser_screenshot"
+        "get_browser_screenshot",
+        "get_recording_function_source"
       ],
       "description": "Operations whose purpose is captured content (source, bytecode, disassembly and request and response bodies) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted below the inline limit. Larger documents still return a structural summary, so content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit, and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, so without --allow-content it is refused before any request."
     },
@@ -3522,11 +3523,23 @@
       "get": {
         "operationId": "list_recording_streams",
         "summary": "List the recording streams of the session with their verdicts",
-        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A light stream (records inputs_only) holds the outside inputs and no step: with every input held it is inputs_complete and never whole, and a recording with one is inputs_complete at best, never complete. A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. inputs is the verdict of the outside inputs, apart from whole (the control flow): all inputs are held when the coverage has bit 2, no cell names a reason, no entity has content of a kind the contract does not describe and no buffer is shared with a second agent; control flow can be whole while inputs are not, and the marks are counted by reason. The recording's inputs is held when every stream holds all its inputs and nothing in the manifest could have lost a record. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A light stream (records inputs_only) holds the outside inputs and no step: with every input held it is inputs_complete and never whole, and a recording with one is inputs_complete at best, never complete. A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. inputs is the verdict of the outside inputs, apart from whole (the control flow): all inputs are held when the coverage has bit 2, no cell names a reason, no entity has content of a kind the contract does not describe and no buffer is shared with a second agent; control flow can be whole while inputs are not, and the marks are counted by reason. The recording's inputs is held when every stream holds all its inputs and nothing in the manifest could have lost a record. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without timeout_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. index says how far the index is over all streams; a verdict that is pending on the decoder names the words it has read. Pass timeout_ms to wait for it. recording.verdict_rests_on names the checks behind the verdict.",
         "tags": [
           "recording"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "timeout_ms",
+            "in": "query",
+            "required": false,
+            "description": "Wait up to this many milliseconds, 1 to 60000, for the index to cover every word the stream holds, then answer. wait.timed_out says whether it did. At most eight waits run at once, with the event waits. Absent: answer at once.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60000
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The streams and their verdicts.",
@@ -3579,7 +3592,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "Too many waiting reads; retry.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3613,7 +3626,8 @@
         },
         "x-reb-execution-schema": {
           "$ref": "#/components/schemas/RebExecutionMetadata"
-        }
+        },
+        "x-reb-wait-parameter": "timeout_ms"
       }
     },
     "/api/recording/functions": {
@@ -4177,7 +4191,7 @@
       "get": {
         "operationId": "get_recording_dispatchers",
         "summary": "Rank the places that chose between many handlers, or read what one chose",
-        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without timeout_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409. Each ranked row carries sequence_call and, for JavaScript, source_call, the arguments of the next calls; a JavaScript function has no function index, and 0 is accepted and ignored. A JavaScript handler has source_range (artifact, byte range, name); get_recording_function_source reads the text. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and for anything else the recording does not prove it. A ranking or a page read from part of a stream starts with _partial. A sequence says total_choices; format=compact returns it as columns with limit up to 10000.",
         "tags": [
           "recording"
         ],
@@ -4216,7 +4230,7 @@
             "name": "function",
             "in": "query",
             "required": false,
-            "description": "Wasm function index (with offset; required for wasm, not allowed for js).",
+            "description": "Wasm function index (with offset; required for wasm). Leave it out for js; 0 is accepted and ignored.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4253,7 +4267,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Ranking: candidates wanted, 1 to 20 (default 5). Sequence: choices wanted, 1 to 1000 (default 100).",
+            "description": "Ranking: candidates wanted, 1 to 20 (default 5). Sequence: choices wanted, 1 to 1000 (default 100), or with format=compact 1 to 10000 (default 1000).",
             "schema": {
               "type": "string",
               "pattern": "^[1-9][0-9]*$"
@@ -4267,6 +4281,29 @@
             "schema": {
               "type": "string",
               "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "full (default) or compact, with offset: the choices as columns.",
+            "schema": {
+              "enum": [
+                "full",
+                "compact"
+              ]
+            }
+          },
+          {
+            "name": "timeout_ms",
+            "in": "query",
+            "required": false,
+            "description": "Wait up to this many milliseconds, 1 to 60000, for the index to cover every word the stream holds, then answer. wait.timed_out says whether it did. At most eight waits run at once, with the event waits. Absent: answer at once.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60000
             }
           }
         ],
@@ -4339,7 +4376,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4372,6 +4409,180 @@
             {
               "path": "apps/origin-trace-backend/src/recording_stream/dispatch.rs",
               "symbol": "dispatch_sequence"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        },
+        "x-reb-wait-parameter": "timeout_ms",
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ]
+        }
+      }
+    },
+    "/api/recording/source": {
+      "get": {
+        "operationId": "get_recording_function_source",
+        "summary": "Read the source text of recorded JavaScript functions",
+        "description": "Captured content: the source text of one JavaScript function of a recording stream by its number (id), or, with offset, of every function the dispatcher at that offset of function id chose, ordered by number, the dispatcher itself included (role dispatcher) when some handlers are at: places inside it. Text comes in pages of at most limit bytes as JSON writes them; a function longer than a page goes on in the next one, and next_cursor is null at the end. total_functions counts the functions the request names. Each has the same source_range as get_recording_dispatchers, which stays available below this level. While the index grows a dispatcher can gain handlers with a lower number than the cursor: read again once complete. A Wasm function has no source text (400): read it with get_wasm_pseudocode or inspect_wasm. A light recording is refused with 409. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "description": "js.",
+            "schema": {
+              "enum": [
+                "js",
+                "wasm"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "description": "The function number.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "The offset of a listed dispatcher of that function: read all its handlers.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "next_cursor of the page before.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Bytes of text, as JSON writes them, 1024 to 98304. Default 65536.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of source text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingFunctionSource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording, the stream or function is not in it, or nothing at that offset chooses between handlers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The stream is a light recording, which holds no step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream cannot be decoded: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/source_read.rs",
+              "symbol": "source_page"
             }
           ]
         },
@@ -29363,7 +29574,6 @@
         "required": [
           "kind",
           "id",
-          "function",
           "module_sha256",
           "script_id",
           "literal_id",
@@ -29383,7 +29593,8 @@
           },
           "function": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "Wasm function index. Absent for JavaScript, whose functions are named by id alone."
           },
           "module_sha256": {
             "anyOf": [
@@ -30067,7 +30278,8 @@
           "whole_streams",
           "inputs_complete_streams",
           "reasons",
-          "inputs"
+          "inputs",
+          "verdict_rests_on"
         ],
         "properties": {
           "verdict": {
@@ -30176,6 +30388,10 @@
                 }
               }
             }
+          },
+          "verdict_rests_on": {
+            "type": "string",
+            "description": "The checks this verdict is made of: conditions 1 to 5 of each stream, where get_session_completeness rests on 1 to 4."
           }
         }
       },
@@ -30295,6 +30511,53 @@
                     }
                   ]
                 }
+              }
+            }
+          },
+          "index": {
+            "type": "object",
+            "description": "How far the index is over all streams; present with recorded true.",
+            "additionalProperties": false,
+            "required": [
+              "words",
+              "indexed_words",
+              "percent",
+              "complete"
+            ],
+            "properties": {
+              "words": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "indexed_words": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "percent": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "complete": {
+                "type": "boolean"
+              }
+            }
+          },
+          "wait": {
+            "type": "object",
+            "description": "Only with timeout_ms.",
+            "additionalProperties": false,
+            "required": [
+              "waited_ms",
+              "timed_out"
+            ],
+            "properties": {
+              "waited_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "timed_out": {
+                "type": "boolean"
               }
             }
           }
@@ -30852,7 +31115,9 @@
                 "effective_handlers",
                 "score",
                 "handlers",
-                "handlers_truncated"
+                "handlers_truncated",
+                "handler_keys",
+                "sequence_call"
               ],
               "properties": {
                 "function": {
@@ -30924,12 +31189,95 @@
                       "source_position": {
                         "type": "integer",
                         "minimum": 0
+                      },
+                      "source_range": {
+                        "$ref": "#/components/schemas/RecordingSourceRange"
+                      },
+                      "source_unavailable": {
+                        "type": "string"
+                      },
+                      "selected_by": {
+                        "type": "object",
+                        "description": "The recorded key that led to this place: br_table indexes, switch case values or generator resume points. Absent when the recording holds none.",
+                        "additionalProperties": false,
+                        "required": [
+                          "kind",
+                          "values"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "br_table_index",
+                              "switch_case",
+                              "generator_resume_point"
+                            ]
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "type": "integer"
+                            }
+                          },
+                          "default": {
+                            "type": "boolean"
+                          }
+                        }
                       }
                     }
                   }
                 },
                 "handlers_truncated": {
                   "type": "boolean"
+                },
+                "handler_keys": {
+                  "type": "string",
+                  "description": "What is known of the key that selected each handler, and how."
+                },
+                "source_range": {
+                  "$ref": "#/components/schemas/RecordingSourceRange"
+                },
+                "source_unavailable": {
+                  "type": "string"
+                },
+                "sequence_call": {
+                  "type": "object",
+                  "description": "The tool and arguments of the next call, as it accepts them.",
+                  "additionalProperties": false,
+                  "required": [
+                    "tool",
+                    "arguments"
+                  ],
+                  "properties": {
+                    "tool": {
+                      "type": "string"
+                    },
+                    "arguments": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "source_call": {
+                  "type": "object",
+                  "description": "The tool and arguments of the next call, as it accepts them.",
+                  "additionalProperties": false,
+                  "required": [
+                    "tool",
+                    "arguments"
+                  ],
+                  "properties": {
+                    "tool": {
+                      "type": "string"
+                    },
+                    "arguments": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -30951,6 +31299,32 @@
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "_partial": {
+            "type": "string",
+            "description": "Only while the index does not cover the whole stream: the first key of the answer, saying how much is indexed."
+          },
+          "wait": {
+            "type": "object",
+            "description": "Only with timeout_ms.",
+            "additionalProperties": false,
+            "required": [
+              "waited_ms",
+              "timed_out"
+            ],
+            "properties": {
+              "waited_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "timed_out": {
+                "type": "boolean"
+              }
+            }
+          },
+          "artifact_lookup_error": {
+            "type": "string",
+            "description": "Why the artifact manifest could not be asked: artifact_id is then null."
           }
         }
       },
@@ -30962,7 +31336,9 @@
           "schema",
           "stream",
           "sequence",
-          "index"
+          "index",
+          "returned",
+          "total_choices"
         ],
         "properties": {
           "schema": {
@@ -30973,86 +31349,378 @@
             "minimum": 0
           },
           "sequence": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "function",
-              "offset",
-              "form",
-              "choices",
-              "next_cursor",
-              "exhausted",
-              "index_complete"
-            ],
-            "properties": {
-              "function": {
-                "$ref": "#/components/schemas/RecordingFunction"
-              },
-              "offset": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "form": {
-                "enum": [
-                  "call",
-                  "branch"
-                ]
-              },
-              "choices": {
-                "type": "array",
-                "maxItems": 1000,
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "step",
-                    "depth",
-                    "handler"
-                  ],
-                  "properties": {
-                    "step": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "depth": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "handler": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "function",
+                  "offset",
+                  "form",
+                  "choices",
+                  "next_cursor",
+                  "exhausted",
+                  "index_complete"
+                ],
+                "properties": {
+                  "function": {
+                    "$ref": "#/components/schemas/RecordingFunction"
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "form": {
+                    "enum": [
+                      "call",
+                      "branch"
+                    ]
+                  },
+                  "choices": {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "step",
+                        "depth",
+                        "handler"
+                      ],
+                      "properties": {
+                        "step": {
+                          "type": "integer",
+                          "minimum": 0
                         },
-                        {
-                          "type": "null"
+                        "depth": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "handler": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      }
                     }
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+\\.[0-9a-f]{16}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "exhausted": {
+                    "type": "boolean"
+                  },
+                  "index_complete": {
+                    "type": "boolean"
                   }
                 }
               },
-              "next_cursor": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "pattern": "^[0-9]+\\.[0-9a-f]{16}$"
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "function",
+                  "offset",
+                  "form",
+                  "choices",
+                  "next_cursor",
+                  "exhausted",
+                  "index_complete",
+                  "handlers",
+                  "step_deltas",
+                  "depth"
+                ],
+                "properties": {
+                  "function": {
+                    "$ref": "#/components/schemas/RecordingFunction"
                   },
-                  {
-                    "type": "null"
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "form": {
+                    "enum": [
+                      "call",
+                      "branch"
+                    ]
+                  },
+                  "choices": {
+                    "type": "array",
+                    "maxItems": 10000,
+                    "items": {
+                      "type": "integer",
+                      "minimum": -1
+                    }
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+\\.[0-9a-f]{16}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "exhausted": {
+                    "type": "boolean"
+                  },
+                  "index_complete": {
+                    "type": "boolean"
+                  },
+                  "handlers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
+                    }
+                  },
+                  "step_deltas": {
+                    "type": "array",
+                    "maxItems": 10000,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "depth": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    ]
                   }
-                ]
+                },
+                "description": "format=compact: the same page as columns. choices[i] is an index into handlers, or -1 for a null handler; step_deltas[0] is the first step and each later one is added to the step before it; depth is one number when all choices have it, otherwise one per choice."
+              }
+            ]
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "_partial": {
+            "type": "string",
+            "description": "Only while the index does not cover the whole stream: the first key of the answer, saying how much is indexed."
+          },
+          "wait": {
+            "type": "object",
+            "description": "Only with timeout_ms.",
+            "additionalProperties": false,
+            "required": [
+              "waited_ms",
+              "timed_out"
+            ],
+            "properties": {
+              "waited_ms": {
+                "type": "integer",
+                "minimum": 0
               },
-              "exhausted": {
-                "type": "boolean"
-              },
-              "index_complete": {
+              "timed_out": {
                 "type": "boolean"
               }
             }
           },
+          "returned": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_choices": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Choices of the whole stream that reached a handler, as the index counts them now. A call that entered no recorded function is listed as null and not counted."
+          },
+          "more": {
+            "type": "string",
+            "description": "Only when the page does not reach the end: how to get the rest."
+          }
+        }
+      },
+      "RecordingSourceRange": {
+        "type": "object",
+        "description": "Where a JavaScript function's text stands: bytes of the script whose SHA-256 is sha256, which is also the stored artifact artifact_id (null when the session holds none). name is read from the parsed source only (the function's own name, or the property, variable or member it is written as); written_at is where the source writes it in an array or object literal, which is not proof of the key a running program used.",
+        "additionalProperties": false,
+        "required": [
+          "sha256",
+          "start_byte",
+          "end_byte",
+          "artifact_id",
+          "name",
+          "name_from"
+        ],
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "start_byte": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_byte": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "written_at": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "array": {
+                "type": "string"
+              },
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "object": {
+                "type": "string"
+              },
+              "property": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "RecordingFunctionSource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "functions",
+          "total_functions",
+          "next_cursor",
+          "index"
+        ],
+        "properties": {
+          "_partial": {
+            "type": "string",
+            "description": "Only while the index does not cover the whole stream: the first key of the answer, saying how much is indexed."
+          },
+          "schema": {
+            "const": "recording-function-source-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "role",
+                "complete"
+              ],
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "role": {
+                  "enum": [
+                    "function",
+                    "handler",
+                    "dispatcher"
+                  ]
+                },
+                "source_range": {
+                  "$ref": "#/components/schemas/RecordingSourceRange"
+                },
+                "source_unavailable": {
+                  "type": "string"
+                },
+                "from_byte": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "source_text": {
+                  "type": "string"
+                },
+                "complete": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "total_functions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]+\\.[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "artifact_lookup_error": {
+            "type": "string"
           }
         }
       },
@@ -51189,6 +51857,10 @@
               "words": {
                 "$ref": "#/components/schemas/Uint64String",
                 "description": "Words the recording's streams hold. Present only when state is judged."
+              },
+              "verdict_rests_on": {
+                "type": "string",
+                "description": "Which checks the verdict rests on: the verifier's conditions 1 to 4; list_recording_streams also checks condition 5, the decoder. Present only when state is judged."
               },
               "conditions_checked": {
                 "type": "string",

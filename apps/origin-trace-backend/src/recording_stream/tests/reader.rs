@@ -123,7 +123,7 @@ pub fn whole(words: Vec<u64>) -> (Disk, StreamReader) {
 fn triple(item: &Item) -> (u32, u32, u32) {
     (
         item.instance.expect("a Wasm step names its instance"),
-        item.function.function,
+        item.function.function.unwrap_or(0),
         item.offset.expect("an instruction has an offset"),
     )
 }
@@ -256,7 +256,12 @@ fn a_whole_stream_has_a_whole_verdict_and_every_answer_matches_the_executor() {
     assert_eq!(summary.callees.len(), 1);
     assert_eq!(
         (
-            summary.callees[0].function.as_ref().unwrap().function,
+            summary.callees[0]
+                .function
+                .as_ref()
+                .unwrap()
+                .function
+                .unwrap_or(0),
             summary.callees[0].count
         ),
         (0, 900)
@@ -332,8 +337,8 @@ fn an_event_is_found_in_the_flow_with_the_stack_around_it() {
         .expect("the second call's event");
     assert_eq!(at.event.sequence, 702);
     assert_eq!(at.stack.len(), 2);
-    assert_eq!(at.stack[0].function.function, 2);
-    assert_eq!(at.stack[1].function.function, 1);
+    assert_eq!(at.stack[0].function.function, Some(2));
+    assert_eq!(at.stack[1].function.function, Some(1));
     // Both calls of function 2 ran before the second event: its place is
     // after the instructions up to the second import call.
     assert!(at.step > 0 && (at.step as usize) < truth.len());
@@ -379,7 +384,7 @@ pub fn summary_text(reader: &StreamReader) -> String {
         let key = FuncKey {
             wasm: desc.kind == "wasm",
             id: desc.id,
-            func: desc.function,
+            func: desc.function.unwrap_or(0),
         };
         let summary = reader.function_summary(key, 10).unwrap().unwrap();
         out.push_str(&format!(

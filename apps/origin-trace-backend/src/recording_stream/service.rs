@@ -44,6 +44,8 @@ pub struct StreamSummary {
     pub error: Option<String>,
 }
 
+const VERDICT_RESTS_ON: &str = "conditions 1 to 5 of each stream; get_session_completeness checks 1 to 4 only (not the decoder, condition 5)";
+
 /// What the recording as a whole is, as `reb-recording-verify` of the recorder
 /// says it and one more thing: its streams are whole in the decoder's sense
 /// too, which is condition 5 of "Complete". A recording is complete when its
@@ -57,6 +59,9 @@ pub struct RecordingSummary {
     /// recording that holds every outside input; its steps are not recorded.
     pub verdict: &'static str,
     pub complete: bool,
+    /// Which checks this verdict is made of, so that it is not read against
+    /// the one of the session's completeness.
+    pub verdict_rests_on: &'static str,
     pub manifest_readable: bool,
     pub manifest_error: Option<String>,
     pub closed: bool,
@@ -193,7 +198,13 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
             }
             _ => {
                 undecided = true;
-                reasons.push(format!("stream {} is not decided yet", stream.stream));
+                reasons.push(match &stream.progress {
+                    Some(p) if !p.complete => format!(
+                        "stream {} is not decided yet: the decoder (condition 5) has read {} of {} words",
+                        stream.stream, p.indexed_words, p.words
+                    ),
+                    _ => format!("stream {} is not decided yet", stream.stream),
+                });
             }
         }
     }
@@ -238,6 +249,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
             "pending"
         },
         complete,
+        verdict_rests_on: VERDICT_RESTS_ON,
         manifest_readable: manifest.is_some(),
         manifest_error: recording.manifest_error.clone(),
         closed,

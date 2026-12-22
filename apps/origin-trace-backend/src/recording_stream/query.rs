@@ -54,8 +54,10 @@ pub struct FnDesc {
     pub kind: &'static str,
     /// Wasm: the module number in the stream; JavaScript: the function number.
     pub id: u32,
-    /// Wasm: the function index in the module. JavaScript: 0.
-    pub function: u32,
+    /// Wasm: the function index in the module. Absent for JavaScript, whose
+    /// functions have only a number (`id`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub function: Option<u32>,
     /// Wasm: the SHA-256 of the module's bytes, which joins with the module's
     /// artifact.
     pub module_sha256: Option<String>,
@@ -130,7 +132,7 @@ pub fn describe(reg: &Registry, key: FuncKey) -> FnDesc {
         FnDesc {
             kind: "wasm",
             id: key.id,
-            function: key.func,
+            function: Some(key.func),
             module_sha256: reg.module(key.id).map(|m| hex(&m.sha256)),
             script_id: None,
             literal_id: None,
@@ -143,7 +145,7 @@ pub fn describe(reg: &Registry, key: FuncKey) -> FnDesc {
         FnDesc {
             kind: "js",
             id: key.id,
-            function: 0,
+            function: None,
             module_sha256: None,
             script_id: f.map(|f| f.script_id),
             literal_id: f.map(|f| f.literal_id),

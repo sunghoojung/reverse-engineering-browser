@@ -133,6 +133,8 @@ pub struct StreamReader {
     session: PathBuf,
     facts: Mutex<Facts>,
     registry: Mutex<Option<(State, Arc<Registry>)>>,
+    /// The texts of the scripts last asked about (`script_text`).
+    pub(super) scripts: Mutex<Vec<(u64, Arc<super::script_text::ScriptText>)>>,
     /// Words between checkpoints; tests make it small.
     interval: std::sync::atomic::AtomicU64,
 }
@@ -166,6 +168,7 @@ impl StreamReader {
                 .map_or_else(PathBuf::new, Path::to_path_buf),
             facts: Mutex::new(Facts::of(recording)),
             registry: Mutex::new(None),
+            scripts: Mutex::new(Vec::new()),
             interval: std::sync::atomic::AtomicU64::new(super::index::CHECKPOINT_WORDS),
         };
         reader.check_identity()?;
@@ -318,6 +321,7 @@ impl StreamReader {
         if stale {
             index.wipe()?;
             *self.registry.lock().unwrap() = None;
+            self.scripts.lock().unwrap().clear();
         }
         Ok(())
     }

@@ -31,6 +31,7 @@ use super::{
     query::{FnDesc, Scan, describe, describe_with_text},
     reader::{Indexed, Progress, StreamReader},
     registry::Registry,
+    script_text::SourceRange,
     walk::{CALLED, Flow, Frame, FuncKey, Leave, Sink, Walker},
     wasm_map::WKind,
     words::Pos,
@@ -49,6 +50,15 @@ const MIN_HANDLERS: usize = 3;
 const MAX_FUNCTIONS: usize = 1024;
 /// Handlers listed per candidate, the most frequent first.
 pub const MAX_HANDLERS: usize = 128;
+/// Choices one page of a sequence holds in its compact form; the full form
+/// holds `query::MAX_PAGE`.
+pub const MAX_CHOICES: usize = 10_000;
+
+const KEYS_RECORDED: &str =
+    "recorded: selected_by lists the br_table index or switch case that led to each handler";
+const KEYS_TESTS: &str =
+    "not known: the recording holds the outcome of each test, not the value it compared";
+const KEYS_CALL: &str = "not proven: the recording holds which function was entered, not the key it was read with; written_at only says where the source writes it";
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Handler {
@@ -65,6 +75,26 @@ pub struct Handler {
     pub offset: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_position: Option<u32>,
+    /// A JavaScript function: where its text stands in its script.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_range: Option<SourceRange>,
+    /// Why there is no range.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_unavailable: Option<&'static str>,
+    /// The recorded key that led here, when the choice is one `br_table` or
+    /// `switch`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_by: Option<SelectedBy>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct SelectedBy {
+    /// `br_table_index`, `switch_case` or `generator_resume_point`.
+    pub kind: &'static str,
+    pub values: Vec<i64>,
+    /// The default of the table or switch led here too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub default: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -86,6 +116,12 @@ pub struct Dispatcher {
     pub score: f64,
     pub handlers: Vec<Handler>,
     pub handlers_truncated: bool,
+    /// What is known of the key that selected each handler, and how.
+    pub handler_keys: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_range: Option<SourceRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_unavailable: Option<&'static str>,
 }
 
 /// The ranking, and how much it rests on.
@@ -160,6 +196,11 @@ pub struct Sequence {
     pub offset: u32,
     pub form: &'static str,
     pub choices: Vec<Choice>,
+    /// Choices of the whole stream that reached a handler, as the index counts
+    /// them; a call that entered no recorded function is listed with a null
+    /// handler and is not counted.
+    #[serde(skip)]
+    pub total_choices: u64,
     /// Where the next page goes on.
     pub next_cursor: Option<String>,
     pub exhausted: bool,
@@ -215,6 +256,69 @@ struct Places {
     plans: Vec<Plan>,
     outcomes: HashMap<(u32, u32), u64>,
     callees: BTreeMap<u32, Vec<(FuncKey, u64)>>,
+    /// The instructions whose outcome is a key: what it is, the value of
+    /// outcome 0, and the outcome of the default.
+    keyed: HashMap<u32, (&'static str, i64, u32)>,
+}
+
+impl Places {
+    /// How often each handler of a plan was chosen.
+    fn counts(&self, plan: &Plan) -> BTreeMap<Target, u64> {
+        let mut counts: BTreeMap<Target, u64> = BTreeMap::new();
+        for (decision, target) in &plan.leaves {
+            if let Some(count) = self.outcomes.get(decision)
+                && !matches!(target, Target::Through(_))
+            {
+                *counts.entry(*target).or_default() += count;
+            }
+        }
+        for at in &plan.calls {
+            for (callee, count) in self.callees.get(at).into_iter().flatten() {
+                *counts.entry(Target::Function(*callee)).or_default() += count;
+            }
+        }
+        counts
+    }
+
+    fn handler_keys(&self, plan: &Plan) -> &'static str {
+        if !plan.calls.is_empty() {
+            KEYS_CALL
+        } else if plan
+            .leaves
+            .keys()
+            .all(|(at, _)| self.keyed.contains_key(at))
+        {
+            KEYS_RECORDED
+        } else {
+            KEYS_TESTS
+        }
+    }
+
+    /// The recorded keys that led to a place, when they all come from one
+    /// keyed instruction.
+    fn selected_by(&self, plan: &Plan, target: Target) -> Option<SelectedBy> {
+        let mut taken: Vec<(u32, u32)> = plan
+            .leaves
+            .iter()
+            .filter(|(decision, to)| **to == target && self.outcomes.contains_key(decision))
+            .map(|(decision, _)| *decision)
+            .collect();
+        taken.sort_unstable();
+        let at = taken.first()?.0;
+        if taken.iter().any(|(other, _)| *other != at) {
+            return None;
+        }
+        let (kind, base, default) = *self.keyed.get(&at)?;
+        Some(SelectedBy {
+            kind,
+            values: taken
+                .iter()
+                .filter(|(_, outcome)| *outcome != default)
+                .map(|(_, outcome)| base + i64::from(*outcome))
+                .collect(),
+            default: taken.iter().any(|(_, outcome)| *outcome == default),
+        })
+    }
 }
 
 /// Whether tests before a call that chooses are part of the choice: they end in
@@ -271,6 +375,7 @@ impl StreamReader {
         let mut callees: BTreeMap<u32, Vec<(FuncKey, u64)>> = BTreeMap::new();
         let mut plans = Vec::new();
         let offsets: Vec<u32>;
+        let mut keyed = HashMap::new();
         if key.wasm {
             let code = self.codes.wasm(&self.files, reg, key.id, key.func)?;
             for (offset, outcome, count) in sites {
@@ -285,6 +390,8 @@ impl StreamReader {
             offsets = code.offsets.clone();
             for (at, op) in code.ops.iter().enumerate() {
                 if op.kind == WKind::BrTable {
+                    let default = code.table_of(op).len().saturating_sub(1) as u32;
+                    keyed.insert(at as u32, ("br_table_index", 0, default));
                     plans.push(Plan {
                         root: at as u32,
                         leaves: code
@@ -310,6 +417,16 @@ impl StreamReader {
                     .push((callee, count));
             }
             offsets = code.insns.iter().map(|i| i.offset).collect();
+            for (at, insn) in code.insns.iter().enumerate() {
+                if insn.class == JClass::Switch {
+                    let kind = if table.name(insn.opcode) == "SwitchOnGeneratorState" {
+                        "generator_resume_point"
+                    } else {
+                        "switch_case"
+                    };
+                    keyed.insert(at as u32, (kind, i64::from(insn.case_base), u32::MAX));
+                }
+            }
             for tree in dispatch_tree::trees(&code, &table) {
                 let mut calls = Vec::new();
                 let leaves: HashMap<(u32, u32), Target> = tree
@@ -364,6 +481,7 @@ impl StreamReader {
             plans,
             outcomes,
             callees,
+            keyed,
         })
     }
 
@@ -410,19 +528,7 @@ impl StreamReader {
         places: &Places,
         plan: &Plan,
     ) -> Result<Option<Dispatcher>> {
-        let mut counts: BTreeMap<Target, u64> = BTreeMap::new();
-        for (decision, target) in &plan.leaves {
-            if let Some(count) = places.outcomes.get(decision)
-                && !matches!(target, Target::Through(_))
-            {
-                *counts.entry(*target).or_default() += count;
-            }
-        }
-        for at in &plan.calls {
-            for (callee, count) in places.callees.get(at).into_iter().flatten() {
-                *counts.entry(Target::Function(*callee)).or_default() += count;
-            }
-        }
+        let counts = places.counts(plan);
         if counts.len() < MIN_HANDLERS {
             return Ok(None);
         }
@@ -447,12 +553,16 @@ impl StreamReader {
                 function: None,
                 offset: None,
                 source_position: None,
+                source_range: None,
+                source_unavailable: None,
+                selected_by: None,
             };
             match target {
                 Target::Function(key) => handler.function = Some(describe(reg, key)),
                 Target::Place(at) | Target::Through(at) => {
                     handler.offset = places.offsets.get(at as usize).copied();
                     handler.source_position = self.position(reg, places.key, at, true)?;
+                    handler.selected_by = places.selected_by(plan, target);
                 }
             }
             handlers.push(handler);
@@ -468,7 +578,82 @@ impl StreamReader {
             score: round(bits * (executions as f64).log2()),
             handlers_truncated: handler_count > handlers.len(),
             handlers,
+            handler_keys: places.handler_keys(plan),
+            source_range: None,
+            source_unavailable: None,
         }))
+    }
+
+    /// Where the text of the dispatcher and of each handler function stands.
+    fn add_source(&self, reg: &Registry, dispatcher: &mut Dispatcher) -> Result<()> {
+        let range = |function: &FnDesc| -> Result<(Option<SourceRange>, Option<&'static str>)> {
+            if function.kind != "js" {
+                return Ok((None, None));
+            }
+            Ok(match self.function_text(reg, function.id)? {
+                Ok((_, range)) => (Some(range), None),
+                Err(why) => (None, Some(why)),
+            })
+        };
+        (dispatcher.source_range, dispatcher.source_unavailable) = range(&dispatcher.function)?;
+        for handler in &mut dispatcher.handlers {
+            if let Some(function) = &handler.function {
+                (handler.source_range, handler.source_unavailable) = range(function)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The offsets of a function at which something chose between handlers.
+    fn dispatching_offsets(places: &Places) -> Vec<u32> {
+        let mut offsets: Vec<u32> = places
+            .plans
+            .iter()
+            .filter(|plan| places.counts(plan).len() >= MIN_HANDLERS)
+            .map(|plan| places.offsets[plan.root as usize])
+            .collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        offsets
+    }
+
+    /// The functions the dispatcher at `offset` chose, by number, and the
+    /// dispatcher itself when some handlers are places inside it.
+    pub(super) fn dispatcher_functions(
+        &self,
+        indexed: &Indexed,
+        key: FuncKey,
+        offset: u32,
+    ) -> Result<Vec<(u32, &'static str)>> {
+        let places = self.places(indexed, key)?;
+        let plan = places
+            .plans
+            .iter()
+            .find(|p| places.offsets[p.root as usize] == offset)
+            .ok_or_else(|| Self::no_dispatcher(&places, offset))?;
+        let mut wanted = BTreeMap::new();
+        for target in places.counts(plan).into_keys() {
+            match target {
+                Target::Function(f) if !f.wasm => wanted.insert(f.id, "handler"),
+                Target::Function(_) => None,
+                Target::Place(_) | Target::Through(_) => wanted.insert(key.id, "dispatcher"),
+            };
+        }
+        Ok(wanted.into_iter().collect())
+    }
+
+    fn no_dispatcher(places: &Places, offset: u32) -> StreamError {
+        let offsets = Self::dispatching_offsets(places);
+        let there = if offsets.is_empty() {
+            "no offset of that function does".to_string()
+        } else {
+            let listed: Vec<String> = offsets.iter().map(u32::to_string).collect();
+            format!("the offsets that do are {}", listed.join(", "))
+        };
+        StreamError::new(
+            Reason::Undefined,
+            format!("offset {offset} chooses between no handlers in that function; {there}"),
+        )
     }
 
     /// The places that chose between many handlers, the likeliest dispatcher
@@ -504,6 +689,9 @@ impl StreamReader {
             // Only the best are kept while many functions are looked at.
             found.sort_by(|a, b| b.score.total_cmp(&a.score));
             found.truncate(limit);
+        }
+        for dispatcher in &mut found {
+            self.add_source(&indexed.reg, dispatcher)?;
         }
         let progress = indexed.progress;
         Ok(Ranking {
@@ -548,20 +736,13 @@ impl StreamReader {
                 Some(cursor.step)
             }
         };
-        let plan = plan.ok_or_else(|| {
-            StreamError::new(
-                Reason::Undefined,
-                format!(
-                    "offset {offset} is no place of that function that chooses between handlers"
-                ),
-            )
-        })?;
+        let plan = plan.ok_or_else(|| Self::no_dispatcher(&places, offset))?;
         let mut sink = ChoiceSink {
             key,
             plan,
             after_step,
             stop_at: None,
-            limit: limit.clamp(1, super::query::MAX_PAGE),
+            limit: limit.clamp(1, MAX_CHOICES),
             hits: Vec::new(),
             called: None,
             tail: None,
@@ -578,6 +759,7 @@ impl StreamReader {
             function: describe(&indexed.reg, key),
             offset,
             form: plan.form(),
+            total_choices: places.counts(plan).values().sum(),
             choices: sink
                 .hits
                 .into_iter()

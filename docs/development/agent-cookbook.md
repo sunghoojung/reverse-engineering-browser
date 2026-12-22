@@ -1081,23 +1081,36 @@ like: a `switch`, a table of functions, handlers that return the next one, or a
 ladder of `if`s.
 
 ```text
-list_recording_streams {}
-get_recording_dispatchers {"stream": "1"}
-get_recording_dispatchers {"stream": "1", "kind": "js", "id": "<function.id>", "offset": "<offset>", "limit": "1000"}
+list_recording_streams {"timeout_ms": 60000}
+get_recording_dispatchers {"stream": "1", "timeout_ms": 60000}
+get_recording_dispatchers {"stream": "1", "kind": "js", "id": "<function.id>", "offset": "<offset>", "format": "compact", "limit": "5000"}
+get_recording_function_source {"stream": "1", "kind": "js", "id": "<function.id>", "offset": "<offset>"}
 ```
+
+`timeout_ms` waits for the index; without it a large recording answers from
+part of itself and the answer starts with `_partial`. Ask again while
+`wait.timed_out` is true. Each ranked row has `sequence_call` and, for
+JavaScript, `source_call`: pass their `arguments` as they stand.
 
 The first `get_recording_dispatchers` ranks the places that chose between many
 handlers. Read the first few, not only the first: a parser or a tokenizer ranks
 too, and so does the switch V8 puts at the start of a generator or async
 function to resume it. Trust the counts as the whole program's only when
 `complete` is true; `index.error` names the place where a damaged recording
-stops. The second gives what one place chose, in order; pass `next_cursor`
-back as `cursor` until `exhausted`. A 409 means more of the recording is
+stops. The next gives what one place chose, in order, and `total_choices`; pass
+`next_cursor` back as `cursor` until `exhausted`. The last (Full access) is the
+text of every function it chose. Below that level each handler still has its
+`source_range` (artifact, bytes, name). A 409 means more of the recording is
 indexed and the place now chooses between other handlers: read it again from
 the start. Each `handler` is an identifier from the
 ranking: a function (join by module hash or source range) or `at:<offset>`, a
 place in the dispatcher's own function. A step joins with
 `get_recording_steps`.
+
+`handler_keys` says what is known of the key that selected a handler. Only a
+`br_table` or `switch` records it (`selected_by`). For a table of functions it
+does not: `written_at` says the array index or property the source writes the
+function at, which is a lead to check, not proof that this key chose it.
 
 A handler is code, not a number of the bytecode: two numbers that share a
 function are one handler, several steps glued into one are one handler, and

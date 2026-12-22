@@ -850,6 +850,11 @@ pub(super) fn assess(
         } else {
             "1 to 4"
         });
+        answer["verdict_rests_on"] = json!(if report.condition_5_checked {
+            "conditions 1 to 5 of each stream, in the verifier's report"
+        } else {
+            "conditions 1 to 4 (the verifier); list_recording_streams also checks condition 5, the decoder"
+        });
     }
     let qualifier = judged
         .is_some_and(|report| met(report, mode) && !report.condition_5_checked)

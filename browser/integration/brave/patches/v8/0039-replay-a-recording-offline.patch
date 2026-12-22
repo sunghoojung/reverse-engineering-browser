@@ -2116,7 +2116,7 @@ index 00000000..8286ca80
 +#endif  // V8_REB_REPLAY_JSON_H_
 diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
 new file mode 100644
-index 00000000..67ae9eba
+index 00000000..29c4b721
 --- /dev/null
 +++ b/src/reb-replay/main.cc
 @@ -0,0 +1,551 @@
@@ -2654,9 +2654,9 @@ index 00000000..67ae9eba
 +  }
 +  v8::V8::InitializeICUDefaultLocation(argv[0]);
 +  v8::V8::InitializeExternalStartupData(argv[0]);
-+  std::unique_ptr<v8::Platform> platform = v8::platform::NewDefaultPlatform();
-+  v8::V8::InitializePlatform(platform.get());
-+  g_platform = platform.get();
++  // Never freed: the replay ends the process from wherever V8 is.
++  g_platform = v8::platform::NewDefaultPlatform().release();
++  v8::V8::InitializePlatform(g_platform);
 +  v8::V8::Initialize();
 +  Main thread(arguments);
 +  if (!thread.Start()) Broken("the thread of the replay could not start");

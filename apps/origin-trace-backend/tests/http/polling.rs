@@ -244,8 +244,8 @@ async fn capped_event_window_keeps_network_events_and_capture_totals() {
     assert_eq!(body["named_gaps"], json!([]));
 
     // Named vm reasons are bounded-capture limits from a live Wasm page. They
-    // keep their documented queue_drops weight and are listed beside it, so a
-    // reader can tell sampling budgets from queue loss in the same scope.
+    // are listed beside queue_drops and are not in it, so a reader can tell
+    // sampling budgets from queue loss in the same scope.
     let mut budgets = vec![
         window_event(1, "vm", "gap", "native_wasm_dispatch_budget_incomplete"),
         window_event(2, "vm", "gap", "native_wasm_indirect_budget_incomplete"),
@@ -260,7 +260,7 @@ async fn capped_event_window_keeps_network_events_and_capture_totals() {
     )
     .unwrap();
     assert_eq!(body["sequence_gaps"], "0");
-    assert_eq!(body["queue_drops"], "2");
+    assert_eq!(body["queue_drops"], "0");
     assert!(
         body["events"]
             .as_array()

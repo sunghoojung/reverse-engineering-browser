@@ -26,8 +26,30 @@ void SaturateAdd(std::uint64_t& total, bool& saturated, const std::uint64_t amou
   total += amount;
 }
 
-// A gap payload is a decimal drop count. Anything else weighs one event, matching
-// the research UI and the native probe queue.
+// A producer writes the reason it stopped as the payload: a lowercase letter,
+// then lowercase letters, digits or underscores. The same rule as `named_gap`
+// in apps/origin-trace-backend/src/event_window.rs.
+bool NamesAReason(const EventRecord& event) noexcept {
+  const std::span<const std::byte> payload = InlinePayload(event);
+  if (payload.empty() ||
+      (event.header.flags & static_cast<std::uint16_t>(EventFlag::kPayloadTruncated)) != 0) {
+    return false;
+  }
+  const auto lowercase = [](const std::byte byte) {
+    const auto character = std::to_integer<unsigned char>(byte);
+    return character >= static_cast<unsigned char>('a') &&
+           character <= static_cast<unsigned char>('z');
+  };
+  return lowercase(payload.front()) && std::ranges::all_of(payload, [&](const std::byte byte) {
+           const auto character = std::to_integer<unsigned char>(byte);
+           return lowercase(byte) || character == static_cast<unsigned char>('_') ||
+                  (character >= static_cast<unsigned char>('0') &&
+                   character <= static_cast<unsigned char>('9'));
+         });
+}
+
+// The payload of any other gap is a decimal drop count. Anything else weighs one
+// event, matching the research UI and the native probe queue.
 std::uint64_t ReportedQueueDrops(const EventRecord& event) noexcept {
   const std::span<const std::byte> payload = InlinePayload(event);
   if (payload.empty() || payload.size() > 20) {
@@ -206,7 +228,12 @@ IngestStatus EventBroker::IngestAt(const EventRecord& event,
   TrackSequence({event.header.session_id, event.header.process_id}, event.header.sequence_number);
 
   if (event.header.type == EventType::kGap) {
-    SaturateAdd(stats_.queue_drops, stats_.queue_drops_saturated, ReportedQueueDrops(event));
+    // An omission a producer named is no drop: nothing met a full queue.
+    if (NamesAReason(event)) {
+      ++stats_.named_gaps;
+    } else {
+      SaturateAdd(stats_.queue_drops, stats_.queue_drops_saturated, ReportedQueueDrops(event));
+    }
   }
 
   Retain(event);

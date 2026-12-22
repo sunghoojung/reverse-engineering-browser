@@ -881,6 +881,7 @@ void PrintStats(const reb::BrokerStats& stats) {
             << " sequence_gaps_saturated=" << stats.sequence_gaps_saturated
             << " queue_drops=" << stats.queue_drops
             << " queue_drops_saturated=" << stats.queue_drops_saturated
+            << " named_gaps=" << stats.named_gaps
             << " sequence_tracking_evictions=" << stats.sequence_tracking_evictions
             << " evicted=" << stats.evicted << " stream_ends=" << stats.stream_ends << '\n';
 }
@@ -902,7 +903,7 @@ void PrintSignalStats(const reb::RequestSignalProfileIndexStats& stats) {
             << " copied_profiles=" << stats.copied_profiles << '\n';
 }
 
-// reb-broker-stop-v1, protocol/capture-completeness-v1.md. Everything the
+// reb-broker-stop-v2, protocol/capture-completeness-v1.md. Everything the
 // broker knows about how and how completely it stopped, in one file a reader
 // can find beside the event store. It holds no path, socket or token.
 std::string StopRecord(const Options& options,
@@ -915,7 +916,7 @@ std::string StopRecord(const Options& options,
                        const reb::services::SyncLevel sync) {
   using reb::services::JsonObject;
   JsonObject record;
-  record.String("schema", "reb-broker-stop-v1")
+  record.String("schema", "reb-broker-stop-v2")
       .String("state", state)
       .Bool("clean", clean)
       .String("reason", EndingName(outcome.ending))
@@ -957,6 +958,7 @@ std::string StopRecord(const Options& options,
                  .Bool("sequence_gaps_saturated", stats.sequence_gaps_saturated)
                  .Number("queue_drops", stats.queue_drops)
                  .Bool("queue_drops_saturated", stats.queue_drops_saturated)
+                 .Number("named_gaps", stats.named_gaps)
                  .Number("sequence_tracking_evictions", stats.sequence_tracking_evictions)
                  .Number("evicted", stats.evicted)
                  .Number("stream_ends", stats.stream_ends)
@@ -990,7 +992,7 @@ std::string StopRecord(const Options& options,
 std::string RunningRecord(const Options& options) {
   using reb::services::JsonObject;
   return JsonObject()
-      .String("schema", "reb-broker-stop-v1")
+      .String("schema", "reb-broker-stop-v2")
       .String("state", "running")
       .Bool("clean", false)
       .String("reason", "running")

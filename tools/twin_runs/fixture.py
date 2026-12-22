@@ -3,7 +3,9 @@
 One page runs the same bytecode through a JavaScript `switch` loop (`/twin/vm.js`)
 and a Wasm `br_table` loop (`/twin/vm.wasm`), times both and a third loop that
 dispatches nothing with `performance.now()` and `Date.now()`, counts its steps
-and posts what it saw to the server that served it. `expected_token` runs the
+and posts what it saw to the server that served it. It also times as many calls
+of an empty Wasm loop from JavaScript, which is what entering a Wasm function
+costs, and the same Wasm interpreter in a dedicated worker. `expected_token` runs the
 same program in Python, so a run can be right and not only repeatable.
 
 `/twin/watchful.html` is the positive control. It is the same page, but when an
@@ -63,6 +65,19 @@ function runPlain(seed, turns) {
 }
 """
 
+WORKER_SOURCE = """\
+// Repository-owned fixture (tools/twin_runs/fixture.py): the Wasm interpreter in a worker.
+'use strict';
+onmessage = ({data: {module, program, laps, rounds, seed}}) => {
+  const {exports} = new WebAssembly.Instance(module);
+  new Int32Array(exports.memory.buffer).set(program);
+  const start = performance.now();
+  let value = seed;
+  for (let i = 0; i < laps; i++) value = exports.run(value, rounds) ^ i;
+  postMessage({value, performance_ms: +(performance.now() - start).toFixed(4)});
+};
+"""
+
 PAGE_SCRIPT = """\
 const LAPS = %(laps)d, ROUNDS = %(rounds)d, SEED = %(seed)d, WATCHFUL = %(watchful)s;
 function timed(lap) {
@@ -78,7 +93,7 @@ function timed(lap) {
 }
 (async () => {
   const program = (await (await fetch('/twin/program.json')).json()).flat();
-  const {instance} = await WebAssembly.instantiateStreaming(fetch('/twin/vm.wasm'));
+  const {module, instance} = await WebAssembly.instantiateStreaming(fetch('/twin/vm.wasm'));
   new Int32Array(instance.exports.memory.buffer).set(program);
   const count = {steps: 0};
   // One unmeasured pass, so a first compile is not in the plain loop's time.
@@ -86,6 +101,18 @@ function timed(lap) {
   const plain = timed(value => runPlain(value, %(steps)d));
   const js = timed(value => runSwitch(program, value, ROUNDS, count));
   const wasm = timed(value => instance.exports.run(value, ROUNDS));
+  const calls = timed(value => {
+    for (let i = 0; i < %(steps)d; i++) value = instance.exports.call(value);
+    return value;
+  });
+  const worker = new Worker('/twin/worker.js');
+  const elsewhere = await new Promise((resolve, reject) => {
+    worker.onmessage = event => resolve(event.data);
+    worker.onerror = event => reject(event.message);
+    worker.postMessage({module, program, laps: LAPS, rounds: ROUNDS, seed: SEED});
+  });
+  worker.terminate();
+  if (elsewhere.value !== wasm.value) throw new Error('the worker computed another value');
   let token = [js.value, wasm.value].map(v => (v >>> 0).toString(16).padStart(8, '0')).join('');
   const slow = Math.max(js.timing.performance_ms, wasm.timing.performance_ms)
     / Math.max(plain.timing.performance_ms, 0.01);
@@ -96,7 +123,8 @@ function timed(lap) {
   }
   await fetch('/twin/report', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
     token, path, steps: {js: count.steps, wasm: instance.exports.steps.value},
-    timings: {plain: plain.timing, js: js.timing, wasm: wasm.timing},
+    timings: {plain: plain.timing, js: js.timing, wasm: wasm.timing, calls: calls.timing,
+      worker: {performance_ms: elsewhere.performance_ms}},
   })});
 })().catch(error => fetch('/twin/report', {method: 'POST', body: JSON.stringify({error: String(error)})}));
 """
@@ -120,7 +148,12 @@ def _sleb(value: int) -> bytes:
 
 
 def module() -> bytes:
-    """`run(seed, rounds)`: the program at address 0 through one br_table loop."""
+    """`run(seed, rounds)`: the program at address 0 through one br_table loop.
+
+    `call(value)` adds 3 behind a `br_if` that changes nothing: V8 inlines a
+    body without a branch into the JavaScript that calls it, and then no Wasm
+    function is entered. It has no `br_table`, which capture would sample.
+    """
     seed, rounds, pc, b, operand = range(5)
 
     def get(index: int) -> bytes:
@@ -158,14 +191,16 @@ def module() -> bytes:
         code += b"\x0b" + handlers[index]
     code += b"\x0b\x0b" + get(b)
     body = _vec([b"\x03\x7f"]) + code + b"\x0b"
+    call = _vec([]) + b"\x02\x40" + get(0) + b"\x45\x0d\x00\x0b" + get(0) + const(3) + b"\x6a\x0b"
     return b"".join([
         MAGIC,
-        _section(1, _vec([b"\x60\x02\x7f\x7f\x01\x7f"])),
-        _section(3, _vec([b"\x00"])),
+        _section(1, _vec([b"\x60\x02\x7f\x7f\x01\x7f", b"\x60\x01\x7f\x01\x7f"])),
+        _section(3, _vec([b"\x00", b"\x01"])),
         _section(5, _vec([b"\x00\x01"])),
         _section(6, _vec([b"\x7f\x01\x41\x00\x0b"])),
-        _section(7, _vec([_name("run") + b"\x00\x00", _name("memory") + b"\x02\x00", _name("steps") + b"\x03\x00"])),
-        _section(10, _vec([_uleb(len(body)) + body])),
+        _section(7, _vec([_name("run") + b"\x00\x00", _name("memory") + b"\x02\x00", _name("steps") + b"\x03\x00",
+                          _name("call") + b"\x00\x01"])),
+        _section(10, _vec([_uleb(len(body)) + body, _uleb(len(call)) + call])),
     ])
 
 
@@ -220,6 +255,7 @@ def build() -> Fixture:
     for path, watchful in zip(PATHS, (False, True)):
         fixture.page(path, page(watchful), ISOLATED)
     fixture.script("/twin/vm.js", VM_SOURCE)
+    fixture.script("/twin/worker.js", WORKER_SOURCE, ISOLATED[1:])
     wasm = module()
     fixture.route("/twin/vm.wasm", lambda _request: bytes_response(wasm, "application/wasm"))
     fixture.route("/twin/program.json", lambda _request: text_response(json.dumps(PROGRAM), "application/json"))

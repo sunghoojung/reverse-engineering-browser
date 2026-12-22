@@ -9,8 +9,9 @@
 /// stream is kept, the eleventh their excluded count, the twelfth the lines
 /// folded, the duplicate identities, the artifacts the events name and the
 /// capture exclusions by the stream that carries them, the thirteenth the
-/// digests the compiled script records claim a text for.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/13";
+/// digests the compiled script records claim a text for. The fourteenth
+/// leaves named gaps out of the queue drops.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/14";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1";
 

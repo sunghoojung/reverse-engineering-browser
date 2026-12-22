@@ -27,10 +27,10 @@ mod session;
 use catalog::{describe, describe_text, discovery, operations, read_only_eligible, specification};
 use cli::{Action, Options, check_timeout};
 use endpoint::{McpEndpointGuard, confirm_mcp_health, endpoint_text, resolve_mcp_endpoint};
-use exchange::{ExchangeRequest, bounded_http_error, exchange, ignored_filters, wait_allowance};
+use exchange::{ExchangeRequest, bounded_http_error, exchange, ignored_filters};
 use session::run_session;
 // The MCP server names these through `super::`.
-use catalog::{Operation, missing_parameter, reference_target, resolve};
+use catalog::{Operation, missing_parameter, reference_target, resolve, schema_validator};
 use endpoint::probe_mcp_health;
 
 async fn run() -> Result<i32, Box<dyn std::error::Error>> {
@@ -228,7 +228,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 base: &base,
                 params: &values,
                 body,
-                timeout: timeout + wait_allowance(definition, &values),
+                timeout,
                 json_errors,
                 missing_body: "Operation requires --body-file PATH or --body-file -",
                 expected_instance: None,

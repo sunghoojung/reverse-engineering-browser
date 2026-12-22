@@ -83,7 +83,7 @@ pub(super) fn pin_pages(
                 })
             })
             .and_then(|declared| client_schema(spec, &declared["schema"]).ok())
-            .and_then(|schema| jsonschema::validator_for(&schema).ok())
+            .and_then(|schema| super::schema_validator(&schema).ok())
             .is_some_and(|validator| validator.is_valid(value));
         let text = match value {
             Value::String(text) if valid => text.clone(),

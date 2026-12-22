@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks of tools/vmre.py on owned modules: every verb, two permission levels, and what it refuses.
+"""Checks of tools/vmre.py on owned modules: every verb, two permission levels, losses and what it refuses.
 
 A private backend serves a session of the owned machine in agent_swarm/owned_vm.py.
 Dispatch samples and the page's Console come from stand-ins here, because only a
@@ -70,6 +70,51 @@ class Overlay:
                         raise AssertionError(f"{tool} {arguments}: {error.message}") from error
             return self.answers[tool](**arguments)
         return self.under.call(tool, **arguments)
+
+
+def table_machine() -> bytes:
+    """A dispatcher and three handlers in a table too long for one answer, with two empty slots at its end."""
+    run = owned_vm.wasmmod.Asm().const(0).call_indirect()
+    idle = bytes(owned_vm.wasmmod.Asm().const(0).const(1).store().b)
+    return owned_vm._module([bytes(run.b), idle, idle, idle], [2 + slot % 3 for slot in range(3000)], {"run": 1}, 2)
+
+
+def arm_machine() -> tuple[bytes, int]:
+    """A `br_table` whose first arm calls one function, the second two and the third none; and its offset."""
+    asm = owned_vm.wasmmod.Asm().block().loop().block().block().block().block()
+    at = len(asm.lget(0).b)
+    asm.br_table([0, 1, 2], 3).end().call(2).br(3).end().call(3).call(4).br(2).end().br(1).end().end().end()
+    idle = bytes(owned_vm.wasmmod.Asm().const(0).const(1).store().b)
+    module = owned_vm._module([bytes(asm.b), idle, idle, idle], [2], {"run": 1})
+    return module, module.index(bytes(asm.b)) + at
+
+
+def records(artifact: str, offset: int, chosen: list, indirect: bool = True):
+    """A stand-in for get_events: samples of function 1, and what the sampler says it did not keep.
+
+    `chosen` holds `(sample index, slot, function)`, or "gap" and "omitted" for those two records."""
+    stream = "indirect" if indirect else "dispatch"
+    rows = []
+    for sequence, item in enumerate(chosen, 1):
+        row = {"session_id": "7", "process_id": 501, "sequence_number": str(sequence), "artifact_id": artifact,
+               "monotonic_time_ns": str(sequence)}
+        if item == "gap":
+            row |= {"type": "gap", "artifact_id": "0",
+                    "payload": f"native_wasm_{stream}_budget_incomplete".encode().hex()}
+        elif item == "omitted":
+            row |= {"type": f"wasm_{stream}_overflow", "wasm_overflow": {"kind": "omitted", "omitted_count": 9}}
+        else:
+            index, slot, function = item
+            sample = {"status": "decoded", "function_index": 1, "module_byte_offset": offset, "sample_index": index}
+            sample |= ({"slot": slot, "table_index": 0, "resolution": "resolved", "callee_function_index": function}
+                       if indirect else {"selector": slot, "table_count": 3})
+            row |= {"type": f"wasm_{stream}_observation", "wasm_observation": sample}
+        rows.append(row)
+
+    def answer(type="", **_):
+        return {"events": [row for row in rows if row["type"] in type.split(",")],
+                "query": {"limited": False, "budget_exhausted": False, "next_after": None}}
+    return answer
 
 
 def captured(act) -> str:
@@ -256,7 +301,8 @@ class OnASession(unittest.TestCase):
         root = Path(cls.folder.name)
         cls.builds = [owned_vm.build(), owned_vm.build(True)]
         module, cls.site = byte_machine()
-        cls.facts = owned_vm.write_session(root, cls.builds, [module])
+        arms, cls.arm_site = arm_machine()
+        cls.facts = owned_vm.write_session(root, cls.builds, [module, table_machine(), arms])
         cls.backend = Backend(root)
         cls.addClassCleanup(cls.backend.close)
         with cls.backend.client("--permission", "read-only") as client:
@@ -359,6 +405,95 @@ class OnASession(unittest.TestCase):
     def test_recipe_without_the_code_says_why(self) -> None:
         with self.assertRaisesRegex(verbs.Failed, "as far as this level can read"):
             self.recipe("auto")
+
+    def on_samples(self, answer, verb, *flags: str) -> tuple[Session, str, str]:
+        """One verb on the real backend with these dispatch samples, and the file it wrote."""
+        with tempfile.TemporaryDirectory() as folder, self.backend.client(*(flags or ("--permission", "full"))) as client:
+            session = Session(Overlay({"get_events": answer}, client))
+            options = verbs.Options(Path(folder), function=1, out=Path(folder, "out.txt"))
+            text = captured(lambda: verb(session, options))
+            return session, text, options.out.read_text()
+
+    def test_handlers_and_trace_of_a_recording_match_the_machine(self) -> None:
+        vm = self.builds[0]
+        with tempfile.TemporaryDirectory() as folder:
+            listed = self.tool("handlers", "--permission", "full", "--out", f"{folder}/h")
+            self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
+            written = Path(folder, "h").read_text()
+            ordered = self.tool("trace", "--out", f"{folder}/t")
+            self.assertEqual(ordered.returncode, 0, ordered.stdout + ordered.stderr)
+            steps = [line.split("\t") for line in Path(folder, "t").read_text().splitlines() if line[0] != "#"]
+        idle = owned_vm.never_run()
+        self.assertIn(f"{len(vm.handlers)} handler functions, {len(vm.handlers) - len(idle)} chosen, "
+                      f"{len(idle)} never chosen", listed.stdout)
+        for name, index in vm.handlers.items():
+            self.assertRegex(written, rf"slot {vm.opcodes[name]} \| f{index}( op_\w+)? \| "
+                                      + ("never chosen" if name in idle else r"\d+x"))
+            self.assertIn(f"== f{index}, slot {vm.opcodes[name]} ==", written)
+        self.assertEqual(len(steps), self.facts["dispatches"])
+        self.assertEqual(steps[0], [str(vm.opcodes["push_const"]), f"f{vm.handlers['push_const']}"])
+        self.assertIn("the whole recorded order", ordered.stdout)
+
+    def test_a_long_table_is_read_in_pages_and_an_empty_slot_has_no_function(self) -> None:
+        answer = records("11", 0, [(0, 4, 3), (1, 2999, 4), (2, 4, 3)])
+        session, text, written = self.on_samples(answer, verbs.handlers)
+        self.assertEqual(session.missing, [])
+        self.assertIn("3 handler functions, 2 chosen, 1 never chosen, 2 slots without a function", text)
+        self.assertGreater(len([1 for tool, _ in session.client.calls if tool == "inspect_wasm"]), 1)
+        self.assertRegex(written, r"slot 1/4/7/[0-9/]+/2998 \| f3 \| 2x \(.*slot 4: 2,")
+        self.assertRegex(written, r"/2999 \| f4 \| 1x")
+        self.assertIn("slot 3000/3001 | no function\n", written)
+        self.assertEqual(written.count("\n== f"), 3)
+        session, _, written = self.on_samples(answer, verbs.handlers, "--permission", "read-only")
+        self.assertNotIn("== f", written)
+        self.assertEqual(session.missing, ["the code of the handlers: this permission level omits captured content"])
+
+    def test_a_lost_refused_or_gapped_order_is_never_called_whole(self) -> None:
+        session, text, written = self.on_samples(records("11", 0, [(0, 0, 2), (1, 1, 3)]), verbs.trace)
+        self.assertIn("the whole order: no sample was lost", text)
+        self.assertEqual((session.missing, written.splitlines()[2:]), ([], ["0\tf2", "1\tf3"]))
+        for chosen, said, line in (
+                ([(0, 0, 2), (3, 1, 3)], "2 samples lost", "# GAP: 2 samples lost"),
+                ([(0, 0, 2), "gap", (1, 1, 3)], "gap native_wasm_indirect_budget_incomplete x1",
+                 "# GAP: native_wasm_indirect_budget_incomplete"),
+                ([(0, 0, 2), "omitted", (1, 1, 3)], "9 executions refused", "# GAP: 9 executions refused in one window")):
+            session, text, written = self.on_samples(records("11", 0, chosen), verbs.trace)
+            self.assertIn("NOT the whole order: " + said, text)
+            self.assertEqual(written.splitlines()[2:], ["0\tf2", line, "1\tf3"])
+            self.assertIn(said, session.missing[-1])
+            _, text, written = self.on_samples(records("11", 0, chosen), verbs.handlers)
+            self.assertIn("1 not sampled", text)
+            self.assertNotIn("never chosen", text + written)
+
+    def test_a_restarted_numbering_and_mixed_threads_are_said(self) -> None:
+        _, text, _ = self.on_samples(records("11", 0, [(0, 0, 2), (0, 1, 3)]), verbs.trace)
+        self.assertIn("NOT the whole order: the sampler started its numbering again", text)
+        answer = records("11", 0, [(0, 0, 2), (1, 1, 3)])
+
+        def threaded(**arguments):
+            page = answer(**arguments)
+            return page | {"events": [row | {"thread_id": at} for at, row in enumerate(page["events"])]}
+        written = self.on_samples(threaded, verbs.trace)[2]
+        self.assertEqual(written.splitlines()[2:], ["# 2 threads are mixed here; the third column says which",
+                                                    "0\tf2\tthread 0", "1\tf3\tthread 1"])
+
+    def test_br_table_arms_that_call_one_function_are_handlers(self) -> None:
+        answer = records("12", self.arm_site, [(0, 0, None), (1, 1, None), (2, 2, None)], indirect=False)
+        session, text, written = self.on_samples(answer, verbs.handlers)
+        self.assertIn("1 handler functions, 1 chosen", text)
+        self.assertIn("slot 0 | f2 | 1x\n", written)
+        self.assertIn("slot 1/2 | no single call in the arm | chosen 2x", written)
+        self.assertEqual(self.on_samples(answer, verbs.trace)[2].splitlines()[2:], ["0\tf2", "1\t-", "2\t-"])
+        with self.assertRaisesRegex(ValueError, "could not be read"):
+            self.on_samples(answer, verbs.handlers, "--permission", "read-only")
+
+    def test_no_program_bytes_says_where_to_look(self) -> None:
+        with self.backend.client("--permission", "full") as client:
+            session = Session(Overlay({"get_artifacts": lambda kind=None, **_: {
+                "artifacts": [], "query": {"limited": False, "budget_exhausted": False}}}, client))
+            text = captured(lambda: verbs.program(session, verbs.Options(Path("unused"))))
+        self.assertIn("no program bytes saved", text)
+        self.assertIn("encrypted with run-time state", text)
 
     def test_samples_with_a_gap_are_not_the_whole_program(self) -> None:
         def summary(**_):

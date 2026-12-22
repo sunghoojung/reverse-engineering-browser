@@ -10,6 +10,8 @@ python3 tools/vmre.py scan    --endpoint-file "$FILE"
 python3 tools/vmre.py recipe  --endpoint-file "$FILE" --permission full
 python3 tools/vmre.py program --endpoint-file "$FILE" --permission full
 python3 tools/vmre.py program --endpoint-file "$FILE" --permission full --function 575 --at 179936
+python3 tools/vmre.py handlers --endpoint-file "$FILE" --permission full --out handlers.txt
+python3 tools/vmre.py trace   --endpoint-file "$FILE" --out trace.txt
 python3 tools/vmre.py inputs  --endpoint-file "$FILE" --permission full --confirm-page-code
 python3 tools/vmre.py builds  --endpoint-file "$FILE" --permission auto
 ```
@@ -19,6 +21,8 @@ python3 tools/vmre.py builds  --endpoint-file "$FILE" --permission auto
 | `scan` | Requests that send data, the code they came from, the likeliest interpreters | `get_requests`, `get_request_stack`, `get_recording_dispatchers`, dispatch samples from `get_events` |
 | `recipe` | The `guest_adapter` file with which the next session saves the program's bytes | `get_wasm_pseudocode` |
 | `program` | The interpreter's steps folded into loops, with saved names, and the saved bytecode | `get_recording_dispatchers`, `get_wasm_annotations`, `get_artifact_text` |
+| `handlers` | Every table slot or `br_table` arm of a dispatcher in one file: function, how often it was chosen, whether it never was, and its code | `inspect_wasm`, `get_wasm_pseudocode`, `get_wasm_function_graph`, samples or `get_recording_dispatchers` |
+| `trace` | Slot and function of every choice, in order, in a file | dispatch samples from `get_events`, or `get_recording_dispatchers` |
 | `inputs` | Browser properties the page reads. Reloads the page and runs code in it, so it needs `full` | `native_console_action` |
 | `builds` | Which modules are builds of one another, and which names would move. `--carry` copies them | `get_wasm_module_diff`, `wasm_annotation_action` |
 
@@ -35,10 +39,19 @@ subtracts the lowest case first, and `program` says what the code switches on.
 It does not convert them, and where the value comes through a table in memory no
 fixed offset exists.
 
+**Handlers and order.** Both take `--function N [--at BYTE]` like `program`, print
+a short summary and write the long text to `--out` (default under `build/vmre`).
+Slots that share a function are one row. A handler that was not seen is `never
+chosen` only when nothing is missing, otherwise `not sampled`. `trace` marks each
+place where a sample was lost (a hole in the sample numbers), refused or gapped,
+and its first line says whether the order is whole; an order with marks is not
+the program's full path. In a `br_table`, an arm is a handler only when it calls
+exactly one function, and reading the arms needs `full`.
+
 **Permission.** The default is `read-only`. The kit never asks for more than you
 gave it: each thing it could not read is a `NOT READ:` line with the reason, and
 the exit status is then 3. `recipe` needs `full`, because it reads code. Full
-access prints captured content, so an agent that runs it sends that content to
+access prints or writes captured content, so an agent that runs it sends that content to
 its model provider.
 
 **Scope.** A session with requests to any machine but this one is refused until

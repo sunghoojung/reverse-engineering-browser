@@ -131,6 +131,38 @@ class Session:
                 return out
             after = {"after": page["next_after"]}
 
+    def elements(self, artifact: str) -> tuple[dict[int, dict[int, int | None]], int]:
+        """What the module's element segments place in each table: `{table: {slot: function or None}}`,
+        and how many items have no slot that can be read from the bytes."""
+        rows, offset, limit = [], 0, 2048
+        while offset is not None:
+            try:
+                page = self.client.call("inspect_wasm", artifact_id=artifact, sections="table,element",
+                                        row_offset=offset, row_limit=limit)
+            except Refused as error:
+                if error.kind == "oversized" and limit > 1:
+                    limit //= 2
+                    continue
+                self.miss(f"the table of artifact {artifact}", error.message)
+                return {}, 0
+            rows += page["rows"]
+            offset = page["row_window"]["next_offset"]
+        tables: dict[int, dict[int, int | None]] = {}
+        unplaced = 0
+        for row in rows:
+            if row["kind"] != "element_item":
+                continue
+            if row["slot"] is None:
+                unplaced += 1
+            else:
+                tables.setdefault(row["table"], {})[row["slot"]] = row.get("target_function_index")
+        # A table may be declared longer than the segments fill. Its row text says so, when this level shows it.
+        sizes = [re.search(r"initial: (\d+)", str(row.get("text"))) for row in rows if row["kind"] == "table"]
+        if len(sizes) == 1 and sizes[0] and list(tables) == [0]:
+            for slot in range(min(int(sizes[0][1]), 1 << 16)):
+                tables[0].setdefault(slot, None)
+        return tables, unplaced
+
     def content(self, what: str, artifact: str, encoding: str, size: int, limit: int | None = None) -> str | None:
         """Captured text or bytes, whole or up to `limit` bytes. None below content access."""
         out, offset, end = "", 0, min(size, limit) if limit else size

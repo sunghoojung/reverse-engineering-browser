@@ -30,6 +30,9 @@ class Site:
     selectors: list | None = None    # (time, value): a br_table's raw selector, or a call_indirect's callee
     indirect: bool = False        # chooses a function through a table
     slots: dict | None = None     # of an indirect site: callee to the table slots that reached it
+    table: int | None = None      # of an indirect site with samples: the table it calls through
+    counts: Counter | None = None    # of a recording: how often it chose each handler it lists
+    listed_all: bool = True       # of a recording: that list left no handler out
 
     @property
     def label(self) -> str:
@@ -59,13 +62,15 @@ def _recorded(session: Session, modules: dict[str, dict]) -> list[Site]:
                               row["offset"], row["executions"], row["handler_count"], "recording",
                               ranking["complete"], stream={"stream": number, "kind": "wasm", "id": str(function["id"]),
                                                            "function": str(function["function"]),
-                                                           "offset": str(row["offset"])}))
+                                                           "offset": str(row["offset"])},
+                              counts=Counter({item["handler"]: item["count"] for item in row.get("handlers", [])}),
+                              listed_all=not row.get("handlers_truncated", True)))
     return found
 
 
 def _sampled(session: Session, modules: dict[str, dict]) -> list[Site]:
     by_artifact = {artifact["artifact_id"]: artifact["sha256"] for artifact in session.artifacts("wasm")}
-    seen, sizes, slots = defaultdict(list), {}, defaultdict(lambda: defaultdict(set))
+    seen, sizes, slots, tables = defaultdict(list), {}, defaultdict(lambda: defaultdict(set)), {}
     events = session.pages("Wasm dispatch samples", "get_events", "events",
                            type="wasm_dispatch_observation,wasm_indirect_observation")
     session.samples = len(events)
@@ -81,6 +86,7 @@ def _sampled(session: Session, modules: dict[str, dict]) -> list[Site]:
             resolved = sample["resolution"] == "resolved"
             value = sample["callee_function_index"] if resolved else f"{sample['resolution']}@slot{sample['slot']}"
             slots[key][value].add(sample["slot"])
+            tables[key] = sample.get("table_index")
         else:
             value = sample["selector"]
             sizes[key] = sample["table_count"]
@@ -96,7 +102,8 @@ def _sampled(session: Session, modules: dict[str, dict]) -> list[Site]:
             session.miss("some interpreter steps", "sampling left records out; use complete_recording or wasm_every_record")
     return [Site(sha, modules[sha]["artifact_id"], function, offset, len(steps), len({value for _, value in steps}),
                  "samples", whole[indirect], sizes.get((sha, function, offset, indirect)), selectors=steps,
-                 indirect=indirect, slots=dict(slots[sha, function, offset, indirect]) if indirect else None)
+                 indirect=indirect, slots=dict(slots[sha, function, offset, indirect]) if indirect else None,
+                 table=tables.get((sha, function, offset, indirect)))
             for (sha, function, offset, indirect), steps in seen.items()]
 
 
@@ -208,20 +215,27 @@ def steps(session: Session, site: Site, limit: int) -> tuple[list[list[str]], bo
             previous = time
         return runs, site.whole and len(site.selectors) <= limit
     names = session.names(site.artifact) if site.artifact else {}
+    handlers, whole = choices(session, site, limit)
+    out = []
+    for handler in handlers:
+        index = handler.rsplit(":", 1)[-1]
+        out.append(names.get(int(index), f"f{index}") if handler.startswith("wasm:") else handler)
+    return [out], whole
+
+
+def choices(session: Session, site: Site, limit: int) -> tuple[list[str], bool]:
+    """A recording's handlers in order, and whether that is all of them."""
     out, cursor = [], {}
     while len(out) < limit:
         page = session.read("the handler order", "get_recording_dispatchers", **site.stream, **cursor,
                             limit=str(min(500, limit - len(out))))
         if page is None:
-            return [out], False
-        for choice in page["sequence"]["choices"]:
-            handler = choice["handler"] or "unrecorded"
-            index = handler.rsplit(":", 1)[-1]
-            out.append(names.get(int(index), f"f{index}") if handler.startswith("wasm:") else handler)
+            return out, False
+        out += [choice["handler"] or "unrecorded" for choice in page["sequence"]["choices"]]
         if page["sequence"]["exhausted"]:
-            return [out], page["sequence"]["index_complete"]
+            return out, page["sequence"]["index_complete"]
         cursor = {"cursor": page["sequence"]["next_cursor"]}
-    return [out], False
+    return out, False
 
 
 def histogram(run: list[str], most: int = 8) -> str:

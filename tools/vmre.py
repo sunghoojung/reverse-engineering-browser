@@ -4,6 +4,8 @@
   scan      what the page sends, from which code, and the likeliest interpreters
   recipe    derive the guest_adapter that lets the next session save the program's bytes
   program   the interpreter's steps folded into loops, and the saved bytecode
+  handlers  one row per table slot or br_table arm, with its code, written to a file
+  trace     slot and function of each choice in order, and where choices are missing
   inputs    reload the page and list the browser properties it reads (runs code in the page)
   builds    compare the captured builds of a module and show which names would move
 
@@ -47,6 +49,7 @@ def main() -> int:
     parser.add_argument("--rows", type=int, default=8, help="how many paths, bodies and interpreters scan prints")
     parser.add_argument("--seconds", type=float, default=7, help="how long inputs watches")
     parser.add_argument("--confirm-page-code", action="store_true", help="inputs: running code in this page is authorized")
+    parser.add_argument("--out", type=Path, help="handlers, trace: the file to write (default under build/vmre)")
     parser.add_argument("--carry", action="store_true", help="builds: copy the names instead of a dry run")
     args = parser.parse_args()
     if not args.reb_api.is_file():
@@ -57,7 +60,7 @@ def main() -> int:
         return 2
     endpoint = ["--endpoint-file", args.endpoint_file] if args.endpoint_file else ["--base-url", args.base_url]
     options = Options(args.recipes.resolve(), args.opcodes, args.characters, args.steps, args.programs, args.requests,
-                      args.rows, args.seconds, args.confirm_page_code, args.carry, args.function, args.at)
+                      args.rows, args.seconds, args.confirm_page_code, args.carry, args.function, args.at, args.out)
     try:
         with Client(args.reb_api, endpoint, ["--permission", args.permission]) as client:
             session = Session(client, set(args.authorized))

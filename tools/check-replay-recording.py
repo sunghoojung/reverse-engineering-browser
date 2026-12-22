@@ -28,6 +28,7 @@ STAND_IN = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 static const char* option(int argc, char** argv, const char* name) {
@@ -56,6 +57,22 @@ int main(int argc, char** argv) {
   if (s >= 0) called = connect(s, (struct sockaddr*)&to, sizeof to);
   snprintf(path, sizeof path, "%s/../outside", out);
   int outside = open(path, O_WRONLY | O_CREAT, 0600);
+  /* What a program that got out of V8 could leave in place of its files. */
+  if (!strcmp(line, "report-link") || !strcmp(line, "report-fifo") || !strcmp(line, "log-link")) {
+    printf("reb-replay: %s\n", line);
+    fflush(stdout);
+    snprintf(path, sizeof path, "%s/%s", out, strcmp(line, "log-link") ? "replay.json" : "program.log");
+    unlink(path);
+    if (!strcmp(line, "report-fifo")) return mkfifo(path, 0600) ? 2 : 0;
+    if (symlink(secret, path)) return 2;
+    if (!strcmp(line, "report-link")) return 0;
+    snprintf(path, sizeof path, "%s/replay.json", out);
+    FILE* told = fopen(path, "wx");
+    if (!told) return 2;
+    fprintf(told, "{\"verdict\": \"matched\"}\n");
+    fclose(told);
+    return 0;
+  }
   snprintf(path, sizeof path, "%s/replay.json", out);
   FILE* report = fopen(path, "wx");
   if (!report) return 2;
@@ -172,6 +189,18 @@ def check(scratch):
     (session / "recording/script").write_text(f"sleep 0 {port}")
     done = run(session, program, "--seconds", "1")
     assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done
+
+    # What the program leaves is not followed: a link to a file of the user's in
+    # place of its report or its log, and a FIFO that would never be written.
+    private.write_text('{"verdict": "matched", "kept": "SECRET-OF-THE-USER"}')
+    for mode in ("report-link", "report-fifo"):
+        (session / "recording/script").write_text(f"{mode} 0 {port} 0 {private}")
+        done = run(session, program, "--seconds", "20")
+        assert done.returncode == 1 and "SECRET" not in done.stdout + done.stderr, (mode, done)
+    (session / "recording/script").write_text(f"log-link 0 {port} 0 {private}")
+    done = run(session, program, "--seconds", "20")
+    assert done.returncode == 0 and "SECRET" not in done.stdout + done.stderr, done
+    assert "reb-replay: log-link" in done.stdout, done.stdout
 
     # A recorder that still writes, and a recording that is a link or readable.
     busy = make_session(scratch, "busy", f"matched 0 {port}")

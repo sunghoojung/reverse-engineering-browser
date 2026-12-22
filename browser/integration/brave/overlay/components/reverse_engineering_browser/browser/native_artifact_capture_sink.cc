@@ -1479,7 +1479,8 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
   const bool is_page_script_source =
       kind == NativeArtifactKind::kJavaScript &&
       (capture_origin == NativeArtifactCaptureOrigin::kDynamicJavaScript ||
-       capture_origin == NativeArtifactCaptureOrigin::kCompiledScript);
+       capture_origin == NativeArtifactCaptureOrigin::kCompiledScript ||
+       capture_origin == NativeArtifactCaptureOrigin::kShieldsInjected);
   // This text is page content no response body carried. The session's opt-in
   // decides, not the renderer's view of its configuration.
   if (is_page_script_source && !NativeProbeSession::Get().capture_request_content()) {

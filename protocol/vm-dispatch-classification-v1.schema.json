@@ -381,6 +381,14 @@
                 "js-dispatch-ladder-position-unknown"
               ],
               "description": "JavaScript if ladders only: why a ladder that the other fields would make a candidate is not one. Present only then, and the role is other. VM detector producers before 1.17.0 never write it."
+            },
+            "arming_withheld": {
+              "enum": [
+                "js-dispatch-switch-walks-in-order",
+                "js-dispatch-switch-scans-ahead",
+                "js-dispatch-switch-position-unknown"
+              ],
+              "description": "JavaScript switches only: why an interpreter candidate is not armed by itself. Present only then; the role stays interpreter-candidate. VM detector producers before 1.18.0 never write it."
             }
           }
         },

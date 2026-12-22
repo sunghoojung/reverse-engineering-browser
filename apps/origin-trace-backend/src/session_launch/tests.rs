@@ -98,6 +98,7 @@ fn options_reject_unsafe_or_incomplete_combinations() {
         assert!(error.contains(message), "{value}: {error}");
     }
     let effective = StartOptions::from_json(&json!({"quiet":true})).effective();
+    assert!(effective["shields_lists"].is_null(), "off unless named");
     assert_eq!(effective["wasm_dispatch"], true);
     assert!(effective["wasm_samples_per_function"].is_null());
     assert!(effective["wasm_samples_per_indirect_site"].is_null());
@@ -445,4 +446,58 @@ fn a_launcher_that_says_no_left_out_count_is_not_read_as_zero() {
         dispatch_sites_left_out("Origin Trace live session 1\n"),
         None
     );
+}
+
+/// An agent names a folder the researcher prepared, never a place of its own.
+#[test]
+fn filter_lists_are_named_and_never_a_path() {
+    for name in ["default", "2026-12", "a.b_c-D", &"x".repeat(64)] {
+        let named = StartOptions::from_json(&json!({"shields_lists":name}));
+        assert!(named.validate().is_ok(), "{name}: {:?}", named.validate());
+        assert_eq!(named.effective()["shields_lists"], name);
+    }
+    for name in [
+        "",
+        ".",
+        "..",
+        "../default",
+        "a/b",
+        "/tmp/lists",
+        "~",
+        ".hidden",
+        "-lists",
+        "two words",
+        "d\u{e9}faut",
+        "a\0b",
+        &"x".repeat(65),
+    ] {
+        let error = StartOptions::from_json(&json!({"shields_lists":name}))
+            .validate()
+            .unwrap_err();
+        assert!(error.contains("not a path"), "{name}: {error}");
+    }
+    let local = StartOptions::from_json(&json!({"shields_lists":"default","localhost_only":true}));
+    let error = local.validate().unwrap_err();
+    assert!(error.contains("localhost_only"), "{error}");
+}
+
+/// The named folder is one of the researcher's own, not a link out of the root.
+#[cfg(unix)]
+#[test]
+fn a_named_filter_list_folder_is_a_real_folder_of_the_root() {
+    let home = std::env::temp_dir().join(format!("reb-shields-lists-{}", std::process::id()));
+    let root = shields_lists_root(&home);
+    std::fs::create_dir_all(root.join("default")).unwrap();
+    std::fs::write(root.join("file"), "").unwrap();
+    std::os::unix::fs::symlink(root.join("default"), root.join("link")).unwrap();
+    let found = |name| shields_lists_folder(&home, name);
+    assert_eq!(found("default").unwrap(), root.join("default"));
+    for name in ["file", "link", "missing"] {
+        let error = found(name).unwrap_err();
+        assert!(
+            error.contains(&format!("shields-lists/{name} is not a folder")),
+            "{error}"
+        );
+    }
+    std::fs::remove_dir_all(&home).unwrap();
 }

@@ -217,7 +217,7 @@
         if (Object.hasOwn(artifact, 'execution_context_id')) {
           if (!isCanonicalInteger(artifact.execution_context_id, 0n, uint64Max) ||
             !artifactCaptureOrigins.has(artifact.capture_origin) ||
-            (['dynamic_javascript', 'runtime_allocating_script', 'stack_script', 'compiled_script']
+            (['dynamic_javascript', 'runtime_allocating_script', 'stack_script', 'compiled_script', 'shields_injected']
               .includes(artifact.capture_origin) &&
               (artifact.kind !== 'javascript' || artifact.execution_context_id === '0')) ||
             ((artifact.kind === 'stack') !== (artifact.capture_origin === 'request_stack')) ||

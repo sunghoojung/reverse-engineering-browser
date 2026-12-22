@@ -234,6 +234,10 @@ pub(crate) struct Site {
     /// interpreter candidate.
     #[serde(default)]
     pub ladder_left_out: Option<std::borrow::Cow<'static, str>>,
+    /// JavaScript switches only: why an interpreter candidate is not armed by
+    /// itself.
+    #[serde(default)]
+    pub arming_withheld: Option<std::borrow::Cow<'static, str>>,
     #[serde(skip)]
     pub table: Option<SiteTable>,
 }
@@ -371,6 +375,9 @@ pub(crate) fn document(artifact_id: &Value, mut sites: Vec<Site>, omissions: Vec
             if let Some(reason) = &site.ladder_left_out {
                 row["selector"]["ladder_left_out"] = json!(reason);
             }
+            if let Some(reason) = &site.arming_withheld {
+                row["selector"]["arming_withheld"] = json!(reason);
+            }
             // Only a self call the probe can observe has this list.
             if !site.read_anchors.is_empty() {
                 row["location"]["read_anchor_offsets"] = json!(site.read_anchors);
@@ -425,6 +432,7 @@ pub(crate) struct JsSite {
     pub kind: Kind,
     pub instruction: std::borrow::Cow<'static, str>,
     pub ladder_left_out: Option<std::borrow::Cow<'static, str>>,
+    pub arming_withheld: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl JsSite {
@@ -466,6 +474,7 @@ impl Roles {
                     kind: site.kind,
                     instruction: site.instruction.clone(),
                     ladder_left_out: site.ladder_left_out.clone(),
+                    arming_withheld: site.arming_withheld.clone(),
                 })
                 .collect();
             js_sites.sort_by_key(|site| (site.byte_offset, site.anchors.first().copied()));

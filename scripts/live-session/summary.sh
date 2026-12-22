@@ -37,7 +37,7 @@ case "${profile_kind}" in
 esac
 case "${shields_lists_state}" in
   loaded) echo "Shields filter lists: on, default list ${shields_lists_version}; blocked scripts do not run, and Brave changes pages and runs scripts of its own in them (docs/development/brave-filter-lists.md)" ;;
-  off) echo "Shields filter lists: off; $(if [[ "${embedded_session}" == 1 ]]; then printf 'the app has no option for them'; else printf 'set REB_BRAVE_COMPONENTS to a folder of them'; fi)" ;;
+  off) echo "Shields filter lists: off; $(if [[ "${embedded_session}" == 1 ]]; then printf 'turn on Shields filter lists in New Live Session… for them'; else printf 'set REB_BRAVE_COMPONENTS to a folder of them'; fi)" ;;
   *) echo "Shields filter lists: not confirmed; Brave was given default list ${shields_lists_version} and did not compile it, so whether Shields blocks is not known" ;;
 esac
 if [[ "${capture_canvas_images}" == 1 ]]; then

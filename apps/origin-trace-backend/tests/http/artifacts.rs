@@ -4,6 +4,7 @@ use crate::support::source_facts::put_source_facts_artifact;
 use crate::support::{Server, assert_contract_response, assert_schema, jsonl, specification};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::time::Duration;
 
 #[tokio::test]
 async fn filtered_artifacts_select_by_kind_frame_host_and_digest() {
@@ -74,9 +75,15 @@ async fn verified_range_from_large_artifact_and_corruption_rejection() {
         format!("{artifact}\n").as_bytes(),
     );
     server.file(&format!("artifacts/blobs/{hash}.bin"), &bytes);
-    let response = server
-        .get("/api/artifacts/1/content?offset=16777216&limit=16")
-        .await;
+    // Each read hashes all 20 MiB in an unoptimized build before it answers,
+    // and takes many times longer on a loaded machine: 10 s a MiB ends only a
+    // hung backend.
+    let within = Duration::from_secs(10 * (bytes.len() as u64 >> 20));
+    let get = |path: String| {
+        let request = server.client.get(format!("{}{path}", server.url));
+        async move { request.timeout(within).send().await.unwrap() }
+    };
+    let response = get("/api/artifacts/1/content?offset=16777216&limit=16".into()).await;
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()["x-artifact-truncated"], "true");
     assert_eq!(
@@ -89,9 +96,7 @@ async fn verified_range_from_large_artifact_and_corruption_rejection() {
         &bytes[..16]
     );
     // The whole 20 MiB artifact in one verified response.
-    let response = server
-        .get(&format!("/api/artifacts/1/content?limit={}", bytes.len()))
-        .await;
+    let response = get(format!("/api/artifacts/1/content?limit={}", bytes.len())).await;
     assert_eq!(response.headers()["x-artifact-truncated"], "false");
     assert_eq!(
         response.headers()["x-artifact-total-bytes"],
@@ -102,9 +107,8 @@ async fn verified_range_from_large_artifact_and_corruption_rejection() {
             .await
             == bytes
     );
-    let response = server
-        .get("/api/artifacts/1/content?offset=16777216&limit=9223372036854775807")
-        .await;
+    let response =
+        get("/api/artifacts/1/content?offset=16777216&limit=9223372036854775807".into()).await;
     assert_eq!(
         assert_contract_response(response, "get", "/api/artifacts/{artifact_id}/content", 200)
             .await
@@ -114,9 +118,9 @@ async fn verified_range_from_large_artifact_and_corruption_rejection() {
     // Search reads the whole 20 MiB file and counts every match exactly; a
     // page near the end reads only that file again.
     let search = |query: String| {
-        let server = &server;
+        let get = &get;
         async move {
-            let response = server.get(&format!("/api/artifacts/search?{query}")).await;
+            let response = get(format!("/api/artifacts/search?{query}")).await;
             let bytes =
                 assert_contract_response(response, "get", "/api/artifacts/search", 200).await;
             serde_json::from_slice::<Value>(&bytes).unwrap()
@@ -132,9 +136,7 @@ async fn verified_range_from_large_artifact_and_corruption_rejection() {
     assert_eq!(last["matches"][0]["utf16_column"], bytes.len() - 7);
     assert_eq!(last["matches"][0]["clipped_before"], true);
     assert!(last["next_offset"].is_null());
-    let response = server
-        .get(&format!("/api/artifacts/1/content?offset={}", bytes.len()))
-        .await;
+    let response = get(format!("/api/artifacts/1/content?offset={}", bytes.len())).await;
     assert_eq!(response.headers()["x-artifact-truncated"], "false");
     assert!(
         assert_contract_response(response, "get", "/api/artifacts/{artifact_id}/content", 200)
@@ -149,9 +151,7 @@ async fn verified_range_from_large_artifact_and_corruption_rejection() {
         "limit=oops",
     ] {
         assert_contract_response(
-            server
-                .get(&format!("/api/artifacts/1/content?{query}"))
-                .await,
+            get(format!("/api/artifacts/1/content?{query}")).await,
             "get",
             "/api/artifacts/{artifact_id}/content",
             400,
@@ -162,9 +162,7 @@ async fn verified_range_from_large_artifact_and_corruption_rejection() {
     corrupt[0] = b'y';
     server.file(&format!("artifacts/blobs/{hash}.bin"), &corrupt);
     assert_contract_response(
-        server
-            .get("/api/artifacts/1/content?offset=16777216&limit=16")
-            .await,
+        get("/api/artifacts/1/content?offset=16777216&limit=16".into()).await,
         "get",
         "/api/artifacts/{artifact_id}/content",
         500,

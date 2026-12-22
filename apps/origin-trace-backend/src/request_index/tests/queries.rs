@@ -377,3 +377,29 @@ fn unchanged_pages_are_not_modified_until_the_store_grows() {
     };
     assert_eq!(document["total"], 16);
 }
+
+/// A cached answer is tagged by the marker read before it. An index caught up
+/// with a missing store and the same index caught up with the store written
+/// since must differ, or an answer read between the two, with nothing folded,
+/// is served for as long as the store stays the same.
+#[test]
+fn a_progress_marker_never_returns_after_the_store_grew() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.jsonl");
+    let mut index = RequestIndex::new(&path);
+    index.refresh(Duration::ZERO).unwrap();
+    let empty = index.progress_marker();
+    let mut store = Store {
+        events: Vec::new(),
+        sequence: 0,
+    };
+    store.push(7, 1, "request_started", b"GET a.example.test", json!({}));
+    write(&path, &store);
+    index.refresh(Duration::ZERO).unwrap();
+    assert!(!index.is_caught_up());
+    let behind = index.progress_marker();
+    catch_up(&mut index);
+    let caught_up = index.progress_marker();
+    assert_ne!(empty, caught_up);
+    assert_ne!(behind, caught_up);
+}

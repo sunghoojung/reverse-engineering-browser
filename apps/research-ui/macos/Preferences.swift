@@ -11,7 +11,8 @@ import Foundation
 //   defaults, the capture mode and the session options other than Fresh
 //   profile. The start panel saves its choices here when it starts a session,
 //   and Settings edits the same values, so the two never disagree.
-// - settings-v1.json (SavedSettings): data sharing. Provider keys stay in the
+// - settings-v1.json (SavedSettings): data sharing, and the appearance when it
+//   is not Dark. Provider keys stay in the
 //   macOS Keychain (AgentKeychain); the agent dock's provider and level stay
 //   in agent-preferences-v1.json (AgentPreferences), which Settings only shows.
 //
@@ -59,12 +60,21 @@ enum PreferenceFile {
   }
 }
 
-// What only Settings sets.
+// The app's colors: Settings' Appearance pane and the sidebar's button.
+enum AppearanceChoice: String, CaseIterable {
+  case system, light, dark
+
+  var title: String { rawValue.capitalized }
+}
+
+// What only Settings sets, and the appearance.
 struct SavedSettings: Equatable {
   // Whether captured evidence may leave this Mac: the in-app agent's model
   // provider is the only destination the app controls. Off by default, as
   // SAFETY.md keeps evidence on the machine.
   var dataSharing = false
+  // Dark unless chosen, as before the setting existed; only a choice is written.
+  var appearance = AppearanceChoice.dark
 
   static let fileName = "settings-v1.json"
 
@@ -81,11 +91,18 @@ struct SavedSettings: Equatable {
   static func read(_ url: URL) -> (settings: SavedSettings, problem: String?) {
     let (found, problem) = PreferenceFile.object(at: url)
     guard let object = found else { return (SavedSettings(), problem) }
-    guard let raw = object["data_sharing"] else { return (SavedSettings(), nil) }
+    let appearance = (object["appearance"] as? String).flatMap(AppearanceChoice.init) ?? .dark
+    guard let raw = object["data_sharing"] else { return (SavedSettings(appearance: appearance), nil) }
     guard PreferenceFile.isBoolean(raw), let number = raw as? NSNumber else {
-      return (SavedSettings(), "its data_sharing is not true or false")
+      return (SavedSettings(appearance: appearance), "its data_sharing is not true or false")
     }
-    return (SavedSettings(dataSharing: number.boolValue), nil)
+    return (SavedSettings(dataSharing: number.boolValue, appearance: appearance), nil)
+  }
+
+  // Why a saved appearance cannot be used; it does not affect data sharing.
+  static func appearanceProblem(_ url: URL) -> String? {
+    guard let raw = PreferenceFile.object(at: url).object?["appearance"] else { return nil }
+    return (raw as? String).flatMap(AppearanceChoice.init) == nil ? "its appearance is not system, light or dark" : nil
   }
 
   // What Settings adds when a sharing change could not be written. The change
@@ -103,7 +120,8 @@ struct SavedSettings: Equatable {
   }
 
   func write(to url: URL) throws {
-    let object: [String: Any] = ["version": 1, "data_sharing": dataSharing]
+    var object: [String: Any] = ["version": 1, "data_sharing": dataSharing]
+    if appearance != .dark { object["appearance"] = appearance.rawValue }
     try InvocationSiteSet.writePrivate(
       try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), to: url)
   }
@@ -154,6 +172,8 @@ final class PreferencesStore {
   private(set) var captureProblem: String?
   private(set) var settings: SavedSettings
   private(set) var settingsProblem: String?
+  private(set) var appearanceProblem: String?
+  private(set) var appearanceSaveError: String?
 
   init(environment: [String: String], applicationSupport: URL) {
     self.environment = environment
@@ -161,6 +181,7 @@ final class PreferencesStore {
     settingsURL = SavedSettings.storeURL(environment: environment, applicationSupport: applicationSupport)
     (capture, captureProblem) = LiveSessionPreferences.read(captureURL)
     (settings, settingsProblem) = SavedSettings.read(settingsURL)
+    appearanceProblem = SavedSettings.appearanceProblem(settingsURL)
   }
 
   var savedMode: LiveCaptureMode { capture.mode ?? .content }
@@ -183,10 +204,32 @@ final class PreferencesStore {
 
   // Off always applies, written or not; the error says why it was not kept.
   func saveDataSharing(_ on: Bool) throws {
-    let next = SavedSettings(dataSharing: on)
+    var next = settings
+    next.dataSharing = on
     guard next != settings || settingsProblem != nil else { return }
     settings = next
-    try next.write(to: settingsURL)
+    try write()
+  }
+
+  // The choice applies at once, written or not; appearanceSaveError says why
+  // it was not kept.
+  func saveAppearance(_ choice: AppearanceChoice) {
+    var next = settings
+    next.appearance = choice
+    guard next != settings || appearanceProblem != nil else { return }
+    settings = next
+    do {
+      try write()
+      appearanceSaveError = nil
+    } catch {
+      appearanceSaveError = "Origin Trace could not save \((settingsURL.path as NSString).abbreviatingWithTildeInPath): "
+        + "\(error.localizedDescription). The appearance holds for this app run."
+    }
+  }
+
+  private func write() throws {
+    try settings.write(to: settingsURL)
     settingsProblem = nil
+    appearanceProblem = nil
   }
 }

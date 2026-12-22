@@ -172,7 +172,8 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
       header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyEmbedderCompile ||
       header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyImported ||
       header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyDeserialized ||
-      header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyValidate;
+      header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyValidate ||
+      header.capture_origin == ArtifactCaptureOrigin::kShieldsInjected;
   const bool compatible_origin =
       header.capture_origin == ArtifactCaptureOrigin::kNetworkRequest ||
       header.capture_origin == ArtifactCaptureOrigin::kUnknown ||
@@ -181,7 +182,8 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
        (header.capture_origin == ArtifactCaptureOrigin::kDynamicJavaScript ||
         header.capture_origin == ArtifactCaptureOrigin::kRuntimeAllocatingScript ||
         header.capture_origin == ArtifactCaptureOrigin::kStackScript ||
-        header.capture_origin == ArtifactCaptureOrigin::kCompiledScript)) ||
+        header.capture_origin == ArtifactCaptureOrigin::kCompiledScript ||
+        header.capture_origin == ArtifactCaptureOrigin::kShieldsInjected)) ||
       (header.kind == ArtifactKind::kStack &&
        header.capture_origin == ArtifactCaptureOrigin::kRequestStack) ||
       ((header.kind == ArtifactKind::kWasm || header.kind == ArtifactKind::kWasmError) &&
@@ -265,6 +267,8 @@ const char* ArtifactCaptureOriginName(const ArtifactCaptureOrigin origin) noexce
       return "runtime_allocating_script";
     case ArtifactCaptureOrigin::kCompiledScript:
       return "compiled_script";
+    case ArtifactCaptureOrigin::kShieldsInjected:
+      return "shields_injected";
     case ArtifactCaptureOrigin::kNativeWasmGuest:
       return "native_wasm_guest";
     case ArtifactCaptureOrigin::kNetworkRequest:

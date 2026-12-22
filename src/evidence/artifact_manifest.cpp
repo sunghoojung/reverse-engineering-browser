@@ -116,7 +116,7 @@ bool ParseManifestRecord(const std::string_view line,
         capture_origin != "webassembly_streaming" &&
         capture_origin != "webassembly_embedder_compile" &&
         capture_origin != "webassembly_imported" && capture_origin != "webassembly_deserialized" &&
-        capture_origin != "webassembly_validate") {
+        capture_origin != "webassembly_validate" && capture_origin != "shields_injected") {
       return false;
     }
     position = origin_end + std::string_view("\",\"kind\":\"").size();
@@ -149,7 +149,8 @@ bool ParseManifestRecord(const std::string_view line,
        capture_origin != "network_response" && capture_origin != "network_request" &&
        execution_context_id == 0) ||
       ((capture_origin == "dynamic_javascript" || capture_origin == "runtime_allocating_script" ||
-        capture_origin == "stack_script" || capture_origin == "compiled_script") &&
+        capture_origin == "stack_script" || capture_origin == "compiled_script" ||
+        capture_origin == "shields_injected") &&
        kind != "javascript") ||
       ((kind == "stack") != (capture_origin == "request_stack")) ||
       ((capture_origin == "request_stack" || capture_origin == "stack_script") &&

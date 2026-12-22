@@ -12,7 +12,9 @@ use super::{
     static_handlers::static_handlers,
     wasm,
 };
-use crate::{lone_surrogates, session_completeness::files::SAMPLES_LEFT_TO_RECORDING, vm};
+use crate::{
+    js_dispatch_quiet, lone_surrogates, session_completeness::files::SAMPLES_LEFT_TO_RECORDING, vm,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +42,9 @@ pub(crate) struct Analysis<'a> {
 pub(crate) struct Losses<'a> {
     pub budget: &'a [DispatchBudgetLoss],
     pub native_js: &'a [native_js::Gap],
+    /// The armed dispatch sites and the contexts where they stayed quiet. Not
+    /// a loss; the workspace of an armed text names them.
+    pub quiet: Option<&'a (js_dispatch_quiet::Armed, js_dispatch_quiet::Report)>,
     /// The session is a complete recording that armed no Wasm sampler.
     pub samples_recorded: bool,
 }
@@ -67,6 +72,7 @@ pub(crate) fn workspace(
     let Losses {
         budget: budget_losses,
         native_js: native_js_gaps,
+        quiet,
         samples_recorded,
     } = losses;
     if !has_workspace(
@@ -231,6 +237,12 @@ pub(crate) fn workspace(
     omissions.extend(javascript_rows.limit_omission());
     if runtime == "javascript"
         && let Some(omission) = native_js::gap_omission(artifact, native_js_gaps)
+    {
+        omissions.push(omission);
+    }
+    if runtime == "javascript"
+        && let Some((armed, report)) = quiet
+        && let Some(omission) = js_dispatch_quiet::omission(armed, report, artifact, bytes)
     {
         omissions.push(omission);
     }

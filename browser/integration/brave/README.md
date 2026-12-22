@@ -194,6 +194,17 @@ edits keep their upstream header. `make lint` runs
 `tools/check-project-headers.py`, which refuses a missing or upstream header;
 `--fix` rewrites one and rebases the later patches in its stack.
 
+The V8 tests in CI run with debug checks on, and the release browser is built
+without them. The `standalone-runtime-arm64` job therefore also compiles the
+object of every `.cc` and `.tq` file the V8 patches touch with debug checks off
+and ICU and Temporal on, without linking or running anything
+(`tools/check-native-v8-runtime.py`). It takes the list from the patches and
+fails on a file that no object is compiled from. It leaves out `test/` and
+`src/wasm/interpreter/`, which the browser does not compile. Temporal is
+compiled against the C++ headers of its Rust library, which itself is not
+built. The Chromium and Brave patches are not covered; CI does not compile
+them.
+
 Keep V8 edits in `patches/v8/`, relative to the independent V8 checkout.
 The synchronization script rejects destinations belonging to a nested Git
 checkout before changing any stack. Each checkout must hold an ordered prefix
@@ -412,6 +423,13 @@ and of every set of bytes it refuses or finds invalid, whether they came from
 `WebAssembly.validate`, streaming, an embedder compile, structured clone or a
 code cache. Each load is a record; the renderer sends the bytes once and
 names later loads of the same bytes `duplicate`.
+
+Brave's Shields run code of their own in pages and refuse requests. Brave patch
+`0029` holds a `NativeShieldsScope` while the cosmetic filter handler runs
+script, so those compiles and their sources say `shields_injected`, and writes
+`blocked_by_shields` on a request the ad-block check refused
+([compiled scripts](../../../protocol/native-compiled-scripts-v3.md#code-shields-ran-version-4),
+[network](../../../protocol/native-network-v3.md#what-shields-did)).
 Renderer hooks perform one inactive atomic check, charge each module to the
 renderer's 256 MiB artifact credit, and send bytes one way to the browser
 process. The browser copies shared

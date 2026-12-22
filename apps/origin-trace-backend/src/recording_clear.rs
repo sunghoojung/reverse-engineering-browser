@@ -83,7 +83,7 @@ pub fn clear(directory: &Path) -> Result<Option<Removed>> {
         // SAFETY: the descriptor belongs to `file`, which outlives the call.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(refuse(
-                "A recorder is still storing this session's recording and holds its folder until the session ends, so the recording was not removed. Nothing was cleared."
+                "A recorder is still storing this session's recording, or a replay is still reading it, so the recording was not removed. Nothing was cleared."
                     .into(),
             ));
         }

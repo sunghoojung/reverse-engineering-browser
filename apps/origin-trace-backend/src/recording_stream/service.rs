@@ -381,26 +381,29 @@ impl Service {
             .retain(|(path, _), _| path != session);
     }
 
-    /// What `capture clear` does to the index of a session: the index folder
-    /// is removed and no reader keeps it. It holds what the recording held
-    /// (counts, outcomes, where each function and event stands), so it goes
-    /// as soon as the recording has, and the recording itself is not touched
-    /// here: its removal has checks of its own (`recording_clear`), and this
-    /// must never take away a folder that those checks refused. Clearing what
-    /// is not there is not an error, so a clear that stopped halfway can be
-    /// repeated. A link in the folder's place is removed, never followed.
-    pub fn clear_index(&self, session: &Path) -> std::io::Result<()> {
+    /// What `capture clear` does to what was made from the recording: the index
+    /// folder is removed and no reader keeps it, and so is every replay
+    /// (`tools/replay-recording.py`). They hold what the recording held
+    /// (counts, outcomes, where each function and event stands, and in a replay
+    /// every step and value), so they go as soon as the recording has. The
+    /// recording itself is not touched here: its removal has checks of its own
+    /// (`recording_clear`), and this must never take away a folder that those
+    /// checks refused. Clearing what is not there is not an error, so a clear
+    /// that stopped halfway can be repeated. A link in a folder's place is
+    /// removed, never followed.
+    pub fn clear_derived(&self, session: &Path) -> std::io::Result<()> {
         let _opening = self.inner.opening.lock().unwrap();
         self.forget(session);
-        let path = session.join("recording-index");
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => {
-                std::fs::remove_file(&path)
+        for name in ["recording-index", "recording-replays"] {
+            let path = session.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path)?,
+                Ok(_) => std::fs::remove_file(&path)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
-            Ok(_) => std::fs::remove_dir_all(&path),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
         }
+        Ok(())
     }
 }
 

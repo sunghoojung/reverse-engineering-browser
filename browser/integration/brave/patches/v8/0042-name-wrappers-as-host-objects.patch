@@ -1,8 +1,8 @@
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index 0fa89f06..99de43fd 100644
+index 9c081b19..9c36db8f 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
-@@ -39,7 +39,9 @@
+@@ -40,7 +40,9 @@
  #include "src/objects/shared-function-info-inl.h"
  #include "src/objects/string-inl.h"
  #if V8_ENABLE_WEBASSEMBLY
@@ -12,7 +12,7 @@ index 0fa89f06..99de43fd 100644
  #endif  // V8_ENABLE_WEBASSEMBLY
  
  #ifdef V8_INTL_SUPPORT
-@@ -275,6 +277,14 @@ void RebHostInputs::QueueRecord(uint8_t kind, uint64_t payload, Words words) {
+@@ -276,6 +278,14 @@ void RebHostInputs::QueueRecord(uint8_t kind, uint64_t payload, Words words) {
  
  void RebHostInputs::WritePending() {
    if (pending_.empty()) return;
@@ -27,7 +27,7 @@ index 0fa89f06..99de43fd 100644
    std::vector<PendingRecord> pending;
    pending.swap(pending_);
    pending_words_ = 0;
-@@ -296,6 +306,39 @@ void RebHostInputs::FlushGroup() {
+@@ -297,6 +307,39 @@ void RebHostInputs::FlushGroup() {
    items_ = 0;
  }
  
@@ -67,7 +67,7 @@ index 0fa89f06..99de43fd 100644
  void RebHostInputs::QueueEntity(Handle<HeapObject> object, uint64_t number,
                                  EntityKind kind, bool content) {
    worklist_.push_back(
-@@ -418,9 +461,23 @@ EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
+@@ -419,9 +462,23 @@ EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
    if (!IsJSReceiver(*object)) return EntityKind::kOther;
    if (IsJSObject(*object)) {
      Tagged<JSObject> js_object = Cast<JSObject>(*object);
@@ -92,7 +92,7 @@ index 0fa89f06..99de43fd 100644
          js_object->GetEmbedderFieldCount() > 0 ||
          js_object->map()->is_access_check_needed()) {
        return EntityKind::kHostObject;
-@@ -800,6 +857,8 @@ void RebHostInputs::DefineEntity(const Item& item) {
+@@ -801,6 +858,8 @@ void RebHostInputs::DefineEntity(const Item& item) {
          case EntityKind::kOther:
            if (IsJSDate(*receiver)) {
              AddDouble(Cast<JSDate>(*receiver)->value(), &extra);
@@ -201,7 +201,7 @@ index 5d9774a9..e332bd30 100644
  // wasm_module, wasm_module_bytes and wasm_instance. |imports| holds one word
  // per imported function. Before any function of the instance can run.
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
-index c40acf33..c48f8bce 100644
+index 3852dd08..ad3b47a0 100644
 --- a/test/cctest/test-reb-host-inputs.cc
 +++ b/test/cctest/test-reb-host-inputs.cc
 @@ -25,6 +25,7 @@
@@ -220,7 +220,7 @@ index c40acf33..c48f8bce 100644
  #include "include/v8-function.h"
  #include "include/v8-isolate.h"
  #include "include/v8-local-handle.h"
-@@ -2104,6 +2106,217 @@ UNINITIALIZED_TEST(RebHostModuleResolutionAndImportMetaAreAsked) {
+@@ -2113,6 +2115,217 @@ UNINITIALIZED_TEST(RebHostModuleResolutionAndImportMetaAreAsked) {
    host.DumpRecording(__func__);
  }
  
@@ -438,69 +438,11 @@ index c40acf33..c48f8bce 100644
  // --- What V8 reads from the machine -------------------------------------------------
  
  namespace {
-@@ -3531,6 +3744,15 @@ class Replayer final : public v8::NativeInputSource {
-         }
-         case reb::kRecordEnter:
-           open.push_back(at);
-+          if ((record.payload & 0xff) == 3) {
-+            size_t receiver = 0;
-+            SkipCell(record.words, &receiver);
-+            if (reb::CellTag(record.words[receiver]) ==
-+                static_cast<uint8_t>(reb::Tag::kObject)) {
-+              script_receivers_.insert(
-+                  reb::ObjectNumber(record.words[receiver]));
-+            }
-+          }
-           break;
-         case reb::kRecordExit:
-           CHECK(!open.empty());
-@@ -3696,6 +3918,17 @@ class Replayer final : public v8::NativeInputSource {
-     const HostRecord& record = records()[definition->second.record];
-     const EntityRecord entity = ParseEntity(stream_, record);
-     v8::Local<v8::Context> context = Context();
-+    if (script_receivers_.count(number) != 0) {
-+      // The page's global, the receiver of its scripts. The stream defined it
-+      // when a script entered, so reading it from the context is not a crossing
-+      // the stream lacks. It is asked before the maker, which would make a
-+      // second object of the global's interface.
-+      CHECK(entity.kind == reb::EntityKind::kHostObject);
-+      CHECK_EQ(0, entity.flags & reb::kEntityUnsupportedContent);
-+      v8::Local<v8::Object> global = context->Global();
-+      Bind(number, global);
-+      return global;
-+    }
-     if (maker_) {
-       v8::Local<v8::Value> made = maker_(entity.kind, Unquoted(entity.name));
-       if (!made.IsEmpty()) {
-@@ -3761,15 +3994,6 @@ class Replayer final : public v8::NativeInputSource {
-         Bind(number, resolver->GetPromise());
-         return resolver->GetPromise();
-       }
--      case reb::EntityKind::kOther: {
--        // The page's global, the receiver of its scripts. The stream defined
--        // it when a script entered, so reading it from the context is not a
--        // crossing the stream lacks.
--        CHECK_EQ(0x40, (record.words[0] >> 48) & 0x40);
--        v8::Local<v8::Object> global = context->Global();
--        Bind(number, global);
--        return global;
--      }
-       case reb::EntityKind::kFunction: {
-         // Only a function the embedder made can be made again.
-         CHECK_EQ(0, record.words.back());
-@@ -4121,6 +4345,7 @@ class Replayer final : public v8::NativeInputSource {
-   size_t next_source_ = 0;
-   std::vector<std::string> results_;
-   std::map<uint64_t, Definition> definitions_;
-+  std::set<uint64_t> script_receivers_;
-   std::vector<bool> group_buffer_;
-   std::vector<size_t> exit_of_;
-   std::map<uint64_t, v8::Global<v8::Value>> bound_;
 diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
-index 46ad2e78..15214cdf 100644
+index 0562df77..e5bed780 100644
 --- a/test/cctest/test-reb-light-recording.cc
 +++ b/test/cctest/test-reb-light-recording.cc
-@@ -1688,3 +1688,26 @@ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
+@@ -2518,3 +2518,26 @@ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
      std::fflush(stdout);
    }
  }

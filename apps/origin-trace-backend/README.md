@@ -79,9 +79,10 @@ it. A complete recording's launcher also passes `--recording-directory`
 that folder first, with the same checks as the stores (this user's, private, no
 links) and reports `recording_removed`, and it refuses, removing nothing, while
 the recorder holds the folder's `recorder.lock`. The reader's index beside the
-recording (`recording-index/`, which holds what the recording held) is removed
+recording (`recording-index/`) and the replays of it (`recording-replays/`),
+which hold what the recording held, are removed
 right after the recording and before any other step, so no later failure leaves
-it behind; a clear that cannot remove it says so and finishes when repeated.
+them behind; a clear that cannot remove one says so and finishes when repeated.
 `--demo-evidence` with `--socket`, and `--broker-pid` without `--socket`,
 are rejected at startup.
 

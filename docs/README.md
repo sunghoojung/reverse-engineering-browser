@@ -93,6 +93,7 @@ current product path.
 - [WASM captured module inspection v1](./product/wasm-inspection-v1.md)
 - [WASM offline function runs v1](./product/wasm-offline-runner-v1.md)
 - [Reading values from a replay v1](./product/value-replay-v1.md)
+- [The replay tool v1](./product/replay-tool-v1.md)
 
 - [Action Scope Policy v1](./product/action-scope-policy-v1.md)
 - [Analysis catalog v1](./product/analysis-catalog-v1.md)

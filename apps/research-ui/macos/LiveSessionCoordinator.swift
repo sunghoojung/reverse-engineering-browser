@@ -640,8 +640,10 @@ final class LiveSessionCoordinator {
   }
 
   // Reports the published workspace or a timeout; the termination handler
-  // reports an exit. Broker and receiver each allow 5 seconds, backend 15, and
-  // Brave 30. Let those helpers report their own failure before this deadline.
+  // reports an exit. Broker and receiver each allow 5 seconds and the backend
+  // 15 before they report their own failure. A start that succeeds may first
+  // wait 10 seconds for the profile and 10 for Brave to compile filter lists
+  // (scripts/live-session).
   private static func waitForReadiness(
     process child: Process,
     handshakeURL: URL,
@@ -727,9 +729,14 @@ final class LiveSessionCoordinator {
     let mask = categoryMask(environment["REB_CAPTURE_CATEGORY_MASK"]) ?? 0
     let allows = { (required: UInt32) in mask & required == required }
     for name in LiveCaptureContent.names { environment.removeValue(forKey: name) }
-    // Shields' filter lists are one `make live` session's choice, and the app
-    // has no option for them, so an inherited folder never reaches a launch.
+    // Shields' filter lists are the start panel's choice, from the one folder
+    // it offers (session_launch.rs, shields_lists_root). An inherited folder
+    // never reaches a launch.
     environment.removeValue(forKey: "REB_BRAVE_COMPONENTS")
+    if options.shieldsLists {
+      let home = environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+      environment["REB_BRAVE_COMPONENTS"] = home + "/.config/origin-trace/shields-lists/default"
+    }
     environment.merge(content.switches) { _, resolved in resolved }
     environment.merge(options.launcherEnvironment(mask: mask)) { _, chosen in chosen }
     let capturesContent = content.mode.capturesNetworkContent

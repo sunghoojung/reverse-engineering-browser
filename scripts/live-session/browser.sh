@@ -144,7 +144,9 @@ fi
 # that is not blocked, so the session is not shown as ready until then.
 if [[ "${shields_lists_state:-off}" == loading ]]; then
   shields_lists_state=not_confirmed
-  shields_lists_deadline=$((SECONDS + 30))
+  # Brave compiles them within a second (brave-filter-lists.md); the rest is
+  # slack for a loaded Mac, inside the app's 60 second start limit.
+  shields_lists_deadline=$((SECONDS + 10))
   while ((SECONDS < shields_lists_deadline)) && kill -0 "${brave_pid}" 2>/dev/null; do
     if [[ -s "${profile_path}/Default/adblock_cache/engine0.dat" ]]; then
       shields_lists_state=loaded

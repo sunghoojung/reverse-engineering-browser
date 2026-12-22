@@ -5,17 +5,19 @@ first start. The research browser has none: Brave's update server answers a buil
 without Brave's service key with status 403. So a capture normally holds scripts
 that an ordinary visitor's Brave would have blocked.
 
-`REB_BRAVE_COMPONENTS` gives one `make live` session those lists:
+A session gets those lists only when whoever starts it says so:
 
-```sh
-REB_BRAVE_COMPONENTS="$HOME/brave-lists" make live
-```
+| Started by | How | Folder |
+| --- | --- | --- |
+| **New Live Session…** | **Shields filter lists** under Advanced options. A choice for this app run, not saved. | `~/.config/origin-trace/shields-lists/default` |
+| `start_live_session`, `reb-api session start` | `shields_lists` (`--shields-lists NAME`), the name of a folder. | `~/.config/origin-trace/shields-lists/<name>` |
+| `make live` | `REB_BRAVE_COMPONENTS="$HOME/brave-lists" make live` | Any folder. |
 
-Without it a session has no lists, whatever its profile was used for before and
-whatever this Mac holds. The app has no option for them, and a session the app or
-an agent starts never has them, even when the setting is in its environment
-([issue #664](https://github.com/sunghoojung/reverse-engineering-browser/issues/664)). A
-localhost-only session refuses them.
+The app and an agent name no path: the lists decide what Brave blocks and which
+of its scripts run in pages, so only a folder the researcher put under
+`shields-lists` is used. Without the choice a session has no lists, whatever its
+profile was used for before, whatever this Mac holds and whatever is in the
+environment. A localhost-only session refuses them.
 
 ## What the lists change
 
@@ -42,7 +44,7 @@ evidence needs a change in the browser
 ## How to know what a session had
 
 The launcher copies the lists into the profile as their only version, removes the
-lists Brave compiled in earlier sessions, starts Brave and waits up to 30 seconds
+lists Brave compiled in earlier sessions, starts Brave and waits up to 10 seconds
 for it to compile the new ones. The answer is stored with the session as
 `shields_lists` in `capture-configuration-v1.json`, and `get_session_context`
 returns it as `capture_options.shields_lists`:
@@ -55,7 +57,11 @@ returns it as `capture_options.shields_lists`:
 | `not_confirmed` | Given to Brave, which did not compile them in time. Whether it blocks is not known. |
 | `unknown` | The session holds no such record, as every session before this one. |
 
-`loaded` says which lists Brave compiled. It does not say that a page was blocked
+The session header shows the same: **Filter lists off**, **Filter lists** with
+the default list's version, or **Filter lists not confirmed**.
+
+`loaded` says which lists Brave compiled, the default one included: a folder
+whose catalog does not enable it is refused. It does not say that a page was blocked
 as the official Brave would have blocked it: that one also has its own update
 time, its regional lists and its owner's settings.
 
@@ -67,6 +73,13 @@ profile: one whose `Default` folder is a link gets no lists, and does not start
 while compiled lists are behind that link.
 
 ## Prepare the folder
+
+For the app's option and `shields_lists`:
+
+```sh
+python3 tools/check-brave-parity.py components \
+  --out "$HOME/.config/origin-trace/shields-lists/default"
+```
 
 The folder holds components as an official Brave downloaded them, each at
 `<id>/<version>/manifest.json`. Two must be there in exactly one version, or the

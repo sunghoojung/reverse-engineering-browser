@@ -26,6 +26,7 @@ mod event_window;
 mod evidence;
 pub mod evidence_comparison;
 pub mod evidence_package;
+pub mod filter_catalog;
 pub mod float32;
 mod flow_graph;
 mod gap_tally;

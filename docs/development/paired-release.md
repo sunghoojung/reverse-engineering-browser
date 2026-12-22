@@ -247,7 +247,7 @@ code form is run by `make live-acceptance-check` too, or alone with
 | `workers`: `REB_NATIVE_JS_DISPATCH_SITES` naming the workers' own interpreters, armed from a first session | A dedicated worker by URL, blob, data URL and module, a nested one, a script it loads with `importScripts`, a shared and a service worker and a paint and audio worklet each write `js_dispatch_observation` records with their realm, their own `frame_id` and the right owner; two workers of one script count ordinals from 0 apart; a worker ended with `terminate()` in its loop leaves the others recording; the launch line says `js_dispatch_workers=on` | #674 |
 | `REB_NATIVE_JS_DISPATCH_SITES` naming a site that a service worker's script runs once at top level, compiling nothing afterwards, with the worker started in a renderer of its own | Not a claim yet: the site either records or writes the `compiled_before_arming` gap. Neither one means the configuration arrives too late, as [#681](https://github.com/sunghoojung/reverse-engineering-browser/issues/681) asks | #681 |
 | `accounts` | A page that times its own `br_table` loop for five seconds: a refused step costs a few nanoseconds, and each one-second window keeps its 64 records of that function. The session then reaches its time limit, a little longer than the loop, and is not ended by hand: the kept, identity and omitted counts add up to the steps the page made. A session ended by hand while a window is open loses that window's omitted count, and a loop that runs into the last 250 ms before the limit has steps nobody counts ([the last window](../../protocol/native-wasm-dispatch-v1.md#the-last-window)). Compare with `--wasm-every-record`, where every step still costs a call | #657, #672, #675 |
-| Twin runs | `python3 tools/check-twin-runs.py --only none,content,no-wasm,default --runs 5 --output DIR` on the owned page. Read the `default` row against `none` and `no-wasm` as [its README](../../tools/twin_runs/README.md#on-the-next-brave-build) says: `wasm` and `worker` under 2 ms (119 and 85 on v0.6.0), `calls` at most 10 ms above `no-wasm` (87 on v0.6.0), and the watchful page on its open path in every run | #654, #660, #661, #672 |
+| Twin runs | `python3 tools/check-twin-runs.py --only none,content,no-wasm,default --runs 5 --output DIR` on the owned page. Read the `default` row against `none` and `no-wasm` as [its README](../../tools/twin_runs/README.md#measured-on-the-v061-brave) says: `wasm` and `worker` under 2 ms (119 and 85 on v0.6.0), `calls` at most 10 ms above `no-wasm` (87 on v0.6.0), and the watchful page on its open path in every run | #654, #660, #661, #672 |
 | `accounts`, a paced session with filled Wasm windows | The broker's stop record is `reb-broker-stop-v2` with `queue_drops` 0 and `named_gaps` above 0, and `get_session_summary` has a `named_gap` check and no `queue_drops` check | #660 |
 | `pausing` (the start with `--native-debugger`) | A conditional breakpoint, scopes, step and resume as the contract's [Live verification](../../protocol/native-debugger-pause-v1.md#live-verification) ran them on the v0.6.0 Brave; a `pause` with a busy same-process iframe selected records `debugger_paused` with reason 4, not reason 5 | #576, #625 |
 
@@ -264,6 +264,12 @@ the pin, or delete the claim and say so in the pin PR.
    has no such target: `cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay`.
    It is not part of the browser or the app bundle. Keep it with the build it
    came from: it refuses a recording of another V8.
+   Brave's `ads_internals_ui` reads `bat_ads.mojom.m.js` without depending on
+   the target that writes it, so a first distribution build can stop with
+   `Can't resolve '.../bat_ads.mojom.m.js'`, as the v0.6.1 one did after two
+   hours. That is an order, not a source error: write the file with
+   `autoninja -C out/Static_arm64 gen/brave/components/services/bat_ads/public/interfaces/bat_ads.mojom.m.js`
+   and repeat `build-brave-distribution.sh`, which resumes.
 2. Extract the ZIP, rerun the native Console runtime gate and a short content
    session against the extracted app, and record its identity and provenance
    ([section 2](#2-record-identity-and-provenance)).

@@ -205,13 +205,13 @@ script of no text is a record too, with length 0, retention 7 and no digest.
 
 | Value | Meaning |
 | ---: | --- |
-| 0 `unknown` | `eval` and `Function` text, which V8 compiles on its own, a compile Blink did not wrap in a feature scope, and records from older stores |
+| 0 `unknown` | `eval` and `Function` text, which V8 compiles on its own, a compile Blink did not wrap in a feature scope, a classic script whose location Blink does not name and that nothing below accounts for (such as a worker script read from installed service worker storage), and records from older stores |
 | 1 `fetched` | A script resource a request fetched; kinds 1 and 2 |
 | 2 `inline` | Text inside a script element, parser-made or inserted; kinds 1 and 2 |
 | 3 `scheduled_string` | A string passed to `setTimeout` or `setInterval`; kind 1 |
 | 4 `handler_attribute` | An inline event handler attribute; kind 3 |
 | 5 `javascript_url` | A `javascript:` URL; kind 1 |
-| 6 `embedder` | Blink's or the browser's own script: extensions, injected scripts, the inspector, and any script whose location Blink does not name; kinds 1 to 3 |
+| 6 `embedder` | Blink's or the browser's own script: extensions, injected scripts and the inspector; kinds 1 to 3 |
 | 7 to 14 | A WebAssembly module's origin, below; kind 6 only |
 
 A script origin is never 7 to 14 and a module's never 0 to 6.
@@ -225,7 +225,8 @@ treated as fetched. Origin is read where Blink hands V8 the text.
 ### Request and world
 
 For origin 1 and a classic script the request ID is the fetch that loaded it,
-the same `request_id` that names the request in the network events. A module is
+the same `request_id` that names the request in the network events. It is 0 when
+Blink holds no ID for the request. A module is
 loaded through the module map and carries no request ID: join it by URL and
 digest. The world ID is Blink's `DOMWrapperWorld` ID for the realm the script
 compiled in, so a content script or isolated world is told apart from the
@@ -332,12 +333,15 @@ Value 8 is invalid in version 1.
 A source skips the network when it is origin 1, or origin 0 and named like a
 fetch, or a version 2 record that has no script name, is named `blob:`,
 `data:` or `about:`, or is named by its own document's URL. In version 3 the
-rule is the origin: only a fetched script skips the network, a fetched script
-named `blob:`, `data:` or `about:` does not (no network response carries it),
-and an inline, scheduled, handler or `javascript:` source never does. A worker's
-entry script is fetched. The join by SHA-256 to a response artifact fails, and is
-reported as unresolved, when the response was not UTF-8 or had a byte order
-mark. Nothing is inferred from a URL.
+rule is the origin: only a fetched script (origin 1) skips the network, and a
+fetched script named `blob:`, `data:` or `about:` does not (no network response
+carries it). A source of any other origin, `unknown` included, never does.
+Older version 3 writers also skipped an unknown-origin script named like a
+fetch. A worker's entry script and each `importScripts` script are fetched,
+except when an installed service worker reads them from its script storage:
+those are origin 0 and are kept. The join by SHA-256 to a response artifact
+fails, and is reported as unresolved, when the response was not UTF-8 or had a
+byte order mark. Nothing is inferred from a URL.
 
 Sources are stored as `javascript` artifacts. `eval` and `Function` text uses
 capture origin 2 `dynamic_javascript`; the rest use 14 `compiled_script`.

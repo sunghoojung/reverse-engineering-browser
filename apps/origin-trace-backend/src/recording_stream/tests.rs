@@ -13,6 +13,7 @@ mod fuzz;
 mod golden;
 mod growing;
 mod handler_order;
+mod held;
 mod inputs;
 mod inputs_more;
 mod inputs_rules;

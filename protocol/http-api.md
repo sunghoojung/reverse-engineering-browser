@@ -873,7 +873,9 @@ is proven missing, and something cannot be proven present) or `incomplete`
 not checked` when a `complete` answer rests on stored artifact files whose
 contents were not read back, `recording checked by conditions 1 to 4 of its
 contract, not by the decoder` when a complete recording is judged complete
-(joined to the first by a semicolon), and null otherwise. `capture` is `live`,
+(joined to the first by a semicolon), `recording checked by conditions 1 to 4
+of its contract and for inputs marked as not kept, not by the decoder` when a
+light recording has nothing missing, and null otherwise. `capture` is `live`,
 `ended_clean`, `ended_unclean` or `unknown`.
 `summary` counts causes by certainty (`losses`, `unproven`, `exclusions`).
 `causes` lists losses first, then claims the files cannot prove, then named
@@ -904,8 +906,9 @@ verifier's report (`recording-verification.json`, beside `recording/`) is read, 
 the recording's streams; the rules are in
 [the complete recording](capture-completeness-v1.md#the-complete-recording).
 For a light recording `light_recording` is true, `inputs_only` says that the
-verifier found every stream sound and at least one light, and the state can also
-be `of_another_mode`: streams that hold steps in a session that asked for a light
+verifier found every stream sound, no input marked as not kept and at least one
+stream light, `inputs_checked` says that it looked for those marks, and the
+state can also be `of_another_mode`: streams that hold steps in a session that asked for a light
 recording ([the light recording](capture-completeness-v1.md#the-light-recording)).
 
 `get_session_summary` carries a `completeness` member: the same `verdict` and

@@ -257,3 +257,23 @@ is left to build in the program is to feed those inputs, to map its own script
 numbers to the stream's by text, name and origin, to compare the places
 (`v8::NativeInputSource::ChecksCallPlaces`) in place of the steps, and to throw a
 stack overflow at the recorded depth.
+
+### A worker's light stream
+
+A worker's stream follows the same rules as a page's. The one real one, of a
+dedicated worker (2,518 words) beside its page, reads `inputs_complete` in the
+recording reader, with conditions 1 to 5 passing and nothing marked, and
+`reb-recording-verify` counts the same. It has not been replayed. Replaying it
+needs these, none of which exists:
+
+1. The light player above, in V8 (`src/reb-replay`): the program refuses every
+   version 2 stream. This is the only part that is known to need V8 changes.
+2. A dump of a worker's global for `--global`. `tools/global-shape/collect.mjs`
+   dumps a window, which has `document` and lacks `importScripts`. Its `full`
+   page does walk a worker's scope, to check the walk, and no replay has been
+   given that dump.
+3. A first try. No worker stream has been replayed in either version, so
+   what the program lacks for a thread that is not a page's main one, such as
+   the scripts `importScripts` runs, is not known.
+
+`--stream N` already picks the stream.

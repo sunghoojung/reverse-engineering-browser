@@ -47,8 +47,11 @@ pub const GAP_REASONS: [&str; 3] = [
 pub const QUALIFIER: &str =
     "recording checked by conditions 1 to 4 of its contract, not by the decoder";
 
-/// The same for a light recording, whose report can say less.
-pub const LIGHT_QUALIFIER: &str = "recording checked by conditions 1 to 4 of its contract, not by the decoder, so whether every input value was held is not in this verdict: list_recording_streams says it";
+/// The same for a light recording, whose inputs the verifier judges too.
+pub const LIGHT_QUALIFIER: &str = "recording checked by conditions 1 to 4 of its contract and for inputs marked as not kept, not by the decoder";
+
+/// For the report of a verifier that did not look for those marks.
+pub const UNMARKED_QUALIFIER: &str = "recording checked by conditions 1 to 4 of its contract, not by the decoder, so whether every input value was held is not in this verdict: list_recording_streams says it";
 
 /// What the session was started to record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,10 +70,11 @@ pub struct NotWhole {
     pub thread_id: u64,
     pub thread_kind: u64,
     pub state: String,
-    /// The first condition it fails, as the verifier words it.
+    /// The first condition it fails, as the verifier words it, or what a
+    /// light stream says it did not keep and where.
     pub failure: String,
-    /// A light stream with nothing wrong with it: it is not whole because it
-    /// holds no step, which is what a light recording asked for.
+    /// A light stream with nothing wrong with it and every input held: it is
+    /// not whole because it holds no step, which is what was asked for.
     pub light_and_sound: bool,
 }
 
@@ -81,7 +85,11 @@ pub struct Verification {
     /// Nothing is missing and at least one stream is light: the outside
     /// inputs are recorded and the steps are not.
     pub inputs_only: bool,
-    /// Streams of which conditions 1 to 4 hold, light ones included.
+    /// The verifier looked for inputs a light stream marks as not kept.
+    /// Reports of an earlier verifier did not.
+    pub inputs_checked: bool,
+    /// Streams of which conditions 1 to 4 hold, a light one only if it also
+    /// marks no input as not kept.
     pub sound_streams: u64,
     /// The session the recording's manifest names; None when it was not read.
     pub session_id: Option<String>,
@@ -283,6 +291,7 @@ impl Report {
         let mut verification = Verification {
             complete,
             inputs_only: false,
+            inputs_checked: false,
             sound_streams: 0,
             session_id: None,
             manifest_readable,
@@ -299,6 +308,10 @@ impl Report {
         let inputs_only = match &value["inputs_only"] {
             Value::Null => false,
             _ => flag(value, "inputs_only", &mut problems),
+        };
+        verification.inputs_checked = match &value["inputs_checked"] {
+            Value::Null => false,
+            _ => flag(value, "inputs_checked", &mut problems),
         };
         let mut derived = manifest_readable && browser.is_empty();
         let mut derived_inputs_only = false;
@@ -386,6 +399,14 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
             _ => flag(entry, "light", &mut own),
         };
         let failures = sentences(entry, "failures", &mut own);
+        // What a light stream did not keep; a stream of steps is not judged
+        // by it.
+        let not_held = if verification.inputs_checked {
+            not_held(entry, &mut own)
+        } else {
+            Vec::new()
+        };
+        let held = !light || not_held.is_empty();
         let state = entry["state"].as_str().map(str::to_owned);
         if state.is_none() {
             own.push("state is not text".to_owned());
@@ -408,23 +429,38 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
         }
         let all_hold = conditions == Some(true);
         lights += u64::from(light);
-        sound += u64::from(all_hold);
+        sound += u64::from(all_hold && held);
         if is_whole {
             whole += 1;
-        } else if verification.not_whole.len() < KEPT {
-            verification.not_whole.push(NotWhole {
-                stream,
-                process_id,
-                thread_id,
-                thread_kind,
-                state: state.unwrap_or_default(),
-                failure: if light && all_hold {
-                    "it is a light stream, which holds no step".to_owned()
-                } else {
-                    failures.into_iter().next().unwrap_or_default()
-                },
-                light_and_sound: light && all_hold,
-            });
+            continue;
+        }
+        let light_and_sound = light && all_hold && held;
+        let entry = NotWhole {
+            stream,
+            process_id,
+            thread_id,
+            thread_kind,
+            state: state.unwrap_or_default(),
+            failure: if light_and_sound {
+                "it is a light stream, which holds no step".to_owned()
+            } else if light && all_hold {
+                format!("it did not keep every input: {}", not_held.join(", "))
+            } else {
+                failures.into_iter().next().unwrap_or_default()
+            },
+            light_and_sound,
+        };
+        if verification.not_whole.len() < KEPT {
+            verification.not_whole.push(entry);
+        } else if !light_and_sound {
+            // A stream with something wrong is named before a sound light one.
+            if let Some(place) = verification
+                .not_whole
+                .iter_mut()
+                .find(|kept| kept.light_and_sound)
+            {
+                *place = entry;
+            }
         }
     }
     if malformed {
@@ -440,6 +476,29 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
     if value["whole_streams"].as_u64() != Some(whole) && !malformed {
         problems.push("whole_streams disagrees with the streams".to_owned());
     }
+}
+
+/// What one stream says it did not keep, each in words with its place.
+fn not_held(entry: &Value, problems: &mut Vec<String>) -> Vec<String> {
+    let Some(list) = entry["not_held"].as_array() else {
+        problems.push("not_held is not a list".to_owned());
+        return Vec::new();
+    };
+    list.iter()
+        .map(|mark| {
+            let (what, record) = (mark["what"].as_str(), mark["record"].as_str());
+            if what.is_none() || record.is_none() {
+                problems.push("a not_held entry names no text".to_owned());
+            }
+            format!(
+                "{} {} in {}, first at word {}",
+                whole_number(mark, "count", problems),
+                what.unwrap_or_default(),
+                record.unwrap_or_default(),
+                whole_number(mark, "first_word", problems)
+            )
+        })
+        .collect()
 }
 
 fn thread_kind(kind: u64) -> &'static str {
@@ -583,9 +642,13 @@ fn account(report: &Verification, mode: Mode) -> String {
             )
         });
         parts.push(format!(
-            "{} of {} streams are not whole{}",
+            "{} of {} streams {}{}",
             short,
             report.streams,
+            match mode {
+                Mode::Complete => "are not whole",
+                Mode::Light => "are not sound with every input held",
+            },
             first.unwrap_or_default()
         ));
     }
@@ -811,7 +874,14 @@ pub(super) fn assess(
         causes.push(Cause::new(
             "recording_steps_not_recorded",
             Certainty::Exclusion,
-            "The session was started as a light recording: it stores what came in from outside the pages' code and not the steps that code took. Replaying it with full recording on is the way to get the steps. This is a named exclusion, not a loss. Whether every input was held is not judged here; see list_recording_streams.",
+            format!(
+                "The session was started as a light recording: it stores what came in from outside the pages' code and not the steps that code took. Replaying it with full recording on is the way to get the steps. This is a named exclusion, not a loss.{}",
+                match judged {
+                    Some(report) if !report.inputs_checked =>
+                        " Whether every input was held is not judged here; see list_recording_streams.",
+                    _ => "",
+                }
+            ),
         ));
     }
     let renderers = excluded_renderers(inputs);
@@ -840,6 +910,7 @@ pub(super) fn assess(
     if mode == Mode::Light {
         answer["light_recording"] = json!(true);
         answer["inputs_only"] = json!(judged.map(|report| report.inputs_only));
+        answer["inputs_checked"] = json!(judged.map(|report| report.inputs_checked));
     }
     if let Some(report) = judged {
         answer["streams"] = json!(text(report.streams));
@@ -852,10 +923,11 @@ pub(super) fn assess(
         });
     }
     let qualifier = judged
-        .is_some_and(|report| met(report, mode) && !report.condition_5_checked)
-        .then_some(match mode {
+        .filter(|report| met(report, mode) && !report.condition_5_checked)
+        .map(|report| match mode {
             Mode::Complete => QUALIFIER,
-            Mode::Light => LIGHT_QUALIFIER,
+            Mode::Light if report.inputs_checked => LIGHT_QUALIFIER,
+            Mode::Light => UNMARKED_QUALIFIER,
         });
     (answer, qualifier)
 }

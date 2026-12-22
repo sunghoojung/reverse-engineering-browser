@@ -295,8 +295,8 @@ void ArtifactReceiver::AbortStream(const std::uint64_t artifact_id,
     SaturatingAdd(stats_.streams_aborted_empty, 1);
   } else if (aborted_streams_.size() < kArtifactAbortedStreamLimit) {
     aborted_streams_.push_back({artifact_id,
-                                open.creator_pending ? 0 : open.header.creator_event_id,
-                                open.size, open.header.kind});
+                                open.creator_pending ? 0 : open.header.creator_event_id, open.size,
+                                open.header.kind});
   }
   DropStream(artifact_id);
 }

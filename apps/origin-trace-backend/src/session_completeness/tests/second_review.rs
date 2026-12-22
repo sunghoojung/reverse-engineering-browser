@@ -766,7 +766,10 @@ fn the_losses_a_receiver_and_a_broker_count_each_read_as_a_loss_with_their_numbe
         stop["streams"]["aborted_stored"] = json!(1);
     });
     let verdict = case.verdict();
-    assert_eq!(certainty(&verdict, "artifact_streams_not_needed"), "exclusion");
+    assert_eq!(
+        certainty(&verdict, "artifact_streams_not_needed"),
+        "exclusion"
+    );
     assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
     // The rest are lost, and the receiver's names are passed on.
     let mut case = Case::complete();

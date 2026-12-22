@@ -26,13 +26,18 @@ STREAMS = [{"stream": 1, "thread_kind": 1, "manifest_words": 90}, {"stream": 2, 
 
 
 def evidence(state="judged", complete=True, causes=(), verdict="complete", held=True, streams=STREAMS,
-             recorded=True, reasons=()):
+             recorded=True, reasons=(), inputs_only=False):
     return ({"verdict": "complete", "causes": [{"code": code, "certainty": "loss", "message": message}
                                                for code, message in causes],
-             "recording": {"state": state, "complete": complete}},
+             "recording": {"state": state, "complete": complete, "inputs_only": inputs_only}},
             {"recorded": recorded, "streams": streams,
              "recording": {"verdict": verdict, "complete": verdict == "complete", "reasons": list(reasons),
                            "inputs": {"held": held, "reasons": [] if held else ["2 values were not kept"]}}})
+
+
+def light_evidence(**changes):
+    """What the backend answers about a light recording that lost nothing."""
+    return evidence(**{"complete": False, "inputs_only": True, "verdict": "inputs_complete", **changes})
 
 
 class Server:
@@ -147,6 +152,36 @@ def check_replay(root):
     assert row["status"] == "not run" and "no such program" in row["reason"], row
     row = one(root, Browser(root), *program, tool=root / "absent.py")
     assert row["status"] == "not run" and row["replay"]["reason"] == "replay tool not present", row
+
+
+def check_light(root):
+    """A light recording passes with its inputs held, never as a complete one."""
+    row = one(root, Browser(root, read=light_evidence()), "--light")
+    assert row["status"] == "passed" and row["recording"] == {"state": "inputs held", "reason": ""}, row
+    # reb-replay refuses its streams, so the program that was given is not run.
+    browser = Browser(root, read=light_evidence(), replays=("refused", "version 2"))
+    row = one(root, browser, "--light", "--replay-program", "/bin/true")
+    assert row["status"] == "passed" and browser.replayed == [], row
+    assert row["replay"] == {"state": "not run", "reason": "a light recording is not played yet"}, row
+
+    ended = "page process (not known yet) ended and no thread of it claimed a ring"
+    for reading, state, words in [
+        (light_evidence(inputs_only=False, verdict="not_complete", causes=[("recording_incomplete", ended)]),
+         "not complete", "claimed a ring"),
+        (light_evidence(inputs_only=False), "not complete", "does not say inputs_only"),
+        (light_evidence(verdict="not_complete", reasons=["stream 1 fails condition 5"]), "not complete", "condition 5"),
+        (light_evidence(verdict="pending"), "unproven", "pending"),
+        (light_evidence(held=False), "not complete", "2 values were not kept"),
+        # Steps nobody asked for: the browser did something else than it was told.
+        (evidence(), "not complete", "does not say inputs_only"),
+    ]:
+        row = one(root, Browser(root, read=reading), "--light")
+        assert row["status"] == "failed" and row["recording"]["state"] == state, (state, row)
+        assert words in row["recording"]["reason"], (words, row)
+    row = one(root, Browser(root, read=light_evidence()))
+    assert row["status"] == "failed", "a light recording does not pass as a complete one"
+    said = frr.report_text([row], options_for(root, "--light", "--replay-program", "/bin/true"))
+    assert "Replay was NOT checked: a light recording is not played yet." in said, said
 
 
 def check_replay_tool_answers(root):
@@ -271,6 +306,7 @@ def main():
         root = Path(temporary).resolve()
         check_judging(root)
         check_replay(root)
+        check_light(root)
         check_replay_tool_answers(root)
         check_run_and_report(root)
         check_ending(root)

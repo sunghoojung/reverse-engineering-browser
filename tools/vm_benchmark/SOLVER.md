@@ -35,7 +35,8 @@ test.
 
 - **Stay inside `{KIT}`.** Do not open, list or search any project repository,
   worktree, git history, website or other folder: the answers may be there.
-- Do not run the page's files or anything taken from them.
+- Do not run the page's files or anything taken from them. The tools of Origin
+  Trace are not that: use any of them, `run_wasm_function` included.
 - Use only what you were given and your own knowledge. No web search for this
   benchmark's programs.
 - Say what you did not find out. A blank scores higher than a wrong answer.
@@ -76,6 +77,10 @@ value with numbers fixed inside the handler. Leave a number out if you do not
 know. A number counts only if the program ran it.
 
 A handler may do two operations: join their words in order, as `add+jump`.
+
+Where a key stands between the program's bytes and the handler, so that one
+handler is selected by different numbers, report a handler of a Wasm function
+table by its slot: the index `call_indirect` takes.
 
 **`names`**: only for a case loaded twice, and in place of `handlers` there. The
 machine changes with every load, so a list of numbers is good for one load. Give

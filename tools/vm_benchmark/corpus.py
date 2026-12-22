@@ -18,7 +18,7 @@ import string
 import subprocess
 import sys
 
-from . import arrays, node, words
+from . import arrays, node, sealed, words
 
 HERE = Path(__file__).resolve().parent
 ANSWERS = HERE / "answers"
@@ -47,6 +47,7 @@ CASES = [
     Case("c9", "array", "nameless", "kestrel-42", seed=91),
     Case("c10", "array", "changing", "kestrel-42", seed=101),
     Case("c11", "array", "long", "kestrel-42", seed=111),
+    Case("c12", "sealed", "sealed", "kestrel-42", seed=121),
 ]
 BY_ID = {case.id: case for case in CASES}
 
@@ -67,7 +68,7 @@ def inputs(case: Case) -> list[list]:
     if case.program == "env":
         return [[text(), {"navigator": {"hardwareConcurrency": rng.choice((2, 4, 6, 8, 12, 16, 24))}}]
                 for _ in range(TESTS)]
-    if case.program == "long":      # half are long enough for the branch the demo never takes
+    if case.program in ("long", "sealed"):      # half are long enough for the branch the demo never takes
         longer = [["".join(rng.choice(letters) for _ in range(rng.randrange(arrays.LIMIT + 1, 30))), {}]
                   for _ in range(TESTS // 2)]
         return [[text(), {}] for _ in range(TESTS - len(longer))] + longer
@@ -302,10 +303,67 @@ def array_answer(case: Case, out: Path | None = None) -> dict:
     return answer
 
 
-def write_page(folder: Path, demo: str, script: str) -> None:
+TRACE = 32768       # where the test build of c12 marks the instructions it runs
+RUN = """const bytes = Buffer.from(%s, "base64"), words = %s;
+let view;
+const {exports} = new WebAssembly.Instance(new WebAssembly.Module(bytes), {page: {report() {}}});
+view = new DataView(exports.memory.buffer);
+const demo = %s;
+view.setUint32(4, 1024, true); view.setUint32(132, %d, true); view.setUint32(136, demo.length, true);
+[...demo].forEach((c, i) => view.setUint8(256 + i, c.charCodeAt(0)));
+words.forEach((w, i) => view.setUint32(4096 + 4 * i, w, true));
+exports.run();
+console.log(JSON.stringify(words.map((_, i) => i).filter((i) => view.getUint8(%d + i))));"""
+MAIN = """(async () => {
+  const cores = navigator.hardwareConcurrency;
+  const {t} = await (await fetch("/key?c=" + cores)).json();
+  const output = [];
+  let view;
+  const {instance} = await WebAssembly.instantiateStreaming(fetch("vm.wasm"),
+    {page: {report: () => output.push(view.getUint32(20, true))}});
+  view = new DataView(instance.exports.memory.buffer);
+  view.setUint32(4, 1024, true);
+  view.setUint32(128, cores, true);
+  view.setUint32(132, t, true);
+  view.setUint32(136, demo.length, true);
+  [...demo].forEach((c, i) => view.setUint8(256 + i, c.charCodeAt(0)));
+  window.program.forEach((word, i) => view.setUint32(4096 + 4 * i, word, true));
+  instance.exports.run();
+  send(demo, output.join(".") + ".");
+})();
+"""
+
+
+def sealed_answer(case: Case, out: Path | None = None) -> dict:
+    """The answer of c12, and with `out` its page. The seal goes beside the page, never in it."""
+    machine, traced = sealed.build(case.seed), sealed.build(case.seed, trace=TRACE)
+    run = RUN % (json.dumps(base64.b64encode(traced.wasm).decode()), json.dumps(traced.words), json.dumps(case.demo),
+                 traced.seal, TRACE)     # no cores: the fetched value alone then makes the seal
+    done = subprocess.run([shutil.which("node") or "node", "-e", run], capture_output=True, text=True, check=True,
+                          timeout=60)
+    ran = set(json.loads(done.stdout))
+    slots = {line["opcode"] for line in machine.listing if line["offset"] in ran}
+    if out:
+        write_page(out / case.id, case.demo, f"window.program = {json.dumps(machine.words)};\n", MAIN)
+        (out / case.id / "vm.wasm").write_bytes(machine.wasm)
+        (out / f"{case.id}.key.json").write_text(json.dumps({"seal": machine.seal, "factor": sealed.FACTOR}))
+    pairs = inputs(case)
+    return {"case": case.id, "machine": case.machine, "program": case.program,
+            "dispatcher": {"file": "vm.wasm", "function": machine.run,
+                           "what": "loop that decrypts a word and call_indirects the slot it selects"},
+            "handlers": {str(slot): {"name": name, "words": sealed.accepted(op), "ran": slot in slots}
+                         for slot, (op, name) in enumerate(machine.handlers)},
+            "instructions": machine.listing,
+            "unseen": sorted(line["offset"] for line in machine.listing if line["offset"] not in ran),
+            "demo": {"input": case.demo, "output": expected(case, [[case.demo, {}]])[0]},
+            "tests": [{"input": given, "env": env, "output": output}
+                      for (given, env), output in zip(pairs, expected(case, pairs))]}
+
+
+def write_page(folder: Path, demo: str, script: str, main: str = "send(demo, p(demo));\n") -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "program.js").write_text(script)
-    (folder / "main.js").write_text("send(demo, p(demo));\n")
+    (folder / "main.js").write_text(main)
     (folder / "index.html").write_text(
         '<!doctype html>\n<meta charset="utf-8">\n<title>token</title>\n<script src="program.js"></script>\n'
         "<script>\nwindow.send = (input, output) => fetch(\"/collect\", {method: \"POST\",\n"
@@ -321,7 +379,7 @@ def build(deps: Path, out: Path) -> dict[str, dict]:
     words_of_control, control_listing = assemble(CONTROL, machine.opcodes)
     plan = []
     for case in CASES:
-        if case.machine == "array":
+        if case.machine in ("array", "sealed"):
             continue
         item = {"id": case.id, "machine": case.machine, "demo": case.demo, "seed": case.seed, "hidden": case.hidden}
         if case.machine == "control":
@@ -345,8 +403,8 @@ def build(deps: Path, out: Path) -> dict[str, dict]:
                  if line.strip().startswith('"')]
     answers = {}
     for case in CASES:
-        if case.machine == "array":
-            answers[case.id] = array_answer(case, out)
+        if case.machine in ("array", "sealed"):
+            answers[case.id] = (array_answer if case.machine == "array" else sealed_answer)(case, out)
             continue
         result = built[case.id]
         pairs = inputs(case)

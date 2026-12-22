@@ -18,7 +18,8 @@ from .serve import Server
 ROOT = Path(__file__).resolve().parents[2]
 # What a session records for each machine. A newer build adds the recording with --complete-recording.
 FLAGS = {"jsv": [], "lua": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"],
-         "control": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"], "array": []}
+         "control": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"], "array": [],
+         "sealed": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"]}
 STORE = ("events.jsonl", "origin-trace.jsonl", "request-signals.jsonl", "artifacts")
 
 

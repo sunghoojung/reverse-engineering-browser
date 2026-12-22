@@ -11,7 +11,7 @@ export async function checkSourceWindowModel(root) {
   const plain=runInNewContext(script+';({formatWasmHex})', {URL});
   const model=runInNewContext(script+
     ';({sourceDocumentIndex,sourceDocumentOffset,sourceDocumentPosition,sourceDocumentLine,sourceDocumentMatches,sourceDocumentWindow,sourceWindowMapping,prettyPrintSource,sourceName,formatWasmHex,'+
-    'sourceHexText,sourceHexLayout,sourceHexPage,sourceHexRows,sourceHexColumnByte,SOURCE_HEX_PAGE_ROWS,startSourceFind,cancelSourceFind,sourceFindMatch,sourceFindBetween,sourceFindMarks,sourceFindTextDocument,sourceFindHexDocument,SOURCE_FIND_CHUNK_UNITS,'+
+    'sourceHexText,sourceHexLayout,sourceHexPage,sourceHexRows,sourceHexColumnByte,SOURCE_HEX_PAGE_ROWS,startSourceFind,cancelSourceFind,sourceFindMatch,sourceFindBetween,sourceFindMarks,sourceFindTextDocument,sourceFindHexDocument,sourceFindHexParts,SOURCE_FIND_CHUNK_UNITS,'+
     'createSourceHighlighter,createSourceTokenizer,sourceSyntaxTokens,sourceHasLongLine,sourcePrettyByDefault,SOURCE_COLOR_SLICE_UNITS,SOURCE_HIGHLIGHT_TOKEN_LIMIT})', {URL, TextDecoder});
   assert.equal(model.formatWasmHex(new Uint8Array(32)).split('\n')[0].length, 77);
   const hexCosts = checkHexPages(model, plain);
@@ -65,7 +65,7 @@ export async function checkSourceWindowModel(root) {
   }
   costs.push(...hexCosts, ...checkDocumentFind(model));
   costs.push(...checkCheckpointedColors(model));
-  console.log('PASS sparse retained-source index, complete 20,001-line Find, Unicode/CRLF/BOM, bounds, minified late-column excerpts, an exact any-size Find in slices (chunk-spanning matches, ranks, row marks) over a 72 Mi-unit text and a 20 MiB hex view, paged hex rows, checkpointed colors and formatted-line mapping on a 12 MiB one-line bundle; measured model costs '+JSON.stringify(costs));
+  console.log('PASS sparse retained-source index, complete 20,001-line Find, Unicode/CRLF/BOM, bounds, minified late-column excerpts, an exact any-size Find in slices (chunk-spanning matches, ranks, row marks) over a 72 Mi-unit text and a 20 MiB hex view, byte strings with or without spaces across hex rows and pages, paged hex rows, checkpointed colors and formatted-line mapping on a 12 MiB one-line bundle; measured model costs '+JSON.stringify(costs));
   return costs;
 }
 
@@ -186,10 +186,41 @@ function checkDocumentFind(model) {
     assert.equal(search.total, expected.length, `hex count of ${query}`);
     for (const rank of [0, 1, Math.floor(expected.length / 2), expected.length - 1]) assert.deepEqual({...model.sourceFindMatch(search, rank)}, expected[rank]);
   }
+  costs.push(...checkHexByteStrings(model));
   const hex = seeded(20 * 1024 * 1024), hexStarted = performance.now();
   const counted = model.startSourceFind(model.sourceFindHexDocument(hex), '00 00', {schedule: step => step(), sliceMs: 1e9});
   costs.push({name: 'Find over 20 MiB of hex rows', matches: counted.total, ms: Math.round(performance.now() - hexStarted)});
   return costs;
+}
+
+// A byte string is found as bytes: with or without spaces, in either case,
+// and where it runs on past a row, a 1,000-row page or a scanned chunk.
+function checkHexByteStrings(model) {
+  const bytes = seeded(4 * 1024 * 1024 + 5), needle = [0x43, 0x8a, 0x18, 0x1c, 0x00, 0xff], units = 78;
+  const chunkRows = Math.floor(model.SOURCE_FIND_CHUNK_UNITS / units), places = [0, 26, 16 * 1000 - 3, 16 * chunkRows - 1, 16 * chunkRows * 2 - 5, bytes.length - needle.length].sort((a, b) => a - b);
+  for (const at of places) bytes.set(needle, at);
+  const cell = at => Math.floor(at / 16) * units + 10 + 3 * (at % 16);
+  const document = model.sourceFindHexDocument(bytes);
+  for (const query of ['438a181c00ff', '43 8a 18 1c 00 ff', '438A 181C00FF', ' 43 8a181c 00 ff ']) {
+    const {search} = finish(model, document, query);
+    assert.equal(search.total, places.length, `bytes ${query}: ${places.filter(at => !Array.from({length: search.total}, (_, rank) => model.sourceFindMatch(search, rank).offset).includes(cell(at)))} not found`);
+    places.forEach((at, rank) => {
+      const match = model.sourceFindMatch(search, rank), parts = Array.from(model.sourceFindHexParts(document, match), part => ({...part}));
+      assert.equal(match.offset, cell(at), `${query} at byte ${at}`);
+      // The parts are the bytes' own cells, never the address or printable columns between them.
+      const cells = parts.flatMap(({line, column, length}) => Array.from({length: (length + 1) / 3}, (_, index) => line * 16 + (column - 10) / 3 + index));
+      assert.deepEqual(cells, needle.map((_, index) => at + index), `cells of ${query} at byte ${at}`);
+    });
+  }
+  // Longer than two rows, and one byte short of a match.
+  const long = [...bytes.subarray(5000, 5040)].map(byte => byte.toString(16).padStart(2, '0')), {search} = finish(model, document, long.join(''));
+  assert.equal(search.total, 1); assert.equal(model.sourceFindHexParts(document, model.sourceFindMatch(search, 0)).length, 3);
+  assert.equal(finish(model, document, `${long.join('')}${(bytes[5040] ^ 1).toString(16).padStart(2, '0')}`).search.total, 0);
+  // One byte, half a byte and text stay what is printed.
+  for (const query of ['43', '43 8', 'C..']) assert.equal(finish(model, document, query).search.tail, 0);
+  const started = performance.now(), zeros = model.startSourceFind(model.sourceFindHexDocument(new Uint8Array(1024 * 1024)), '00'.repeat(40) + '01', {schedule: step => step(), sliceMs: 1e9});
+  assert.equal(zeros.total, 0);
+  return [{name: 'a 41-byte string over 1 MiB of zeros', ms: Math.round(performance.now() - started)}];
 }
 
 function checkCheckpointedColors(model) {

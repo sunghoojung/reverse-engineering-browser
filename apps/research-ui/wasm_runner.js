@@ -127,7 +127,9 @@ function createWasmRunDialog({button, getSource}) {
   const sync = () => { run.disabled = !confirm.checked || !func.value || run.dataset.busy === 'true'; };
   confirm.addEventListener('change', sync);
   close.addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => { abort?.abort(); abort = null; generation += 1; run.dataset.busy = 'false'; button.focus({preventScroll: true}); });
+  // The button is an item of the More menu, which has closed and cannot take focus; its summary can.
+  const invoker = () => button.closest('details:not([open])')?.querySelector('summary') ?? button;
+  dialog.addEventListener('close', () => { abort?.abort(); abort = null; generation += 1; run.dataset.busy = 'false'; invoker().focus({preventScroll: true}); });
 
   async function loadFunctions(owner) {
     func.replaceChildren(); funcStatus.textContent = 'Reading the function index…'; sync();

@@ -767,7 +767,8 @@ empty name clears the name.
 
 A name is your interpretation, not evidence. It appears in italic in the
 researcher-name color beside the raw value, which stays visible: first in the
-Traffic row's name cell and request header, in the Sources tree and file tab, and
+Traffic row's name cell and request header, in the Sources tree and file tab, in
+**Open file** and Compare with (the module's own and in its picker), and
 in the VM handler listing, Symbol Tree and Selected handler. Traffic search and
 the handler filter also match names. Names attach to exact identities only (the
 request's root event and request ID, the artifact's session, ID, SHA-256 and size,
@@ -784,7 +785,7 @@ or F2 with the card selected). F2 on a call row renames its callee, and on an
 instruction or locals row the function containing it; the module file is still
 renamed from its tree row, its tab or the toolbar. The name
 then follows the Inspect listing (on headers and after call rows), the Graph
-title and function list, Flow cards and Details, Initiator frames and
+title and function list, the module comparison's rows, Flow cards and Details, Initiator frames and
 cross-reference rows, beside `func N` and any import, export or name-section
 name. Agents read the same names as `analyst_name` in every Wasm tool result.
 These names have their own store, which several agents can write at once; a
@@ -2869,7 +2870,8 @@ artifact ID is in the muted meta column, the tooltip and Details. The name
 takes its width first; an ID that does not fit in what is left loses its leading
 digits, which neighboring IDs share, and a navigator narrower than 200 px hides
 it. Same-named siblings add a muted query, session or frame suffix, or their
-artifact ID when nothing else differs. Extension names are not captured, so
+artifact ID when nothing else differs. The name shortens before that ID does,
+and a frame or session number that does not fit loses its leading digits. Extension names are not captured, so
 extensions show their ID.
 
 Only rows near the viewport are mounted; the focused row stays mounted while
@@ -2891,10 +2893,13 @@ The navigator holds at most 400,000 metadata nodes, counted before one-folder
 chains collapse, which 20,000 sources cannot exceed in any folder layout. It rejects URLs above 4,096
 characters and identities above 8,192 characters, shortens directory structure
 after 16 levels, and discloses each limit rather than implying omitted sources
-are absent. Selection markers are withheld when the catalog is capped, a source
+are absent. A source the list leaves out is named above the rows with its reason
+(the first three artifact IDs of each kind, then a count); choosing one opens it. Selection markers are withheld when the catalog is capped, a source
 identity repeats, or an omitted record shares the selected ID. Empty path
 segments remain distinct, explicitly labeled folders. **Open file** lists the
-first 200 matches. These limits do not evict open source text, change captured
+first 200 matches: Up/Down and Page Up/Page Down choose a row while typing stays
+in the field, Enter opens it, and Escape, Tab, a press outside or leaving Sources
+closes it. These limits do not evict open source text, change captured
 evidence, or relink documents.
 Find searches the selected document's owned retained text, independently of
 which lines are mounted. It uses a case-insensitive single-line literal of at
@@ -2935,7 +2940,8 @@ and Find in their Hex or Inspect view searches every byte or row. A note also
 names every file that could not be read or verified (search again to retry) and
 every file that is not valid UTF-8, where a miss is not proof of absence.
 
-Results are grouped by file with its name, exact match count and URL. Each
+Results are grouped by file with the tree's type icon, its name, its artifact ID
+(never cut, since files at one URL differ only there), exact match count and URL. Each
 match shows `line:column` and up to twelve characters before it on its line,
 with the match marked; captured text is inserted as text nodes. Arrow keys move
 through the matches (Arrow Down from the field enters them, and from the last
@@ -2956,7 +2962,8 @@ line and column. The target line retains at most 16,384 UTF-16 units (one
 additional unit may preserve a surrogate pair); other lines retain at most 512
 each. Omitted-column markers sit outside source text. Find and original-byte
 links reveal an excerpt containing the requested absolute location, rather than
-increasing these limits. Colors resume from lexer checkpoints saved every 4 Ki
+increasing these limits. The code scrolls sideways only when that location is
+out of view, so a match in view keeps its line numbers. Colors resume from lexer checkpoints saved every 4 Ki
 UTF-16 units of the document, so later windows and clipped columns color exactly
 as a pass from the start would. Checkpoints extend in steps of 64 Ki units
 between tasks; a window they have not reached shows **coloring…** in plain text
@@ -2983,12 +2990,17 @@ Inspect move in that order to the top of More and return once there is room. Fin
 sentence is its tooltip. The status bar shows the
 caret line and column, with the original location in a pretty-printed or derived
 view (`Line 1204, Column 5 (original 1:48213)`), the selection length, the
-evidence state (Original or Derived), the language and layout, the **{ }**
-toggle and the size. The position is never cut and its tooltip is the full text.
+evidence state (Original, or **Rewritten** in amber for the static cleanup's text),
+the language and layout, the **{ }** toggle, the size and the SHA-256. Size and
+digest belong to the text on screen: rewritten text shows its own, as `rewritten
+sha256`, with the captured digest in the tooltip, and a row above the code says
+it is not the captured code. The position is never cut and its tooltip is the full text.
 When the bar is too narrow it drops whole items instead of squeezing them: the
 hash, then the toggle's label (leaving **{ }**), the language, the size, a
 selection's raw offsets, the evidence state, the selection length and a
-selection's raw range. Dropped parts of the position stay in its tooltip.
+selection's raw range. **Rewritten** is never dropped. Dropped parts of the position stay in its tooltip.
+`tools/check-sources-controls.mjs` checks what the state, size and digest
+describe, **Show original**, **Open file** and where focus goes, in a DOM model.
 
 The Sources sidebar starts closed. Details opens source metadata, JavaScript
 facts and static cleanup; it remains available at narrow window sizes.
@@ -3064,12 +3076,14 @@ current sidebar visibility so narrow-screen overlays do not hide the code. It
 uses REB's existing local Rust/Oxc worker;
 it does not call or embed an online deobfuscation service. No input is executed
 or uploaded to a third-party service. **Compare original / cleaned** shows
-both inert texts with independently labeled 8,192-UTF-16-unit prefix limits,
-without splitting a surrogate pair. Full-source SHA-256 values identify the
+both inert texts, at most 8,192 UTF-16 units of each, starting shortly before the
+first change; each says where its preview starts and how much it leaves out, and
+never splits a surrogate pair. Full-source SHA-256 values identify the
 original and cleaned UTF-8 text; the cleaned hash is computed locally after
 source-map admission and is not an equivalence proof. The existing changed-span
 inspector retains exact original/derived ranges beyond those previews.
-**Original** returns the editor to retained evidence. **Discard cleaned result**
+**Original**, and **Show original** on the **{ }** toggle, return the editor to
+the captured text. **Discard cleaned result**
 removes the current option's cached derivation, retires a pending retry and
 returns to original text; late responses cannot restore it. Another analysis
 requires explicit retry. Neither action edits or deletes the original artifact.
@@ -3080,7 +3094,8 @@ separate ephemeral derived view, not a persisted replacement capture.
 The status-bar **{ }** toggle pretty prints JavaScript, JSON, CSS, and HTML using
 the detected source type. JavaScript, CSS and JSON with a line over 16 KiB open
 pretty-printed, shown as **Pretty-printed · Show original**; the choice either
-way is remembered per artifact for the session. The gutter numbers formatted
+way is remembered per artifact for the session. **Show original** always shows
+the captured text: over a cleaned result it ends the cleanup as well as the layout. The gutter numbers formatted
 lines; its tooltip names the original line and column. A complete JavaScript artifact is laid out by the
 backend's Oxc formatter (`get_source_format`, [Source format v2](../../protocol/source-format-v2.md)):
 Prettier's layout at 80 columns, with every token printed as captured. Sources
@@ -3263,7 +3278,9 @@ itself an HTTP server.
 
 **Readable** on a captured WASM artifact shows one function as folded
 expressions above the linear disassembly and hex, in the split Graph uses;
-opening Graph or Map closes it. Each line shows its first byte offset, and its
+opening Graph, Map or Compare closes it. The Inspect notice, the identification
+summary and the Trace value panel step aside while it is open, so the function
+keeps about two thirds of the height; a trace returns with Inspect. Each line shows its first byte offset, and its
 tooltip lists every byte range it covers. Choosing a line, or Enter on the
 selected one, reveals that byte in the linear view. Arrow keys, Page Up and
 Page Down, Home and End move the selection, and moving past either end of the
@@ -3304,8 +3321,9 @@ first. Graph, Map and Inspect close the table, and Escape or **Close** returns
 focus to **More**. Reopening it on either module of the last pair selects the
 other. In the stored window (`reb://`) each page runs the comparison again in
 a new helper process, within the same bound. Captured
-names are inserted as text. `wasm_diff_view.js` and `wasm_diff_view.css` own
-the view.
+names are inserted as text, with the researcher's names for modules and functions
+beside them. The Inspect notice and the identification summary step aside for the
+table. `wasm_diff_view.js` and `wasm_diff_view.css` own the view.
 
 **Carry annotations…** copies names and comments between the two modules over
 the matched functions. It first runs `carry_wasm_annotations` as a dry run and
@@ -4148,7 +4166,8 @@ drag. Traffic saves wide column and narrow row splits separately. Sizes persist 
 proportions in the local `origin-trace.layout.v1` preference, independently of evidence and backend state.
 
 Minimum pane sizes keep controls and empty states usable. The Sources toolbar
-stays one row (a rename field wraps below it); its narrow details overlay starts below those controls. Saved widths are suspended when the
+stays one row (a rename field wraps below it); its narrow details overlay starts
+below those controls and ends above the status bar. Saved widths are suspended when the
 responsive layout stacks panes or lacks enough space. Returning to a wide window restores them. Handles follow scrolling and
 are clipped to the active workspace. A handle reaches `--pane-divider-reach`
 (4 px, set in `console_workbench.css`) from the split, centered in a grid gap where panes
@@ -4170,7 +4189,8 @@ shows elapsed seconds and **Cancel**, which stops the backend decode, and Hex
 stays available. Function indexes include imports. **Find** in Inspect searches
 the text of every row on the backend (`search_wasm_inspection`), says how many
 matches the whole module holds, and moves to each match's page; in Hex it
-searches the Hex text. Inspection headings and omission messages are excluded;
+searches the Hex text, and a query of whole bytes (`0061736d` or
+`00 61 73 6d`) finds them with or without spaces, also across rows. Inspection headings and omission messages are excluded;
 partial coverage stays visible. Failures provide **Retry inspection**.
 The stored-evidence window forwards inspection, graphs, identification,
 pseudocode, value flow, module diff and the artifact map to its bundled backend,
@@ -4200,7 +4220,7 @@ byte its evidence rests on. **Details** lists each conclusion's evidence, the
 functions that name a matched table, and the first 200 function label
 suggestions with their category badges. A constant with no listed reference
 says so without concluding the table is unused. The summary steps aside while
-**Graph** is open; the Graph's **Functions** menu badges labeled functions from
+**Graph**, **Readable**, Compare or **Map** is open; the Graph's **Functions** menu badges labeled functions from
 the report's first page of suggestions (the menu's count says when that page is
 not all of them) and its filter matches their labels. Reports are requested only when Inspect or Graph opens,
 cached for four modules, and shown as inert text; a failed read offers **Retry

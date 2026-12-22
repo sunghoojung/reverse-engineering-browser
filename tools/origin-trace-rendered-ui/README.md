@@ -352,7 +352,9 @@ load, the loop's `br_if` and the quoted, markup-shaped import name must show as
 text with one counted raw line, nothing clipped or overlapping and no captured
 markup in the DOM. Clicking a line and then the down arrow and Enter must each
 reveal the line's bytes in the linear view with visible focus, and opening
-Graph must close Readable.
+Graph must close Readable. Opened again over Inspect, Readable must be as tall
+as over Hex, with the notice, the identification summary and Trace value out of
+its way.
 
 `test38WasmLibraryIdentification` opens the synthetic Rust and wasm-bindgen
 module (artifact 410, built from

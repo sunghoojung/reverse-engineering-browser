@@ -95,7 +95,9 @@ function createSourceSearch({request = sourceSearchRequest, kinds, binary = () =
     } catch (error) {
       if (token !== model.generation) return model;
       model.status = 'error';
-      model.error = `Search failed: ${String(error?.message ?? error).replace(/\.$/, '')}. Search again to retry.`;
+      const message = String(error?.message ?? error), pattern = /^q is not a valid regular expression:[^]*\berror: ([^\n]+)/.exec(message);
+      // A wrong pattern needs an edit, not a retry, and the last line of the parser's report says which.
+      model.error = pattern ? `Not a valid regular expression: ${pattern[1]}.` : `Search failed: ${message.replace(/\.$/, '')}. Search again to retry.`;
     }
     if (controller === own) controller = null;
     onChange(model, 'page');
@@ -190,9 +192,14 @@ function createSourceSearchPanel({input, matchCase, regex, status, cancel, notes
     const heading = element('div', 'source-search-all-heading');
     heading.id = `source-search-all-file-${renderedFiles}`;
     group.setAttribute('aria-labelledby', heading.id);
-    heading.append(element('span', 'source-file-icon', file.icon ?? ''), element('span', 'source-search-all-name', file.name),
-      element('span', 'source-search-all-count', file.count.toLocaleString('en-US')));
-    heading.title = `${file.count.toLocaleString('en-US')} ${file.count === 1 ? 'match' : 'matches'} in this file`;
+    // The tree's type icon. The artifact ID keeps its width while the name
+    // shortens: files at one URL differ only in it.
+    const icon = element('span', 'source-file-icon', file.icon ?? '');
+    icon.dataset.icon = file.fileIcon ?? 'file'; icon.dataset.origin = file.origin ?? '';
+    const label = file.label ?? '';
+    heading.append(icon, element('span', 'source-search-all-name', label || file.name),
+      element('span', 'source-search-all-artifact', label ? `artifact ${file.artifactId}` : ''), element('span', 'source-search-all-count', file.count.toLocaleString('en-US')));
+    heading.title = `${file.name}\n${file.count.toLocaleString('en-US')} ${file.count === 1 ? 'match' : 'matches'} in this file`;
     const url = element('div', 'source-search-all-url', file.url || '(anonymous)'); url.title = file.url || '';
     group.append(heading, url);
     renderedFiles += 1;

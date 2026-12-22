@@ -317,7 +317,7 @@
         evidenceWorkspace.setVisible(screenName === 'evidence');
         if (typeof backendMapPanel !== 'undefined' && backendMapPanel) backendMapPanel.setVisible(screenName === 'backend');
         if (screenName !== 'backtrace' && typeof flowWorkspace !== 'undefined') flowWorkspace.sync({visible: false});
-        if (screenName !== 'sources') sourceFactsPanel.cancel();
+        if (screenName !== 'sources') { sourceFactsPanel.cancel(); if (typeof closeQuickOpen === 'function') closeQuickOpen(); }
         if (typeof entropyMap !== 'undefined') entropyMap.setVisible(screenName === 'sources');
         if (screenName !== 'tools') float32Panel.cancel();
 
@@ -412,7 +412,8 @@ const sourceGraphPanel = createSourceGraphPanel({
   revealOffset: offset => revealGraphByteOffset(offset),
   // Find carries into Graph, and a Find typed before a function is drawn runs once it is.
   findQuery: () => elements.sourceSearch.value,
-  onFind: message => { if (elements.sourceSearch.value && message) elements.sourcePosition.textContent = message; }
+  onFind: message => { if (elements.sourceSearch.value && message) elements.sourcePosition.textContent = message; },
+  onClosed: () => applySourceSearch(false, 0, {reveal: false})
 });
 // Run offline (wasm_runner.js): one function, only on an explicit confirmed run.
 const wasmRunDialog = typeof createWasmRunDialog === 'function'
@@ -465,7 +466,8 @@ const entropyMap = createEntropyMap({
   button: document.querySelector('#source-map'), root: document.querySelector('#source-map-view'),
   codeWrap: elements.sourceCodeWrap, viewKind: elements.sourceViewKind,
   toolbar: document.querySelector('.source-editor-toolbar'),
-  getSource: selectedSource, identityOf: sourceIdentity, reveal: revealSourceByteOffset
+  getSource: selectedSource, identityOf: sourceIdentity, reveal: revealSourceByteOffset,
+  onToggle: () => { const source = selectedSource(); syncSourceDigest(source, state.sourceEditorView?.identity === sourceIdentity(source) ? state.sourceEditorView.view : null); }
 });
 // Library identification for the Wasm module open in Inspect
 // (wasm_identification.js); its chips reveal evidence bytes as the map does.
@@ -494,11 +496,12 @@ const backendMapPanel = typeof createBackendMapPanel === 'function' ? createBack
 const wasmDiffPanel = typeof createWasmDiffPanel === 'function' && document.querySelector('#source-diff-view') ? createWasmDiffPanel({
   button: document.querySelector('#source-wasm-diff'), root: document.querySelector('#source-diff-view'),
   split: document.querySelector('#source-view-split'),
-  exclusive: [document.querySelector('#source-graph'), document.querySelector('#source-map')],
-  closeOn: [document.querySelector('#source-graph'), document.querySelector('#source-map'), document.querySelector('#source-wasm')],
+  exclusive: [document.querySelector('#source-graph'), document.querySelector('#source-readable'), document.querySelector('#source-map')],
+  closeOn: [document.querySelector('#source-graph'), document.querySelector('#source-readable'), document.querySelector('#source-map'), document.querySelector('#source-wasm')],
   getSource: selectedSource, nameOf: sourceDisplayName,
+  researcherOf: module => globalThis.RebEvidenceNames?.controller?.()?.nameFor('artifact', module) ?? null,
   listModules: () => state.artifacts.filter(artifact => artifact.kind === 'wasm' && isSourceArtifact(artifact))
-    .map(artifact => ({artifact_id: artifact.artifact_id, sha256: artifact.sha256, url: artifact.url, name: sourceDisplayName(artifact)})),
+    .map(artifact => ({...artifact, name: sourceDisplayName(artifact)})),
   openFunction: (artifactId, functionIndex) => openWasmFunction(artifactId, functionIndex)
 }) : null;
 // The Flow workspace: Graph, CFG, Lineage and Timeline share one selection

@@ -465,6 +465,8 @@
         sourceFactsPanel.cancel();
         const source = selectedSource();
         state.sourceFormatted = !state.sourceFormatted;
+        // Show original means the captured text, not the cleaned text without its layout.
+        if (!state.sourceFormatted) state.sourceDeobfuscated = false;
         if (source) state.sourceFormatChoices.set(sourceIdentity(source), state.sourceFormatted);
         if (state.sourceFormatted) sourceFormatClient.forget(source);
         renderSources();
@@ -487,8 +489,8 @@
         const sources = capturedSources(artifactId);
         if (sources.length !== 1) return null;
         const [source] = sources;
-        return {identity: sourceIdentity(source), name: `${sourceDisplayName(source)} · artifact ${source.artifact_id}`,
-          url: source.url ?? '', icon: sourceIcon(source)};
+        return {identity: sourceIdentity(source), name: `${sourceDisplayName(source)} · artifact ${source.artifact_id}`, label: sourceDisplayName(source),
+          url: source.url ?? '', icon: sourceIcon(source), fileIcon: sourceTreeFileIcon(source), origin: source.capture_origin ?? ''};
       }
       function sourceSearchKinds() {
         return [...new Set(capturedSources().filter(source => !sourceHexArtifact(source)).map(source => source.kind))].sort();
@@ -526,16 +528,7 @@
         document.querySelector('#source-search-all-input').focus();
       });
 
-      document.querySelector('#source-quick-open').addEventListener('click', openQuickOpen);
-      elements.quickOpenInput.addEventListener('input', renderQuickOpen);
-      elements.quickOpenInput.addEventListener('keydown', event => {
-        if (event.key === 'Escape') {
-          elements.quickOpen.hidden = true;
-          document.querySelector('#source-quick-open').focus();
-        }
-        if (event.key === 'Enter') elements.quickOpenResults.querySelector('button')?.click();
-      });
-
+      bindQuickOpen();
 
       elements.sourceSidebarToggle.addEventListener('click', () => {
         state.sourceSidebarOpen = elements.sourceSidebar.hidden;

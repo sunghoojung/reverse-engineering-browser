@@ -17,6 +17,11 @@ class TreeNode {
   setAttribute(name,value){this.attributes.set(name,String(value));}
   getAttribute(name){return this.attributes.get(name)??null;}
   append(...nodes){for(const node of nodes)this.insertBefore(node,null);}
+  // Text stands in the element's own textContent, elements in its children.
+  replaceChildren(...nodes){
+    for(const child of [...this.children])child.remove();
+    this.textContent=nodes.map(node=>node.textContent??node).join('');this.append(...nodes.filter(node=>typeof node!=='string'));
+  }
   insertBefore(node,next){
     node.remove();const index=next===null?this.children.length:this.children.indexOf(next);
     assert(index>=0);this.children.splice(index,0,node);node.parentElement=this;
@@ -137,6 +142,10 @@ export async function checkSourceTreeModel(root) {
     t.api.renderSourceTree();
     same([20,21,22,23,24,25].map(id=>file(t,id).suffix),['?v=1','?v=2','session 1','session 2','#24','#25']);
     same([24,25].map(id=>entry(t,file(t,id).key).detail.textContent),['24','25']);
+    // What tells siblings apart keeps its width: the whole ID, or the end of a frame or session number.
+    const differs=value=>entry(t,value.key).suffix.dataset.differs??'';
+    same([20,22,24].map(id=>differs(file(t,id))),['','end','id']);
+    same(t.nav().list.filter(value=>value.kind==='frame'&&value.suffix).map(differs),['end','end']);
     same(t.nav().list.filter(value=>value.kind==='frame').map(value=>`${value.label} ${value.suffix ?? ''}`.trim()),['frame · a.invalid','frame · c.invalid frame 7','frame · c.invalid frame 8']);
   }
   // A page with only network scripts names its frame from the retained HTML document.
@@ -243,7 +252,7 @@ export async function checkSourceTreeModel(root) {
     same(labels(t),['top','frame · a.invalid','c.invalid','deep','zeta.js']);assert.equal(entry(t,nav.model.rootKey).detail.textContent,'1');
     entry(t,node(t,value=>value.label==='deep').key).row.dispatch('click');same(labels(t),['top','frame · a.invalid','c.invalid','deep']);
     filter.value='30';filter.dispatch('input');same(nav.list.filter(value=>value.source).map(value=>value.source.artifact_id),['30']);
-    filter.value='nothing-matches';filter.dispatch('input');assert.equal(nav.list.length,0);assert.match(t.tree.children[0].textContent,/No files match “nothing-matches”/);
+    filter.value='nothing-matches';filter.dispatch('input');assert.equal(nav.list.length,0);assert.match(t.tree.children[0].textContent,/^No files match “nothing-matches”/);
     filter.value='nested';filter.dispatch('input');const down=key(filter,'ArrowDown');assert(down.prevented);assert(t.tree.contains(t.document.activeElement));
     key(filter,'Escape');assert.equal(filter.value,'');
     assert.equal(JSON.stringify([...nav.scopes.get('captured').open]),saved,'Filtering never changes the saved expansion');
@@ -290,7 +299,12 @@ export async function checkSourceTreeModel(root) {
       artifact(4,`https://a.invalid/${'long-'.repeat(200)}.js`)];
     t.api.renderSourceTree();const nav=t.nav();
     assert(nav.list.some(value=>value.label.includes(hostile)));assert.equal(nav.model.limits.omitted,1);assert.equal(nav.model.limits.deep,1);
-    assert(Math.max(...nav.list.map(value=>value.depth))<=20);assert.match(t.tree.children[0].textContent,/not listed/);assert.match(t.tree.children[0].textContent,/shortened/);
+    assert(Math.max(...nav.list.map(value=>value.depth))<=20);assert.match(t.tree.children[0].textContent,/shortened/);
+    // A source the tree leaves out is named and opens from the notice.
+    assert.match(t.tree.children[0].textContent,/^1 source with a URL over 4,096 characters is not listed: artifact 3\. Open file and Search still reach it\./);
+    const [unlisted]=t.tree.children[0].children;assert.equal(unlisted.localName,'button');
+    unlisted.dispatch('click');same(t.calls.at(-1),['artifact','3']);
+    t.api.renderSourceTree();assert.equal(t.tree.children[0].children[0],unlisted,'An unchanged notice keeps its buttons, and so their focus');
     for(const value of nav.rows.values()){assert.equal(value.row.children.length,4);assert.equal(value.raw.children.length,0,'Labels never create markup');}
     assert(entry(t,file(t,4).key).raw.textContent.length<=t.api.SOURCE_TREE_LIMITS.label);
     // 20,000 sources each under 16 unique folders, the worst layout, are all listed; more than that can reach the bound, which is shown.
@@ -299,6 +313,8 @@ export async function checkSourceTreeModel(root) {
     assert.equal(nav.model.limits.omitted,0,'20,000 sources in the deepest layout lose no row');assert.equal(nav.model.files.size,20000);
     t.state.artifacts=deep(23000);t.api.renderSourceTree();
     assert(nav.model.limits.omitted>0);assert.match(t.tree.children[0].textContent,/node limit/);
+    t.state.artifacts=[artifact(1),...[21,22,23,24,25].map(id=>artifact(id,'x'.repeat(4097)))];t.api.renderSourceTree();
+    assert.match(t.tree.children[0].textContent,/^5 sources with a URL over 4,096 characters are not listed: artifact 21, artifact 22, artifact 23 and 2 more\. Open file and Search still reach them\.$/);
     t.state.artifacts=[artifact(1),artifact(1)];t.api.renderSourceTree();assert.equal(nav.model.limits.ambiguous,1);assert.match(t.tree.children[0].textContent,/ambiguous/);
     assert(rows(t).every(row=>row.getAttribute('aria-selected')!=='true'),'An ambiguous identity cannot claim a selected document');
     t.state.artifacts=[artifact(1),{...artifact(1),session_id:'99'}];t.api.renderSourceTree();

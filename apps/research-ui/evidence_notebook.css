@@ -303,7 +303,9 @@
 .source-excerpt-notice { color: var(--amber); font: 10px var(--mono); user-select: none; }
 /* Go to line (Ctrl+G) and the More menu open over the code, under the toolbar. */
 .source-editor-toolbar { position: relative; }
-.sources-editor:is([data-graph], [data-readable]) .source-limit-notice[data-kind="inspection"] { display: none; }
+.sources-editor:is([data-graph], [data-readable]) .source-limit-notice[data-kind="inspection"],
+/* Compare and Map draw the captured bytes, so a note about the text behind them would mislead. */
+.sources-editor:has(:is(#source-diff-view, #source-map-view):not([hidden])) .source-limit-notice { display: none; }
 .source-limit-notice { flex: 1 0 100%; box-sizing: border-box; margin: 0; padding: 4px 8px; border-left: 2px solid var(--amber); background: var(--panel); color: var(--text); font: 11px/1.45 var(--sans); overflow-wrap: anywhere; }
 .source-window { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
   max-width: calc(100% - 16px); padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); box-shadow: 0 8px 24px var(--shadow);

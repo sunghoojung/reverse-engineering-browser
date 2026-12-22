@@ -1,8 +1,8 @@
 /* Trace value panel under the Wasm Inspect listing (value_flow_view.js), the
-   last row of the Sources view split. Its header is one 34 px row at every
-   width (the field names and then the title give way first), and its track
-   never goes below that row, so the panel's controls stay whole and
-   hit-testable. Before a trace the panel is as tall as its header and status;
+   last row of the Sources view split. Its header is one 34 px row (the field
+   names and then the title give way first; only a pane under 430 px folds it
+   onto more lines), and its track never goes below that row, so the panel's
+   controls stay whole and hit-testable. Before a trace the panel is as tall as its header and status;
    with one it takes up to 45% of the split (420 px at most), and the divider
    between the listing and the panel (pane_layout.js, "value-flow") resizes
    that share: an inline grid-template-rows on the split is the drag, and the
@@ -10,13 +10,13 @@
    when the split has room, and otherwise what is left above the header, down
    to two rows; below that the split scrolls rather than letting the listing
    run over the status bar.
-   Only outside Graph mode: there the split's rows belong to the graph and the
-   listing, and the panel is hidden. */
-#screen-sources .sources-editor:not([data-graph]) .source-view-split:has(> .value-flow:not([hidden])):not([style*="grid-template-rows"]) {
+   Only outside Graph and Readable: there the split's rows belong to that view
+   and the listing, and the panel is hidden. */
+#screen-sources .sources-editor:not([data-graph], [data-readable]) .source-view-split:has(> .value-flow:not([hidden])):not([style*="grid-template-rows"]) {
   grid-template-rows: minmax(min(120px, max(40px, calc(100% - 35px))), 1fr) minmax(35px, max-content);
   overflow-y: auto;
 }
-#screen-sources .sources-editor[data-graph] .source-view-split > .value-flow { display: none; }
+#screen-sources .sources-editor:is([data-graph], [data-readable]) .source-view-split > .value-flow { display: none; }
 #screen-sources .source-view-split > .value-flow { min-height: 0; }
 .value-flow {
   container-type: inline-size;
@@ -33,9 +33,10 @@
 .value-flow[hidden] { display: none; }
 .value-flow-head { flex: none; display: flex; align-items: center; gap: 8px; min-width: 0; height: 34px; padding: 3px 8px 3px 12px; }
 .value-flow-title { flex: none; color: var(--text); font: 600 12px var(--sans); }
-.value-flow-target { flex: 1 1 auto; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px var(--mono); }
-.value-flow-field, .value-flow-check { flex: none; display: flex; align-items: center; gap: 4px; color: var(--muted); font: 11px var(--sans); white-space: nowrap; }
-.value-flow-field select { height: 24px; max-width: 16ch; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--bg); color: var(--text); font: 12px var(--sans); }
+.value-flow-target { flex: 1 1 4ch; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px var(--mono); }
+.value-flow-field, .value-flow-check { flex: none; min-width: 0; display: flex; align-items: center; gap: 4px; color: var(--muted); font: 11px var(--sans); white-space: nowrap; }
+.value-flow-field { flex-shrink: 1; }
+.value-flow-field select { min-width: 52px; height: 24px; max-width: 16ch; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--bg); color: var(--text); font: 12px var(--sans); }
 .value-flow-check input { margin: 0; accent-color: var(--accent); }
 .value-flow-head .source-tool { flex: none; }
 .value-flow-clear { flex: none; width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--control-radius); background: transparent; color: var(--muted); font-size: 14px; line-height: 1; }
@@ -94,12 +95,12 @@
   .value-flow-kind { flex-basis: 24ch; }
   .value-flow-edge { flex-basis: 26ch; }
 }
-/* The header stays one row: the selects keep their accessible names when
-   their visible names give way, and the panel keeps its "Trace value" name
-   when the title does. */
+/* A select says what it holds, so its name gives way first and stays as its
+   tooltip and accessible name; the title repeats the button. A bare checkbox
+   says nothing, so Decisions and Calls keep their names at every width. */
 @container (max-width: 720px) { .value-flow-field-name { display: none; } }
-@container (max-width: 600px) { .value-flow-check span { display: none; } }
-@container (max-width: 440px) { .value-flow-title { display: none; } }
+@container (max-width: 600px) { .value-flow-title { display: none; } }
+@container (max-width: 430px) { .value-flow-head { height: auto; flex-wrap: wrap; row-gap: 4px; } .value-flow-target { flex-basis: 100%; } }
 /* Slice rows in the Inspect listing: a tint and a left rule by role, drawn
    over the gutter; the row text is never changed. Role is not a state, so
    only the seed takes the accent and the ends of the slice are bright

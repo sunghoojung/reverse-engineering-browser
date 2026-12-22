@@ -28,6 +28,7 @@ function store() {
     state.carries.push(request);
     if (state.carryFailure === 'lost' && !request.dry_run) return new Response('{"cut":');
     if (state.carryFailure === 'malformed') return Response.json({error: 'The annotation file is malformed; nothing was saved.'}, {status: 409});
+    if (state.carryFailure === 'same') return Response.json({error: 'Both artifacts hold the same bytes, so they already share every name and comment'}, {status: 400});
     return Response.json({schema: 'wasm-annotation-carry-v1', artifact_id: request.artifact_id, compare_artifact_id: request.compare_artifact_id,
       sha256: SHA, compare_sha256: 'b'.repeat(64), dry_run: request.dry_run, methods: ['identical'], comparison: 'complete', annotated_functions: 3,
       copied: {names: 2, comments: 1, instruction_comments: 0}, already_the_same: 1, skipped: {weak_match: 1, already_named: 2},
@@ -280,6 +281,10 @@ backend.carryFailure = 'malformed';
 assert(open()); await settle();
 assert.match(carryDialog().querySelector('.wasm-dialog-status').textContent, /preview failed.*malformed.*Nothing was written/);
 assert.equal([...carryDialog().querySelectorAll('button')].find(node => node.textContent === 'Copy').disabled, true);
+press('Cancel');
+backend.carryFailure = 'same';
+assert(open()); await settle();
+assert.match(carryDialog().querySelector('.wasm-dialog-status').textContent, /share every name and comment\. Nothing was written\.$/, 'The reason ends as a sentence');
 press('Cancel');
 console.log('PASS Wasm carry: dry run first, nothing written before Copy, swap, lost and refused answers shown');
 

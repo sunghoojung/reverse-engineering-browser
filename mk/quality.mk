@@ -210,6 +210,7 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-agent-panel.mjs
 	node tools/check-session-panel.mjs
 	node tools/check-source-search.mjs
+	node tools/check-sources-controls.mjs
 	node tools/check-invocation-sites-ui.mjs
 	node tools/check-wasm-runner-ui.mjs
 	node tools/check-wasm-identification-ui.mjs

@@ -244,6 +244,8 @@ input[type="file"]:hover::file-selector-button { background: var(--panel-3); }
 #screen-sources .source-location { flex: 1 1 0; min-width: 48px; padding-right: 8px; }
 #screen-sources .source-tool { min-width: 24px; padding: 0 8px; border-radius: 4px; font: 400 11px var(--sans); }
 #screen-sources .source-tool[aria-pressed="true"] { border-color: var(--line); background: var(--accent-soft); color: var(--text); }
+/* Hex and Original name where a press goes back to, not what is on screen, so they are not lit. */
+#screen-sources :is(#source-wasm, #source-deob)[aria-pressed="true"]:not(:hover) { border-color: transparent; background: transparent; color: var(--muted); }
 #screen-sources .source-search { flex: 0 1 150px; min-width: 112px; height: 24px; border-radius: 4px; }
 #screen-sources .source-window input { width: 72px; height: 24px; padding: 0 4px 0 8px; }
 #screen-sources .source-empty { padding: 24px; }
@@ -264,20 +266,24 @@ input[type="file"]:hover::file-selector-button { background: var(--panel-3); }
 #screen-sources .source-editor-status[data-compact~="pretty"] .source-pretty-label,
 #screen-sources .source-editor-status[data-compact~="language"] > #source-language,
 #screen-sources .source-editor-status[data-compact~="size"] > #source-size,
-#screen-sources .source-editor-status[data-compact~="kind"] > #source-view-kind,
+#screen-sources .source-editor-status[data-compact~="kind"] > #source-view-kind:not(.rewritten),
 #screen-sources .source-editor-status[data-compact~="selection"] > #source-selection,
 #screen-sources .source-editor-status[data-compact~="offsets"] .source-position-offsets,
 #screen-sources .source-editor-status[data-compact~="raw"] .source-position-raw { display: none; }
 #screen-sources #source-view-kind { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); }
 @media (max-width: 1100px) { #screen-sources .source-editor-status { gap: 12px; } #screen-sources .source-editor-status .source-hash { display: none; } }
 #screen-sources #source-view-kind::before { content: ""; width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: currentColor; }
+/* Code static cleanup rewrote is never shown without saying so. */
+#screen-sources #source-view-kind.rewritten { flex-shrink: 0; color: var(--amber); }
 
-#screen-sources .quick-open { top: 40px; overflow: hidden; border-radius: 8px; box-shadow: 0 8px 24px var(--shadow); }
+/* Below the toolbar, so its Open file button stays in reach to close it. */
+#screen-sources .quick-open { top: 72px; overflow: hidden; border-radius: 8px; box-shadow: 0 8px 24px var(--shadow); }
 #screen-sources .quick-open input { height: 36px; padding: 0 12px; }
 #screen-sources .quick-open-results { padding: 4px; }
 #screen-sources .quick-open-row { min-height: 32px; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 12px; padding: 0 8px; border-radius: 4px; }
 #screen-sources .quick-open-row > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #screen-sources .quick-open-row small { text-align: right; }
+#screen-sources .quick-open-more { margin: 0; padding: 7px 8px; color: var(--muted); font: 11px/1.45 var(--sans); }
 
 /* Details panes: titles and bodies share one left edge on the 4px grid, and a
    nested disclosure shows its own open state, not its parent pane's. */

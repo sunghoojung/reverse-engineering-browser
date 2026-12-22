@@ -76,6 +76,8 @@
       .source-tree-row[aria-selected="true"] { background: var(--accent-soft); color: var(--text); }
       .source-tree-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .source-tree-suffix { flex: 0 4 auto; min-width: 0; overflow: hidden; color: var(--faint); font: 10px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+      .source-tree-suffix[data-differs="id"] { flex-shrink: 0; }
+      .source-tree-suffix[data-differs="end"] { direction: rtl; }
       /* A meta that does not fit loses its leading digits, since IDs that sit
          together differ at the end; the row's title and label keep it whole.
          Right to left only moves the clipped edge: digits still read left to
@@ -130,6 +132,8 @@
       #screen-sources [data-icon="collapse-all"] { --source-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 7.5 4-4 4 4M4 12.5l4-4 4 4'/%3E%3C/svg%3E"); }
       .source-tree-empty { padding: 22px 14px; color: var(--muted); line-height: 1.6; }
       .source-internal-toggle { margin-left: 6px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--muted); font: inherit; }
+      .source-tree-unlisted { padding: 0; border: 0; border-radius: 2px; background: transparent; color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+      .source-tree-unlisted:hover { color: var(--accent); }
       .source-internal-toggle:hover, .source-internal-toggle[aria-pressed="true"] { color: var(--text); }
       .request-window #request-unresolved { color: var(--red); }
       .request-window #request-header-gaps { color: var(--amber); }
@@ -396,5 +400,6 @@
         background: transparent;
         text-align: left;
       }
-      .quick-open-row:hover, .quick-open-row:focus { background: var(--accent-soft); }
+      .quick-open-row:hover { background: var(--panel-3); }
+      .quick-open-row[aria-selected="true"] { background: var(--accent-soft); }
       .quick-open-row small { color: var(--faint); font: 10px var(--mono); }

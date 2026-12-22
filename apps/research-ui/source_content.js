@@ -83,7 +83,8 @@
           ? {line: document.activeElement.closest('.source-line')?.dataset.line, gutter: document.activeElement.classList.contains('source-gutter')} : null;
         const mappingContext = sameDocument ? previous.mappingContext : view.lineMap ? null : sourceWindowMapping(view.mapOriginal ?? '', view.active ?? '', view.derived, view.formatted);
         const mappedLines = mappingContext?.(window.rows);
-        if (!sameDocument) state.sourceSearchIndex = 0;
+        // Another page of the same view keeps the match Find is on.
+        if (previous?.identity !== identity || previous.representation !== representation) state.sourceSearchIndex = 0;
         state.sourceEditorView = {identity, representation, content, mapping, formatting, index, window, view, mappingContext, highlighter, colored,
           search: sameDocument ? previous.search : null};
         const lineMap = view.lineMap;
@@ -171,7 +172,6 @@
           const find = state.sourcePagedFind;
           if (find?.identity === identity && page && view.pageLoadingLine == null) {
             state.sourcePagedFind = null;
-            // A new page is a new document, which reset the match index; Find resumes at its own match.
             if (elements.sourceSearch.value === find.query) { state.sourceSearchIndex = find.index ?? 0; applySourceSearch(false, 0); }
           } else if (target.search !== false) applySourceSearch(false, 0, {reveal: false});
         }
@@ -220,8 +220,6 @@
         renderSourceFacts(source);
         elements.sourceLocation.textContent = source?.url || (source ? sourceDisplayName(source) : 'Select a source');
         elements.sourceLocation.title = source ? `${source.url || sourceDisplayName(source)} · artifact ${source.artifact_id}` : '';
-        elements.sourceSize.textContent = source ? formatByteSize(source.byte_size) : '0 bytes';
-        elements.sourceHash.textContent = source?.sha256 ? `sha256 ${source.sha256}` : '';
         syncSourceDisplayControls(source, view);
         renderSourceContent(source, view);
         if (typeof entropyMap !== 'undefined') entropyMap.sync();
@@ -271,22 +269,45 @@
         return [`Static inspection; the module is never executed. ${counts}.`, ...summary.omissions, inspection.pageError ? `A page failed to load: ${inspection.pageError}` : ''].filter(Boolean).join(' ');
       }
 
+      // True while the editor shows text static cleanup changed. A cleanup that
+      // changed nothing shows the captured text, byte for byte.
+      function sourceRewritten(view) {
+        return Boolean(view?.derived) && view.active !== view.mapOriginal;
+      }
+
+      // The size and digest beside the code are those of the text on screen: the
+      // cleaned text's own in the rewritten view, the captured artifact's
+      // otherwise. The map draws the captured bytes, whatever the editor holds.
+      function syncSourceDigest(source, view) {
+        const mapped = typeof entropyMap !== 'undefined' && entropyMap.isOpen();
+        const rewritten = !mapped && sourceRewritten(view), cleaned = rewritten ? source.deobfuscation.sourceInspection : null;
+        const captured = source?.sha256 ? `sha256 ${source.sha256}` : '';
+        elements.sourceSize.textContent = !source ? '0 bytes' : rewritten ? cleaned ? formatByteSize(cleaned.derivedBytes) : '' : formatByteSize(source.byte_size);
+        elements.sourceSize.title = rewritten ? `Size of the rewritten text; the captured file is ${formatByteSize(source.byte_size)}` : '';
+        elements.sourceHash.textContent = rewritten ? cleaned ? `rewritten sha256 ${cleaned.derivedSha256}` : '' : captured;
+        elements.sourceHash.title = rewritten ? `Digest of the rewritten text. Captured ${captured}` : captured;
+        elements.sourceViewKind.classList.toggle('rewritten', rewritten);
+      }
+
       function syncSourceDisplayControls(source, view) {
-        // The full-width row above the code states the viewer's limits, and why a
-        // pretty-printed view uses the whitespace layout instead of Oxc's (such as a parse failure).
+        const rewritten = sourceRewritten(view);
+        // The full-width row above the code states the viewer's limits, that the
+        // code is a rewrite rather than the capture, and why a pretty-printed
+        // view uses the whitespace layout instead of Oxc's (such as a parse failure).
         const fallback = view?.formatted && view.formatted.engine !== 'oxc' && view.formatNotice && !state.sourceDeobfuscated
           ? `Pretty-printed with the whitespace layout because ${view.formatNotice}.` : '';
-        const limit = [sourceLimitText(source, view), fallback].filter(Boolean).join(' ');
+        const limit = [sourceLimitText(source, view), rewritten ? 'Rewritten by static cleanup, not the captured code. Original positions map back to the captured bytes.' : '', fallback].filter(Boolean).join(' ');
         if (elements.sourceLimitNotice) {
           elements.sourceLimitNotice.textContent = limit; elements.sourceLimitNotice.hidden = !limit;
           // The Inspect summary describes rows; Graph and Readable give its space to their own view.
-          elements.sourceLimitNotice.dataset.kind = view?.wasm ? 'inspection' : 'layout';
+          elements.sourceLimitNotice.dataset.kind = view?.wasm ? 'inspection' : rewritten ? 'rewritten' : 'layout';
         }
         // The status bar names the evidence state; the full provenance is its tooltip.
         const label = sourceViewLabel(source, view);
         elements.sourceViewKind.textContent = (state.sourceWasm && source?.kind === 'wasm') || !sourcePreviewLoaded(source) ? label
-          : `${state.sourceDeobfuscated && sourceDerivedView(source) ? 'Derived' : 'Original'}${source.contentLossy ? ' · lossy' : ''}${source.contentLoneSurrogates ? ' · lone surrogates as U+FFFD' : ''}`;
+          : `${rewritten ? 'Rewritten' : 'Original'}${source.contentLossy ? ' · lossy' : ''}${source.contentLoneSurrogates ? ' · lone surrogates as U+FFFD' : ''}`;
         elements.sourceViewKind.title = [label, sourceLoneSurrogateNote(source?.contentLoneSurrogates ?? 0)].filter(Boolean).join(' · ');
+        syncSourceDigest(source, view);
         elements.sourceWasm.hidden = source?.kind !== 'wasm' || source?.source_type !== 'artifact';
         elements.sourceWasm.setAttribute('aria-pressed', String(state.sourceWasm));
         elements.sourceWasm.setAttribute('aria-label', state.sourceWasm ? 'Show original WASM hex' : 'Inspect WebAssembly module');
@@ -305,7 +326,7 @@
           elements.sourcePretty.replaceChildren('{ }', ...(prettyLabel ? [label] : []));
         }
         elements.sourcePretty.title = !state.sourceFormatted ? `Pretty print ${sourceSyntaxLabel(sourceSyntaxLanguage(source))}`
-          : view?.formatError ?? 'A display layout; the evidence is unchanged. Show the source as captured.';
+          : view?.formatError ?? (rewritten ? 'A display layout of the rewritten code. Show the source as captured.' : 'A display layout; the evidence is unchanged. Show the source as captured.');
         elements.sourceDeob.disabled = source?.kind !== 'javascript' || !source.content;
         elements.sourceDeob.setAttribute('aria-pressed', String(state.sourceDeobfuscated));
         elements.sourceDeob.setAttribute('aria-label', state.sourceDeobfuscated ? 'Show original evidence' : 'Run local static cleanup');
@@ -331,7 +352,8 @@
         if (view?.formatNotice && !state.sourceDeobfuscated) return `Pretty printed ${original.toLowerCase()} · whitespace layout · ${view.formatNotice}`;
         if (state.sourceDeobfuscated && sourceDerivedView(source)) {
           const status = state.deobfuscationRequests.get(deobfuscationKey(source))?.status;
-          return `${state.sourceFormatted ? 'Pretty printed derived' : 'Derived'} · mapped to original source${status === 'error' ? ' · last successful analysis' : status === 'loading' ? ' · reanalyzing' : status === 'cancelled' ? ' · analysis cancelled' : ''}`;
+          const text = sourceRewritten(view) ? 'Rewritten by static cleanup, not the captured code' : 'Static cleanup found nothing to rewrite; this is the captured text';
+          return `${text}${state.sourceFormatted ? ' · pretty printed' : ''} · mapped to original source${status === 'error' ? ' · last successful analysis' : status === 'loading' ? ' · reanalyzing' : status === 'cancelled' ? ' · analysis cancelled' : ''}`;
         }
         if (!state.sourceDeobfuscated || !source) {
           return state.sourceFormatted && source ? `Pretty printed ${original.toLowerCase()} · ${view?.formatted?.engine === 'oxc' ? 'Oxc layout · ' : ''}mapped to original source` : original;
@@ -390,8 +412,11 @@
         details.scrollIntoView?.({block: 'nearest'});
       }
 
-      function revealOriginalLine(source, line, column) {
-        if (sourceIdentity(selectedSource()) !== sourceIdentity(source)) return;
+      function revealOriginalLine(target, line, column) {
+        // A caller may hold the source as it was before its text loaded; the
+        // controls below follow the source as it is now.
+        const source = selectedSource();
+        if (sourceIdentity(source) !== sourceIdentity(target)) return;
         state.sourceDeobfuscated = false;
         state.sourceFormatted = false;
         const view = sourceDisplayView(source);
@@ -410,15 +435,21 @@
 
       // Marks a match on its displayed original line as the current match, the
       // same highlight Find and Facts ranges use. Columns outside the displayed
-      // excerpt are not marked.
-      function markSourceMatch(line, column, length) {
+      // excerpt are not marked. `rest` holds the parts of a match on later rows.
+      function markSourceMatch(line, column, length, rest = []) {
         const row = elements.sourceCode.querySelector(`[data-line="${line + 1}"]`);
         const text = row?.querySelector('.source-text');
         const displayColumn = column - Number(row?.dataset.columnStart ?? 0);
         if (!text || displayColumn < 0 || displayColumn >= text.textContent.length) return false;
         const range = sourceOccurrenceRange(text, {column: displayColumn, length: Math.min(length, text.textContent.length - displayColumn)});
         if (!range) return false;
-        if (globalThis.Highlight && globalThis.CSS?.highlights) CSS.highlights.set('source-search-match', new Highlight(range));
+        if (globalThis.Highlight && globalThis.CSS?.highlights) {
+          const later = rest.map(part => {
+            const next = elements.sourceCode.querySelector(`[data-line="${part.line + 1}"] .source-text`);
+            return next && sourceOccurrenceRange(next, part);
+          }).filter(Boolean);
+          CSS.highlights.set('source-search-match', new Highlight(range, ...later));
+        }
         return true;
       }
 
@@ -440,9 +471,5 @@
         if (highlight && globalThis.Highlight && globalThis.CSS?.highlights) CSS.highlights.set('source-search-match', new Highlight(highlight));
         rememberInvestigationRange(source, range);
         elements.sourcePosition.textContent = `Original UTF-8 bytes [${range.start}, ${range.end}) · Line ${position.line + 1}, Column ${position.column + 1}${position.multiline ? ' · range continues on following lines' : ''}${position.length > text.textContent.length - displayColumn ? ' · highlight limited to displayed columns' : ''}`;
-        if (highlight) {
-          const bounds = highlight.getBoundingClientRect();
-          const viewport = elements.sourceCodeWrap.getBoundingClientRect();
-          elements.sourceCodeWrap.scrollLeft += bounds.left - viewport.left - Math.min(120, viewport.width / 4);
-        }
+        if (highlight) revealSourceBounds(highlight.getBoundingClientRect());
       }

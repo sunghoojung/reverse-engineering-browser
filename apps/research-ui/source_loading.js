@@ -252,7 +252,10 @@
         if (typeof wasmDiffPanel !== 'undefined' && wasmDiffPanel) wasmDiffPanel.close();
         if (selectArtifact(artifactId, null, {passive: true}) === false) return false;
         if (investigationScreen() !== 'sources') showScreen('sources');
-        return typeof sourceGraphPanel !== 'undefined' && sourceGraphPanel.openFunction(functionIndex);
+        if (typeof sourceGraphPanel === 'undefined' || !sourceGraphPanel.openFunction(functionIndex)) return false;
+        // The table that held focus is closed.
+        sourceGraphPanel.focus();
+        return true;
       }
 
       function closeSource(source) {
@@ -274,32 +277,82 @@
 
       function renderQuickOpen() {
         const needle = elements.quickOpenInput.value.trim().toLowerCase();
-        const matches = capturedSources().map(sourceReference).filter(source =>
-          !needle || `${sourceDisplayName(source)} ${source.url} ${source.artifact_id}`.toLowerCase().includes(needle)
+        const names = globalThis.RebEvidenceNames?.controller?.() ?? null;
+        const matches = capturedSources().map(sourceReference).map(source => ({source, researcher: names?.nameFor('artifact', source) ?? ''})).filter(({source, researcher}) =>
+          !needle || `${researcher} ${sourceDisplayName(source)} ${source.url} ${source.artifact_id}`.toLowerCase().includes(needle)
         );
         // The catalog can hold 100,000 sources; the list shows the first 200.
-        const rows = matches.slice(0, 200).map(source => {
+        const rows = matches.slice(0, 200).map(({source, researcher}, index) => {
           const row = document.createElement('button');
           row.type = 'button';
           row.className = 'quick-open-row';
-          const name = document.createElement('span'); name.textContent = sourceDisplayName(source);
+          row.id = `quick-open-row-${index}`;
+          row.setAttribute('role', 'option');
+          // Focus stays in the field; the arrow keys choose a row there.
+          row.tabIndex = -1;
+          const name = document.createElement('span');
+          if (researcher) name.append(textElement('span', 'researcher-name', researcher), ' ');
+          name.append(sourceDisplayName(source));
           const path = document.createElement('small'); path.textContent = `${source.url || '(anonymous)'} · artifact ${source.artifact_id}`;
+          row.title = `${source.url || sourceDisplayName(source)} · artifact ${source.artifact_id}`;
           row.append(name, path);
           row.addEventListener('click', () => {
-            elements.quickOpen.hidden = true;
+            closeQuickOpen();
             selectArtifact(source.artifact_id);
           });
           return row;
         });
-        if (matches.length > rows.length) rows.push(textElement('p', 'quick-open-more', `${(matches.length - rows.length).toLocaleString()} more files match. Type more of the name or URL.`));
-        elements.quickOpenResults.replaceChildren(...rows);
+        const more = matches.length - rows.length;
+        const note = !matches.length ? needle ? 'No file matches this name, URL or artifact ID.' : 'No source files captured yet.'
+          : more ? `${more.toLocaleString()} more ${more === 1 ? 'file matches' : 'files match'}. Type more of the name or URL.` : '';
+        elements.quickOpenResults.replaceChildren(...rows, ...(note ? [textElement('p', 'quick-open-more', note)] : []));
+        selectQuickOpenRow(0);
+      }
+
+      function selectQuickOpenRow(index) {
+        const rows = [...elements.quickOpenResults.querySelectorAll('.quick-open-row')], selected = rows[Math.max(0, Math.min(rows.length - 1, index))] ?? null;
+        for (const row of rows) row.setAttribute('aria-selected', String(row === selected));
+        if (selected) elements.quickOpenInput.setAttribute('aria-activedescendant', selected.id);
+        else elements.quickOpenInput.removeAttribute('aria-activedescendant');
+        selected?.scrollIntoView?.({block: 'nearest'});
       }
 
       function openQuickOpen() {
         elements.quickOpen.hidden = false;
+        document.querySelector('#source-quick-open').setAttribute('aria-expanded', 'true');
         elements.quickOpenInput.value = '';
         renderQuickOpen();
-        requestAnimationFrame(() => elements.quickOpenInput.focus());
+        elements.quickOpenInput.focus();
+      }
+
+      function closeQuickOpen({returnFocus = false} = {}) {
+        if (elements.quickOpen.hidden) return;
+        const button = document.querySelector('#source-quick-open');
+        elements.quickOpen.hidden = true;
+        button.setAttribute('aria-expanded', 'false');
+        if (returnFocus) button.focus();
+      }
+
+      // A popup over the editor: it closes on Escape, on Tab, on a press
+      // anywhere outside it and when Sources is left (showScreen).
+      function bindQuickOpen() {
+        const button = document.querySelector('#source-quick-open');
+        button.addEventListener('click', () => { if (elements.quickOpen.hidden) openQuickOpen(); else closeQuickOpen({returnFocus: true}); });
+        elements.quickOpenInput.addEventListener('input', renderQuickOpen);
+        elements.quickOpen.addEventListener('keydown', event => {
+          if (event.isComposing || event.keyCode === 229) return;
+          const rows = [...elements.quickOpenResults.querySelectorAll('.quick-open-row')], index = rows.findIndex(row => row.getAttribute('aria-selected') === 'true');
+          const page = Math.max(1, Math.floor(elements.quickOpenResults.clientHeight / 32) - 1);
+          const moves = {ArrowDown: index + 1, ArrowUp: index - 1, PageDown: index + page, PageUp: index - page};
+          if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeQuickOpen({returnFocus: true}); }
+          // The next stop is the one after Open file, not the end of the editor.
+          else if (event.key === 'Tab') closeQuickOpen({returnFocus: true});
+          else if (event.key in moves && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) { event.preventDefault(); selectQuickOpenRow(moves[event.key]); }
+          else if (event.key === 'Enter') { event.preventDefault(); rows[index]?.click(); }
+        });
+        document.addEventListener('pointerdown', event => {
+          if (!elements.quickOpen.contains(event.target) && !button.contains(event.target)) closeQuickOpen();
+        }, true);
       }
 
       // Details and the debugger sidebar share one column, so opening one closes the other.

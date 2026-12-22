@@ -141,7 +141,7 @@ function revealSourceByteOffset(source, offset, leaveMap) {
 
 const ENTROPY_MAP_VIEW_KIND = 'Whole-artifact map · original bytes';
 
-function createEntropyMap({button, root, codeWrap, viewKind, toolbar, getSource, identityOf, reveal}) {
+function createEntropyMap({button, root, codeWrap, viewKind, toolbar, getSource, identityOf, reveal, onToggle = () => {}}) {
   let open = false, built = null, generation = 0, controller = null, timer = 0, started = 0, mode = 'entropy';
   let openIdentity = null, map = null, status = 'idle', message = '', themeObserver = null;
   let hover = -1, cursor = -1, lut = null, focusWhenReady = false, codeViewKind = null;
@@ -628,6 +628,7 @@ function createEntropyMap({button, root, codeWrap, viewKind, toolbar, getSource,
     button.setAttribute('aria-pressed', 'true');
     button.setAttribute('aria-label', 'Hide artifact map');
     showViewKind();
+    onToggle();
   }
 
   function close(returnFocus) {
@@ -641,6 +642,7 @@ function createEntropyMap({button, root, codeWrap, viewKind, toolbar, getSource,
     codeWrap.hidden = false;
     if (viewKind.textContent === ENTROPY_MAP_VIEW_KIND && codeViewKind !== null) viewKind.textContent = codeViewKind;
     codeViewKind = null;
+    onToggle();
     button.setAttribute('aria-pressed', 'false');
     button.setAttribute('aria-label', 'Show artifact map');
     if (returnFocus) button.focus?.();

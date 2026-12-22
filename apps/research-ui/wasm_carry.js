@@ -102,7 +102,7 @@
       report.replaceChildren(); say('Previewing. Nothing is written yet…', 'pending');
       const {mine, value, error} = await run(true);
       if (mine !== owner) return;
-      if (error) {say(`The preview failed. ${error.message} Nothing was written.`); again.hidden = false; return;}
+      if (error) {say(`The preview failed. ${error.message.replace(/\.$/, '')}. Nothing was written.`); again.hidden = false; return;}
       preview = value;
       report.replaceChildren(...describe(value));
       say('Preview only. Nothing has been written.', 'pending');

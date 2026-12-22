@@ -38,9 +38,10 @@ async function readWasmReadable(artifactId, functionIndex, offset, signal) {
 
 /** What the header says about one document: size, fallbacks and limits. */
 function wasmReadableSummary(doc) {
-  const parts = [`${doc.line_count.toLocaleString()} lines`, `${doc.instruction_count.toLocaleString()} instructions`];
+  const counted = (count, noun) => `${count.toLocaleString()} ${noun}${count === 1 ? '' : 's'}`;
+  const parts = [counted(doc.line_count, 'line'), counted(doc.instruction_count, 'instruction')];
   if (doc.fallback_count) parts.push(`${doc.fallback_count.toLocaleString()} raw`);
-  if (doc.spill_count) parts.push(`${doc.spill_count.toLocaleString()} temporaries`);
+  if (doc.spill_count) parts.push(`${doc.spill_count.toLocaleString()} ${doc.spill_count === 1 ? 'temporary' : 'temporaries'}`);
   if (doc.status !== 'complete') parts.push('partial');
   return parts.join(' · ');
 }

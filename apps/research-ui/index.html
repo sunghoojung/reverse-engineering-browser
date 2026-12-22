@@ -313,7 +313,7 @@
               <div class="source-editor-toolbar">
                 <div id="source-editor-controls" class="source-editor-controls">
                 <span id="source-location" class="source-location">Select a captured artifact</span>
-                <button id="source-quick-open" class="source-tool" type="button">Open file</button>
+                <button id="source-quick-open" class="source-tool" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="quick-open">Open file</button>
                 <input id="source-search" class="source-search" type="search" maxlength="512" placeholder="Find" aria-label="Find in source" aria-keyshortcuts="Meta+F Control+F" aria-describedby="source-search-status" title="Find retained text; Enter for next, Shift+Enter for previous (single-line literal, first 1000 matches)" />
                 <button id="source-wasm" class="source-tool" type="button" aria-label="Inspect WebAssembly module" aria-pressed="false" hidden>Inspect</button>
                 <button id="source-graph" class="source-tool" type="button" aria-label="Show basic-block graph" aria-pressed="false" hidden>Graph</button>
@@ -369,8 +369,8 @@
               </div>
 
               <div id="quick-open" class="quick-open" role="dialog" aria-label="Open a source file" hidden>
-                <input id="quick-open-input" type="search" placeholder="Open file" aria-label="File name" />
-                <div id="quick-open-results" class="quick-open-results"></div>
+                <input id="quick-open-input" type="search" role="combobox" aria-expanded="true" aria-controls="quick-open-results" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="File name, URL or artifact ID" aria-label="File name, URL or artifact ID" />
+                <div id="quick-open-results" class="quick-open-results" role="listbox" aria-label="Source files"></div>
               </div>
             </section>
 

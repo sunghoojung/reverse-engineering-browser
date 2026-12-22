@@ -425,7 +425,7 @@
       .deobfuscation-notice { padding: 8px; border-left: 2px solid var(--amber); background: var(--panel-2); }
       .deobfuscation-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 10px 0; }
       .deobfuscation-controls .secondary-button, #deobfuscation-report > .secondary-button { max-width: 100%; white-space: normal; }
-      .deobfuscation-change-position { flex: 1 1 90px; color: var(--accent); font: 10px var(--mono); text-align: center; }
+      .deobfuscation-change-position { flex: 1 0 100%; order: -1; color: var(--accent); font: 10px var(--mono); } /* above its two buttons, which share a row */
       .deobfuscation-snippet { min-width: 0; margin: 10px 0; }
       .deobfuscation-snippet > strong { display: block; overflow-wrap: anywhere; color: var(--faint); font: 10px/1.5 var(--mono); }
       .deobfuscation-snippet pre { max-width: 100%; max-height: 160px; margin: 4px 0; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 4px; background: var(--chrome); color: var(--text); font: 11px/1.65 var(--mono); white-space: pre; }

@@ -126,6 +126,13 @@ session, as a load test and as a scripted run of the
 [swarm playbook](../docs/development/agent-swarm-playbook.md):
 [agent swarm](agent_swarm/README.md). `make agent-swarm-check` tests both.
 
+## How well do agents take a virtual machine apart
+
+`vm-benchmark.py` serves small programs of ours inside virtual machines that
+other projects wrote, makes a stored session of each, and scores what a solver
+says about it: [VM benchmark](vm_benchmark/README.md). `make vm-benchmark-check`
+tests the scorer and the corpus.
+
 ## Twin runs
 
 `twin-runs.py LOW HIGH --control LOW2` compares two stored sessions of one page

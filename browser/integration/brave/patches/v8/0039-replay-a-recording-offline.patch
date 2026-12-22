@@ -2855,10 +2855,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..b48142f0
+index 00000000..c1b2bf44
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2113 @@
+@@ -0,0 +1,2118 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4169,6 +4169,11 @@ index 00000000..b48142f0
 +        found = FunctionFoundOn(isolate_, object.As<v8::Object>(),
 +                                Unquoted(name), entity.words.back());
 +      }
++    }
++    // An interface's constructor, which the embedder calls to make the object
++    // that stands for one of its own, is the one the global has by that name.
++    if (found.IsEmpty() && script == 0) {
++      found = host_->Make(ParseEntity(stream_, entity));
 +    }
 +    if (!found.IsEmpty()) {
 +      Bind(reb::ObjectNumber(callee_cell), found);

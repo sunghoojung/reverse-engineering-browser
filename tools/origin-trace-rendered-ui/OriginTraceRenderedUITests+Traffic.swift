@@ -266,6 +266,15 @@ extension OriginTraceRenderedUITests {
       try await assertLayout(ui, "#screen-traffic .detail-pane", "\(size.name) traffic general")
       try await ui.screenshot("traffic-general-\(size.name)")
 
+      // The trace actions leave the signal rows room to be read at every width.
+      try await ui.click("#inspector-tab-signals")
+      try await ui.waitUntil("document.querySelector('#inspector-tab-signals').getAttribute('aria-selected') === 'true' && !document.querySelector('#request-inspector').hidden", "\(size.name): Signals did not open")
+      let signals = try await ui.json("({tree: Math.round(document.querySelector('#field-tree').getBoundingClientRect().width), pane: document.querySelector('#screen-traffic .detail-pane').clientWidth})")
+      XCTAssertGreaterThanOrEqual(signals["tree"] as? Int ?? 0, 320, "\(size.name): the trace actions squeeze the signal rows: \(signals)")
+      try await assertLayout(ui, "#screen-traffic .detail-pane", "\(size.name) traffic signals")
+      try await ui.screenshot("traffic-signals-\(size.name)")
+      try await ui.click("#inspector-tab-general")
+
       try await ui.click("#open-captured-export")
       try await ui.waitUntil("document.querySelector('#captured-export-dialog').open", "export dialog did not open")
       let exportState = try await ui.json("""

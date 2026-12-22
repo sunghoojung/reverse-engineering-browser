@@ -39,7 +39,8 @@
         state.trafficSearchMatches = filtered.matches;
         const visible = trafficSortedRequests(scoped.filter(request => filtered.matches.has(request.id)), state.trafficSort, state.trafficSortDirection);
         const totals = {sizes: filtered.sizes, hiddenInternal: filtered.hiddenInternal};
-        state.trafficOverview?.render(filtered.timeline, state.trafficRange);
+        state.trafficOverview?.render(filtered.timeline, state.trafficRange,
+          unread ? 'No request timeline yet' : trafficEmptyTimeline(state.requests.length));
         const filterKey = trafficRequestFilterKey();
         const filterChanged = filterKey !== state.trafficFilterKey;
         if (filterChanged) {
@@ -75,7 +76,7 @@
         renderTrafficSortButtons();
         elements.requestRows.setAttribute('role', 'listbox');
         if (visible.length === 0) {
-          renderTrafficEmpty(unread ? `Nothing has been read yet: ${unread}.` : trafficEmptyText(state.requests.length));
+          renderTrafficEmpty(unread ? `Nothing has been read yet: ${unread}.` : trafficEmptyText(state.requests.length), state.requests.length > 0);
           state.trafficPendingCount = 0;
           elements.requestLatest.hidden = true;
           renderRequestCount(counted.visible, counted.total);
@@ -222,11 +223,11 @@
           unresolved: page.facets.tabs.find(tab => tab.tab_id === '0')?.count ?? 0};
         const timeline = {first: page.timeline.first_time_ns === null ? null : BigInt(page.timeline.first_time_ns),
           last: page.timeline.last_time_ns === null ? null : BigInt(page.timeline.last_time_ns), buckets: page.timeline.buckets};
-        state.trafficOverview?.render(timeline, state.trafficRange);
+        state.trafficOverview?.render(timeline, state.trafficRange, trafficEmptyTimeline(page.total));
         renderTrafficWindowStatus(matching, page.total, outside(state.selectedRequestId), note, totals);
         renderTrafficLatest();
         renderRequestCount(matching, page.total, 'session');
-        if (matching === 0) renderTrafficEmpty(trafficEmptyText(page.total));
+        if (matching === 0) renderTrafficEmpty(trafficEmptyText(page.total), page.total > 0);
         else renderTrafficRows(container, rows, {start, total: matching, selectedId: state.selectedRequestId, newIds,
           onSelect: selectTrafficRow, onKey: moveRequestSelection, nameOf: trafficNameOf(names),
           pending: index.error() ? 'Not loaded: the request index is unavailable' : 'Loading…', scale: trafficScale(timeline)});

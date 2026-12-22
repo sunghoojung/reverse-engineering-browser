@@ -1910,8 +1910,9 @@ one request of any size and rechecked by SHA-256; while it arrives Response says
 how many bytes have been read and then that the digest is checked, with
 **Cancel**, and a cancelled read offers **Read the body**. There is no deadline.
 Hex shows 256 KiB at a time with **Previous** and **Next**, paged to the end of
-the retained body, and Copy copies the window shown. Find counts every match of
-the whole text, its layout or every hex row in the background, as Sources does
+the retained body, and Copy copies the window shown. Its rows never wrap: a
+narrow pane scrolls them sideways, and **Wrap** is for text only. Find counts
+every match of the whole text, its layout or every hex row in the background, as Sources does
 (`N of M+ · finding X%` until the exact count), marks only the rows on screen,
 and opens the hex window of a match. A body still arriving says how many bytes
 had arrived, when, and, in a session an older browser recorded, whether it was
@@ -2177,7 +2178,11 @@ policy and trace assertions; it is not evidence of native lifecycle behavior.
 ### Traffic columns and filters
 
 The columns are Name, Status, Type, Method, Initiator, Size, Time and Waterfall;
-Protocol is available from the header menu.
+Protocol is available from the header menu. It is empty where the connection
+negotiated none, as over plain HTTP, which Chromium records as `unknown`.
+
+A header sorts its column ascending, then descending, then back to the capture
+order, newest first, which the footer's **Capture order** also restores.
 
 - **Name** is the last path segment and the query, with the host as a muted
   sublabel only when the path was captured. The full URL is the tooltip. A
@@ -2194,8 +2199,10 @@ Protocol is available from the header menu.
   store and each later poll. The rule comes from the backend's decode beside
   the record in a row's store read, and from the index row otherwise: the
   polling window carries no decode.
-- **Status** colors 3xx, 4xx and 5xx apart. Failed names its net error,
-  Pending has no response yet, and No loader means only the renderer recorded
+- **Status** colors 3xx, 4xx and 5xx apart. Failed says why in its tooltip and
+  on General and Headers, in words with the net error's name and code: `Failed:
+  the connection was reset · net::ERR_CONNECTION_RESET (-101)`. Pending has no
+  response yet, and No loader means only the renderer recorded
   the request. End lost means the request's service worker ended it but the
   renderer had reused the slot holding its start, so its outcome is unknown
   (a `service_worker_end_lost` gap). That gap names its row without a request
@@ -2227,6 +2234,8 @@ Protocol is available from the header menu.
   a resource it held, or decoded a `data:` URL or MHTML archive resource, and
   made no request. A served
   row shows its resource size only when the column is wide enough for both.
+  A cancelled request ends with zero lengths whatever had arrived; when its
+  body was retained, the cell shows a dash and the bytes that arrived.
   Units are decimal; the tooltip has exact bytes.
 - **Waterfall** draws each request from its first to its last record, lighter
   until `response_started`, over the matching requests or the selected range.
@@ -2297,10 +2306,14 @@ counts them and Sources shares the switch,
 **3rd-party** keeps requests whose site differs from their tab's latest
 top-level document, and **Failed** keeps failed requests. Sites are the last two
 host labels, or three after a short second level and a two-letter country code;
-there is no public suffix list. Tab and domain filters scope everything. The
+there is no public suffix list. Tab and domain filters scope everything, and a
+type and a domain narrow the list together. The
 tab strip shows whole chips only: chips that do not fit are listed in the
-**+N tabs** menu after it, and the selected tab always stays in the strip. The
-request index applies the same rules to the whole session, and
+**+N tabs** menu after it, each by its whole page and tab ID, and the selected
+tab always stays in the strip. A list the filters leave empty names each filter
+that is on, with one **Clear filters** for all of them, and the timing strip
+says that no requests match; a session without requests says whether it still
+captures. The request index applies the same rules to the whole session, and
 `make request-index-check` holds the two to one fixture. Filters never enable
 capture, fetch anything or change a row.
 
@@ -2896,7 +2909,9 @@ are never persisted or cached as an analysis. Workspace failures retain the last
 valid workspace and never remove detection findings.
 
 Traffic is grouped by browser tab with an All tabs scope and a domain
-selector. Each chip is named by its tab's newest main-frame page. A worker
+selector. Each chip is named by its tab's newest main-frame page (the index's
+`page` for each tab): its host, or, where tabs share a host, the page's last
+path segment, then its whole path, then the tab ID beside it. A worker
 request linked to several tabs (`request_tabs.js`, from `tab_set` and
 `request_tab_link`) appears in each with a marker such as "Service worker · 2
 tabs", or "Service worker · installed from 1 tab" for a version that has had
@@ -2908,8 +2923,9 @@ chips, the tab filter and the footer count cover the whole session. There is no
 Unattributed group: a row without an owner is a capture error, counted in the
 footer, whose button lists those rows.
 See [request owners and tabs](../../protocol/native-network-v3.md#request-owners-and-tabs).
-Evidence retains the original payload and trace actions; General, Initiator and
-Timing display only recorded observations.
+Evidence retains the original payload and trace actions, which sit beside the
+rows in a detail pane at least 760 px wide and below them in a narrower one;
+General, Initiator and Timing display only recorded observations.
 
 ## Deobfuscation engines
 

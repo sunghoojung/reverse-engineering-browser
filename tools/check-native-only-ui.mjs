@@ -442,6 +442,10 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
   assert.equal(dock.hidden, true, 'the toggle closes the dock');
   window.location.protocol = 'http:';
   runInContext(`showScreen('traffic'); state.requests = [{id: 'r1', origin: 'live', method: 'GET', path: 'x.test', hostOnly: true, traceable: false}]; state.selectedRequestId = 'r1'; investigationRequestIdentity = () => ({type: 'captured-request', session: '7', process: '1', sequence: '1', request: '5'});`, context);
+  // A native request traces whole: Evidence says so, never that Payload's fields were not captured.
+  runInContext("state.inspectorTab = 'evidence'; renderFields(); state.inspectorTab = 'general';", context);
+  assert.equal(document.querySelector('#field-tree').textContent, 'Tracing starts from the whole request, not from one of its fields. The Payload tab shows its captured query and body.');
+  assert.equal(document.querySelector('#request-decoder-pivot').hidden, true, 'no field to decode, so no button that cannot work');
   toggle.click();
   for (let turn = 0; turn < 8; turn += 1) await nextTurn();
   assert.equal(context.__xrefRequests.length, 1, 'one query for one selection');

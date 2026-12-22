@@ -117,7 +117,7 @@
         const groups = requestTabGroups().map(group => ({id: group.id, count: group.requests.length,
           domains: [...new Set(group.requests.map(requestDomain))],
           title: group.requests.map(request => String(request.tabTitle ?? '').trim()).find(Boolean),
-          page: globalThis.RebRequestTabs?.tabPageLabel(group.requests, requestDomain) ?? null}));
+          page: globalThis.RebRequestTabs?.tabPage(group.requests) ?? null}));
         const scoped = state.requests.filter(requestInScope);
         const domainCounts = new Map();
         for (const request of scoped) { const domain = requestDomain(request); domainCounts.set(domain, (domainCounts.get(domain) ?? 0) + 1); }
@@ -128,7 +128,7 @@
       function trafficIndexScopes(answer) {
         // Rows with no tab are a capture error listed from the footer, not a tab.
         const groups = answer.facets.tabs.filter(tab => tab.tab_id !== '0').map(tab => ({id: tab.tab_id,
-          count: tab.count, domains: tab.domains, title: null, page: null}));
+          count: tab.count, domains: tab.domains, title: null, page: tab.page ?? null}));
         const unresolved = answer.facets.tabs.find(tab => tab.tab_id === '0')?.count ?? 0;
         return {total: answer.through, groups, unresolved, domains: answer.facets.domains.map(entry => [entry.domain, entry.count]),
           scopedCount: state.requestTabId === 'all' ? answer.through
@@ -144,18 +144,9 @@
               ? state.requests.some(request => !requestTabsOf(request).length) : scopes.unresolved > 0))) state.requestTabId = 'all';
         const oldScopes = new Map([...elements.requestTabScopes.children].map(button => [button.dataset.scopeId, button]));
         const focusedScope = elements.requestTabScopes.contains(document.activeElement) ? document.activeElement : null;
+        const names = RebRequestTabs.tabNames(groups, requestDomain, trafficShortName);
         const buttons = [{id: 'all', label: 'All tabs', count: scopes.total}, ...groups.map((group, index) => {
-          const title = group.title;
-          const page = group.page ?? group.domains.find(value => value && value !== 'unknown');
-          const fallback = `Tab ${index + 1}`;
-          const label = globalThis.RebRequestTabs?.scopeLabel(group.id) ??
-            (title ? (title.length > 42 ? `${title.slice(0, 41)}…` : title) : page || fallback);
-          return {
-            id: group.id,
-            label,
-            count: group.count,
-            domains: group.domains
-          };
+          return {id: group.id, ...names[index], count: group.count, domains: group.domains};
         })].map(scope => {
           let button = oldScopes.get(scope.id);
           const created = !button;
@@ -174,7 +165,8 @@
           if (button.children[1].textContent !== count) button.children[1].textContent = count;
           button.title = scope.id === 'all' ? 'Show requests from every captured browser tab, each once'
             : scope.id.startsWith('extension:') ? `Extension ${scope.id.slice(10)} · ${scope.domains.join(', ')}`
-              : `${scope.label} · ${scope.domains.join(', ')} · tab id ${scope.id}`;
+              : `${scope.full} · ${scope.domains.join(', ')} · tab id ${scope.id}`;
+          button.dataset.menuLabel = scope.menu ?? scope.label;
           if (created) button.addEventListener('click', () => {
             state.requestTabId = scope.id;
             state.requestDomain = 'all';
@@ -225,7 +217,7 @@
         const strip = elements.requestTabScopes, more = strip?.nextElementSibling;
         if (!more?.classList?.contains('request-tab-more')) return;
         const chips = [...strip.children];
-        const key = JSON.stringify(chips.map(chip => [chip.dataset.scopeId, chip.textContent, chip.getAttribute('aria-selected')]));
+        const key = JSON.stringify(chips.map(chip => [chip.dataset.scopeId, chip.dataset.menuLabel, chip.textContent, chip.getAttribute('aria-selected')]));
         if (!more.fitObserver && typeof ResizeObserver === 'function') {
           more.fitObserver = new ResizeObserver(() => fitRequestTabScopes(true));
           more.fitObserver.observe(strip.parentElement);
@@ -278,9 +270,9 @@
         for (const chip of hidden) chip.hidden = true;
         const label = `+${hidden.length} ${hidden.length === 1 ? 'tab' : 'tabs'}`;
         more.replaceChildren(new Option(label, ''), ...hidden.map(chip =>
-          new Option(`${chip.children[0].textContent}${chip.children[1].textContent ? ` (${chip.children[1].textContent})` : ''}`, chip.dataset.scopeId)));
+          new Option(`${chip.dataset.menuLabel}${chip.children[1].textContent ? ` (${chip.children[1].textContent})` : ''}`, chip.dataset.scopeId)));
         more.value = '';
-        more.title = `${hidden.length} more browser ${hidden.length === 1 ? 'tab' : 'tabs'}: ${hidden.map(chip => chip.children[0].textContent).join(', ')}`;
+        more.title = `${hidden.length} more browser ${hidden.length === 1 ? 'tab' : 'tabs'}`;
       }
 
       // A row linked to several tabs is in each of them; no tab is a capture error.
@@ -493,16 +485,30 @@
         document.querySelectorAll('[data-request-sort]').forEach(button => {
           const active = button.dataset.requestSort === state.trafficSort;
           button.setAttribute('aria-pressed', String(active));
-          button.setAttribute('aria-label', `${button.dataset.column ?? button.dataset.requestSort}: ${active ? state.trafficSortDirection === 1 ? 'ascending' : 'descending' : 'not sorted'}. Activate to sort.`);
+          button.setAttribute('aria-label', `${button.dataset.column ?? button.dataset.requestSort}: ${active ? state.trafficSortDirection === 1 ? 'ascending' : 'descending' : 'not sorted'}. Activate to ${
+            active ? state.trafficSortDirection === 1 ? 'reverse' : 'restore capture order' : 'sort'}.`);
           button.querySelector('span').textContent = active ? state.trafficSortDirection === 1 ? ' ↑' : ' ↓' : '';
         });
       }
 
-      function renderTrafficEmpty(text) {
+      function renderTrafficEmpty(text, filtered = false) {
+        const shown = elements.requestRows.children[0];
+        // A poll that changes nothing keeps the button and its focus.
+        if (elements.requestRows.trafficBlock === null && shown?.className === 'request-empty' && shown.textContent === `${text}${filtered ? 'Clear filters' : ''}`) return;
         const empty = document.createElement('div');
         empty.className = 'request-empty';
         empty.setAttribute('role', 'status');
-        empty.textContent = text;
+        const reason = document.createElement('span');
+        reason.textContent = text;
+        empty.append(reason);
+        if (filtered) {
+          const clear = document.createElement('button');
+          clear.type = 'button';
+          clear.className = 'secondary-button';
+          clear.textContent = 'Clear filters';
+          clear.addEventListener('click', clearTrafficFilters);
+          empty.append(clear);
+        }
         const hadFocus = elements.requestRows.contains(document.activeElement);
         // A later resize must not remount rows this empty state replaced.
         elements.requestRows.trafficBlock = null;
@@ -511,11 +517,42 @@
         if (hadFocus) elements.requestRows.focus({preventScroll: true});
       }
 
+      // Every filter that can hide a row, in the words of its control.
+      function trafficActiveFilters() {
+        const text = elements.requestFilter.value.trim(), flags = state.trafficFlags ?? {};
+        return [text && `${flags.invert ? 'the inverted filter' : 'the filter'} ${text}`,
+          state.requestType !== 'all' && `type ${trafficTypeLabel(state.requestType)}`,
+          state.requestTabId !== 'all' && 'the selected tab', state.requestDomain !== 'all' && `domain ${state.requestDomain}`,
+          state.trafficRange && 'the time range', flags.failed && 'Failed', flags.thirdParty && '3rd-party',
+          flags.hideInternal && 'Hide internal'].filter(Boolean);
+      }
+
+      function clearTrafficFilters() {
+        elements.requestFilter.value = '';
+        Object.assign(state, {requestType: 'all', requestTabId: 'all', requestDomain: 'all', trafficRange: null,
+          trafficFlags: {...state.trafficFlags, invert: false, thirdParty: false, failed: false}});
+        document.querySelectorAll('.type-filter').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.filter === 'all')));
+        document.querySelectorAll('.request-flag[data-flag]').forEach(button => button.setAttribute('aria-pressed', 'false'));
+        elements.requestFilter.focus();
+        // Sources shares this one; it draws both lists again.
+        setHideBrowserInternal(false);
+        renderNetworkNotice();
+      }
+
+      // Why no row shows: the filters, or a session without requests. Only a
+      // session still capturing can add one.
       function trafficEmptyText(total) {
-        return total === 0
-          ? state.sessionMode === 'live' ? 'No live requests yet. Start a capture in the attached browser.'
-            : state.sessionMode === 'demo' ? 'No developer evidence is available.' : 'No capture session is running.'
-          : 'No requests match the current filters. Clear the filter or choose another type.';
+        if (total > 0) return `No requests match ${new Intl.ListFormat('en').format(trafficActiveFilters())}.`;
+        if (state.sessionMode === 'demo') return 'No developer evidence is available.';
+        if (state.sessionMode !== 'live') return state.events.length ? 'This session has no recorded requests.' : 'No capture session is running.';
+        return state.sessionEnded ? 'This session ended without a recorded request.'
+          : state.captureStopped ? 'No requests were recorded. Capture is stopped.'
+            : 'No requests yet. Open a page in the session\'s browser.';
+      }
+
+      function trafficEmptyTimeline(total) {
+        return total > 0 ? 'No requests match'
+          : state.sessionMode === 'live' && !state.sessionEnded && !state.captureStopped ? 'No request timeline yet' : 'No requests recorded';
       }
 
       // Until a poll or an index read answers, the session's requests are

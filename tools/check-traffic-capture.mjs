@@ -6,6 +6,7 @@ import {evidenceModelsSource} from './evidence-models-source.mjs';
 import {readResearchUiApp} from './research-ui-app.mjs';
 
 const {parseHTML} = createRequire(new URL('ui-startup-deps/', import.meta.url))('linkedom');
+const RebRequestTabs = createRequire(import.meta.url)('../apps/research-ui/request_tabs.js');
 
 const source = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
   .map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('');
@@ -142,7 +143,8 @@ console.log('PASS saved reb-traffic-capture-v1 export copy: synthetic credential
   const elements={requestTabScopes:new ScopeNode(),requestDomain:new ScopeNode()};
   const scopes=runInNewContext(app.slice(first,last)+';({renderRequestScopes,trafficIndexScopes})',{
     state,elements,document:{activeElement:null,createElement:()=>new ScopeNode()},
-    requestTabGroups:()=>[{id:'worker-a',requests:state.requests}],requestDomain:request=>request.path});
+    requestTabGroups:()=>[{id:'worker-a',requests:state.requests}],requestDomain:request=>request.path?.replace(/^https?:\/\//,'').split('/')[0],
+    RebRequestTabs,trafficShortName:runInNewContext(source+';trafficShortName')});
   const render=()=>scopes.renderRequestScopes();
   render();
   assert.equal(elements.requestTabScopes.children[0].children[0].textContent,'All tabs');
@@ -161,5 +163,12 @@ console.log('PASS saved reb-traffic-capture-v1 export copy: synthetic credential
   assert.equal(scopes.trafficIndexScopes({through:20000,facets:{tabs:[{tab_id:'0',count:1,domains:[]}],domains:[]}}).unresolved,1,
     'a row without a tab is a footer capture error, not a tab');
   assert.deepEqual(elements.requestDomain.children.map(option=>option.textContent),['All domains (20000)','late.test (19999)','unknown (1)']);
-  console.log('PASS Traffic tab-scope labels use a known domain, else a Tab fallback; index facets give session-wide counts and no-tab rows stay a footer error (production function; not rendered QA)');
+  // Tabs on one host are told apart by their page, which the index names.
+  const answer=scopes.trafficIndexScopes({through:9,facets:{tabs:[['7','http://a.test/shop/index.html'],['8','http://a.test/cart'],['9',null]].map(([tab_id,page])=>
+    ({tab_id,count:3,domains:['a.test'],page})),domains:[]}});
+  scopes.renderRequestScopes(answer);
+  assert.deepEqual(elements.requestTabScopes.children.slice(1).map(button=>[button.children[0].textContent,button.dataset.menuLabel]),
+    [['index.html','a.test/shop/index.html · tab 7'],['cart','a.test/cart · tab 8'],['9 · a.test','a.test · tab 9']]);
+  assert.match(elements.requestTabScopes.children[1].title,/^a\.test\/shop\/index\.html · a\.test · tab id 7$/);
+  console.log('PASS Traffic tab-scope labels use a known domain, else a Tab fallback, and tell tabs on one host apart by page in the chips and the overflow menu; index facets give session-wide counts and no-tab rows stay a footer error (production function; not rendered QA)');
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
+import {createRequire} from 'node:module';
 import {performance} from 'node:perf_hooks';
 import {runInNewContext} from 'node:vm';
 import {readResearchUiApp, researchUiAppAt} from './research-ui-app.mjs';
@@ -8,6 +9,7 @@ import {readResearchUiApp, researchUiAppAt} from './research-ui-app.mjs';
 // Deterministic production-controller/DOM-work checks, not rendered latency.
 // Layout getters below count requests for geometry; they do not simulate a browser.
 const app = await readResearchUiApp();
+const RebRequestTabs = createRequire(import.meta.url)('../apps/research-ui/request_tabs.js');
 const trafficParts = ['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js'];
 const traffic = (await Promise.all(trafficParts.map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   await readFile(new URL('../apps/research-ui/traffic_filter.js', import.meta.url), 'utf8') +
@@ -104,7 +106,7 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
   // Native rows carry no bodies; search covers URL, method and status only.
   elements.requestFilter.value = 'fixture-1.invalid';
   const context = {state, elements, document, URL, URLSearchParams, AbortController, AbortSignal, TextDecoder, TextEncoder, Uint8Array, stats,
-    matchMedia: () => ({matches: true}), fieldSets: {body: []},
+    matchMedia: () => ({matches: true}), fieldSets: {body: []}, RebRequestTabs,
     renderRequestCount() {}, renderEvidence() {},
     resetRequestSelection: () => { state.selectedRequestId = null; },
     renderInspector: () => { stats.inspector++; },
@@ -720,6 +722,69 @@ for (const change of [
   api.useStandalonePreview(); assert.equal(state.trafficRenderedView, null); assert.equal(state.requests.length, 0);
 }
 console.log('PASS Traffic selection reuses rendered search/sort/window; only rows in view plus overscan mount with list positions for assistive technology; no geometry reads, remounts or scroll writes on selection; keyboard across unmounted rows, focus hand-off and return, filters, exact-identity refusal, mutation refresh, partial/empty/evicted selection (controller/DOM model, not rendered UI)');
+
+// An empty list names the filters that emptied it, or the session's own state,
+// and never a capture that is not missing; Clear filters shows every row again.
+{
+  const strip = [], calls = [];
+  const t = fixture(app, traffic, 16, {renderNetworkNotice: () => calls.push('notice'), setHideBrowserInternal: hide => {
+    calls.push(`hide ${hide}`); t.state.trafficFlags = {...t.state.trafficFlags, hideInternal: hide}; t.api.renderRequests();
+  }});
+  const empty = () => t.elements.requestRows.children[0];
+  for (const request of t.state.requests) request.lastTimestamp = request.firstTimestamp;
+  t.state.trafficOverview = {render: (timeline, range, reason) => strip.push(timeline.first === null ? reason : 'drawn')};
+  t.elements.requestFilter.value = 'nothing-matches';
+  t.api.renderRequests();
+  assert.equal(empty().textContent, 'No requests match the filter nothing-matches.Clear filters');
+  assert.equal(strip.at(-1), 'No requests match', 'The timing strip does not call a filtered session one without a timeline');
+  const clear = empty().children[1];
+  clear.focus(); t.api.renderRequests();
+  assert.equal(empty().children[1], clear, 'A render that changes nothing keeps the button');
+  assert.equal(t.document.activeElement, clear);
+  Object.assign(t.state, {requestType: 'wasm', requestTabId: '1', requestDomain: 'fixture-1.invalid', trafficRange: {from: 100n, to: 200n},
+    trafficFlags: {invert: false, failed: true, thirdParty: true, hideInternal: true}});
+  t.api.renderRequests();
+  assert.equal(empty().children[0].textContent, 'No requests match the filter nothing-matches, type Wasm, the selected tab, ' +
+    'domain fixture-1.invalid, the time range, Failed, 3rd-party, and Hide internal.');
+  t.state.trafficFlags.invert = true; t.elements.requestFilter.value = 'fixture'; t.api.renderRequests();
+  assert.match(empty().textContent, /^No requests match the inverted filter fixture, /);
+  empty().children[1].click();
+  assert.equal(t.rows().length, 16, 'Clear filters shows every request');
+  assert.equal(strip.at(-1), 'drawn');
+  assert.deepEqual([t.state.requestType, t.state.requestTabId, t.state.requestDomain, t.state.trafficRange, t.elements.requestFilter.value], ['all', 'all', 'all', null, '']);
+  assert(Object.values(t.state.trafficFlags).every(on => !on));
+  assert.deepEqual(calls, ['hide false', 'notice']);
+  assert.equal(t.document.activeElement, t.elements.requestFilter, 'Focus moves to the filter once its button is gone');
+  t.state.requests = [];
+  for (const [change, text, blank] of [
+    [{sessionMode: 'live'}, "No requests yet. Open a page in the session's browser.", 'No request timeline yet'],
+    [{sessionMode: 'live', captureStopped: true}, 'No requests were recorded. Capture is stopped.', 'No requests recorded'],
+    [{sessionMode: 'live', sessionEnded: true}, 'This session ended without a recorded request.', 'No requests recorded'],
+    [{sessionMode: 'stored', events: [{}]}, 'This session has no recorded requests.', 'No requests recorded'],
+    [{sessionMode: 'stored', events: []}, 'No capture session is running.', 'No requests recorded']]) {
+    Object.assign(t.state, {captureStopped: false, sessionEnded: false, events: []}, change); t.api.renderRequests();
+    assert.deepEqual([empty().textContent, strip.at(-1)], [text, blank]);
+  }
+}
+// The controls: a column sorts up, then down, then back to capture order, and
+// a type and a domain narrow the list together.
+{
+  const button = dataset => ({dataset, listeners: [], setAttribute(key, value) { this[key] = value; }, addEventListener(_, call) { this.listeners.push(call); }, click() { this.listeners.forEach(call => call()); }});
+  const size = button({requestSort: 'size'}), time = button({requestSort: 'time'}), wasm = button({filter: 'wasm'}), all = button({filter: 'all'});
+  const state = {trafficSort: 'capture', trafficSortDirection: 1, requestType: 'all', requestDomain: 'all'};
+  const requestDomain = {...button({}), value: 'a.test'};
+  runInNewContext(part(app, "      document.querySelectorAll('.type-filter').forEach(button => button.addEventListener('click'", "      document.querySelectorAll('.request-flag") +
+    part(app, "      document.querySelectorAll('[data-request-sort]').forEach(button => button.addEventListener('click'", "      document.querySelector('#request-order')") +
+    part(app, "      elements.requestDomain.addEventListener('change'", '      elements.traceButton.addEventListener('),
+  {state, elements: {requestDomain}, renderRequests() {}, document: {querySelectorAll: selector => selector === '.type-filter' ? [all, wasm] : [size, time]}});
+  const pressed = [];
+  for (const press of [size, size, size, size, time]) { press.click(); pressed.push(`${state.trafficSort} ${state.trafficSortDirection}`); }
+  assert.deepEqual(pressed, ['size 1', 'size -1', 'capture -1', 'size 1', 'time 1']);
+  wasm.click(); requestDomain.click();
+  assert.deepEqual([state.requestType, state.requestDomain, wasm['aria-pressed']], ['wasm', 'a.test', 'true'], 'A domain keeps the type');
+  wasm.click(); assert.equal(state.requestDomain, 'a.test', 'A type keeps the domain');
+}
+console.log('PASS Traffic empty states name every active filter with one Clear filters, or the session\'s own state, in the list and the timing strip; column sort returns to capture order; type and domain combine (controller/DOM model, not rendered UI)');
 
 // The Traffic footer names bodies the session listed but did not keep: disk
 // reserve refusals, and an older browser's content budget. Its counts are the

@@ -25725,7 +25725,7 @@
               "string",
               "null"
             ],
-            "description": "The negotiated ALPN protocol, such as h2."
+            "description": "The negotiated ALPN protocol, such as h2; null when none was negotiated, as over plain HTTP."
           },
           "response_time_ns": {
             "oneOf": [
@@ -26398,7 +26398,8 @@
                     "count",
                     "first_time_ns",
                     "domains",
-                    "domains_truncated"
+                    "domains_truncated",
+                    "page"
                   ],
                   "additionalProperties": false,
                   "properties": {
@@ -26424,6 +26425,13 @@
                     "domains_truncated": {
                       "type": "boolean",
                       "description": "The tab has more domains than the eight its preview names; the domain facet with this tab_id lists every one."
+                    },
+                    "page": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The path field of the tab's newest main_frame row in the snapshot; null when no document of the tab was recorded."
                     }
                   }
                 }

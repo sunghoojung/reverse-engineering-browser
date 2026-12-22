@@ -24,13 +24,13 @@ mod pretty;
 #[path = "reb_api/session.rs"]
 mod session;
 
-use catalog::{describe, discovery, operations, read_only_eligible, specification};
+use catalog::{describe, describe_text, discovery, operations, read_only_eligible, specification};
 use cli::{Action, Options, check_timeout};
 use endpoint::{McpEndpointGuard, confirm_mcp_health, endpoint_text, resolve_mcp_endpoint};
 use exchange::{ExchangeRequest, bounded_http_error, exchange, ignored_filters, wait_allowance};
 use session::run_session;
 // The MCP server names these through `super::`.
-use catalog::{Operation, reference_target, resolve};
+use catalog::{Operation, missing_parameter, reference_target, resolve};
 use endpoint::probe_mcp_health;
 
 async fn run() -> Result<i32, Box<dyn std::error::Error>> {
@@ -131,7 +131,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 .get(&operation_id)
                 .ok_or_else(|| format!("Unknown operation: {operation_id}"))?;
             let detail = describe(&spec, operation, action.as_deref())?;
-            println!("{}", serde_json::to_string_pretty(&detail)?);
+            println!("{}", describe_text(&detail)?);
             Ok(0)
         }
         Action::Call {

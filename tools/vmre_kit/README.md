@@ -9,6 +9,7 @@ FILE=<session folder>/research-ui.endpoint
 python3 tools/vmre.py scan    --endpoint-file "$FILE"
 python3 tools/vmre.py recipe  --endpoint-file "$FILE" --permission full
 python3 tools/vmre.py program --endpoint-file "$FILE" --permission full
+python3 tools/vmre.py program --endpoint-file "$FILE" --permission full --function 575 --at 179936
 python3 tools/vmre.py inputs  --endpoint-file "$FILE" --permission full --confirm-page-code
 python3 tools/vmre.py builds  --endpoint-file "$FILE" --permission auto
 ```
@@ -23,6 +24,16 @@ python3 tools/vmre.py builds  --endpoint-file "$FILE" --permission auto
 
 A complete recording comes first and counts every step. Samples are used when
 there is none, and the output says which it was and whether steps are missing.
+Samples are of a `br_table` choosing an arm or a `call_indirect` choosing a
+function. With neither a recording nor samples, `scan` judges nothing and lists
+what it looked at and what the session holds that could contain an interpreter.
+
+`scan` ranks candidates. `program` prints the ordered steps of the first, or of
+`--function N [--at BYTE]`. A count covers every program that ran through the
+function. The steps of a `br_table` are its raw selectors: compiled code often
+subtracts the lowest case first, and `program` says what the code switches on.
+It does not convert them, and where the value comes through a table in memory no
+fixed offset exists.
 
 **Permission.** The default is `read-only`. The kit never asks for more than you
 gave it: each thing it could not read is a `NOT READ:` line with the reason, and

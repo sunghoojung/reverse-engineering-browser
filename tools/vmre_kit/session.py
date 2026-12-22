@@ -21,6 +21,8 @@ class Session:
         self.client, self.authorized = client, authorized
         self.missing: list[str] = []
         self.recorded = False       # the session has a recording, whole or not
+        self.streams = 0            # how many streams it lists
+        self.samples = 0            # dispatch samples read, usable or not
 
     def miss(self, what: str, why: str) -> None:
         line = f"{what}: {why}"
@@ -100,6 +102,14 @@ class Session:
 
     def artifacts(self, kind: str) -> list[dict]:
         return self.pages(f"{kind} artifacts", "get_artifacts", "artifacts", kind=kind)
+
+    def everything(self) -> list[dict]:
+        return self.pages("the artifacts", "get_artifacts", "artifacts")
+
+    def count(self, event_type: str) -> int:
+        """How many records of one type the session holds."""
+        summary = self.read("the event counts", "get_session_summary") or {}
+        return sum(int(row["count"]) for row in summary.get("events", {}).get("by_type", []) if row["type"] == event_type)
 
     def modules(self) -> dict[str, dict]:
         """Each captured Wasm module once, by digest, under its first artifact."""

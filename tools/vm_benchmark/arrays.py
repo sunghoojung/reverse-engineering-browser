@@ -15,6 +15,8 @@ import random
 import re
 import string
 
+from . import words as vocabulary
+
 _POP2 = "var b=m.s.pop(),a=m.s.pop();m.s.push({})"
 _NEXT = "m.c[m.p++]^K"
 
@@ -66,7 +68,7 @@ def accepted(parts: tuple[str, ...]) -> list[str]:
     words = ["+".join(chosen) for chosen in itertools.product(*(OPS[part][0].split("|") for part in parts))]
     if len(parts) == 2 and parts[0] in ("push", "load"):
         words += OPS[parts[1]][0].split("|")
-    return words
+    return vocabulary.or_inverse(words) if parts == ("lt", "jz") else words
 
 
 def build(program: str, seed: int, fused: bool = False, junk: bool = False) -> Build:

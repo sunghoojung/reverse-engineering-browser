@@ -49,6 +49,17 @@ FORPREP:loop_prepare TFORPREP:loop_prepare TFORCALL:loop_step|call TFORLOOP:loop
 CLOSURE:new_object VARARG:other VARARGPREP:other""")
 
 
+INVERSE = {"compare_lt": "compare_ge", "compare_ge": "compare_lt", "compare_le": "compare_gt",
+           "compare_gt": "compare_le", "compare_eq": "compare_ne", "compare_ne": "compare_eq"}
+
+
+def or_inverse(found: list[str]) -> list[str]:
+    """For a handler that jumps when its comparison fails: naming the opposite comparison, the one
+    under which it jumps, is as right."""
+    return found + [f"{INVERSE[compare]}+{jump}" for compare, _, jump in (word.partition("+") for word in found)
+                    if compare in INVERSE and jump]
+
+
 def known(word: str) -> bool:
     """One word, or `a+b` for a handler that does two operations."""
     return all(part in VOCABULARY for part in word.split("+"))

@@ -53,7 +53,8 @@ def accepted(op: str) -> list[str]:
     fetches or copies a value, the second word alone is right too."""
     parts = [EXTRA.get(part, "|".join(vocabulary.owned(part))).split("|") for part in op.split("+")]
     found = ["+".join(chosen) for chosen in itertools.product(*parts)]
-    return found + (parts[1] if len(parts) == 2 and op.split("+")[0] in ("push", "load", "dup") else [])
+    found += parts[1] if len(parts) == 2 and op.split("+")[0] in ("push", "load", "dup") else []
+    return vocabulary.or_inverse(found) if op.endswith("+jz") else found
 
 
 def _emit(asm, code: list) -> None:

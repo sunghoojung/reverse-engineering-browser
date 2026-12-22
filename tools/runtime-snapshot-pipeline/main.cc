@@ -13,7 +13,6 @@
 
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
-#include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
 
 // This pipeline reads no request bodies.
@@ -28,6 +27,7 @@ bool reb::NativeRequestBodyReader::Start(network::ResourceRequestBody&,
 
 namespace {
 constexpr std::uint64_t kSession = 42;
+constexpr std::size_t kDistinct = 2000;
 constexpr auto kVmMask = reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kVm);
 constexpr auto kForever = std::numeric_limits<std::uint64_t>::max();
 reb::NativeProbeQueue renderer_queue;
@@ -118,11 +118,12 @@ int main(int argc, char* argv[]) {
   std::array<std::uint8_t, 32> bytes{1, 7, 2, 3, 0};
   reb::NativeRuntimeScript script{9, false, source_bytes};
   auto capture = [&] { renderer.CaptureRuntimeTypedArray(7, 8, "", bytes, script); };
-  // Spends every snapshot of the configuration. A repeat takes none of them,
-  // and a content past the last is not sent.
+  // Far more distinct contents than any earlier count limit, each with a
+  // repeat that is not sent.
   auto capture_all = [&] {
-    for (std::size_t index = 0; index <= reb::kRuntimeTypedArrayMaxSnapshots; ++index) {
-      bytes.back() = static_cast<std::uint8_t>(index);
+    for (std::size_t index = 0; index < kDistinct; ++index) {
+      bytes[30] = static_cast<std::uint8_t>(index >> 8U);
+      bytes[31] = static_cast<std::uint8_t>(index);
       capture();
       capture();
     }
@@ -134,14 +135,14 @@ int main(int argc, char* argv[]) {
     assert(artifact_calls == 1 && socket.transfers.size() == 2);
     assert(renderer.RuntimeScriptSourceNeeded(7, 9));
     capture_all();
-    assert(socket.transfers.size() == 3 + reb::kRuntimeTypedArrayMaxSnapshots);
+    assert(socket.transfers.size() == 3 + kDistinct);
   } else if (mode == "reconfigured") {
     reconfigure_after_accept = true;
     capture();
     assert(artifact_calls == 0 && socket.transfers.empty());
     assert(renderer.RuntimeScriptSourceNeeded(7, 9));
     capture_all();
-    assert(socket.transfers.size() == 1 + reb::kRuntimeTypedArrayMaxSnapshots);
+    assert(socket.transfers.size() == 1 + kDistinct);
   } else if (mode == "full-ring") {
     for (std::size_t index = 0; index < reb::kNativeProbeQueueCapacity; ++index)
       assert(renderer_queue.TryPush({}));

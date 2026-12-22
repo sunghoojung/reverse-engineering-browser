@@ -15,13 +15,13 @@ from unittest.mock import patch
 
 HELPER = Path(__file__).with_name("write-release-pair.py")
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-TAG = "v0.6.0"
-# An unchanged earlier build keeps that release's name; v0.5.1 stands in for one.
-BRAVE_TAG = "v0.5.1"
+TAG = "v0.6.1"
+# An unchanged earlier build keeps that release's name; v0.6.0 stands in for one.
+BRAVE_TAG = "v0.6.0"
 NAME = f"Brave-Browser-Development-{BRAVE_TAG}-macos-arm64"
 CDHASH = "c" * 40
 BUILD = "b" * 40
-SOURCE_URL = "https://github.com/sunghoojung/reverse-engineering-browser/releases/download/preview-0.5.1"
+SOURCE_URL = "https://github.com/sunghoojung/reverse-engineering-browser/releases/download/brave-0.6.0-5d0a797"
 
 
 def pin_script(**values):
@@ -44,7 +44,7 @@ class ReleasePair(unittest.TestCase):
         self.output = self.root / "build/release-pair"
         self.output.mkdir(parents=True)
         self.info = {
-            "CFBundleShortVersionString": "0.6.0",
+            "CFBundleShortVersionString": "0.6.1",
             "OriginTraceReleaseType": "paired",
         }
         self.plist = self.root / "apps/research-ui/macos/Info.plist"
@@ -59,7 +59,7 @@ class ReleasePair(unittest.TestCase):
             "schema": "reb-brave-distribution-provenance-v1", "release": BRAVE_TAG,
             "artifact": f"{NAME}.zip", "sha256": self.helper.digest(self.brave),
             "build_source_commit": BUILD, "app_cdhash": CDHASH,
-            "pins": {"brave_core": "v1.95.52", "chromium": "151.0.7922.108"},
+            "pins": {"brave_core": "v1.99.57", "chromium": "157.0.8103.79", "v8": "307108153d1e"},
         }
         self.pin = {}
         self.write_provenance(self.browser)
@@ -112,45 +112,69 @@ class ReleasePair(unittest.TestCase):
         downloads = f"{self.helper.REPOSITORY}/releases/download/{TAG}"
         for phrase in [f"{downloads}/{NAME}.zip", f"{downloads}/{NAME}.provenance.json",
                        f"{downloads}/SHA256SUMS-{TAG}.txt", CDHASH, "a" * 40,
-                       "Brave v1.95.52 and Chromium 151.0.7922.108", "not an official Brave release",
-                       "not Apple-notarized", "consumer services", "dormant", "since v0.5.2",
-                       "first published with v0.5.1", "Flow workspace", "byte for byte",
-                       "Before v0.5.1 was published", "REB_NATIVE_WASM_CALL_INDIRECT",
+                       "Brave v1.99.57 and Chromium 157.0.8103.79", "not an official Brave release",
+                       "not Apple-notarized", "consumer services", "dormant", "## Changes since v0.6.0",
+                       "first published with v0.6.0", "Complete recording", "byte for byte",
+                       "Before v0.6.0 was published", "REB_NATIVE_WASM_CALL_INDIRECT",
                        "defines every native V8 flag", "`REB_NATIVE_QUIET_MODE=0`"]:
             self.assertIn(phrase, notes)
         self.assertNotIn("\u2014", notes)
         self.assertNotIn("a new Brave Browser Development build", notes)
         self.assertNotIn("Checked live on this build", notes)
+        pair = json.loads((self.output / f"Origin-Trace-Brave-{TAG}.provenance.json").read_text())
+        self.assertIn("Guest-state adapters, JavaScript dispatch sites and Finder automatic launch "
+                      "were not exercised live", pair["pairing"]["limits"])
 
-    def test_browser_built_for_this_release_is_described_as_new(self):
+    def rebuild_for_this_release(self, pins=None):
+        """Name the browser for TAG, as a build made for this release is."""
         name = f"Brave-Browser-Development-{TAG}-macos-arm64"
         self.brave = self.brave.rename(self.brave.with_name(f"{name}.zip"))
         self.provenance.unlink()
         self.provenance = self.provenance.with_name(f"{name}.provenance.json")
-        self.write_provenance({**self.browser, "release": TAG, "artifact": f"{name}.zip"})
+        browser = {**self.browser, "release": TAG, "artifact": f"{name}.zip"}
+        if pins is not None:
+            browser["pins"] = pins
+        self.write_provenance(browser)
         self.write_pin(brave_name=name)
-        accepted = self.helper.ACCEPTED_LIVE[:2]
+        return name
+
+    def test_browser_built_for_this_release_is_described_as_new(self):
+        name = self.rebuild_for_this_release()
+        claims = self.helper.PENDING_LIVE or self.helper.ACCEPTED_LIVE
+        accepted = claims[:2]
         with patch.object(self.helper, "PENDING_LIVE", ()), patch.object(
                 self.helper, "ACCEPTED_LIVE", accepted):
             self.run_helper()
         notes = (self.output / "release-notes.md").read_text()
         self.assertIn("a new Brave Browser Development build", notes)
-        self.assertIn("up from Brave v1.95.52 on Chromium 151.0.7922.108", notes)
+        # The same pins as the previous release: a rebuild, not an upgrade.
+        self.assertIn("a new build of Brave v1.99.57 on Chromium 157.0.8103.79, the same pins "
+                      "as v0.6.0", notes)
+        self.assertNotIn("up from", notes)
         self.assertIn("## Checked live on this build", notes)
         for claim in accepted:
             self.assertIn(f"- {claim}\n", notes)
-        self.assertNotIn(self.helper.ACCEPTED_LIVE[2], notes)
+        self.assertNotIn(claims[2], notes)
         self.assertNotIn("byte for byte", notes)
         self.assertNotIn("\u2014", notes)
         self.assertTrue((self.output / f"{name}.zip").exists())
+        pair = json.loads((self.output / f"Origin-Trace-Brave-{TAG}.provenance.json").read_text())
+        self.assertIn("Finder automatic launch was not exercised live", pair["pairing"]["limits"])
+        self.assertFalse(any("Guest-state" in limit for limit in pair["pairing"]["limits"]))
+
+    def test_browser_built_from_new_pins_names_the_previous_browser(self):
+        self.rebuild_for_this_release({"brave_core": "v1.101.12", "chromium": "159.0.8240.31"})
+        with patch.object(self.helper, "PENDING_LIVE", ()), patch.object(
+                self.helper, "ACCEPTED_LIVE", ()):
+            self.run_helper()
+        notes = (self.output / "release-notes.md").read_text()
+        self.assertIn("Brave v1.101.12 on Chromium 159.0.8240.31, up from Brave v1.99.57 on "
+                      "Chromium 157.0.8103.79", notes)
+        self.assertNotIn("the same pins", notes)
+        self.assertIn("pinned Brave v1.101.12 and Chromium 159.0.8240.31", notes)
 
     def test_new_browser_with_claims_pending_live_acceptance_is_refused(self):
-        name = f"Brave-Browser-Development-{TAG}-macos-arm64"
-        self.brave = self.brave.rename(self.brave.with_name(f"{name}.zip"))
-        self.provenance.unlink()
-        self.provenance = self.provenance.with_name(f"{name}.provenance.json")
-        self.write_provenance({**self.browser, "release": TAG, "artifact": f"{name}.zip"})
-        self.write_pin(brave_name=name)
+        name = self.rebuild_for_this_release()
         with patch.object(self.helper, "PENDING_LIVE", ("A claim not yet run live.",)), \
                 self.assertRaisesRegex(ValueError, "pending live acceptance"):
             self.run_helper()
@@ -158,12 +182,7 @@ class ReleasePair(unittest.TestCase):
         self.assertFalse((self.output / "release-notes.md").exists())
 
     def test_new_browser_with_no_accepted_claim_says_so(self):
-        name = f"Brave-Browser-Development-{TAG}-macos-arm64"
-        self.brave = self.brave.rename(self.brave.with_name(f"{name}.zip"))
-        self.provenance.unlink()
-        self.provenance = self.provenance.with_name(f"{name}.provenance.json")
-        self.write_provenance({**self.browser, "release": TAG, "artifact": f"{name}.zip"})
-        self.write_pin(brave_name=name)
+        self.rebuild_for_this_release()
         with patch.object(self.helper, "PENDING_LIVE", ()), patch.object(
                 self.helper, "ACCEPTED_LIVE", ()):
             self.run_helper()
@@ -171,11 +190,11 @@ class ReleasePair(unittest.TestCase):
         self.assertIn("No browser capture beyond startup is claimed", notes)
 
     def test_browser_built_for_a_later_release_is_rejected(self):
-        name = "Brave-Browser-Development-v0.6.1-macos-arm64"
+        name = "Brave-Browser-Development-v0.6.2-macos-arm64"
         self.brave = self.brave.rename(self.brave.with_name(f"{name}.zip"))
         self.provenance.unlink()
         self.provenance = self.provenance.with_name(f"{name}.provenance.json")
-        self.write_provenance({**self.browser, "release": "v0.6.1", "artifact": f"{name}.zip"})
+        self.write_provenance({**self.browser, "release": "v0.6.2", "artifact": f"{name}.zip"})
         self.write_pin(brave_name=name)
         with self.assertRaises(ValueError):
             self.run_helper()
@@ -204,7 +223,7 @@ class ReleasePair(unittest.TestCase):
         for key, value in [("source_url", "PLACEHOLDER"), ("brave_sha256", "PLACEHOLDER"),
                            ("provenance_sha256", "PLACEHOLDER"), ("build_source", "PLACEHOLDER"),
                            ("source_url", "https://example.invalid/releases/download/x"),
-                           ("brave_name", "Brave-Browser-Development-v0.6.1-macos-arm64")]:
+                           ("brave_name", "Brave-Browser-Development-v0.6.2-macos-arm64")]:
             with self.subTest(key=key, value=value):
                 self.write_pin(**{key: value})
                 with self.assertRaises(ValueError):
@@ -285,6 +304,20 @@ class RepositoryPin(unittest.TestCase):
         publish.loader.exec_module(reviewed)
         self.assertEqual((reviewed.REVIEWED_TAG, reviewed.REVIEWED_BRAVE_TAG), (version, brave))
         self.assertEqual(self.info["OriginTraceReleaseType"], "paired")
+        self.assertLess(self.helper.version_key(self.helper.PREVIOUS_RELEASE),
+                        self.helper.version_key(version))
+
+    def test_checked_in_claims_are_notes_lines(self):
+        """Each claim becomes one notes line, as is, once it is accepted."""
+        claims = [*self.helper.PENDING_LIVE, *self.helper.ACCEPTED_LIVE]
+        self.assertEqual(len(claims), len(set(claims)))
+        for claim in claims:
+            with self.subTest(claim=claim[:40]):
+                self.assertIsInstance(claim, str)
+                self.assertTrue(claim.endswith("."))
+                self.assertNotIn("\n", claim)
+                self.assertNotIn("\u2014", claim)
+                self.assertEqual(claim.count("`") % 2, 0)
 
     def test_shell_refuses_placeholders_before_any_work(self):
         with tempfile.TemporaryDirectory() as directory:

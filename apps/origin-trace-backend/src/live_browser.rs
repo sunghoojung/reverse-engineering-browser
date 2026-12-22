@@ -11,6 +11,7 @@ use crate::{
 use base64::Engine;
 use serde_json::{Value, json};
 use std::{
+    os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -23,6 +24,11 @@ use std::{
 /// not be captured. Stopping the relay before then keeps a busy capture
 /// browser running.
 const RELAY_DEADLINE: Duration = Duration::from_secs(15);
+/// Launches of the relay while each one is killed before it can hand the URL
+/// over. macOS can start a browser from the copy of its own bundle that
+/// Chromium keeps while it runs, and a component build cannot load its
+/// libraries from there.
+const RELAY_LAUNCHES: u32 = 3;
 /// Time for the end response to reach the caller before the launcher stops
 /// this backend with the rest of the session.
 const END_GRACE: Duration = Duration::from_millis(300);
@@ -169,33 +175,40 @@ impl LiveBrowser {
             .with_code(Code::TargetUnavailable));
         };
         let before = event_query::current_boundary(&self.store).unwrap_or(0);
-        let mut relay = tokio::process::Command::new(binary)
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .args(RELAY_ISOLATION)
-            .arg(url.as_str())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()?;
-        match tokio::time::timeout(RELAY_DEADLINE, relay.wait()).await {
-            Ok(Ok(status)) if status.success() => {}
-            Ok(Ok(_)) | Ok(Err(_)) => {
-                return Err(Error::new(
-                    502,
-                    "The capture browser did not accept the URL. Nothing else was started.",
-                )
-                .with_code(Code::DependencyUnavailable));
-            }
-            // The relay may have handed the URL over before it was stopped,
-            // so the page can still open; nothing else about the session
-            // changed.
-            Err(_) => {
-                let _ = relay.kill().await;
-                return Err(Error::conflict(
-                    "The capture browser did not take the URL within 15 seconds, so the launch relaying it was stopped before Chromium could replace a busy browser. The page may still open, and the session is still running.",
-                )
-                .with_code(Code::CommandOutcomeUnknown));
+        let deadline = tokio::time::Instant::now() + RELAY_DEADLINE;
+        let mut launches = 1;
+        loop {
+            let mut relay = tokio::process::Command::new(binary)
+                .arg(format!("--user-data-dir={}", profile.display()))
+                .args(RELAY_ISOLATION)
+                .arg(url.as_str())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()?;
+            match tokio::time::timeout_at(deadline, relay.wait()).await {
+                Ok(Ok(status)) if status.success() => break,
+                Ok(Ok(status)) if status.signal().is_some() && launches < RELAY_LAUNCHES => {
+                    launches += 1;
+                }
+                Ok(Ok(_)) | Ok(Err(_)) => {
+                    return Err(Error::new(
+                        502,
+                        "The capture browser did not accept the URL. Nothing else was started.",
+                    )
+                    .with_code(Code::DependencyUnavailable));
+                }
+                // The relay may have handed the URL over before it was stopped,
+                // so the page can still open; nothing else about the session
+                // changed.
+                Err(_) => {
+                    let _ = relay.kill().await;
+                    return Err(Error::conflict(
+                        "The capture browser did not take the URL within 15 seconds, so the launch relaying it was stopped before Chromium could replace a busy browser. The page may still open, and the session is still running.",
+                    )
+                    .with_code(Code::CommandOutcomeUnknown));
+                }
             }
         }
         if Self::holder(profile) != Some(holder) {

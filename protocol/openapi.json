@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Origin Trace local HTTP API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "Source-backed description of the Origin Trace Rust backend HTTP interface. Not a new server or a promise of full native-app parity. No credential authentication is implemented. Every /api/ request and every POST requires Host to name localhost, 127.0.0.1 or ::1 with the exact listening port; cross-site Sec-Fetch-Site is rejected. If Origin is present it must be HTTP, local, same port, without credentials/query/fragment. Nonbrowser CLI clients can omit Origin. Use local access only. Schemas explicitly marked partial retain source-specific gaps; x-max-utf8-bytes is documentary, not a standard JSON Schema validator keyword."
   },
   "servers": [
@@ -25134,7 +25134,7 @@
           },
           "queue_drops": {
             "$ref": "#/components/schemas/Uint64String",
-            "description": "Sum of validated gap-record drop counts within event_window scope. May overlap sequence gaps. Scope store is the whole-capture total; a bounded tail is not."
+            "description": "Events a full queue refused: the sum of the counts that gap records carry within event_window scope, one for a payload that is no count. A gap record that names a reason is in named_gaps and not here (API version 1.0.0 also counted it here, as one). May overlap sequence gaps. Scope store is the whole-capture total; a bounded tail is not."
           },
           "queue_drops_saturated": {
             "type": "boolean"
@@ -50491,7 +50491,7 @@
       },
       "NamedGaps": {
         "type": "array",
-        "description": "Every (category, reason) pair of the gap markers whose payload names a producer reason, such as native_guest_sample_limit, in first-seen order. They also count in queue_drops.",
+        "description": "Every (category, reason) pair of the gap markers whose payload names a producer reason, such as native_guest_sample_limit, in first-seen order: omissions a producer declares, which queue_drops does not count.",
         "items": {
           "type": "object",
           "additionalProperties": false,

@@ -49,7 +49,7 @@ skills under `.agents/skills/`.
   and the example snippet for the local synthetic page
 - [Fast local Brave builds](development/fast-browser-builds.md)
 - [Origin Trace + Brave paired release](development/paired-release.md):
-  the v0.6.0 build-day runbook, browser build, provenance, pinned hosting,
+  the v0.6.1 build runbook, browser build, provenance, pinned hosting,
   pairing pin and publication
 - [Brave distribution builds](development/brave-distribution.md)
 - [Filter lists for one session](development/brave-filter-lists.md): Shields'

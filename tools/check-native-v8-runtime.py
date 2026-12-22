@@ -266,8 +266,14 @@ TEST_NAMES = [
     "test-reb-wasm-dispatch-skip/RebWasmSkipPreservesLiveValues",
     "test-reb-wasm-dispatch-skip/RebWasmGuestCaptureIsNeverSkipped",
     "test-reb-wasm-dispatch-skip/RebWasmSkipRefusesWrongUse",
-    "test-reb-wasm-dispatch-skip/RebWasmSkipIsOneIsolate",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipIsOneGroup",
     "test-reb-wasm-dispatch-skip/RebWasmSkippedDispatchCostIsPrinted",
+    "test-reb-wasm-footprint/RebWasmHostCallsAreCounted",
+    "test-reb-wasm-footprint/RebWasmHostCallsAcrossJavaScript",
+    "test-reb-wasm-footprint/RebWasmProbesOffEmitNothing",
+    "test-reb-wasm-footprint/RebWasmEntryCostIsPrinted",
+    "test-reb-wasm-footprint/RebWasmFarApartInstructionsKeepTheirSkips",
+    "test-reb-wasm-footprint/RebWasmGroupCostIsPrinted",
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
     "test-reb-wasm-flow/RebWasmSiteBrLoop",
@@ -535,8 +541,10 @@ def check_every_listed_test_file_runs():
         (("0035-measure-recording-inputs-alone.patch", "0038-record-inputs-alone-by-flag.patch",
           "0042-name-wrappers-as-host-objects.patch"), "test-reb-light-recording", 14),
         (("0036-replay-a-page-on-a-global-from-a-dump.patch",), "test-reb-replay-globals", 1),
-        (("0037-skip-refused-wasm-dispatch.patch",), "wasm/test-reb-wasm-dispatch-skip", 8),
         (("0040-observe-dispatch-in-worker-isolates.patch",), "test-reb-js-dispatch-workers", 4),
+        (("0037-skip-refused-wasm-dispatch.patch", "0041-shrink-wasm-capture-footprint.patch"),
+         "wasm/test-reb-wasm-dispatch-skip", 8),
+        (("0041-shrink-wasm-capture-footprint.patch",), "wasm/test-reb-wasm-footprint", 5),
     ):
         written = set()
         for patch_name in patch_names:

@@ -74,7 +74,7 @@ and only the sessions of failed cases are kept there.
 | `--case NAME` | Run one case (`plain`, `js-vm`, `wasm-vm`, `dom`, `fetch`, `worker`, `iframe`), repeatable |
 | `--replay-program PATH` | Replay the page's streams with `tools/replay-recording.py` and this `reb-replay`. It runs the recorded code of these owned pages again. Without it, replay is not checked |
 | `--replay-global PATH` | The `tools/global-shape` dump of the browser under test, passed to the replay |
-| `--light` | A light recording instead. Every case is "not run" until `reb-api` has the option |
+| `--light` | A light recording instead ([below](#the-light-recording)). A case passes when nothing failed and every outside input is held; it shows as `inputs held`, never `complete`, and no replay is tried |
 
 The time column is the page's own clock from its script's start to its answer. The
 pages are small, so read the ratio as a rough size of the slowdown, not a
@@ -176,7 +176,7 @@ in `incomplete`; either is a finding, not noise.
 When the session ends the launcher prints one line and writes the report:
 
 ```text
-Recording COMPLETE (N of N streams are whole). Report: <session>/recording-verification.txt
+Recording COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run); N of N streams are whole. Report: <session>/recording-verification.txt
 ```
 
 That is the pass, with all of these true:

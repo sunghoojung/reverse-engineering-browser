@@ -5,7 +5,7 @@ use super::{
     records::{
         canonical, context_token, decode_response_body, decode_target, extension_link, length,
         memory_cache, memory_cache_resource, memory_cache_target, mime_class, network_target,
-        resource, response_metadata, scoped_target, tab_link,
+        resource, response_metadata, scoped_target, shields_outcome, tab_link,
     },
     text,
 };
@@ -40,6 +40,7 @@ impl Row {
             decoded: None,
             cache: false,
             worker_served: false,
+            shields: None,
             memory_cache: false,
             static_data: false,
             memory_cache_source: None,
@@ -284,6 +285,9 @@ pub(super) fn fold_lifecycle(
         });
     }
     let response = (kind == "response_started").then(|| response_metadata(&payload));
+    if let Some(shields) = shields_outcome(kind, version, &payload, event) {
+        row.shields = Some(shields.into());
+    }
     row.redirected |= kind == "request_redirected";
     if kind == "response_started"
         && let Some(sequence) = canonical(&event["sequence_number"], true)

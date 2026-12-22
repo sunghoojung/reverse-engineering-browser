@@ -341,6 +341,13 @@ function trafficNetError(code) {
 // Pending, Failed and a renderer-only row read differently; 3xx, 4xx and 5xx have their own colors.
 function trafficStatusCell(request) {
   const code = Number(request.status);
+  if (request.shields === 'blocked') {
+    return {text: 'Blocked', className: 'status-error', title: 'Blocked by Shields. The request never reached the server.'};
+  }
+  if (request.shields === 'replaced') {
+    return {text: 'Replaced', className: 'status-redirect',
+      title: `Shields answered this request with a stand-in${Number.isInteger(code) ? ` (HTTP ${code})` : ''}. The server did not send it.`};
+  }
   if (request.failed) {
     return {text: 'Failed', className: 'status-error', title: request.errorCode
       ? `Failed: ${trafficNetError(request.errorCode)}.` : 'Request failed. Inspect the retained response state for details.'};
@@ -468,7 +475,8 @@ function renderTrafficDetails(container, request, notice = '', targetView = null
   if (!request) return;
   const fullTarget = request.urlTruncated && targetView?.status === 'ready' && targetView.complete;
   const values = [trafficRequestUrl(request, targetView),
-    request.documentUrl ?? 'Not captured', request.method, request.failed ? 'Failed' : request.endLost ? 'End lost'
+    request.documentUrl ?? 'Not captured', request.method, request.shields === 'blocked' ? 'Blocked by Shields'
+      : request.shields === 'replaced' ? 'Answered by Shields with a stand-in' : request.failed ? 'Failed' : request.endLost ? 'End lost'
       : request.status === 'finished' ? `Finished · no HTTP status${request.staticData ? ' (archive resource)' : ''}`
       : request.status === 'pending'
       ? `${Number.isInteger(request.provisionalStatus) ? `Pending · provisional HTTP ${request.provisionalStatus}` : 'Pending'}${

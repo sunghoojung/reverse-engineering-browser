@@ -52,6 +52,31 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeCompiledScriptScope final {
   bool active_;
 };
 
+// Held by Brave's cosmetic filter handler around the scripts it runs in a
+// page: its isolated-world scripts and the inline script one of them inserts
+// into the main world. Both run before the holder returns, on the same thread.
+// `running_microtasks` says whether V8 is draining microtasks, when the
+// compile is the page's own (a MutationObserver reacting to what Shields
+// changed). Without an artifact capture the scope touches no thread-local.
+class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeShieldsScope final {
+ public:
+  using RunningMicrotasks = bool (*)();
+  explicit NativeShieldsScope(RunningMicrotasks running_microtasks) noexcept;
+  NativeShieldsScope(const NativeShieldsScope&) = delete;
+  NativeShieldsScope& operator=(const NativeShieldsScope&) = delete;
+  ~NativeShieldsScope();
+
+  // Whether Shields injected this compile. Only what Shields does counts: any
+  // compile in an isolated world, and an inline script in the main world, never
+  // during a microtask. A handler the page's markup carries, or an eval in a
+  // listener that Shields' change happened to fire, stays the page's.
+  [[nodiscard]] static bool Injected(const NativeCompiledScript& script) noexcept;
+
+ private:
+  RunningMicrotasks previous_ = nullptr;
+  bool active_ = false;
+};
+
 // Puts what the scope names on the record a compile callback is building. The
 // callback runs before the compiling call returns, on the compiling thread, so
 // the scope is the one Blink set for this text. The attribute name is copied

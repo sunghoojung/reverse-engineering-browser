@@ -44,7 +44,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/3";
+const LAYOUT: &str = "reb-request-index-v2/4";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -195,6 +195,9 @@ struct Row {
     decoded: Option<i64>,
     cache: bool,
     worker_served: bool,
+    /// Shields refused the request (`blocked`) or answered it themselves
+    /// (`replaced`); protocol/native-network-v3.md.
+    shields: Option<String>,
     /// A `memory_cache_reuse` row (protocol/native-network-v3.md) and its
     /// static-data flag.
     memory_cache: bool,

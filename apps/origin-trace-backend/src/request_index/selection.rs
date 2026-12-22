@@ -156,6 +156,7 @@ impl RequestIndex {
             "records": row.records,
             "transfer_size": row.transfer, "resource_size": row.decoded,
             "from_cache": row.cache, "from_service_worker": row.worker_served,
+            "shields": row.shields,
             "mime_type": row.mime, "protocol": row.protocol,
             "response_time_ns": row.response_ns.map(|time| time.to_string()),
             "error_code": outcome(&row).3, "loader_observed": row.loader, "initiator": initiator(&row),

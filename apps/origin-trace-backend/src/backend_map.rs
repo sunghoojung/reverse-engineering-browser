@@ -268,6 +268,9 @@ struct Coverage {
     internal: u64,
     scripts_read: u64,
     scripts_unreadable: u64,
+    shields_blocked: u64,
+    shields_replaced: u64,
+    shields_scripts: u64,
 }
 
 /// One HAR entry seen through what rules may read.
@@ -295,6 +298,28 @@ struct Finding {
     captures: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
+/// The digests of the scripts Shields ran in pages.
+pub(crate) fn shields_texts(manifest: &[Value]) -> BTreeSet<String> {
+    manifest
+        .iter()
+        .filter(|artifact| artifact["capture_origin"] == "shields_injected")
+        .filter_map(|artifact| artifact["sha256"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Whether a script artifact holds code Shields added: the injected script
+/// itself, or the copy a stack or an allocation kept of it. A response or a
+/// compile of the page's own with the same text stays the page's.
+pub(crate) fn from_shields(artifact: &Value, shields_texts: &BTreeSet<String>) -> bool {
+    match artifact["capture_origin"].as_str() {
+        Some("shields_injected") => true,
+        Some("stack_script" | "runtime_allocating_script") => artifact["sha256"]
+            .as_str()
+            .is_some_and(|sha256| shields_texts.contains(sha256)),
+        _ => false,
+    }
+}
+
 /// Everything one walk of a session's rows has gathered.
 #[derive(Default)]
 pub(crate) struct Map {
@@ -318,6 +343,7 @@ impl Map {
         let row_id = row["id"].as_str().unwrap_or("").to_owned();
         let request_type = row["type"].as_str().unwrap_or("other").to_owned();
         let last = entries.len().saturating_sub(1);
+        let shields = row["shields"].as_str();
         for (position, entry) in entries.iter().enumerate() {
             self.coverage.entries += 1;
             let reb = &entry["_reb"];
@@ -367,8 +393,20 @@ impl Map {
                 })
                 .unwrap_or_default();
             let final_hop = position == last;
-            let response = &entry["response"];
-            let mime = if final_hop {
+            // A stand-in Shields answered with says nothing about the server,
+            // so only what the page sent is read from that entry.
+            let stand_in = final_hop && shields == Some("replaced");
+            if stand_in {
+                self.coverage.shields_replaced += 1;
+            } else if final_hop && shields == Some("blocked") {
+                self.coverage.shields_blocked += 1;
+            }
+            let response = if stand_in {
+                &Value::Null
+            } else {
+                &entry["response"]
+            };
+            let mime = if final_hop && !stand_in {
                 row["mime_type"].as_str().unwrap_or("")
             } else {
                 ""
@@ -383,9 +421,9 @@ impl Map {
                 &entry["request"]["headers"],
                 &mut self.coverage.withheld_values,
             );
-            if response_headers.is_empty() {
+            if response_headers.is_empty() && !stand_in {
                 self.coverage.no_response_headers += 1;
-            } else {
+            } else if !stand_in {
                 self.coverage.response_headers += 1;
             }
             let content = &response["content"];
@@ -399,7 +437,7 @@ impl Map {
                     None
                 }
                 _ => {
-                    if final_hop {
+                    if final_hop && !stand_in {
                         self.coverage.bodies_absent += 1;
                     }
                     None
@@ -415,12 +453,15 @@ impl Map {
             if request_body.is_some() {
                 self.coverage.request_bodies_read += 1;
             }
-            let address: Option<IpAddr> = entry["serverIPAddress"].as_str().and_then(|text| {
-                text.trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .parse()
-                    .ok()
-            });
+            let address: Option<IpAddr> = entry["serverIPAddress"]
+                .as_str()
+                .filter(|_| !stand_in)
+                .and_then(|text| {
+                    text.trim_start_matches('[')
+                        .trim_end_matches(']')
+                        .parse()
+                        .ok()
+                });
             let providers = address
                 .map(|address| {
                     self.providers
@@ -559,6 +600,11 @@ impl Map {
     /// The hosts the walk of rows saw, so scripts can be kept to them.
     pub(crate) fn hosts(&self) -> BTreeSet<String> {
         self.hosts.keys().cloned().collect()
+    }
+
+    /// A script Shields ran in the page, which is left out of the map.
+    pub(crate) fn script_from_shields(&mut self) {
+        self.coverage.shields_scripts += 1;
     }
 
     /// A script artifact that could not be read whole and verified.

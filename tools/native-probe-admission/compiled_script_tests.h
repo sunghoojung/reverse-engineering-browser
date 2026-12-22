@@ -711,6 +711,80 @@ void CompiledScriptUndeliveredTextIsMarkedAndSentAgain() {
   assert(RetentionOf(LastCompiledScript()) == Value(Retention::kDuplicate));
 }
 
+// Whether the fake V8 is draining microtasks, for the Shields scope tests.
+bool shields_in_microtasks = false;
+bool ShieldsInMicrotasks() {
+  return shields_in_microtasks;
+}
+
+// What Brave's Shields injected is named on its record and its artifact, and
+// the page's own compiles beside it are not.
+void CompiledScriptShieldsInjectionIsNamed() {
+  using reb::NativeShieldsScope;
+  ConfigureCompiledScripts(true);
+  shields_in_microtasks = false;
+  const auto source = ScriptBytes(20);
+  std::uint32_t id = 900;
+  const auto record = [&](NativeCompiledScriptKind kind, std::uint32_t world,
+                          NativeCompiledScriptOrigin origin, std::span<const std::uint8_t> text) {
+    auto script = CompiledScript(kind, ++id, text);
+    script.world_id = world;
+    script.origin = origin;
+    sink.RecordCompiledScript(script);
+    return LastCompiledScript();
+  };
+  const auto injected = [](const reb::CompiledScriptPayload& payload) {
+    const bool flagged = (payload.flags & reb::kCompiledScriptFlagShieldsInjected) != 0;
+    assert(payload.protocol_version == (flagged ? reb::kCompiledScriptShieldsPayloadVersion
+                                                : reb::kCompiledScriptPayloadVersion));
+    return flagged;
+  };
+  constexpr std::uint32_t kIsolated = 1002;
+  using Kind = NativeCompiledScriptKind;
+  using Origin = NativeCompiledScriptOrigin;
+
+  // Without the scope nothing is Shields', whatever its world.
+  assert(!injected(record(Kind::kScript, kIsolated, Origin::kUnknown, source)));
+  assert(!injected(record(Kind::kScript, 0, Origin::kInline, source)));
+
+  // The page's copy of a text is stored before Shields compiles the same one:
+  // each gets an artifact of its own origin.
+  ConfigureCompiledScripts(true);
+  assert(!injected(record(Kind::kScript, 0, Origin::kInline, source)));
+  assert(compiled_sources.back().origin == reb::NativeArtifactCaptureOrigin::kCompiledScript);
+  {
+    const NativeShieldsScope shields(&ShieldsInMicrotasks);
+    const auto isolated = record(Kind::kScript, kIsolated, Origin::kUnknown, source);
+    assert(injected(isolated) && RetentionOf(isolated) == Value(Retention::kQueued));
+    assert(compiled_sources.back().origin == reb::NativeArtifactCaptureOrigin::kShieldsInjected);
+    const auto inline_script = record(Kind::kScript, 0, Origin::kInline, source);
+    assert(injected(inline_script) && RetentionOf(inline_script) == Value(Retention::kDuplicate));
+    // An eval Shields' own isolated script made.
+    assert(injected(record(Kind::kEval, kIsolated, Origin::kUnknown, ScriptBytes(21))));
+    assert(compiled_sources.back().origin == reb::NativeArtifactCaptureOrigin::kShieldsInjected);
+    // What a change to the page can make the page run stays the page's.
+    assert(!injected(record(Kind::kEval, 0, Origin::kUnknown, ScriptBytes(22))));
+    assert(!injected(record(Kind::kScript, reb::kNativeCompiledScriptUnknownWorld, Origin::kInline,
+                            ScriptBytes(24))));
+    shields_in_microtasks = true;
+    assert(!injected(record(Kind::kScript, 0, Origin::kInline, ScriptBytes(25))));
+    shields_in_microtasks = false;
+    { const NativeShieldsScope nested(&ShieldsInMicrotasks); }
+    assert(injected(record(Kind::kScript, kIsolated, Origin::kUnknown, ScriptBytes(26))));
+    // Another thread holds no scope.
+    std::thread other([] {
+      NativeCompiledScript script;
+      script.world_id = kIsolated;
+      assert(!NativeShieldsScope::Injected(script));
+    });
+    other.join();
+  }
+  // The scope ended; the page's next compile of the text Shields injected is
+  // still a duplicate only of the page's own copy.
+  const auto after = record(Kind::kScript, 0, Origin::kInline, source);
+  assert(!injected(after) && RetentionOf(after) == Value(Retention::kDuplicate));
+}
+
 // Blink names the origin around each compile; nesting restores the outer one.
 void CompiledScriptScopeNamesTheOrigin() {
   using reb::NativeCompiledScriptScope;

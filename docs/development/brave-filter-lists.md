@@ -26,20 +26,22 @@ page's own code, because with them the capture holds less of it and something
 else besides:
 
 - **A blocked script never runs.** The session holds its request as
-  `request_failed` and nothing of what the script would have done. That record
-  does not say Shields was the reason.
+  `request_failed` and nothing of what the script would have done. The record
+  names Shields (`blocked_by_shields`), and Traffic reads Blocked.
 - **Brave runs code of its own in the page.** The default list of 2026-12-21 has
   about 10,500 rules that inject a script and over 1,000 that answer a request
   with a stand-in. An injected script can set or replace what the page's code
   reads, before that code runs. It is stored as a `javascript` artifact with the
-  page's own URL as its source, so it looks like code the page sent.
+  page's own URL and capture origin `shields_injected`, which Sources lists
+  apart and the backend map leaves out.
 - **Brave edits the page and its links**: it hides elements, removes tracking
   parameters from addresses and skips redirect pages.
 
-Brave injects a few small wrappers without lists too, and they are stored the same
-way. Telling Brave's code and Brave's blocking apart from the page's in the
-evidence needs a change in the browser
-([issue #663](https://github.com/sunghoojung/reverse-engineering-browser/issues/663)).
+Brave injects a few small wrappers without lists too, and they are marked the same
+way. The marks need a browser built with patch `0029`; the browser pinned before
+it stores all of this like the page's own. Redirects, removed parameters, hidden
+elements and blocked WebSockets are not marked
+([what Shields did](../../protocol/native-network-v3.md#what-shields-did)).
 
 ## How to know what a session had
 

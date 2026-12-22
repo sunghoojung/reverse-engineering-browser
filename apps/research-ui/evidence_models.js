@@ -116,7 +116,8 @@
         'runtime_typed_array',
         'runtime_allocating_script', 'native_wasm_guest', 'network_request', 'request_stack', 'stack_script',
         'compiled_script', 'webassembly_streaming', 'webassembly_embedder_compile',
-        'webassembly_imported', 'webassembly_deserialized', 'webassembly_validate'
+        'webassembly_imported', 'webassembly_deserialized', 'webassembly_validate',
+        'shields_injected'
       ]);
       const canvasReplayProperties = new Set([
         'fillStyle', 'strokeStyle', 'font', 'textBaseline', 'textAlign',

@@ -578,7 +578,7 @@
   const LIGHT_TITLE = 'This session is a light recording: it stores what comes in from outside the page’s code and not the steps the code takes, which a replay adds later. '
     + 'It keeps request content, a script can time calls into the browser, and the page may wait for the recorder. Only for a page you own or may test.';
   const listsLabel = document.getElementById('session-lists');
-  const LISTS_ON = 'Blocked scripts do not run, and Brave changes pages and runs scripts of its own in them, which are stored like the page’s own.';
+  const LISTS_ON = 'Blocked scripts do not run, and Brave changes pages and runs scripts of its own in them. Sources lists those under Added by Shields; a browser of version 0.6.1 or older does not mark them.';
   function renderLists(lists) {
     if (!listsLabel) return;
     const version = String(lists?.default_list_version ?? '');

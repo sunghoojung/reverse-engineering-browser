@@ -640,3 +640,50 @@ fn rows_follow_the_traffic_model() {
     );
     assert_eq!(rows[7]["path"], "files.example.test/upload/1");
 }
+
+#[test]
+fn rows_name_what_shields_refused_or_answered() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.jsonl");
+    let mut store = Store {
+        events: Vec::new(),
+        sequence: 0,
+    };
+    let fail = |store: &mut Store, request, payload: &[u8], error: i64| {
+        let url = format!("GET r{request}.example.test");
+        store.push(7, request, "request_started", url.as_bytes(), json!({}));
+        store.push(
+            7,
+            request,
+            "request_failed",
+            payload,
+            json!({"error_code": error}),
+        );
+    };
+    fail(&mut store, 1, b"blocked_by_shields", -20);
+    // The same net error from another check, and what an older browser wrote.
+    fail(&mut store, 2, b"failed", -20);
+    // The word alone is not enough without the error it goes with.
+    fail(&mut store, 3, b"blocked_by_shields", -2);
+    store.push(7, 4, "request_started", b"GET r4.example.test", json!({}));
+    store.push(
+        7,
+        4,
+        "response_started",
+        b"synthetic_shields; text/javascript",
+        json!({"status_code": 200}),
+    );
+    write(&path, &store);
+    let document = page(&mut RequestIndex::new(&path), "limit=50&sort=start");
+    let shields: Vec<&Value> = document["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["shields"])
+        .collect();
+    assert_eq!(
+        json!(shields),
+        json!(["blocked", null, null, "replaced"]),
+        "{document:#}"
+    );
+}

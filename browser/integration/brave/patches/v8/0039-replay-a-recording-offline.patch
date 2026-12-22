@@ -3007,10 +3007,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..5211bffa
+index 00000000..c8ad5c3a
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2167 @@
+@@ -0,0 +1,2172 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3913,7 +3913,12 @@ index 00000000..5211bffa
 +  ++answered_;
 +  if (function >= 0) {
 +    const uint64_t callback = records()[call].payload & kLow42;
-+    auto known = callback_of_.emplace(function, callback);
++    // One entry for each realm: the browser answers a function of an isolated
++    // world with another callback than the same function of the page's.
++    const int realm =
++        isolate_->GetCurrentContext()->Global()->GetIdentityHash();
++    auto known =
++        callback_of_.emplace(std::make_pair(realm, function), callback);
 +    if (known.second) {
 +      functions_of_[callback].push_back(function);
 +    } else if (known.first->second != callback) {
@@ -5180,7 +5185,7 @@ index 00000000..5211bffa
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..402e7101
+index 00000000..c39f793d
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
 @@ -0,0 +1,318 @@
@@ -5484,7 +5489,7 @@ index 00000000..402e7101
 +  std::map<uint64_t, v8::Global<v8::Script>> bound_scripts_;
 +  std::vector<uint32_t> instantiated_;
 +  std::vector<uint64_t> forced_names_;
-+  std::map<int, uint64_t> callback_of_;
++  std::map<std::pair<int, int>, uint64_t> callback_of_;
 +  std::map<uint64_t, std::vector<int>> functions_of_;
 +  std::vector<double> clock_;
 +  size_t clock_at_ = 0;

@@ -34,6 +34,29 @@ extension OriginTraceRenderedUITests {
       "\(context): the list cuts off its footer: \(footer)")
   }
 
+  // The time overview sits above the column header and the footer is whole
+  // inside the list, with the Console open as with it closed. A list the
+  // Console leaves short puts the overview behind the footer's Time range.
+  @MainActor
+  func assertTrafficListInOrder(_ ui: Harness, _ context: String, compact: Bool) async throws {
+    try await ui.settle()
+    let list = try await ui.json("""
+      (() => { const box = selector => { const node = document.querySelector(selector); if (!node?.getClientRects().length) return null;
+          const rect = node.getBoundingClientRect(); return {top: rect.top, bottom: rect.bottom}; };
+        const pane = box('#screen-traffic .request-pane'), overview = box('#request-overview'), head = box('#screen-traffic .request-head'),
+          rows = box('#request-rows'), footer = box('#screen-traffic .request-window');
+        return {overviewShown: Boolean(overview), rangeButton: Boolean(box('#request-overview-toggle')),
+          overviewAbove: !overview || overview.bottom <= head.top + 1, rowsBelowHead: head.bottom <= rows.top + 1,
+          footerInside: rows.bottom <= footer.top + 1 && footer.bottom <= pane.bottom + 1, pane, overview, head, rows, footer}; })()
+      """)
+    print("RENDERED_UI_TRAFFIC_ORDER \(context) \(list)")
+    XCTAssertEqual(list["overviewShown"] as? Bool, !compact, "\(context): the overview is \(compact ? "behind Time range" : "shown"): \(list)")
+    XCTAssertEqual(list["rangeButton"] as? Bool, compact, "\(context): Time range stands in for the overview only when it is folded: \(list)")
+    XCTAssertEqual(list["overviewAbove"] as? Bool, true, "\(context): the overview is above the column header: \(list)")
+    XCTAssertEqual(list["rowsBelowHead"] as? Bool, true, "\(context): the rows are below the column header: \(list)")
+    XCTAssertEqual(list["footerInside"] as? Bool, true, "\(context): the footer is whole below the rows: \(list)")
+  }
+
   // A list stacked above an open request keeps whole rows in view, whether
   // the window or a dock stacked it (#551): the short split compacts the
   // list's chrome and gives it the larger share.

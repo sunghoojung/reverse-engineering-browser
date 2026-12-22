@@ -30,7 +30,7 @@ function capturedClientIssues(request) {
     if (!Array.isArray(pair) || pair.length !== 2 || pair.some(value => !wellFormed(value))) { problems.push('A header pair is malformed.'); continue; }
     const [name,value] = pair, lower = name.toLowerCase();
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || bytes(name) > 128 || bytes(value) > 65536 || /[\u0000-\u001f\u007f\u0100-\uffff]/.test(value) || value.trim() !== value) problems.push('A header exceeds supported token, value or control-character limits.');
-    if (seen.has(lower)) problems.push('Duplicate header names cannot be represented faithfully by Repeater.');
+    if (seen.has(lower)) problems.push('Duplicate header names cannot be represented faithfully by these clients.');
     seen.add(lower);
     if (framing.has(lower)) problems.push('A framing or connection header (Host, Content-Length, Connection, Transfer-Encoding or a hop-by-hop header) is computed by the HTTP client; remove it from the reviewed request. It is not silently removed.');
     if (['x-http-method','x-http-method-override','x-method-override'].includes(lower) && value.split(',').some(method => ['CONNECT','TRACE','TRACK'].includes(method.trim().toUpperCase()))) problems.push('This method-override header is forbidden by browser Fetch.');
@@ -310,7 +310,7 @@ function capturedClientProject(source, mode) {
       'Retained CDP representations are not original HTTP wire bytes; duplicate wire headers, original casing/order and extra-info headers may be absent.',
       'HTTP clients normalize URLs and headers. TLS, compression, CORS, storage and cookies differ from the original browser.',
       'Default Go uses standard HTTP/1.1; an optional pinned Mimic build has one explicit Chrome133/Linux profile, with unverified browser equivalence. No ambient proxy, cookie jar, certificate bypass or automatic decompression.',
-      'Both clients send only the reviewed headers, credentials and cookies included, keep no cookie jar and stop redirects; optional response checks must be configured explicitly. Repeater follows redirects.',
+      'Both clients send only the reviewed headers, credentials and cookies included, keep no cookie jar and stop redirects; optional response checks must be configured explicitly.',
       'Missing, binary, multipart or truncated request representations require explicit configuration; no prefix is claimed complete.',
       'Raw files can contain credentials or personal data. Redacted names, paths and provenance can still be sensitive. Review before sharing.']};
   const files = [], add = (path,text) => files.push({path:'reb-client-project/'+path,text}), json = value => JSON.stringify(value,null,2)+'\n';

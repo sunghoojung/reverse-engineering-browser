@@ -433,7 +433,6 @@ const sourceFactsPanel = createSourceFactsPanel({
   openSidebar() { state.sourceSidebarOpen = true; renderSourceSidebar(); }
 });
 const capturedExportPanel = installCapturedExportDialog({
-  getRun: () => null, contextKey: () => null, getRunCapture: () => null,
   getTrafficExport: id => trafficExportSnapshot(id),
   notice: message => investigationNotice(message)
 });

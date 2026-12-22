@@ -1,46 +1,20 @@
 # Captured request client project v1
 
-This cold-path workflow joins one retained Traffic observation to a reviewed
-Repeater draft and an organized project with dependency-free standard Go and JavaScript clients plus
-an explicitly enabled experimental Go profile adapter. It does not
-discover unused endpoints, infer service semantics, or generate a complete SDK.
+This offline command turns one saved request document into an organized project
+with dependency-free standard Go and JavaScript clients plus an explicitly
+enabled experimental Go profile adapter. It does not discover unused endpoints,
+infer service semantics, or generate a complete SDK.
 The [capture and authorization policy](../../SAFETY.md) still applies.
 
-## User workflow
-
-1. In **Traffic → API catalog**, open an observation's exact captured request.
-2. In **Export capture**, choose **Review captured request in Repeater**.
-   Inspect the exact retained URL, method, header pairs and body. Unsupported
-   inputs are explained; they are not silently dropped. Replacing an existing
-   draft requires a separate checkbox.
-3. **Create isolated draft** copies the reviewed snapshot. When necessary it
-   explicitly creates the existing disposable blank page. This can clear live
-   Traffic, so the confirmed source snapshot stays with the copied draft.
-   Cancel, a newer edit or a changed disposable context prevents a late write.
-   Expiry during an existing-context handoff is refused. No target request is
-   sent by reviewing, creating a draft, opening a project, or exporting it.
-4. Review/edit in Repeater and use its existing **Send** action deliberately.
-   **Export project** exports the selected retained run's resolved inputs.
-   Raw evidence includes its original run and the known source capture, when
-   retained. The most recently submitted imported capture can link up to 24 execution IDs in one
-   disposable lifetime. A later submitted source replaces that bounded provenance owner;
-   older or unrelated runs explicitly report unavailable linkage.
-5. Alternatively, export a project directly from the selected Traffic capture.
-   Unsupported captures remain useful evidence-only exports until the user
-   supplies a complete reviewed runnable request in local configuration.
-
-The macOS app uses the standard **Save** dialog for the ZIP. Cancel does not
-write a file; failures are surfaced without retry or fallback writes. The bridge
-accepts only the owned main app frame at a native-approved page URL, validates
-the fixed archive format, and permits only one pending dialog. Navigation and
-content-process termination cancel it. Browser development uses a normal ZIP
-download. An older native shell without the bridge disables these controls
-with an explanation; it never pretends an unsupported download succeeded.
+> The app has no client-project export. Traffic's **Export…** offers a HAR and
+> GraphQL SDL only. The in-app export worked from CDP captures and
+> [Repeater](repeater-v1.md) runs, and was removed with both in `2a52287` and
+> `9a8336e`. No operation in this release writes the input document either, so
+> the command serves documents saved before then.
 
 ## Offline exact-response export
 
-Coding agents can use the same project generator without opening the UI or
-sending a request. The input is a previously saved `reb-network-request-v1`
+The command sends no request. The input is a previously saved `reb-network-request-v1`
 response; the `get_network_request` operation that produced it was removed with
 CDP. Review its raw contents locally, then run from the repository with
 Node.js 22+:
@@ -49,7 +23,7 @@ Node.js 22+:
 node tools/export-captured-client.mjs --input request.json --output project.zip
 ```
 
-The default is `raw`, matching local capture export. Choose
+The default is `raw`. Choose
 `--mode redacted_copy` only when requesting the explicit best-effort transformed
 copy. Neither mode changes the input. Raw values can contain credentials and
 personal data; redacted paths, identifiers and unknown producer fields can
@@ -60,7 +34,7 @@ captured strings or install dependencies.
 The input must be one complete `reb-network-request-v1` JSON response, with all
 five source selectors and the matching retained row. It rejects malformed or
 inconsistent identities, duplicate JSON keys, invalid UTF-8/Unicode, unsafe
-integer values, excessive nesting and inputs above 1 MiB. The existing exporter
+integer values, excessive nesting and inputs above 1 MiB. The generator
 also enforces its 768 KiB evidence and 2 MiB ZIP bounds. A valid response from
 the API can exceed these smaller export limits; rejection never truncates it.
 Missing, loading, binary, multipart and truncated request representations
@@ -68,7 +42,7 @@ preserve their evidence and explicit unsupported-input reasons.
 They require a complete reviewed `config.request` before a send. No unsupported
 input becomes a faithful replay claim.
 
-`provenance.json` retains the same exact identity as the UI. In
+`provenance.json` retains the exact identity of the capture. In
 `evidence/capture.json`, `coverage.saved_response` additionally records the
 original API format, five selectors and debugger generation. A saved file is
 not proof of current retention or freshness. The endpoint supplies neither
@@ -94,7 +68,7 @@ configuration, response checks and transport limitations below are unchanged.
 The command is a repository Node tool, not a new `reb-api` subcommand or HTTP API.
 The explicit `--python-client requests|httpx` option generates a separate
 [Python-only project](python-client-project-v1.md), with a versioned per-operation
-timeout contract. The default and native exports remain Go/JavaScript.
+timeout contract. The default remains Go/JavaScript.
 
 ## Fixed project layout
 
@@ -114,8 +88,7 @@ reb-client-project/
   src/services/service-001.mjs
   requests/request-001.json
   examples/request-001.mjs
-  evidence/capture.json        # when exact capture evidence is retained
-  evidence/repeater-run.json   # when exporting a retained run
+  evidence/capture.json
 ```
 
 Neutral, fixed service/operation names avoid invented semantics and captured
@@ -128,8 +101,7 @@ with CRC-32, no compression, encryption, symlinks or ZIP64. Limits: 16 files,
 Go is the first entry point: from `go/`, run `go run ./cmd/request-001`
 with Go 1.23+ for a dry run, or append `--send` after reviewing configuration.
 Both clients share the root request, provenance, evidence and config files.
-TypeScript is not included. Python is an explicit offline-only choice described
-above; it is not added to native exports.
+TypeScript is not included. Python is the explicit choice described above.
 
 Run `node examples/request-001.mjs` with Node.js 22+ for the JavaScript dry run. No package
 installation is needed. Copy `config.example.json` to `config.json`, review the
@@ -143,8 +115,7 @@ can change server data. There are no automatic retries or redirect following.
 
 `config.example.json` now carries `configVersion: "reb-client-config-v1"`.
 Missing version remains compatible with older local configs; other supplied
-values and unknown keys fail. Configuration is edited in the exported folder;
-no new UI selector changes a capture or silently sends a request.
+values and unknown keys fail. Configuration is edited in the exported folder.
 
 - `transport`: `{ "mode": "standard", "browserProfile": null }` by default.
 - `timeoutMs`: null inherits request `timeout_ms`; 100–30,000 overrides the
@@ -278,11 +249,7 @@ redacted exports retain their existing separate policy.
 
 ## Fidelity and unsupported cases
 
-The Repeater editor displays normalized newlines, but preserves imported CR/CRLF
-body text for submission until the user explicitly edits the body. The Body tab
-discloses this distinction. History loads preserve the same representation.
-
-Raw exports preserve the original retained capture/run and exact request input
+Raw exports preserve the original retained capture and exact request input
 strings, including repeated/encoded query keys and text-body whitespace. These
 are **retained CDP strings/base64, not original HTTP wire bytes**. Primary CDP
 events may omit duplicate wire lines, extra-info headers, casing/order and
@@ -317,8 +284,8 @@ and `Sec-*` included, so an authenticated request replays as captured. Only
 the framing and hop-by-hop headers the HTTP client computes (`Host`,
 `Content-Length`, `Connection`, `Transfer-Encoding`, `Keep-Alive`,
 `Proxy-Connection`, `TE`, `Trailer`, `Upgrade`) are refused; nothing is
-silently stripped into a supposedly equivalent request. Literal Repeater
-template delimiters are blocked from import but preserved in direct projects.
+silently stripped into a supposedly equivalent request. Literal `{{name}}`
+text is sent as it is.
 
 GraphQL operations sharing a URL remain distinct observations/requests, without
 schema inference. Repeated query keys, pagination tokens and arbitrary JSON
@@ -327,9 +294,10 @@ multipart uploads and WebSocket handshakes are evidence-only. SSE/NDJSON and
 other response streams are not modeled as an API: generated response text is
 bounded to 64 KiB and the request timeout (100–30,000 ms), with explicit
 truncation or timeout. Responses are not durable exports or streaming clients.
-The generated client stops at redirects, including cross-origin redirects;
-Repeater's existing isolated browser client follows redirects. Neither shares
-the original browser's cookies or authentication state.
+The generated client stops at redirects, including cross-origin redirects. It
+does not share the original browser's cookies or authentication state; a
+captured `Cookie` or `Authorization` header in the reviewed request is sent as
+written.
 
 Raw exports can contain secrets and personal data. **Redacted copy** removes
 header values and bodies and strips URL credentials/query/fragment in request,
@@ -355,8 +323,7 @@ supported; no conflicting declaration is silently dropped.
 - `node tools/check-captured-client-project.mjs`: exact data/provenance,
   unsupported matrix, immutable redaction, ZIP integrity through Python's
   independent reader, generated Node client against an authored loopback
-  server, no implicit sends, redirects, timeouts, response bounds, draft
-  ownership/interruption and native save-result controller handling.
+  server, no implicit sends, redirects, timeouts and response bounds.
 - Add `--go` to the client-project check with an installed Go compiler for
   generated `go build`/`go test`/`go vet` and authored loopback transport tests,
   including cancellation accounting, strict JSON decoding and untrusted TLS

@@ -58,6 +58,11 @@ try {
     value=>value.timing_evidence.duplicate_completion=true,
     value=>value.timing_evidence.response_after_completion=true,
     value=>value.timing_evidence.completion_source='redirectRequest',
+    // A source record of the wrong shape: text for a flag or a clock, a number for a flag, an unknown or missing key.
+    value=>value.timing_evidence.response_observed='false',value=>value.timing_evidence.duplicate_response=0,
+    value=>value.timing_evidence.extra=true,value=>delete value.timing_evidence.completion_observed,
+    value=>value.timing_evidence.request_wall_seconds.value='1700000000',
+    value=>value.timing_evidence.resource_timing.fields.sendStart.value=Infinity,
     value=>value.timing_evidence.request_monotonic_seconds=available(0),
     value=>value.state='failed',value=>value.state='pending',value=>value.from_disk_cache=true,value=>value.from_service_worker=true,
     value=>value.response.body.truncated=true,value=>value.response.body.state='missing',value=>value.response.headers_truncated=true,

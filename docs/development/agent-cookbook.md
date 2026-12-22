@@ -63,6 +63,9 @@ checks:
 - `js_dispatch_sites_left_out`: the running Brave is older than some of the
   armed JavaScript dispatch shapes, so `count` sites record nothing. That is
   not evidence that the code did not run.
+- `js_dispatch_workers_unsupported`: the running Brave arms JavaScript dispatch
+  sites in documents only, so workers that run them record nothing. With
+  `js_dispatch_workers_unknown` the launcher could not tell.
 - `browser_internal_excluded`: `chrome:`, `devtools:` and WebUI pages were
   counted, not recorded. Not a loss; see `exclusions`.
 - `final_headers_missing`: requests that ended with provisional headers only.

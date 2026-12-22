@@ -765,25 +765,33 @@ launcher adds `--js-flags=--reb-js-dispatch-capture` and
 `--reb-js-dispatch-sites=<path>`, and the session requires the VM category. The
 browser validates the canonical file once per session, refuses a changed file
 until restart, and sends the renderer fixed 44-byte site records. Chromium patch
-`0020` installs the V8 callbacks for the main-thread isolate only, so workers
-are never armed. Every dispatch is recorded through the ordinary renderer ring
-with its site's ordinal, and every refusal is a coalesced `gap`. V8 patch
+`0020` installs the V8 callbacks and patch `0073` installs them in every
+isolate, so that dedicated, shared and service workers and worklets are armed
+from the same file; `renderer/native_js_dispatch_blink.h` names them. No browser
+has been built with patch `0073` yet and no worker kind has been observed, so
+this is what the code is written to do
+([contract](../../../protocol/native-js-dispatch-v1.md#workers)). Every dispatch
+is recorded through the ordinary renderer ring with its site's ordinal on its
+thread, and every refusal is a coalesced `gap`. V8 patch
 `0023` and Chromium patch `0066` removed the earlier 8-site limit and the 256
 and 64 sample budgets. V8 patch `0034` added the read and the if ladder; the
 `test-reb-js-dispatch-reads` cctests check both against small guest programs in
 the native V8 CI jobs. The launcher recognises a browser with that patch by the
 shape names in its site-file error message, and gives an earlier browser only
-the sites it can read.
+the sites it can read. The realm names in the same message tell it whether the
+browser records workers; when they are missing it says so in the launch output
+and the session summary.
 
 The V8 flag sends only a script that an armed site names through the capture
-compile path (no code cache, no compilation cache, a main-thread recompile of a
+compile path (no code cache, no compilation cache, a recompile on the isolate's own thread of a
 streamed result and eager source positions) and never optimizes an armed
 function. Every other script keeps its caches and streaming, so the cost falls
 on the tracked scripts. See the
 [wire contract and limits](../../../protocol/native-js-dispatch-v1.md) and the
 [design review](../../../docs/product/native-js-dispatch-v1.md).
 `./tools/check-native-probe-admission.sh` covers the renderer ordinals, expiry
-and gaps; `native_js_dispatch_sites_unittests` covers the site-file parser and
+and gaps, per thread, and runs the worker naming header against a stand-in
+ExecutionContext; `native_js_dispatch_sites_unittests` covers the site-file parser and
 needs the pinned Chromium build.
 
 ## Native recording stream (opt-in, in progress)

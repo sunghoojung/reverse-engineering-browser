@@ -1,0 +1,94 @@
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+index 1796940..402117d 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+@@ -53,6 +53,7 @@
+ #include "brave/components/reverse_engineering_browser/renderer/native_compiled_script_scope.h"
+ #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_js_dispatch_blink.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_recording_blink.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_request_stack_blink.h"
+@@ -715,8 +716,9 @@ void CaptureWasmGuestDispatch(v8::Local<v8::Context> context,
+ }
+ 
+ // Native JavaScript dispatch: V8 pulls the epoch and armed sites, then reports
+-// dispatches at those sites. These run on the main isolate thread and only
+-// read the renderer sink; none of them calls back into V8.
++// dispatches at those sites. These run on the thread of the isolate that
++// dispatched, a worker's included, and only read the renderer sink; none of
++// them calls back into V8.
+ std::uint64_t NativeJsDispatchEpoch() {
+   return reb::NativeProbeSink::Get().NativeJsDispatchEpoch();
+ }
+@@ -750,16 +752,23 @@ void CaptureJsDispatch(v8::Local<v8::Context> context,
+                        const std::uint64_t epoch,
+                        const v8::JsDispatchObservation& observation) {
+   reb::NativeProbeSink& sink = reb::NativeProbeSink::Get();
+-  // Only a live local document has the frame identity the record needs.
+-  // Workers and other realms are never armed and are not retargeted.
++  // A live local document is named by its frame, a worker or worklet by its
++  // own context. Any other realm has no identity the record can carry.
+   ExecutionContext* execution_context =
+       context.IsEmpty() ? nullptr : ToExecutionContext(context);
+   auto* window = execution_context && !execution_context->IsContextDestroyed()
+                      ? DynamicTo<LocalDOMWindow>(execution_context)
+                      : nullptr;
+-  const std::uint64_t frame_id = window && window->GetFrame() && window->document()
+-                                     ? StableFrameId(*execution_context)
+-                                     : 0;
++  reb::NativeJsDispatchObservationPayload payload;
++  std::uint64_t frame_id = 0;
++  if (window) {
++    frame_id = window->GetFrame() && window->document()
++                   ? StableFrameId(*execution_context)
++                   : 0;
++  } else if (execution_context && !execution_context->IsContextDestroyed()) {
++    frame_id =
++        reb::js_dispatch_blink::DescribeWorker(*execution_context, payload);
++  }
+   // A slot past the record's one-byte field is refused, never narrowed.
+   if (frame_id == 0 || !observation.source_sha256 || observation.script_id <= 0 ||
+       observation.handler_script_id < 0 ||
+@@ -767,7 +776,6 @@ void CaptureJsDispatch(v8::Local<v8::Context> context,
+     sink.NoteNativeJsDispatchInputUnavailable(epoch, frame_id);
+     return;
+   }
+-  reb::NativeJsDispatchObservationPayload payload;
+   payload.shape = static_cast<std::uint8_t>(observation.shape);
+   payload.selector_kind = static_cast<std::uint8_t>(observation.selector_kind);
+   payload.site_slot = static_cast<std::uint8_t>(observation.slot);
+@@ -2457,21 +2465,21 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
+       NoteWasmExecutionEntered, NoteWasmExecutionExited,
+       PollNativeWasmExecution, CaptureWasmExecutionTrap,
+       NativeWasmExecutionEnabled);
++  // Every isolate, a worker's included, arms the same sites from its own
++  // copy, and does nothing until a configuration names some.
++  v8::JsDispatchCallbacks js_dispatch;
++  js_dispatch.epoch = NativeJsDispatchEpoch;
++  js_dispatch.sites = NativeJsDispatchSites;
++  js_dispatch.enabled = NativeJsDispatchEnabled;
++  js_dispatch.observe = CaptureJsDispatch;
++  js_dispatch.status = NoteJsDispatchStatus;
++  isolate->SetJsDispatchCallbacks(js_dispatch);
+   if (IsMainThread()) {
+-    // Document-only: worker isolates never arm JavaScript dispatch sites, so
+-    // their bytecode and optimization stay unchanged.
+     g_reb_main_wasm_isolate.store(isolate, std::memory_order_release);
+     reb::NativeProbeSink::Get().SetNativeWasmExecutionNudge(
+         &RequestMainIsolateStackCheck);
+-    v8::JsDispatchCallbacks js_dispatch;
+-    js_dispatch.epoch = NativeJsDispatchEpoch;
+-    js_dispatch.sites = NativeJsDispatchSites;
+-    js_dispatch.enabled = NativeJsDispatchEnabled;
+-    js_dispatch.observe = CaptureJsDispatch;
+-    js_dispatch.status = NoteJsDispatchStatus;
+-    isolate->SetJsDispatchCallbacks(js_dispatch);
+-    // Document-only for the same reason; worker isolates never arm
+-    // function-entry sites.
++    // Document-only: worker isolates never arm function-entry sites, so an
++    // invocation site leaves their bytecode and optimization unchanged.
+     v8::JsInvocationCallbacks js_invocation;
+     js_invocation.epoch = NativeJsInvocationEpoch;
+     js_invocation.sites = NativeJsInvocationSites;

@@ -5,6 +5,15 @@ use std::{
     path::PathBuf,
 };
 
+/// Why a session's JavaScript dispatch sites may stay silent in workers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum JsDispatchWorkers {
+    /// This Brave arms documents only.
+    BrowserUnsupported,
+    /// The launcher could not read this Brave's code.
+    Unknown,
+}
+
 #[derive(Debug, Parser, Clone)]
 #[command(about = "Origin Trace local evidence and native capture backend")]
 pub struct Options {
@@ -96,6 +105,10 @@ pub struct Options {
     /// cannot observe their shape. The session summary reports it.
     #[arg(long, requires = "socket", value_parser = clap::value_parser!(u32).range(1..=256))]
     pub session_js_dispatch_left_out: Option<u32>,
+    /// What the launcher found when this Brave is not known to record
+    /// JavaScript dispatch in workers. The session summary reports it.
+    #[arg(long, requires = "socket", value_enum)]
+    pub session_js_dispatch_workers: Option<JsDispatchWorkers>,
     /// Every record: no per-window pacing and no per-function or per-site
     /// allowance, so it names neither.
     #[arg(

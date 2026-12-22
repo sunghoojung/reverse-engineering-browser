@@ -1192,9 +1192,12 @@ The words of the short string `"a=1"` are `0x13` in bits 63..56 and `61 3d 31` i
 
 ## The light stream
 
-Seven owned pages have been recorded in a real browser with no data lost,
-one of them with a dedicated worker, whose stream followed these rules. No
-replay has played one. The measurements below are from V8's own tests.
+Seven owned pages have been recorded in a real browser, and no stream of
+them lost a word. Six hold every input, one of them with a dedicated worker, whose
+stream followed these rules. The seventh compiles Wasm: its promises were settled
+with a `WebAssembly.Module` and an `Instance`, whose content this contract does
+not describe, so it reads as not holding every input. No replay has played one.
+The measurements below are from V8's own tests.
 
 A light stream is what V8 writes with `--js-flags=--reb-recording-inputs`, which
 a session gets from `light_recording`. It holds what came into the page's code

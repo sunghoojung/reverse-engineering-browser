@@ -409,6 +409,22 @@ void TestLightInputs() {
   Check(held.size() == 1 && held.contains({NotHeld::kProxy, 0x31}),
         "a continued record is read on, and a double's bits across the pieces are not a cell");
 
+  // Which records can stand between the two in a stream of steps: a function, a
+  // realm, an instance and a grown memory, and none that decides control.
+  for (const int kind : {0x10, 0x11, 0x14, 0x15, 0x21, 0x22, 0x28, 0x29, 0x2a, 0x2b}) {
+    const bool ends = kind != 0x10 && kind != 0x15 && kind != 0x21 && kind != 0x29;
+    std::vector<std::uint64_t> steps = Begin(7);
+    Append(steps, {Header(0x31, 1, 255)});
+    steps.resize(steps.size() + 255, 0);
+    Append(steps, {Header(static_cast<std::uint8_t>(kind), 0, 0), Header(0x3d, 0x31, 1), 0});
+    const std::string name = "kind " + std::to_string(kind) + " before a host_more";
+    if (ends) {
+      ExpectFails(name, StreamState::kEnded, WithEnd(steps), 4);
+    } else {
+      ExpectWhole(name, StreamState::kEnded, WithEnd(steps));
+    }
+  }
+
   std::vector<std::uint64_t> words = LightBegin();
   Append(words, {Header(0x33, 1, 1), not_kept(4)});
   const VerifyReport report = judge(words);

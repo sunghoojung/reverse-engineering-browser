@@ -21,11 +21,12 @@ constexpr std::uint64_t kEntityFunction = 2;
 // Descriptor flag bit 6.
 constexpr std::uint64_t kNotDescribed = std::uint64_t{0x40} << 48;
 
-// The records that decide control, which no record can go on past. Every other
-// record can stand between a record and its host_more.
+// The records that decide control, by the kinds of the contract, and the two
+// that no record goes on past. Every other record (a blob's words, a realm, an
+// instance, a grown memory) can stand between a record and its host_more.
 bool EndsAnOpenRecord(const std::uint8_t kind) noexcept {
-  return kind == 0x08 || (kind >= 0x12 && kind <= 0x15) || (kind >= 0x21 && kind <= 0x2b) ||
-         kind == kPlace;
+  return kind == 0x08 || (kind >= 0x11 && kind <= 0x14) || (kind >= 0x22 && kind <= 0x28) ||
+         kind == 0x2a || kind == 0x2b || kind == kPlace;
 }
 
 }  // namespace

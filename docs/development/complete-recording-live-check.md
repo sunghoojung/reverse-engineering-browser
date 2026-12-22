@@ -247,9 +247,10 @@ differences:
   `inputs_only: true`, `complete: false`, no `incomplete` reason, and every stream has
   `light: true` and an empty `not_held`; the verifier's exit status is 3.
   `COMPLETE` is a finding here. A stream with a value that was not kept reads
-  `NOT every input held`, with what and where, and the exit status is 1: a page
-  that hands a `WebAssembly.Module` or `Instance` across is one
-  (`content_not_described`);
+  `NOT every input held`, with what and where, and the exit status is 1. The
+  `wasm-vm` page below is one: the browser settles the promise of an asynchronous
+  compile with a `WebAssembly.Module` or `Instance` (`content_not_described` in
+  `host_entity`);
 - `list_recording_streams` answers `inputs_complete`, or names the first value
   that was not kept, and `get_recording_steps` answers 409;
 - `get_session_completeness` answers `complete_with_named_exclusions` at best;

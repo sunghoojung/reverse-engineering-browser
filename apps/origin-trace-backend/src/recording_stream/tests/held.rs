@@ -177,8 +177,8 @@ fn the_fixed_sample_of_a_version_1_stream_is_whole() {
 
 /// Byte for byte: what this V8 writes under `--reb-recording` for the owned
 /// program is what it wrote when the sample was taken. A change of the V8 pin
-/// or of what a version 1 stream holds changes it; the new sample is the
-/// words this test compares, taken from the same folder.
+/// or of what a version 1 stream holds changes it. When the change is meant,
+/// `REB_V8_SAMPLE_OUT` names a file to write the new sample to.
 #[test]
 fn v8_still_writes_the_fixed_sample_byte_for_byte() {
     let Some(dir) = std::env::var_os("REB_JS_STREAM_DIR").filter(|d| !d.is_empty()) else {
@@ -189,6 +189,9 @@ fn v8_still_writes_the_fixed_sample_byte_for_byte() {
     let sample = words(SAMPLE);
     let first = written.iter().zip(&sample).position(|(a, b)| a != b);
     let bytes: Vec<u8> = written.iter().flat_map(|w| w.to_le_bytes()).collect();
+    if let Some(out) = std::env::var_os("REB_V8_SAMPLE_OUT").filter(|out| !out.is_empty()) {
+        fs::write(out, &bytes).unwrap();
+    }
     assert!(
         bytes == SAMPLE,
         "V8 wrote {} words and the sample has {}; the first that differs is {first:?}",

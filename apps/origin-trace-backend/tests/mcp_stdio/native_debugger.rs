@@ -177,9 +177,8 @@ fn paused_page_values_and_their_names_need_allow_content() {
     });
     assert!(peer.with_engine(|engine| engine.is_paused()));
 
-    // The third case is the raw-flag path: --allow-effects on its own sets
-    // neither --omit-content nor --allow-content, and must still withhold
-    // what --permission full is required for.
+    // The third case is the raw-flag path: --allow-effects on its own does
+    // not carry --allow-content, so it must withhold the same content.
     for (level, flags, content) in [
         ("auto", vec!["--permission", "auto"], false),
         ("full", vec!["--permission", "full"], true),
@@ -206,7 +205,7 @@ fn paused_page_values_and_their_names_need_allow_content() {
         if content {
             assert_eq!(frame["function_name"], "collect", "{level}");
         } else {
-            assert_eq!(frame["function_name"]["omitted"], "string", "{level}");
+            assert_eq!(frame["function_name"]["omitted"], "content", "{level}");
             assert!(!state.to_string().contains("collect"), "{state}");
         }
         // Identifiers and positions are returned at every level.
@@ -230,8 +229,8 @@ fn paused_page_values_and_their_names_need_allow_content() {
             assert_eq!(names, ["item", "items", "total"], "{level}");
             assert_eq!(items[0]["text"], "2", "{level}");
         } else {
-            assert_eq!(items[0]["name"]["omitted"], "string", "{level}");
-            assert_eq!(items[0]["text"]["omitted"], "string", "{level}");
+            assert_eq!(items[0]["name"]["omitted"], "content", "{level}");
+            assert_eq!(items[0]["text"]["omitted"], "content", "{level}");
             // No string anywhere in the result is a name or value from the
             // page, however it is nested.
             for page in ["item", "items", "total", "collect"] {

@@ -29,6 +29,10 @@ Every input declares `representation` (`float32-le` or `float32-be`), `channels`
   A record not marked `sensitive: false` is refused with 400 before its bytes are
   read: the result returns input words, so request and response bodies, request
   targets, header blocks, cookie lists and Canvas images never pass through it.
+  Scripts and WebAssembly modules are not marked sensitive, and their words are
+  their bytes. So `reb-api mcp` refuses an `artifact` source, on either side,
+  before any request unless the connection has `--allow-content` (`--permission
+  full`). `bits` and `bytes` are the caller's own and work at every level.
 
 The layout is interleaved: sample index `i` means frame `i / channels` (integer
 quotient), channel `i % channels`, and original byte offset `4*i`. Byte length must

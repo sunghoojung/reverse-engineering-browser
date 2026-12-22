@@ -56,7 +56,8 @@ const MAX_REFERENCES: usize = 4;
 const MAX_SITES: usize = 4;
 const MAX_MATCH_SEGMENTS: usize = 8;
 /// Bytes of a data match returned as `hex`. They are captured content, which
-/// `--omit-content` drops; the match identity is the offsets and counts.
+/// `reb-api mcp` withholds without `--allow-content`; the match identity is the
+/// offsets and counts.
 const MATCH_PREVIEW_BYTES: usize = 64;
 /// One page of the report, pretty-printed, stays inside the 131,072-byte MCP
 /// inline limit with room for the artifact identity. Everything but the

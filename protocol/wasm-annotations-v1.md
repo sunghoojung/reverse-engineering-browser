@@ -297,8 +297,8 @@ names, because it does not read this store.
 
 Annotations are text a researcher or an agent wrote, not captured content.
 Names, comments and the reads above are returned at every `reb-api mcp`
-permission level; writing is level A. `--omit-content` replaces long and
-many-line strings in other results, so `x-reb-mcp.researcher_text` names
+permission level; writing is level A. Without `--allow-content` a long or
+many-line string of any other field is replaced, so `x-reb-mcp.researcher_text` names
 `analyst_comment` and the operations that return it whole. The rule is per
 operation: a captured document cannot use that member name to pass its own text.
 See [SAFETY.md](../SAFETY.md).

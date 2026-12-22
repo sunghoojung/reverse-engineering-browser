@@ -49,10 +49,17 @@ fn float32_artifact_request(artifact: &Value) -> Value {
         "detail": {"start": 0, "limit": 256}}})
 }
 
+/// The backend's own rule for sensitive artifacts holds even where content is
+/// allowed. Below that content_boundary.rs shows no artifact is read at all.
 #[test]
 fn compare_float32_returns_no_bytes_of_a_sensitive_artifact_through_mcp() {
     let server = Server::start();
-    let mut mcp = Mcp::start(&server.url, false);
+    let mut mcp = Mcp::start_with(vec![
+        "mcp".into(),
+        "--base-url".into(),
+        server.url.clone(),
+        "--allow-content".into(),
+    ]);
     let secret = b"SYNTHETIC-SECRET-BYTES-0123456!!";
     assert_eq!(secret.len() % 4, 0);
     let words: Vec<String> = secret.chunks(4).map(hex::encode).collect();

@@ -153,10 +153,40 @@ Grok Bot, and T3 Code settings are in the
 
 The default tool list is the read-only projection used by `list --json`,
 without the content reads below.
-`--omit-content` applies the structural summary's omissions to every response,
-whatever its size: rows and identifiers stay, while source, bytecode, disassembly,
-bodies and long strings do not. Origin Trace's in-app agent starts the server
-this way below Full access, because its tool results go to a model provider.
+
+### Withheld content
+
+Without `--allow-content`, no result returns captured content, whatever its
+size and whichever other flags are set: source, bytecode, module bytes,
+disassembly, bodies, header and cookie values, page text, or a number, digest,
+position or preview from which one of them can be rebuilt. Rows, identifiers,
+names, counts, offsets and URLs stay. `--omit-content` states this default and
+is refused beside `--allow-content`.
+
+The contract says what each field is, so a field is judged where it stands and
+not by its name (`x-reb-mcp.withheld_content`):
+
+| Field | Without `--allow-content` |
+| --- | --- |
+| `x-reb-content: true` | `{"omitted":"content"}`, with no length or digest: a short value can be found from either |
+| `x-reb-content: false` | Returned whole: the text is this program's or the caller's own, such as a check's `message`. A `true` below it still applies |
+| A value its schema lists in `enum` or `const` | Returned: it is a label, such as `source: browser` |
+| Any other string | Returned up to `summary_string_chars` (160) with no control character; a longer one is `{"omitted":"string","chars":...,"bytes":...}`. A `data:` or `javascript:` URL is the document itself, so it is withheld at any length |
+| No mark, and a name that reads as content (`text`, `body`, `source`, `code`, `value`, `hex` and similar) | Withheld. A unit test refuses such a field until the contract marks it |
+
+A new operation must mark its fields. `mcp_stdio::content_boundary` plants one
+secret in every kind of stored content, calls every tool listed without
+`--allow-content`, and fails when an answer holds it as text, hex, base64 or
+numbers.
+
+What stays readable can still say something about the content. Names a page
+chose (functions, exports, properties) and URLs of up to 160 characters, query
+included, are returned at every level, and so are an artifact's `sha256` and
+`byte_size`, from which a very short body can be guessed. A recording read
+gives the branches a program took, and for a dispatcher the table index or
+`switch` case that chose each handler (`selected_by`), so the order in which an
+interpreter ran its opcodes can be read. Where they stand in its bytecode, their
+operands and the bytes themselves cannot.
 
 ### Permission levels and content reads
 
@@ -166,7 +196,7 @@ stands for, and the server applies exactly those:
 
 | Level | Stands for | Lists |
 | --- | --- | --- |
-| `read-only` | `--omit-content` | The read-only projection, content omitted |
+| `read-only` | `--omit-content` | The read-only projection, content withheld |
 | `ask` | `--allow-effects --omit-content` | Also every effectful operation except `run_wasm_function`, which is a content read (`full` only) |
 | `auto` | `--allow-effects --omit-content` | The same as `ask`; whether a person approves each call is the client's setting |
 | `full` | `--allow-effects --allow-session-start --allow-content` | Also `start_live_session`, `session_action`, the [browser tools](#browser-use) and the content reads, with content in results |
@@ -182,6 +212,9 @@ capture, so `start_live_session` takes the app's defaults below without
 from an older configuration is accepted and ignored. None of these flags is
 authorization.
 
+A call to a tool the connection does not list is refused before any request,
+and the refusal names the flag and the levels that list it.
+
 `x-reb-mcp.content_reads` names the operations whose purpose is captured
 content, `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`,
 `get_recording_function_source` and `export_requests_har`, the offline Wasm runs
@@ -195,6 +228,11 @@ it, `get_source_format` also lays out request and response bodies. Content is
 still read in pages, because a document above the inline limit still returns a
 structural summary: see [artifact text pages](#artifact-text-pages-and-search).
 
+Two operations read a stored artifact only for some arguments, and are refused
+before any request for those arguments without `--allow-content`: an analyst
+run that names a `selected_artifact`, and a `compare_float32` source of type
+`artifact`, whose answer is the artifact's bytes as numbers.
+
 `--allow-effects` also lists the other operations. The flag does not authorize
 a target, redact a response, or permit sending captured data to a model
 provider. Binary success bodies are refused before a request, because the
@@ -203,10 +241,10 @@ exceed `inline_json_limit_bytes` is not inlined and is not truncated. The tool
 returns `mcp_projection: structural_summary`: short scalars, collection sizes,
 and low-cardinality histograms for object arrays longer than eight items.
 Strings longer than `summary_string_chars` are replaced with character and byte
-counts. Fields that carry source, bytecode, derived text, or disassembly
-(`original_source`, `representation`, `text`, `body`, `raw`, `value`, and the
-other content names in the adapter) are omitted even when short. The summary is
-not the OpenAPI response document. The projection parses a result whole to omit
+counts, and captured content is withheld even when short, with
+`--allow-content` too. `lower_to_inline` lists the operation's own page
+parameters, such as `limit`: a call with a lower one can return the document
+itself. The summary is not the OpenAPI response document. The projection parses a result whole to omit
 content and summarize it, so a success body over 64 MiB is a tool error that
 names the narrower read: the operation's view, filter, limit or paging
 parameters, such as `get_vm_analysis` with `view` `findings`.
@@ -459,7 +497,7 @@ page parameters an operation declares under `x-reb-mcp-page` until a result
 fits the inline limit. `get_wasm_call_sites` projects
 `GET /api/wasm/call-sites`: every direct call site of one function, paged.
 Both are read-only and refuse unknown or repeated parameters. `text` and
-`expression` are content and are omitted below Full access. See
+`expression` are content and are withheld below Full access. See
 [WASM value flow v2](wasm-value-flow-v2.md).
 
 ## Compact session context
@@ -1286,8 +1324,10 @@ request-signal, evidence package, owned opcode experiment and VM schemas are
 embedded from their versioned protocol files so the OpenAPI document is
 portable. Update embedded schemas whenever their versioned source changes. A
 backend test pairs every embedded component copy with its `*.schema.json` file
-and fails when a copy differs from its file in anything but `$schema`, `$id`
-and `x-source`, descriptions included. It finds new copies by `x-source`,
+and fails when a copy differs from its file in anything but `$schema`, `$id`,
+`x-source` and `x-reb-content`, descriptions included. `x-reb-content` says
+what `reb-api mcp` may show, so it goes in the copy and never in the protocol
+file, which describes the data alone. The test finds new copies by `x-source`,
 title or the root's property and required sets, so a new copy should carry
 `x-source`; a copy embedded under another schema's `$defs`, such as the
 dispatch classification, is checked by its own test
@@ -1902,9 +1942,8 @@ reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-
 
 Through MCP it is listed by default: it returns derived names, counts,
 templates and short tokens, never a body or a credential value. Below Full
-access, `--omit-content` keeps every field and, as for every result, replaces
-strings longer than the summary limit, such as `limitations` and a very long
-route template.
+access the header token a detail was matched from (`value`) is withheld, and a
+route template longer than the summary limit is replaced, as in every result.
 
 ## Recording streams
 
@@ -2396,7 +2435,8 @@ unless the read passes `credential_values=1`, because they hold `Cookie`,
 `Set-Cookie`, `Authorization` and cookie values; `get_request_headers` and
 `get_request_cookies` read them with those values withheld unless they get the
 same parameter. `reb-api mcp` never lets a model pass it and passes it only
-with `--allow-content` (`x-reb-mcp.credential_values`).
+with `--allow-content` (`x-reb-mcp.credential_values`). Without it the other
+header values are [withheld](#withheld-content) too.
 
 `GET /api/artifacts/search` (`search_artifact_text`,
 `reb-artifact-search-v2`) finds `q` on one line in every selected artifact, as

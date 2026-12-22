@@ -33,6 +33,7 @@
     },
     "binary_inline": false,
     "oversized_json": "structural_summary",
+    "oversized_hint": "lower_to_inline",
     "summary_string_chars": 160,
     "protocols": [
       "2024-11-05",
@@ -43,7 +44,7 @@
     "message_limit_bytes": 33554432,
     "permission": {
       "flag": "--permission",
-      "description": "One ordered setting for clients that let a model act. Each level names the individual flags it stands for, and the server applies exactly those. read-only, ask and auto also omit captured content from every result (--omit-content). ask and auto list the same tools: whether a person approves each effectful call is the client's own setting, and get_session_context reports the level so the model can say which applies. full adds starting, driving and ending its own live capture sessions and the content reads. Those sessions take the Origin Trace app's defaults, request content and its other sensitive capture included, so choosing full is the researcher's one consent to them; no start asks again. The levels are not authorization, and the individual flags keep working on their own.",
+      "description": "One ordered setting for clients that let a model act. Each level names the individual flags it stands for, and the server applies exactly those. read-only, ask and auto leave captured content out of every result, as every connection without --allow-content does (withheld_content); --omit-content states that default and conflicts with --allow-content. ask and auto list the same tools: whether a person approves each effectful call is the client's own setting, and get_session_context reports the level so the model can say which applies. full adds starting, driving and ending its own live capture sessions and the content reads. Those sessions take the Origin Trace app's defaults, request content and its other sensitive capture included, so choosing full is the researcher's one consent to them; no start asks again. The levels are not authorization, and the individual flags keep working on their own.",
       "levels": [
         {
           "name": "read-only",
@@ -79,6 +80,14 @@
         }
       ]
     },
+    "withheld_content": {
+      "flag": "--allow-content",
+      "mark": "x-reb-content",
+      "marker": {
+        "omitted": "content"
+      },
+      "description": "Without --allow-content no result returns captured content: source, bytecode, module bytes, disassembly, bodies, header and cookie values, page text, or a number, digest, position or preview from which any of them can be rebuilt. What a field is comes from its schema here, never from its bare name. x-reb-content: true is captured content and becomes {\"omitted\":\"content\"} with no length or digest. x-reb-content: false is text of this program or of the caller and is returned whole, though a true below it still applies. A value its schema lists in enum or const is a label and is returned. The keys of a declared map are data. Every other string is returned when it has at most summary_string_chars characters, no control character and no data: or javascript: URL; a longer one becomes {\"omitted\":\"string\"} with its length. A field with no mark whose name reads as content (text, body, source, code, value, hex and similar) is withheld too, and a test refuses such a field until it is marked, so a new operation states what its fields are. Another test plants one secret in every kind of stored content and calls every tool listed without --allow-content."
+    },
     "paused_values": {
       "flag": "--allow-content",
       "operations": [
@@ -90,7 +99,7 @@
         "name",
         "text"
       ],
-      "description": "The native debugger reads values out of a page while it is paused. Those values and the page-derived names they are keyed by are omitted below --allow-content, which --permission full implies: a property name or a paused function name can carry a secret as well as its value. The gate is content admission itself, not the --omit-content flag, so the raw-flag path (--allow-effects alone, which sets neither flag) omits them too. Identifiers, counts, origins and URLs are returned at every level, as elsewhere."
+      "description": "The native debugger reads values out of a page while it is paused. Those values and the page-derived names they are keyed by are omitted below --allow-content, which --permission full implies: a property name or a paused function name can carry a secret as well as its value. As for all content, --allow-effects alone omits them too. Identifiers, counts, origins and URLs are returned at every level, as elsewhere."
     },
     "credential_values": {
       "flag": "--allow-content",
@@ -103,7 +112,7 @@
         "search_artifact_text",
         "export_requests_har"
       ],
-      "description": "Credential header values, cookie values and received Set-Cookie lines, and the header blocks and cookie lists that hold them, are returned only when a request passes credential_values=1. The projection never lists that parameter in a tool's input schema, so a model cannot ask for it, and passes credential_values=1 on these operations with --allow-content, which --permission full implies. Below Full access they stay withheld. A header document larger than the inline limit returns a structural summary; get_artifact_text then reads each block or list it names by artifact_id in bounded pages."
+      "description": "Credential header values, cookie values and received Set-Cookie lines, and the header blocks and cookie lists that hold them, are returned only when a request passes credential_values=1. The projection never lists that parameter in a tool's input schema, so a model cannot ask for it, and passes credential_values=1 on these operations with --allow-content, which --permission full implies. Without --allow-content every other header value is withheld as well (withheld_content), and so is the digest of a cookie value, since a short value can be found from it. A header document larger than the inline limit returns a structural summary; get_artifact_text then reads each block or list it names by artifact_id in bounded pages."
     },
     "page_text": {
       "flag": "--allow-content",
@@ -111,7 +120,7 @@
       "operations": [
         "get_browser_snapshot"
       ],
-      "description": "Page text beyond control names, link targets and tab titles (headings, text runs, image descriptions and field values) is returned only when a request passes page_text=1. The projection never lists that parameter, so a model cannot ask for it, and passes page_text=1 on get_browser_snapshot with --allow-content, which --permission full implies. Below it a snapshot still names every control, link and frame with a ref, which is what acting needs, and counts the text nodes it withheld. Password field values are never read at any level."
+      "description": "Page text beyond control names, link targets and tab titles (headings, text runs, image descriptions, field values, and in dialog what the page says and the answer its prompt proposes) is returned only when a request passes page_text=1. The projection never lists that parameter, so a model cannot ask for it, and passes page_text=1 on get_browser_snapshot with --allow-content, which --permission full implies. Below it a snapshot still names every control, link and frame with a ref, which is what acting needs, and counts the text nodes it withheld. Password field values are never read at any level."
     },
     "image_results": {
       "flag": "--allow-content",
@@ -152,7 +161,7 @@
         "get_wasm_function_graph",
         "get_wasm_pseudocode"
       ],
-      "description": "A researcher's comment is interpretation the researcher or an agent wrote, not captured content, so these operations return it whole at every permission level, where --omit-content would replace a long or many-line string. Writers must not paste captured values into it (protocol/wasm-annotations-v1.md)."
+      "description": "A researcher's comment is interpretation the researcher or an agent wrote, not captured content, so these operations return it whole at every permission level, where a long or many-line string of another field is replaced. Writers must not paste captured values into it (protocol/wasm-annotations-v1.md)."
     },
     "content_reads": {
       "flag": "--allow-content",
@@ -168,7 +177,7 @@
         "get_browser_screenshot",
         "get_recording_function_source"
       ],
-      "description": "Operations whose purpose is captured content (source, bytecode, disassembly and request and response bodies) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted below the inline limit. Larger documents still return a structural summary, so content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit, and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, so without --allow-content it is refused before any request."
+      "description": "Operations whose purpose is captured content (source, bytecode, disassembly and request and response bodies) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted below the inline limit. Larger documents still return a structural summary, so content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit, and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, and a compare_float32 source of type artifact returns its bytes as numbers, so without --allow-content each is refused before any request. compare_float32 on words or bytes the caller sends works at every level."
     },
     "session_start": {
       "tool": "start_live_session",
@@ -10589,7 +10598,7 @@
             "name": "page_text",
             "in": "query",
             "required": false,
-            "description": "1 also returns page text beyond control names: headings, text runs, image descriptions and field values (password fields stay masked and are never read). Default 0 counts those nodes in text_nodes_withheld and returns controls, links and frames only. reb-api mcp never lists this parameter and passes 1 only with --allow-content (--permission full) (x-reb-mcp.page_text).",
+            "description": "1 also returns page text beyond control names: headings, text runs, image descriptions, field values (password fields stay masked and are never read), and an open dialog's message and default_text. Default 0 counts those nodes in text_nodes_withheld and returns controls, links and frames only. reb-api mcp never lists this parameter and passes 1 only with --allow-content (--permission full) (x-reb-mcp.page_text).",
             "schema": {
               "type": "string",
               "enum": [
@@ -14873,6 +14882,7 @@
                       ],
                       "properties": {
                         "value": {
+                          "x-reb-content": true,
                           "type": "string",
                           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:+/-]{0,47}$"
                         },
@@ -14935,6 +14945,7 @@
                         "description": "The signal reads a captured body."
                       },
                       "description": {
+                        "x-reb-content": false,
                         "type": "string"
                       },
                       "hosts": {
@@ -15636,6 +15647,7 @@
             }
           },
           "limitations": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -15929,6 +15941,7 @@
                 ]
               },
               "value": {
+                "x-reb-content": true,
                 "type": "string",
                 "maxLength": 256
               }
@@ -15961,6 +15974,7 @@
                 "maximum": 31
               },
               "detail": {
+                "x-reb-content": false,
                 "type": "string",
                 "minLength": 1
               }
@@ -16233,6 +16247,7 @@
             }
           },
           "not_shown": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -16853,6 +16868,7 @@
             "type": "boolean"
           },
           "async_callers_not_shown": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -17347,6 +17363,7 @@
             "type": "string"
           },
           "value": {
+            "x-reb-content": true,
             "type": "string"
           },
           "value_withheld": {
@@ -17590,6 +17607,7 @@
             "const": true
           },
           "line": {
+            "x-reb-content": true,
             "type": "string",
             "description": "The received Set-Cookie line as captured, invalid UTF-8 replaced; only with credential_values=1."
           },
@@ -17604,6 +17622,7 @@
             "const": true
           },
           "value": {
+            "x-reb-content": true,
             "type": "string",
             "description": "The cookie value as captured, invalid UTF-8 replaced; only with credential_values=1. value_bytes and value_sha256 describe the captured bytes."
           },
@@ -17612,6 +17631,7 @@
             "minimum": 0
           },
           "value_sha256": {
+            "x-reb-content": true,
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
           },
@@ -17957,6 +17977,7 @@
             "maximum": 4294967295
           },
           "value_sha256": {
+            "x-reb-content": true,
             "type": [
               "string",
               "null"
@@ -18917,6 +18938,7 @@
                 "minimum": 0
               },
               "notes": {
+                "x-reb-content": false,
                 "type": "string",
                 "maxLength": 240
               },
@@ -19042,6 +19064,7 @@
                 "minimum": 0
               },
               "preview_hex": {
+                "x-reb-content": true,
                 "anyOf": [
                   {
                     "type": "string",
@@ -19057,6 +19080,7 @@
                 "type": "boolean"
               },
               "unavailable_reason": {
+                "x-reb-content": false,
                 "anyOf": [
                   {
                     "type": "string",
@@ -19083,6 +19107,7 @@
                 "maxLength": 80
               },
               "detail": {
+                "x-reb-content": false,
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 240
@@ -19198,6 +19223,7 @@
                 "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/coverage"
               },
               "unknowns": {
+                "x-reb-content": false,
                 "type": "array",
                 "uniqueItems": true,
                 "items": {
@@ -19583,6 +19609,7 @@
                 ]
               },
               "value": {
+                "x-reb-content": false,
                 "anyOf": [
                   {
                     "type": "string",
@@ -19775,6 +19802,7 @@
                 "maximum": 4096
               },
               "opcode": {
+                "x-reb-content": true,
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 4294967295
@@ -19840,11 +19868,13 @@
                 "maximum": 65
               },
               "opcode": {
+                "x-reb-content": true,
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 4294967295
               },
               "effect_id": {
+                "x-reb-content": true,
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 64,
@@ -20033,6 +20063,7 @@
             ],
             "properties": {
               "instruction_pointer": {
+                "x-reb-content": true,
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 4294967295
@@ -20211,6 +20242,7 @@
                 "minimum": 1
               },
               "preview_hex": {
+                "x-reb-content": true,
                 "description": "The whole dispatch instruction since producer 2.21.0; earlier producers kept its first 4096 bytes and set truncated.",
                 "type": "string",
                 "minLength": 2,
@@ -20678,6 +20710,7 @@
                 "maximum": 2147483646
               },
               "instruction_pointer": {
+                "x-reb-content": true,
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 65535
@@ -20686,6 +20719,7 @@
                 "const": "byte-offset"
               },
               "raw_pc_bits": {
+                "x-reb-content": true,
                 "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/nativeUint64"
               },
               "pc_local_index": {
@@ -21077,6 +21111,7 @@
                       ]
                     },
                     "detail": {
+                      "x-reb-content": false,
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 240
@@ -21252,6 +21287,7 @@
                 ],
                 "properties": {
                   "expression": {
+                    "x-reb-content": true,
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 160,
@@ -22175,6 +22211,7 @@
                         "type": "boolean"
                       },
                       "instruction_pointer": {
+                        "x-reb-content": true,
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 65535
@@ -23034,6 +23071,7 @@
                 "description": "Always 0: every refused site is listed. Earlier revisions listed 64 and counted the rest here."
               },
               "file": {
+                "x-reb-content": false,
                 "anyOf": [
                   {
                     "type": "string",
@@ -23872,6 +23910,7 @@
                 "$ref": "#/components/schemas/VmAnalysis/$defs/coordinate"
               },
               "detail": {
+                "x-reb-content": false,
                 "type": "string",
                 "minLength": 1
               },
@@ -23911,6 +23950,7 @@
                 "minLength": 1
               },
               "detail": {
+                "x-reb-content": false,
                 "type": "string",
                 "minLength": 1
               },
@@ -23962,6 +24002,7 @@
                 }
               },
               "residual_unknowns": {
+                "x-reb-content": false,
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -23986,6 +24027,7 @@
                 ]
               },
               "reason": {
+                "x-reb-content": false,
                 "type": "string",
                 "minLength": 1
               }
@@ -24018,6 +24060,7 @@
                 ]
               },
               "reason": {
+                "x-reb-content": false,
                 "type": "string",
                 "minLength": 1
               }
@@ -24277,6 +24320,7 @@
                     "minimum": 0
                   },
                   "snapshot_hex": {
+                    "x-reb-content": true,
                     "anyOf": [
                       {
                         "type": "string",
@@ -24291,6 +24335,7 @@
                     "type": "boolean"
                   },
                   "unavailable_reason": {
+                    "x-reb-content": false,
                     "anyOf": [
                       {
                         "type": "string",
@@ -24312,10 +24357,12 @@
                 ],
                 "properties": {
                   "code": {
+                    "x-reb-content": false,
                     "type": "string",
                     "minLength": 1
                   },
                   "message": {
+                    "x-reb-content": false,
                     "type": "string",
                     "minLength": 1
                   }
@@ -24587,6 +24634,7 @@
                       ]
                     },
                     "detail": {
+                      "x-reb-content": false,
                       "type": "string",
                       "minLength": 1,
                       "maxLength": 240
@@ -24762,6 +24810,7 @@
                 ],
                 "properties": {
                   "expression": {
+                    "x-reb-content": true,
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 160,
@@ -25403,6 +25452,10 @@
         "additionalProperties": true,
         "description": "Native event record validated before HTTP delivery for protocol version, canonical identifiers, process ID, and bounded hexadecimal payload consistency. Additional native record fields remain extensible; see protocol/README.md. This schema does not yet describe every native event field. wasm_dispatch_observation and wasm_indirect_observation responses from get_events and wait_for_events include wasm_observation, js_invocation_start, js_invocation_settle and js_invocation_request responses include js_invocation, the six debugger observation types (40 to 45) include debugger_observation, and every read that returns broker_refusal records includes broker_refusal, and every valid script_compiled record includes compiled_script. The payload hex remains.",
         "properties": {
+          "payload": {
+            "x-reb-content": true,
+            "description": "The record's bytes in payload_encoding. What they hold depends on the event type: a header, a cookie name, an API argument digest or a decoded record."
+          },
           "wasm_observation": {
             "$ref": "#/components/schemas/WasmObservationDecode"
           },
@@ -26544,6 +26597,7 @@
                     "const": "base64"
                   },
                   "comment": {
+                    "x-reb-content": false,
                     "type": "string",
                     "description": "Why the text is absent or stops early."
                   }
@@ -26768,6 +26822,7 @@
             ]
           },
           "incomplete": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Present only when rows and counts miss records: the index was behind the store and the call did not wait, or its wait ran out."
           },
@@ -26973,6 +27028,7 @@
                 "description": "The index is beside the store, so a restart reopens it."
               },
               "persist_error": {
+                "x-reb-content": false,
                 "type": [
                   "string",
                   "null"
@@ -27158,6 +27214,7 @@
             "description": "Present when the stored text holds lone surrogates: how many are shown as U+FFFD. The stored bytes and their digest are unchanged, and every byte and UTF-16 offset is the same."
           },
           "lone_surrogates_note": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Present with lone_surrogates: says the replacement characters are display only."
           },
@@ -27185,6 +27242,7 @@
             ]
           },
           "original_source": {
+            "x-reb-content": true,
             "type": "string"
           },
           "source_truncated": {
@@ -27192,9 +27250,52 @@
           },
           "analysis": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": true,
+            "properties": {
+              "representation": {
+                "x-reb-content": false,
+                "type": "object",
+                "additionalProperties": true,
+                "description": "Counts and rewrite names of the derived text, never the text."
+              },
+              "classification": {
+                "x-reb-content": false,
+                "type": "object",
+                "additionalProperties": true,
+                "description": "What the text's own measures say about packing and minification."
+              },
+              "string_tables": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "decoded_preview": {
+                      "x-reb-content": true,
+                      "description": "The first strings of the table, decoded."
+                    },
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true,
+                        "properties": {
+                          "raw": {
+                            "x-reb-content": true
+                          },
+                          "value": {
+                            "x-reb-content": true
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "representation": {
+            "x-reb-content": true,
             "type": "object",
             "additionalProperties": true
           }
@@ -27575,9 +27676,11 @@
                 "type": "integer"
               },
               "output_base64": {
+                "x-reb-content": false,
                 "type": "string"
               },
               "utf8_text": {
+                "x-reb-content": false,
                 "anyOf": [
                   {
                     "type": "string"
@@ -27588,6 +27691,7 @@
                 ]
               },
               "hex_preview": {
+                "x-reb-content": false,
                 "type": "string"
               },
               "preview_truncated": {
@@ -27622,9 +27726,11 @@
                 "type": "boolean"
               },
               "token": {
+                "x-reb-content": false,
                 "type": "string"
               },
               "error": {
+                "x-reb-content": false,
                 "type": [
                   "string",
                   "null"
@@ -27686,9 +27792,11 @@
                 "type": "string"
               },
               "header_json": {
+                "x-reb-content": false,
                 "type": "string"
               },
               "payload_json": {
+                "x-reb-content": false,
                 "type": "string"
               },
               "token_bytes": {
@@ -27698,6 +27806,7 @@
                 "type": "integer"
               },
               "error": {
+                "x-reb-content": false,
                 "type": [
                   "string",
                   "null"
@@ -27901,6 +28010,7 @@
             "type": "string"
           },
           "value": {
+            "x-reb-content": true,
             "type": "string"
           }
         },
@@ -28026,6 +28136,7 @@
             }
           },
           "body": {
+            "x-reb-content": true,
             "type": "string"
           },
           "timeout_ms": {
@@ -28260,6 +28371,7 @@
             ]
           },
           "content": {
+            "x-reb-content": true,
             "type": "string"
           },
           "content_bytes": {
@@ -28749,6 +28861,7 @@
             "type": "string"
           },
           "result_text": {
+            "x-reb-content": false,
             "type": "string"
           },
           "result_truncated": {
@@ -28769,6 +28882,7 @@
                   ]
                 },
                 "text": {
+                  "x-reb-content": false,
                   "type": "string"
                 }
               },
@@ -28785,6 +28899,7 @@
             "type": "integer"
           },
           "error": {
+            "x-reb-content": false,
             "type": "string"
           },
           "code": {
@@ -28972,6 +29087,7 @@
                 "const": 30
               },
               "cells": {
+                "x-reb-content": false,
                 "type": "string",
                 "description": "One byte per cell in byte order, base64. Divide by units_per_bit for bits per byte."
               },
@@ -29028,6 +29144,7 @@
                 "description": "Set on a cell when its window holds more than one kind."
               },
               "cells": {
+                "x-reb-content": false,
                 "type": "string",
                 "description": "One byte per cell: an index into kinds, plus mixed_flag."
               },
@@ -29095,6 +29212,7 @@
                 "type": "boolean"
               },
               "notes": {
+                "x-reb-content": false,
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -29766,6 +29884,7 @@
                       "type": "boolean"
                     },
                     "hex": {
+                      "x-reb-content": true,
                       "type": "string",
                       "pattern": "^([0-9a-f]{2}){1,64}$",
                       "description": "Up to 64 matched bytes as stored. Captured content, omitted by --omit-content."
@@ -29853,6 +29972,7 @@
             }
           },
           "omissions": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -29865,6 +29985,7 @@
             }
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           }
         }
@@ -30115,6 +30236,7 @@
                     ]
                   },
                   "message": {
+                    "x-reb-content": false,
                     "type": "string"
                   }
                 }
@@ -30252,6 +30374,7 @@
                   ]
                 },
                 "message": {
+                  "x-reb-content": false,
                   "anyOf": [
                     {
                       "type": "string"
@@ -30324,6 +30447,7 @@
                     ]
                   },
                   "message": {
+                    "x-reb-content": false,
                     "type": "string"
                   }
                 }
@@ -30596,6 +30720,7 @@
             "description": "Crossings the recorder dropped while it was writing a record, added up over the `host_read` records of kind 11."
           },
           "reasons": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -30638,6 +30763,7 @@
             "type": "boolean"
           },
           "manifest_error": {
+            "x-reb-content": false,
             "anyOf": [
               {
                 "type": "string"
@@ -30651,6 +30777,7 @@
             "type": "boolean"
           },
           "incomplete": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -30677,6 +30804,7 @@
             "description": "Light streams that hold every outside input."
           },
           "reasons": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -30722,6 +30850,7 @@
                 "$ref": "#/components/schemas/RecordingMarksByReason"
               },
               "reasons": {
+                "x-reb-content": false,
                 "type": "array",
                 "items": {
                   "type": "string"
@@ -30730,6 +30859,7 @@
             }
           },
           "verdict_rests_on": {
+            "x-reb-content": false,
             "type": "string",
             "description": "The checks this verdict is made of: conditions 1 to 5 of each stream, where get_session_completeness rests on 1 to 4."
           }
@@ -30842,6 +30972,7 @@
                   ]
                 },
                 "error": {
+                  "x-reb-content": false,
                   "anyOf": [
                     {
                       "type": "string"
@@ -30932,6 +31063,7 @@
                   "$ref": "#/components/schemas/RecordingSourceRange"
                 },
                 "source_unavailable": {
+                  "x-reb-content": false,
                   "type": "string",
                   "description": "Why a JavaScript function has no source_range."
                 }
@@ -30953,6 +31085,7 @@
             "$ref": "#/components/schemas/RecordingIndex"
           },
           "artifact_lookup_error": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Why the artifact manifest could not be asked: artifact_id is then null."
           }
@@ -31111,6 +31244,7 @@
                 "$ref": "#/components/schemas/RecordingSourceRange"
               },
               "source_unavailable": {
+                "x-reb-content": false,
                 "type": "string",
                 "description": "Why a JavaScript function has no source_range."
               }
@@ -31120,6 +31254,7 @@
             "$ref": "#/components/schemas/RecordingIndex"
           },
           "artifact_lookup_error": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Why the artifact manifest could not be asked: artifact_id is then null."
           }
@@ -31548,6 +31683,7 @@
                         "$ref": "#/components/schemas/RecordingSourceRange"
                       },
                       "source_unavailable": {
+                        "x-reb-content": false,
                         "type": "string"
                       },
                       "selected_by": {
@@ -31584,6 +31720,7 @@
                   "type": "boolean"
                 },
                 "handler_keys": {
+                  "x-reb-content": false,
                   "type": "string",
                   "description": "What is known of the key that selected each handler, and how."
                 },
@@ -31591,6 +31728,7 @@
                   "$ref": "#/components/schemas/RecordingSourceRange"
                 },
                 "source_unavailable": {
+                  "x-reb-content": false,
                   "type": "string"
                 },
                 "sequence_call": {
@@ -31655,10 +31793,12 @@
             "$ref": "#/components/schemas/RecordingIndex"
           },
           "incomplete": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
           },
           "artifact_lookup_error": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Why the artifact manifest could not be asked: artifact_id is then null."
           }
@@ -31862,6 +32002,7 @@
             "$ref": "#/components/schemas/RecordingIndex"
           },
           "incomplete": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
           },
@@ -31879,6 +32020,7 @@
             "description": "The page ended at budget_ms, before its limit and before the end: a larger limit does not make it longer."
           },
           "more": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Only when the page does not reach the end: what ended it and how to get the rest."
           }
@@ -31973,6 +32115,7 @@
         ],
         "properties": {
           "incomplete": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
           },
@@ -32009,6 +32152,7 @@
                   "$ref": "#/components/schemas/RecordingSourceRange"
                 },
                 "source_unavailable": {
+                  "x-reb-content": false,
                   "type": "string"
                 },
                 "from_byte": {
@@ -32016,6 +32160,7 @@
                   "minimum": 0
                 },
                 "source_text": {
+                  "x-reb-content": true,
                   "type": "string"
                 },
                 "complete": {
@@ -32029,6 +32174,7 @@
             "minimum": 0
           },
           "not_javascript": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Only when some handlers of the dispatcher are Wasm functions, which have no source text: how many."
           },
@@ -32047,6 +32193,7 @@
             "$ref": "#/components/schemas/RecordingIndex"
           },
           "artifact_lookup_error": {
+            "x-reb-content": false,
             "type": "string"
           }
         }
@@ -32288,6 +32435,7 @@
             }
           },
           "omissions": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -32300,6 +32448,7 @@
             }
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           },
           "analyst_names": {
@@ -32607,6 +32756,7 @@
             }
           },
           "omissions": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -32619,6 +32769,7 @@
             }
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           }
         }
@@ -32824,6 +32975,7 @@
             ]
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           },
           "module_sha256": {
@@ -33011,6 +33163,7 @@
             }
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           },
           "names_document": {
@@ -33241,6 +33394,7 @@
             "description": "The backend's clock at this read, to tell how old the times are. Not covered by the ETag."
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           },
           "names_document": {
@@ -33528,6 +33682,7 @@
                   "const": true
                 },
                 "reason": {
+                  "x-reb-content": false,
                   "type": "string"
                 }
               }
@@ -33728,6 +33883,7 @@
             "minimum": 0
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           },
           "names_document": {
@@ -34126,6 +34282,7 @@
             }
           },
           "text": {
+            "x-reb-content": true,
             "type": "string",
             "description": "The window's lines, one per newline-terminated row, indented by depth. Captured content: omitted below --allow-content."
           },
@@ -34233,6 +34390,7 @@
             }
           },
           "omissions": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -34245,6 +34403,7 @@
             }
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           }
         }
@@ -34414,6 +34573,7 @@
             }
           },
           "rows": {
+            "x-reb-content": true,
             "type": "string",
             "description": "Newline-terminated rows of hex byte offset, mnemonic and operands. A run of identical block openers is one row with a count suffix."
           },
@@ -34422,6 +34582,7 @@
             "minimum": 0
           },
           "omissions": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -34434,6 +34595,7 @@
             }
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           },
           "analyst_name": {
@@ -35046,10 +35208,12 @@
                   ]
                 },
                 "text": {
+                  "x-reb-content": true,
                   "type": "string",
                   "description": "Content: the instruction's mnemonic and immediates, or a synthetic label."
                 },
                 "expression": {
+                  "x-reb-content": true,
                   "type": "string",
                   "maxLength": 1024,
                   "description": "Content: a bounded nested rendering of the value this node produces."
@@ -35424,10 +35588,12 @@
                   ]
                 },
                 "text": {
+                  "x-reb-content": true,
                   "type": "string",
                   "description": "Content: the instruction's mnemonic and immediates, or a synthetic label."
                 },
                 "expression": {
+                  "x-reb-content": true,
                   "type": "string",
                   "maxLength": 1024,
                   "description": "Content: a bounded nested rendering of the value this node produces."
@@ -35854,6 +36020,7 @@
                       "type": "boolean"
                     },
                     "text": {
+                      "x-reb-content": true,
                       "type": "string",
                       "description": "Content: the instruction's mnemonic and immediates, or a synthetic label."
                     },
@@ -36128,6 +36295,7 @@
                       "type": "boolean"
                     },
                     "text": {
+                      "x-reb-content": true,
                       "type": "string",
                       "description": "Content: the instruction's mnemonic and immediates, or a synthetic label."
                     },
@@ -36258,6 +36426,7 @@
             "description": "Direct call sites of the seed's function from the call index, with interprocedural; get_wasm_call_sites pages them."
           },
           "omissions": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -36297,6 +36466,7 @@
             }
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           }
         },
@@ -36421,6 +36591,7 @@
             "description": "Bodies that do not decode; their calls are not indexed."
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string"
           }
         },
@@ -37804,6 +37975,7 @@
                   "minimum": 0
                 },
                 "text": {
+                  "x-reb-content": true,
                   "type": "string",
                   "description": "One line. Names are quoted with escaped control characters; a branch table lists every target and a type every parameter and result. A data segment's text previews its first 32 bytes, and Hex shows every byte of its range."
                 },
@@ -37942,6 +38114,7 @@
             }
           },
           "omissions": {
+            "x-reb-content": false,
             "type": "array",
             "maxItems": 128,
             "items": {
@@ -38002,6 +38175,7 @@
             }
           },
           "notice": {
+            "x-reb-content": false,
             "type": "string",
             "maxLength": 512
           },
@@ -38174,6 +38348,7 @@
           "byte_length": { "type": "integer", "minimum": 0, "maximum": 1048576 },
           "shared": { "const": false },
           "bytes": {
+            "x-reb-content": true,
             "type": "array",
             "minItems": 1,
             "maxItems": 4096,
@@ -38402,7 +38577,7 @@
         "required": ["type", "bits"],
         "properties": {
           "type": { "$ref": "#/components/schemas/LiveWasmNumeric" },
-          "bits": { "$ref": "#/components/schemas/Uint64String" }
+          "bits": { "x-reb-content": true, "$ref": "#/components/schemas/Uint64String" }
         }
       },
       "LiveWasmResult": {
@@ -38756,6 +38931,7 @@
             "type": "boolean"
           },
           "message": {
+            "x-reb-content": false,
             "type": "string"
           },
           "document_source": {
@@ -39046,6 +39222,7 @@
             ]
           },
           "text": {
+            "x-reb-content": true,
             "type": "string",
             "description": "The whole result text, however long."
           },
@@ -40258,6 +40435,7 @@
             "maxLength": 32
           },
           "text": {
+            "x-reb-content": true,
             "type": "string",
             "x-max-utf8-bytes": 2048
           },
@@ -40324,6 +40502,7 @@
               ],
               "properties": {
                 "name": {
+                  "x-reb-content": true,
                   "type": "string",
                   "x-max-utf8-bytes": 128
                 },
@@ -40332,6 +40511,7 @@
                   "maxLength": 32
                 },
                 "text": {
+                  "x-reb-content": true,
                   "type": "string",
                   "x-max-utf8-bytes": 2048
                 },
@@ -42544,6 +42724,7 @@
             ]
           },
           "text": {
+            "x-reb-content": true,
             "type": "string"
           },
           "handle": {
@@ -42575,6 +42756,7 @@
             "minimum": 1
           },
           "function": {
+            "x-reb-content": true,
             "type": "string"
           }
         },
@@ -42588,6 +42770,7 @@
         "additionalProperties": false,
         "properties": {
           "name": {
+            "x-reb-content": true,
             "type": "string"
           },
           "accessor": {
@@ -42607,12 +42790,14 @@
         "additionalProperties": false,
         "properties": {
           "text": {
+            "x-reb-content": true,
             "type": "string"
           },
           "url": {
             "type": "string"
           },
           "stack": {
+            "x-reb-content": true,
             "type": "string"
           },
           "line": {
@@ -42727,6 +42912,7 @@
                 ]
               },
               "text": {
+                "x-reb-content": true,
                 "type": "string"
               },
               "value": {
@@ -42784,6 +42970,7 @@
                   "additionalProperties": false,
                   "properties": {
                     "name": {
+                      "x-reb-content": true,
                       "type": "string",
                       "pattern": "^[A-Za-z_$][\\w$]*$"
                     },
@@ -42794,6 +42981,7 @@
                       ]
                     },
                     "signature": {
+                      "x-reb-content": true,
                       "type": "string"
                     }
                   },
@@ -43792,6 +43980,7 @@
         "description": "Allowlisted bounded metadata only. Empty when no detail is known. No arbitrary strings, target URLs or IDs, submitted inputs, credentials, raw captures, diagnostics, or stacks. request_body timeout is before action dispatch; command_exchange uncertainty covers interrupted queued/partial writes and missing or malformed replies; it cannot establish whether an action happened. Worker termination does not undo prior effects."
       },
       "AnalysisCatalog": {
+        "x-reb-content": false,
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -45997,6 +46186,7 @@
             ]
           },
           "diagnostics": {
+            "x-reb-content": false,
             "type": "array",
             "items": {
               "type": "string"
@@ -46098,6 +46288,7 @@
             "description": "Present when the stored text holds lone surrogates: how many are shown as U+FFFD. The stored bytes and their digest are unchanged, and every byte and UTF-16 offset is the same."
           },
           "lone_surrogates_note": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Present with lone_surrogates: says the replacement characters are display only."
           },
@@ -46188,6 +46379,7 @@
                 "coverage": {
                   "properties": {
                     "diagnostics": {
+                      "x-reb-content": false,
                       "maxItems": 0
                     }
                   }
@@ -46221,6 +46413,7 @@
             "description": "Present when the stored text holds lone surrogates: how many are shown as U+FFFD. The stored bytes and their digest are unchanged, and every byte and UTF-16 offset is the same."
           },
           "lone_surrogates_note": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Present with lone_surrogates: says the replacement characters are display only."
           },
@@ -46380,6 +46573,7 @@
             "description": "Present when the stored text holds lone surrogates: how many are shown as U+FFFD. The stored bytes and their digest are unchanged, and every byte and UTF-16 offset is the same."
           },
           "lone_surrogates_note": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Present with lone_surrogates: says the replacement characters are display only."
           },
@@ -46408,6 +46602,7 @@
             ]
           },
           "detail": {
+            "x-reb-content": false,
             "type": [
               "string",
               "null"
@@ -46504,6 +46699,7 @@
             ]
           },
           "text": {
+            "x-reb-content": true,
             "type": [
               "string",
               "null"
@@ -47356,6 +47552,7 @@
                 "const": "failed"
               },
               "reason": {
+                "x-reb-content": false,
                 "type": "string",
                 "minLength": 1
               }
@@ -47587,6 +47784,7 @@
             "maximum": 1
           },
           "value": {
+            "x-reb-content": false,
             "anyOf": [
               {
                 "type": "number"
@@ -48202,6 +48400,7 @@
                 "type": "string"
               },
               "value": {
+                "x-reb-content": false,
                 "type": [
                   "string",
                   "integer",
@@ -48557,6 +48756,7 @@
         "description": "Equality is limited to declared selected metadata. A null selected_metadata_equal means no selected record rows were present. Full keys are exporter declarations, not independently authenticated capture ownership. Cross-scope candidates are counted but never paired. A declared hash/size match does not verify omitted raw bytes. Nested differences summarize type/count without claiming those summaries establish equality. Stable result identity excludes page offset/limit; row identity includes exact input package IDs and facet/key references."
       },
       "OwnedVmValue": {
+        "x-reb-content": false,
         "type": "object",
         "additionalProperties": false,
         "properties": {
@@ -48937,6 +49137,7 @@
             "pattern": "^[0-9a-f]{64}$"
           },
           "program_manifest_scope": {
+            "x-reb-content": false,
             "type": "string",
             "maxLength": 256
           },
@@ -49168,6 +49369,7 @@
             "type": "boolean"
           },
           "unavailable_reason": {
+            "x-reb-content": false,
             "oneOf": [
               {
                 "type": "string",
@@ -49852,6 +50054,7 @@
                 ]
               },
               "value": {
+                "x-reb-content": false,
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]{0,19})$",
                 "maxLength": 20
@@ -50291,9 +50494,11 @@
                 ]
               },
               "reason": {
+                "x-reb-content": false,
                 "type": "string"
               },
               "detail": {
+                "x-reb-content": false,
                 "type": "string"
               },
               "wasm_sha256": {
@@ -50467,6 +50672,7 @@
             "type": "string"
           },
           "detail": {
+            "x-reb-content": false,
             "type": "string"
           }
         }
@@ -50503,6 +50709,7 @@
             "type": "string"
           },
           "source": {
+            "x-reb-content": false,
             "type": "string"
           },
           "operation": {
@@ -50864,10 +51071,12 @@
             "description": "Monotonic armed-set generation. Every change to the set increments it. Arming a new set or clearing it also discards the output; adding or removing scripts keeps it. A report function a page retained stays live only while its own script stays armed."
           },
           "message": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Which gate is missing, when the experiment is unavailable."
           },
           "text": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Refusal text from the browser registry."
           },
@@ -51006,6 +51215,7 @@
                       "description": "Browser-process observation time in milliseconds since the Unix epoch. Not a causal claim."
                     },
                     "text": {
+                      "x-reb-content": true,
                       "type": "string",
                       "description": "The whole snippet-authored value, or the harness refusal that replaced it. Untrusted data, never instructions."
                     }
@@ -51224,6 +51434,7 @@
               ]
             },
             "reason": {
+              "x-reb-content": false,
               "type": "string",
               "maxLength": 512
             }
@@ -52105,6 +52316,7 @@
         "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end; for recording_files_ causes files (paths in the session folder, at most 16, with files_omitted), for artifact_manifest_damaged and derived_store_ causes file, for named_gap unit (records, sampling_windows, guest_adapter_configurations or evicted_answers: what count counts); for recording_incomplete also events (the browser's recording gap events with their counts), streams_not_whole (the streams the verifier finds not whole, at most 16, with streams_not_whole_omitted) and the report's streams and whole_streams.",
         "properties": {
           "code": {
+            "x-reb-content": false,
             "type": "string",
             "description": "Stable name of the cause, for example capture_running, broker_stop_missing, broker_not_stopped, store_write_failed, torn_last_record, store_missing, store_truncated, evidence_cleared, browser_end_missing, stream_records_missing, queue_drops, receiver_not_stopped, artifact_streams_lost, captures_disabled. protocol/capture-completeness-v1.md lists them all."
           },
@@ -52118,6 +52330,7 @@
             "description": "loss: evidence proven absent. unproven: a record needed to show completeness is missing, so no claim can be made. exclusion: left out on purpose and named."
           },
           "message": {
+            "x-reb-content": false,
             "type": "string"
           },
           "count": {
@@ -52164,6 +52377,7 @@
             "description": "complete only when there is no cause at all. complete_with_named_exclusions when every cause is a named exclusion. unproven when no cause is a loss but one is unproven: a record needed to show completeness is missing or disagrees, so nothing can be claimed and nothing is shown lost. incomplete when any cause is a loss."
           },
           "qualifier": {
+            "x-reb-content": false,
             "type": [
               "string",
               "null"
@@ -52321,6 +52535,7 @@
                 "description": "Words the recording's streams hold. Present only when state is judged."
               },
               "verdict_rests_on": {
+                "x-reb-content": false,
                 "type": "string",
                 "description": "Which checks the verdict rests on: the verifier's conditions 1 to 4; list_recording_streams also checks condition 5, the decoder. Present only when state is judged."
               },
@@ -53062,6 +53277,7 @@
                   ]
                 },
                 "qualifier": {
+                  "x-reb-content": false,
                   "type": [
                     "string",
                     "null"
@@ -53119,6 +53335,7 @@
                   "description": "False when the request index could not answer; the rest of the summary stands."
                 },
                 "reason": {
+                  "x-reb-content": false,
                   "type": [
                     "string",
                     "null"
@@ -53182,6 +53399,7 @@
                         "description": "Rows of this case whose newest body record names no bytes (a refusal or a malformed record) and that name an earlier snapshot of the same response, which Traffic opens."
                       },
                       "meaning": {
+                        "x-reb-content": false,
                         "type": "string"
                       }
                     }
@@ -53214,6 +53432,7 @@
                   "$ref": "#/components/schemas/Uint64String"
                 },
                 "without_compiled_script": {
+                  "x-reb-content": false,
                   "$ref": "#/components/schemas/Uint64String",
                   "description": "Armed sites whose script text no script_compiled record of the session matches."
                 },
@@ -53348,10 +53567,12 @@
                       "description": "Digests the join looked up; a session with more than 100000 distinct claimed texts is checked in part."
                     },
                     "stored_source": {
+                      "x-reb-content": false,
                       "$ref": "#/components/schemas/Uint64String",
                       "description": "Texts a stored script, generated JavaScript or Wasm artifact has."
                     },
                     "network_body": {
+                      "x-reb-content": false,
                       "$ref": "#/components/schemas/Uint64String",
                       "description": "Texts found only as a stored response body."
                     },
@@ -53397,6 +53618,7 @@
                         "$ref": "#/components/schemas/Uint64String"
                       },
                       "meaning": {
+                        "x-reb-content": false,
                         "type": "string"
                       }
                     }
@@ -53467,6 +53689,7 @@
                   ]
                 },
                 "message": {
+                  "x-reb-content": false,
                   "type": "string"
                 },
                 "category": {
@@ -55085,11 +55308,13 @@
                   "description": "A password field. Its value is never read."
                 },
                 "text": {
+                  "x-reb-content": true,
                   "type": "string",
                   "maxLength": 1600,
                   "description": "With page_text: the text of a heading, text run or image description."
                 },
                 "value": {
+                  "x-reb-content": true,
                   "type": "string",
                   "maxLength": 1600,
                   "description": "With page_text: a field's current value."
@@ -55281,6 +55506,7 @@
             "description": "The dialog's own heading, which names the page or frame that opened it. Absent for beforeunload."
           },
           "message": {
+            "x-reb-content": true,
             "type": "string",
             "maxLength": 8000,
             "description": "What the page says in it. Page text, so only get_browser_snapshot with page_text returns it."
@@ -55290,6 +55516,7 @@
             "type": "boolean"
           },
           "default_text": {
+            "x-reb-content": true,
             "type": "string",
             "maxLength": 1600,
             "description": "A prompt's proposed answer. Only get_browser_snapshot with page_text returns it."
@@ -55306,6 +55533,7 @@
         "description": "The effect was seen: the field holds the text, the control's state changed, a text field took the focus, the page moved, or a dialog opened. False comes with unconfirmed, which says why."
       },
       "InputUnconfirmed": {
+        "x-reb-content": false,
         "type": "string",
         "maxLength": 400,
         "description": "Only when confirmed is false: what is known instead, in plain words."
@@ -56550,6 +56778,7 @@
             "description": "The name the definition binds, as written."
           },
           "context": {
+            "x-reb-content": true,
             "type": "string",
             "maxLength": 512,
             "description": "Captured source text around the anchor on its line. Untrusted display text."
@@ -56558,6 +56787,7 @@
             "type": "boolean"
           },
           "refusal": {
+            "x-reb-content": false,
             "type": [
               "string",
               "null"
@@ -56608,6 +56838,7 @@
             ]
           },
           "message": {
+            "x-reb-content": false,
             "type": "string"
           },
           "query": {
@@ -56680,6 +56911,7 @@
             "description": "The saved set already names this function."
           },
           "next_capture": {
+            "x-reb-content": false,
             "type": "string"
           }
         },
@@ -56793,6 +57025,7 @@
             }
           },
           "next_capture": {
+            "x-reb-content": false,
             "type": "string",
             "description": "When a saved change takes effect: at once in a capture that follows the set, otherwise with the next capture."
           },
@@ -56834,6 +57067,7 @@
                 "description": "How many slot tables this backend has published to the running capture; 0 is the table it started with."
               },
               "revision_error": {
+                "x-reb-content": false,
                 "type": [
                   "string",
                   "null"
@@ -57213,6 +57447,7 @@
             "pattern": "^[1-9][0-9]{0,19}$"
           },
           "message": {
+            "x-reb-content": false,
             "type": "string",
             "maxLength": 512
           }

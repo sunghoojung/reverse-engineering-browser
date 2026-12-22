@@ -73,6 +73,19 @@ def overflow(event: dict) -> tuple[int, int]:
     return (1, 0) if payload[4] == 1 else (0, int.from_bytes(payload[24:28], "little"))
 
 
+def window_counts(published: list[tuple[int, int]]) -> list[int]:
+    """The omitted count of each window. One that closes in a race publishes twice, and the larger count stands."""
+    counts: list[int] = []
+    opened = None
+    for moment, count in sorted(published):
+        if opened is not None and moment - opened < 500_000_000:
+            counts[-1] = max(counts[-1], count)
+        else:
+            counts.append(count)
+            opened = moment
+    return counts
+
+
 def check(context: Context, ended: Ended, steps: int, milliseconds: float) -> None:
     kept, identities, windows, gaps = [], 0, [], 0
     for event in ended.events():
@@ -86,24 +99,17 @@ def check(context: Context, ended: Ended, steps: int, milliseconds: float) -> No
                 windows.append((int(event["monotonic_time_ns"]), omitted))
         elif kind == "gap":
             gaps += 1
-    # A window can publish its count twice when it closes in a race: the largest one of a window stands.
-    omitted_total, last = 0, None
-    for moment, count in sorted(windows):
-        if last is not None and moment - last[0] < 500_000_000:
-            omitted_total += max(0, count - last[1])
-            last = (last[0], max(last[1], count))
-        else:
-            omitted_total += count
-            last = (moment, count)
+    counts = window_counts(windows)
+    omitted_total = sum(counts)
     total = len(kept) + identities + omitted_total
     detail = f"{len(kept)} kept + {identities} identities + {omitted_total:,} omitted = {total:,}; page: {steps:,} steps"
     context.report.check(ISSUE, "kept, named and omitted steps add up", [] if total == steps else [detail], detail)
     expected = LOOP_MS // 1000
-    per_window = len(kept) / max(len(windows), 1)
+    per_window = len(kept) / max(len(counts), 1)
     context.report.check(ISSUE, "each window keeps its records",
-                         [] if per_window == KEPT_PER_WINDOW and len(windows) >= expected
-                         else [f"{len(kept)} records over {len(windows)} windows, expected {KEPT_PER_WINDOW} in each"],
-                         f"{KEPT_PER_WINDOW} records in each of {len(windows)} windows")
+                         [] if per_window == KEPT_PER_WINDOW and len(counts) >= expected
+                         else [f"{len(kept)} records over {len(counts)} windows, expected {KEPT_PER_WINDOW} in each"],
+                         f"{KEPT_PER_WINDOW} records in each of {len(counts)} windows")
     cost = milliseconds * 1e6 / steps
     context.report.check(ISSUE, "cost of a step that is not kept",
                          [] if cost < NANOSECONDS_PER_STEP else [f"{cost:.1f} ns a step over {steps:,} steps"],

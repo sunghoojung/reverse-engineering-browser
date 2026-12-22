@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from live_acceptance import stacks, tabs
+from live_acceptance import driver, stacks, tabs
 from live_acceptance_tests.support import NODE, fixture_for_all, request
 
 
@@ -34,8 +34,19 @@ class PageScripts(unittest.TestCase):
         cls.fx.stop()
 
     def test_every_page_and_served_script_parses(self):
-        pages = sorted({*QUERY_PAGES, *(path for path in self.fx.paths() if path.endswith(".html"))})
+        pages = {*QUERY_PAGES, *(path for path in self.fx.paths() if path.endswith(".html"))}
         served = [path for path in self.fx.paths() if path.endswith(".js")] + ["/__lib.js", "/limits/script?i=1"]
+        self.assertGreater(self.parse(self.fx, sorted(pages), served), 40)
+
+    def test_the_pages_of_areas_with_their_own_sessions_parse(self):
+        for name, area in driver.OWN_SESSIONS.items():
+            with self.subTest(area=name), area.fixture().start() as fx:
+                pages = [path for path in fx.paths() if path.endswith(".html")]
+                served = [path for path in fx.paths() if path.endswith(".js")]
+                self.assertGreater(self.parse(fx, pages, served), 0)
+
+    def parse(self, fx, pages: list[str], served: list[str]) -> int:
+        """How many scripts these pages and routes serve, each one checked by Node.js."""
         with tempfile.TemporaryDirectory() as directory:
             files = []
 
@@ -45,7 +56,7 @@ class PageScripts(unittest.TestCase):
                 files.append(path)
 
             for page in pages:
-                status, _, body = request(self.fx.port, page)
+                status, _, body = request(fx.port, page)
                 self.assertEqual(status, 200, page)
                 for index, match in enumerate(SCRIPT.finditer(body.decode())):
                     if "src=" in match["attributes"]:
@@ -56,13 +67,13 @@ class PageScripts(unittest.TestCase):
                     module = 'type="module"' in match["attributes"]
                     keep(f"{page}_{index}", match["body"].encode(), ".mjs" if module else ".js")
             for path in served:
-                status, _, body = request(self.fx.port, path)
+                status, _, body = request(fx.port, path)
                 self.assertEqual(status, 200, path)
-                keep(path, body)
+                keep(path, body, ".mjs" if path.endswith("module.js") else ".js")
             for path in files:
                 checked = subprocess.run([NODE, "--check", str(path)], capture_output=True, text=True, check=False)
                 self.assertEqual(checked.returncode, 0, f"{path.name}: {checked.stderr}")
-            self.assertGreater(len(files), 40)
+            return len(files)
 
     def frames(self, source: str, filename: str) -> list:
         """The frames V8 records in this script at its fetch call: (file, line, async)."""

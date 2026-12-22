@@ -263,13 +263,18 @@ SIDE="$WT-replay"                             # same APFS volume
 BROWSER_OUT=out/Static_arm64                  # the folder the browser was built in
 cp -c -R "$WT" "$SIDE"
 find "$SIDE" -type l -lname "$WT/*"           # must print nothing: such a link leads back
-git -C "$SIDE/src/v8" apply --exclude='test/*' \
-  "$REPO/browser/integration/brave/patches/v8/0039-replay-a-recording-offline.patch"
+ls "$SIDE/src/v8/src/reb-replay"               # the sync applied 0039 with the other patches
 mkdir "$SIDE/src/out/Replay"
 cp "$SIDE/src/$BROWSER_OUT/args.gn" "$SIDE/src/out/Replay/"
 ```
 
-Patch `0039` applies with or without `0038` once the test files are left out. In
+If that folder is missing or older than this checkout, sync the browser worktree
+with this checkout before you clone it. **Build the program with the same patches
+as the browser that recorded.** The program writes the recording again with its
+own recorder and compares the two, so one with patch `0042` stops at word 47 on
+every recording of a browser without it.
+
+In
 `out/Replay/args.gn`, keep every argument of the browser. Set only
 `is_component_build=false` (a component build has no `reb-replay` target; change
 the line, or add it) and, if a warning stops the build,
@@ -316,19 +321,15 @@ Write down, from the `replay.json` the last line names:
 
 ### The Wasm VM page
 
-`wasm-vm` is the page that depends on how the program was built. V8's build
-arguments decide the numbers of its object types, and the recording holds such a
-number for a Module and an Instance when the browser lacks patch `0042`. The
-standalone V8 this program was written against numbers them 8 lower than Brave,
-so it refuses that recording. A program built in the browser's own tree should
-not. **That has not been run.**
+`wasm-vm` is the page that depended on how the program was built. A recording of
+a browser without patch `0042` holds a V8 type number for a Module and an
+Instance, and V8's build arguments decide those numbers. The standalone V8 this
+program was written against numbers them 8 lower than Brave, so it refuses such a
+recording by that reason. `0042` records them by module and instance number
+instead. **No program built in a browser's tree has replayed either kind.**
 
-1. If the copy already has an older `0039` (`src/v8/src/reb-replay` exists), take
-   it out with `git -C "$SIDE/src/v8" apply -R --exclude='test/*'` and the patch
-   it was applied from.
-2. Apply this checkout's `0039` and build `reb-replay` as above, with the
-   browser's `args.gn`.
-3. Dump the global as above, then record and replay the one page:
+With a browser that has `0042`, build `reb-replay` as above, dump the global as
+above, then record and replay the one page:
 
 ```sh
 cd "$REPO"
@@ -338,10 +339,8 @@ python3 tools/first-real-recording.py --brave-binary "$REB_BRAVE_BINARY" --case 
   --replay-global "$HOME/reb-shape/bare.json"
 ```
 
-The case passes when every replay matched. If the replay says that the program
-"numbers its object types differently", the two builds still differ: compare
-`out/Replay/args.gn` with the browser's. Any other refusal or `left` is a new
-finding; send the `replay.json`.
+The case passes when every replay matched. Any refusal or `left` is a new finding;
+send the `replay.json`.
 
 ## Clearing a session
 

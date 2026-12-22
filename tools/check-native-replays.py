@@ -32,7 +32,7 @@ STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA, JS_SCRIPT = 1, 8, 9
 HOST_RETURN, HOST_READ = 0x33, 0x39
 INT_TAG, NOT_KEPT_TAG = 0x04, 0x0D
 VERDICTS = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}
-HOST_BUFFER, ENTITY = 0x36, 0x30
+HOST_BUFFER = 0x36
 
 # Recordings the program must refuse, with the reason it must give. Everything
 # else must match. A recording that starts to match, or fails another way, fails
@@ -439,20 +439,6 @@ def check_altered_either(replays, folder, name, change):
     return told
 
 
-def check_other_types(replays, folders):
-    """A recording of a V8 that numbers object types differently is refused by that name."""
-    folder = folders / "host-inputs-InterceptedWriteAnswersTrueUnlessTheCallbackSaysNot"
-
-    def renumber(words):
-        # The descriptor of an object whose content the recording does not describe.
-        at = next(at + 1 for at, kind, _, _ in records(words) if kind == ENTITY and words[at + 1] >> 48 & 0x40)
-        words[at] += 8
-        return at
-
-    return check_altered(replays, folder, "other object types", renumber, "refused",
-                         lambda answer, at: "numbers its object types differently" in answer["why"])
-
-
 def check_not_whole(replays, folders, scratch):
     """"matched" is for a stream that is whole, step 1 to 4 of "Complete" in the protocol.
 
@@ -607,7 +593,6 @@ def main():
             ("broken", lambda: check_broken(replays, folders, scratch)),
             ("crafted", lambda: check_crafted(replays, folders, scratch)),
             ("not whole", lambda: check_not_whole(replays, folders, scratch)),
-            ("other types", lambda: check_other_types(replays, folders)),
             ("stack machine", lambda: check_values(
                 replays, folders / "host-inputs-Replay-values-stack-machine",
                 javascript_recipe(folders / "host-inputs-Replay-values-stack-machine", "switch (op)",

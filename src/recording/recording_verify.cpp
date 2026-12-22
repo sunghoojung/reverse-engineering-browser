@@ -130,6 +130,9 @@ class RecordScanner final {
         }
       }
       ++position_;
+      if (const char* wrong = inputs_.Word(word, index)) {
+        Fail(4, std::string(wrong) + " at index " + std::to_string(index));
+      }
       return;
     }
     if (word == 0) {
@@ -150,6 +153,10 @@ class RecordScanner final {
       }
       if (verdict_.light && word != kEmptyBranchWord) {
         FailStep("a decision or an entry", index);
+      }
+      // An empty branch word can stand anywhere.
+      if (word != kEmptyBranchWord) {
+        inputs_.Loose();
       }
       return;
     }
@@ -177,6 +184,9 @@ class RecordScanner final {
       Fail(4, "blob_data at index " + std::to_string(index) + " names " + std::to_string(payload) +
                   " bytes in " + std::to_string(count) + " words");
     }
+    if (const char* cut = inputs_.Header(kind, count, payload, index)) {
+      Fail(4, std::string(cut) + " at index " + std::to_string(index));
+    }
     kind_ = kind;
     header_index_ = index;
     owed_ = count;
@@ -190,6 +200,7 @@ class RecordScanner final {
   // record, whole, as its last: what a page that only set the state says is not
   // taken for an end.
   void Finish(const bool cut_allowed) {
+    verdict_.not_held = inputs_.marks();
     if (index_ == 0) {
       Fail(3, "the stream holds no words, so there is no stream_begin");
       return;
@@ -247,6 +258,7 @@ class RecordScanner final {
   std::uint64_t cut_words_ = 0;
   std::uint8_t kind_ = 0;
   bool coverage_seen_ = false;
+  InputScan inputs_;
 };
 
 class FileDescriptor final {
@@ -592,8 +604,9 @@ std::uint64_t VerifyReport::light_streams() const noexcept {
 
 bool VerifyReport::inputs_only() const noexcept {
   return nothing_missing() && light_streams() > 0 &&
-         std::all_of(streams.begin(), streams.end(),
-                     [](const StreamVerdict& verdict) { return verdict.sound(); });
+         std::all_of(streams.begin(), streams.end(), [](const StreamVerdict& verdict) {
+           return verdict.sound() && verdict.inputs_held();
+         });
 }
 
 namespace {
@@ -697,13 +710,24 @@ std::string FormatReport(const VerifyReport& report) {
       out += "whole, conditions 1 to 4 hold\n";
       continue;
     }
-    if (verdict.sound()) {
-      out += "light, conditions 1 to 4 hold, steps not recorded\n";
+    if (verdict.sound() && verdict.inputs_held()) {
+      out += "light, conditions 1 to 4 hold, every input held, steps not recorded\n";
       continue;
     }
-    out += "NOT whole\n";
+    out +=
+        verdict.sound() ? "light, conditions 1 to 4 hold, NOT every input held\n" : "NOT whole\n";
     for (const std::string& failure : verdict.failures) {
       out += "    " + failure + "\n";
+    }
+    // Only a light stream's inputs are judged: a stream of steps holds what
+    // its page did whatever it marks.
+    for (const auto& [mark, held] : verdict.not_held) {
+      if (!verdict.light) {
+        break;
+      }
+      out += "    not held: " + std::to_string(held.count) + " " + NotHeldName(mark.first) +
+             " in " + InputRecordName(mark.second) + ", first at word " +
+             std::to_string(held.first_word) + "\n";
     }
   }
   out += "  " + std::to_string(report.whole_streams()) + " of " +
@@ -721,8 +745,8 @@ std::string FormatReport(const VerifyReport& report) {
          (report.complete()
               ? "COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)"
           : report.inputs_only()
-              ? "INPUTS ONLY, STEPS NOT RECORDED (conditions 1 to 4 hold; condition 5, the "
-                "decoder, which also says whether every input was held, was not run)"
+              ? "INPUTS ONLY, STEPS NOT RECORDED (conditions 1 to 4 hold and no input is "
+                "marked as not held; condition 5, the decoder, was not run)"
               : "NOT COMPLETE") +
          "\n";
   return out;
@@ -767,12 +791,21 @@ std::string ReportToJson(const VerifyReport& report) {
       for (std::size_t failure = 0; failure < verdict.failures.size(); ++failure) {
         out += (failure == 0 ? "\"" : ",\"") + Escape(verdict.failures[failure]) + "\"";
       }
+      out += "],\"not_held\":[";
+      bool first_mark = true;
+      for (const auto& [mark, held] : verdict.not_held) {
+        out += std::string(first_mark ? "" : ",") + "{\"what\":\"" + NotHeldName(mark.first) +
+               "\",\"record\":\"" + InputRecordName(mark.second) +
+               "\",\"count\":" + std::to_string(held.count) +
+               ",\"first_word\":" + std::to_string(held.first_word) + "}";
+        first_mark = false;
+      }
       out += "]}";
     }
     out += "],\"whole_streams\":" + std::to_string(report.whole_streams()) +
            ",\"light_streams\":" + std::to_string(report.light_streams());
   }
-  out += ",\"condition_5_checked\":false,\"complete\":" +
+  out += ",\"inputs_checked\":true,\"condition_5_checked\":false,\"complete\":" +
          std::string(report.complete() ? "true" : "false") +
          ",\"inputs_only\":" + (report.inputs_only() ? "true" : "false") + "}\n";
   return out;

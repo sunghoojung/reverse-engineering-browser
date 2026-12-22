@@ -200,6 +200,8 @@ async fn session_summary_counts_a_long_store_whole_and_is_tagged_by_its_bytes() 
         let request = server
             .client
             .get(format!("{}/api/session/summary", server.url))
+            // One answer reads up to 66 MiB of store in an unoptimized
+            // build, several times the shared client's work.
             .timeout(Duration::from_secs(120));
         async move {
             let response = match tag {
@@ -238,7 +240,10 @@ async fn session_summary_counts_a_long_store_whole_and_is_tagged_by_its_bytes() 
     store.extend_from_slice(&jsonl(&[window_event(2, "canvas", "api_call", "")]));
     server.file("events.jsonl", &store);
     drop(store);
-    // The indexes read a long store in steps; each answer says how far.
+    // The indexes read a long store in steps; each answer says how far. The
+    // bound counts answers, not time: every one folds more of the store, so
+    // a slow machine needs no more of them, and 240 is many times the number
+    // of 8 MiB steps in 66 MiB.
     let mut answers = Vec::new();
     let complete = loop {
         let (status, tag, body) = summary(None).await;

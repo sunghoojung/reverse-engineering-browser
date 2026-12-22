@@ -58,6 +58,15 @@ app_sources=(
   "${repo_root}/apps/research-ui/macos/LocalContentHandler+RequestSignals.swift"
   "${repo_root}/apps/research-ui/macos/OriginTraceApp+Menus.swift"
   "${repo_root}/apps/research-ui/macos/OriginTraceApp+Settings.swift"
+  "${repo_root}/apps/research-ui/macos/SettingsStoragePane.swift"
+  "${repo_root}/apps/research-ui/macos/SessionStorage.swift"
+  "${repo_root}/apps/research-ui/macos/AppearanceBridge.swift"
+  "${repo_root}/apps/research-ui/macos/SettingsConnect.swift"
+  "${repo_root}/apps/research-ui/macos/SettingsControls.swift"
+  "${repo_root}/apps/research-ui/macos/SettingsCapturePane.swift"
+  "${repo_root}/apps/research-ui/macos/SettingsAgentsPane.swift"
+  "${repo_root}/apps/research-ui/macos/SettingsBrowserPane.swift"
+  "${repo_root}/apps/research-ui/macos/SettingsAppearancePane.swift"
   "${repo_root}/apps/research-ui/macos/OriginTraceApp+SessionReview.swift"
   "${repo_root}/apps/research-ui/macos/OriginTraceApp+LiveSession.swift"
   "${repo_root}/apps/research-ui/macos/OriginTraceApp+Navigation.swift"
@@ -252,9 +261,15 @@ smoke "${swiftc[@]}" -parse-as-library \
   -o "${repo_root}/build/check-live-session-failure"
 smoke "${repo_root}/build/check-live-session-failure"
 
+smoke "${swiftc[@]}" -parse-as-library \
+  "${repo_root}/apps/research-ui/macos/SessionStorage.swift" "${repo_root}/tools/check-session-storage.swift" \
+  -o "${repo_root}/build/check-session-storage"
+smoke "${repo_root}/build/check-session-storage"
+
 "${swiftc[@]}" -parse-as-library -framework Cocoa -framework WebKit \
   "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${agent_bridge_source}" "${page_outbox_source}" \
   "${agent_sources[@]}" \
+  "${repo_root}/apps/research-ui/macos/SettingsConnect.swift" \
   "${repo_root}/tools/check-agent-core.swift" "${repo_root}/tools/check-agent-subscriptions.swift" \
   "${repo_root}/tools/check-agent-sharing.swift" "${repo_root}/tools/agent-cli-stand-in.swift" \
   -o "${repo_root}/build/check-agent-core"

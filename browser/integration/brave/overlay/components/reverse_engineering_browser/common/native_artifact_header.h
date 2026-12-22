@@ -90,6 +90,8 @@ enum class NativeArtifactCaptureOrigin : std::uint16_t {
   kWebAssemblyDeserialized = 18,
   // The bytes passed to WebAssembly.validate, which makes no module.
   kWebAssemblyValidate = 19,
+  // A script Brave's Shields injected into the page: not the page's own.
+  kShieldsInjected = 20,
 };
 
 // Transient views: emitters must copy before returning. The script identity is

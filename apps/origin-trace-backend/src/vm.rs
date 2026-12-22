@@ -107,7 +107,7 @@ static ANTI: LazyLock<Vec<(&str, u64, Regex)>> = LazyLock::new(|| {
 ].into_iter().map(|(id,weight,p)|(id,weight,Regex::new(p).expect("Anti-bot rule"))).collect()
 });
 pub(crate) fn current_producer() -> Value {
-    json!({"id":"origin-trace-vm-detector","version":"1.17.0"})
+    json!({"id":"origin-trace-vm-detector","version":"1.18.0"})
 }
 
 // The catalog and generated documents share this exact profile projection.

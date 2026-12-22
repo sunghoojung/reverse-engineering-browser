@@ -208,6 +208,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
   // taken from the saved setting when it starts.
   private(set) var sessionSharing = SessionSharing()
   var settingsWindow: SettingsWindow?
+  private(set) var appearance: NativeAppearance?
   // A --ui-url workspace is a session the app did not start, live while the
   // app runs.
   private(set) var showsExternalSession = false
@@ -277,7 +278,19 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     configuration.websiteDataStore = .nonPersistent()
     configuration.setURLSchemeHandler(handler, forURLScheme: "reb")
 
+    // The appearance is set before any window or document draws.
+    let appearance = NativeAppearance(controller: configuration.userContentController)
+    appearance.apply(preferences.settings.appearance)
+    appearance.chosen = { [weak self] choice in
+      guard let self else { return }
+      self.preferences.saveAppearance(choice)
+      self.appearance?.apply(choice)
+      self.settingsWindow?.refresh()
+    }
+    self.appearance = appearance
+
     let webView = WKWebView(frame: .zero, configuration: configuration)
+    appearance.attach(webView)
     webView.navigationDelegate = self
     webView.setValue(false, forKey: "drawsBackground")
 
@@ -339,13 +352,13 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     self.agentBridge = agentBridge
     agentBridge.sharingAllowed = { [weak self] in self?.sessionSharing.allowed ?? false }
     agentBridge.sharingSaved = { [weak self] in self?.preferences.settings.dataSharing ?? false }
-    agentBridge.openSettings = { [weak self] in self?.showSettings(nil) }
+    agentBridge.openSettings = { [weak self] in self?.openSettings(pane: "agents") }
     let sessionPanel = NativeSessionPanel(
       webView: webView,
       siteStoreURL: InvocationSiteSet.storeURL(
         environment: ProcessInfo.processInfo.environment, applicationSupport: originTraceSupportURL()))
     sessionPanel.decide = { [weak self] choice in self?.answerLiveSessionPanel(choice) }
-    sessionPanel.openSettings = { [weak self] in self?.showSettings(nil) }
+    sessionPanel.openSettings = { [weak self] in self?.openSettings(pane: "agents") }
     sessionPanel.held = Set(LiveSessionOptions.held(ProcessInfo.processInfo.environment).keys)
     sessionPanel.modeHeld = LiveCaptureMode.heldBy(ProcessInfo.processInfo.environment) != nil
     configuration.userContentController.addScriptMessageHandler(

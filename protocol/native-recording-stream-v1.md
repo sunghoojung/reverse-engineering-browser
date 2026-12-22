@@ -1192,8 +1192,12 @@ The words of the short string `"a=1"` are `0x13` in bits 63..56 and `61 3d 31` i
 
 ## The light stream
 
-No browser has run this mode yet. Everything below was checked in V8's own tests
-and with made-up streams.
+Seven owned pages have been recorded in a real browser, and no stream of
+them lost a word. Six hold every input, one of them with a dedicated worker, whose
+stream followed these rules. The seventh compiles Wasm: its promises were settled
+with a `WebAssembly.Module` and an `Instance`, whose content this contract does
+not describe, so it reads as not holding every input. No replay has played one.
+The measurements below are from V8's own tests.
 
 A light stream is what V8 writes with `--js-flags=--reb-recording-inputs`, which
 a session gets from `light_recording`. It holds what came into the page's code
@@ -1208,6 +1212,9 @@ is exactly 4 (outside inputs, and neither JavaScript nor Wasm). A reader of
 version 1 refuses the first record, so it can never show such a stream as a
 thread in which nothing ran. `--reb-recording` together with
 `--reb-recording-inputs` writes a stream of version 1, unchanged.
+A fixed sample of a version 1 stream of an owned test program
+(`apps/origin-trace-backend/src/recording_stream/tests/vectors/v8-version1-stream.words`)
+is compared byte for byte with what V8 writes in CI, its clock readings set to 0.
 
 **What it holds.** The common records except `task_begin` and `task_end`, the
 records of [Outside inputs](#outside-inputs), `js_script`, and `host_place`. It
@@ -1337,9 +1344,14 @@ stream as they stand. Condition 3 becomes: version 2, coverage exactly 4, no
 own index. A light stream that meets them is never *whole*, because its steps are
 not in it. Its best verdict is `inputs_complete`, and only when it also has none
 of the marks; the step reads refuse it and name the replay.
-`reb-recording-verify`, which does not decode, says `INPUTS ONLY, STEPS NOT
-RECORDED`, writes `"inputs_only": true` beside `"complete": false`, and exits
-with 3.
+`reb-recording-verify` does not decode, but it does find the marks: it knows
+which words of an outside input record are raw, so every other word is a cell.
+With no mark in any light stream it says `INPUTS ONLY, STEPS NOT RECORDED`,
+writes `"inputs_only": true` beside `"complete": false`, and exits with 3. With
+one, it lists for that stream under `not_held` what is missing (the reason's
+name, `content_not_described`, `shared_memory` or `crossings_dropped`), the
+kind of record, the count and the first word, says `NOT COMPLETE` and exits with
+1. The report has `"inputs_checked": true`.
 
 ## Shared ring
 

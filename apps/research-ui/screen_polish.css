@@ -15,6 +15,12 @@
   content: ""; width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: currentColor;
 }
 .native-shell .session-mode { padding: 0; font-size: 11px; }
+/* Every title bar label can be on at once. In a narrow window they end in an
+   ellipsis, with the whole text on hover, instead of running under the dock
+   toggles. */
+.titlebar > .session-mode { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.titlebar > .session-mode::before { display: inline-block; margin-right: 6px; vertical-align: middle; }
+.titlebar > #session-mode { flex: 0 0 auto; }
 .experiment-card-badge { padding: 0; border: 0; border-radius: 0; color: var(--faint); font: 400 11px var(--mono); }
 .experiment-card-badge[data-kind="error"] { color: var(--red); }
 .memory-readonly + .memory-readonly { margin-left: 12px; }

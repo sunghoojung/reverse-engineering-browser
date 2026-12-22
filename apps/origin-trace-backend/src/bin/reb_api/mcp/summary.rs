@@ -269,6 +269,10 @@ pub(super) fn structural_summary(limit: usize, value: &Value, call: &CutCall<'_>
         if let Some(page) = &call.page {
             envelope[super::results::PAGE_KEY] = page.clone();
         }
+        // Beside the document, where no cut shortens it.
+        if value["incomplete"].is_string() {
+            envelope["incomplete"] = value["incomplete"].clone();
+        }
         if !document.is_null() {
             envelope["document"] = document;
         }

@@ -140,8 +140,9 @@ impl<'a> Pages<'a> {
             .collect()
     }
 
-    /// Parameters that only find a page, such as a byte offset. The pinned
-    /// ones say where the page found is, and the two exclude each other.
+    /// Parameters only the first page needs: one that finds a page, such as a
+    /// byte offset, which the pinned ones then replace, or a wait for the
+    /// document that the pages after it continue.
     fn dropped(self) -> impl Iterator<Item = &'a str> {
         self.extension["drop"]
             .as_array()

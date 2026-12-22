@@ -21,6 +21,8 @@ on:
       # The reader of the recordings V8 writes: read-v8-recordings needs both.
       - 'apps/origin-trace-backend/src/recording_stream/**'
       - 'tools/read-v8-recordings.sh'
+      - 'src/recording/recording_verify.cpp'
+      - 'src/recording/recording_inputs.cpp'
   pull_request:
     paths:
       - 'browser/config/v8.rev'
@@ -39,6 +41,8 @@ on:
       # The reader of the recordings V8 writes: read-v8-recordings needs both.
       - 'apps/origin-trace-backend/src/recording_stream/**'
       - 'tools/read-v8-recordings.sh'
+      - 'src/recording/recording_verify.cpp'
+      - 'src/recording/recording_inputs.cpp'
 permissions:
   contents: read
 concurrency:

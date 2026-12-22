@@ -250,6 +250,11 @@ pub(super) enum SessionCommand {
         /// instead of the agent sessions' research profile.
         #[arg(long)]
         fresh_profile: bool,
+        /// Turn on Shields' filter lists from the prepared folder of this name
+        /// under ~/.config/origin-trace/shields-lists. Blocked scripts do not
+        /// run, and Brave runs scripts of its own in pages. Default: off.
+        #[arg(long, value_name = "NAME")]
+        shields_lists: Option<String>,
         /// Absolute path of a JavaScript invocation site file to arm.
         #[arg(
             long,

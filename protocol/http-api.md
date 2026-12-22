@@ -211,8 +211,10 @@ with no `limit` always returns rows. Its result carries `mcp_page`:
 - `limits`: the page size it was read with, and `lowered_from` when a larger one
   was asked for.
 - `next`: the whole arguments of the next page, null at the last row. It pins
-  what must not change between pages, such as `through` or `snapshot`, and asks
-  for the page size of the call, so one large row does not shrink later pages.
+  what must not change between pages, such as `through` or `snapshot`, leaves out
+  what only the first page needs, such as the `wait_ms` of `get_requests`, and
+  asks for the page size of the call, so one large row does not shrink later
+  pages.
 
 One row over 64 MiB cannot be read here. The result is then an error that names
 the row and the `reb-api call` command that writes it to a file, and `next` goes
@@ -228,7 +230,8 @@ from there, with `total`, `returned` and `next_part`, null at the end.
 `next_step` says this in the result, and names the parameters that narrow the
 read. Each part reads the operation again. `sha256` is of the whole answer, so a
 part with another `sha256` belongs to an answer that has changed. A call with
-effects is never repeated, so its cut result has no parts.
+effects is never repeated, so its cut result has no parts. An `incomplete`
+sentence of the answer stays whole beside `document`.
 
 A VM analysis of a long session takes longer than one call may. Its three reads
 pass `wait_ms` and answer `status: running` with `progress` until it is done: see
@@ -642,8 +645,8 @@ returns 409 `dependency_unavailable` for these actions.
 `guest_adapter`, `js_dispatch_sites`, `quiet`, `category_mask`,
 `duration_seconds`, `localhost_only`, `canvas_images`, `request_content`,
 `request_stacks`, `promise_stacks`, `document_start`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording`,
-`light_recording`, `js_invocation_sites`,
+`extension_traffic`, `fresh_profile`, `shields_lists`, `native_debugger`,
+`complete_recording`, `light_recording`, `js_invocation_sites`,
 `js_invocation_saved_sites`, `js_invocation_digests`, `confirm_sensitive_capture`,
 `publish_canonical_endpoint`, `brave_binary`, `timeout_seconds`,
 `wasm_every_record`, `wasm_samples_per_function`,
@@ -660,8 +663,8 @@ the Origin Trace app's default, and `false` turns it off: `wasm_dispatch` and
 `document_start` are on; with the consent, `request_content` (bits 256 and
 1024), `canvas_images` (bits 1 and 1024) and, with named sites and request
 content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording` and
-`light_recording` are off. A switch
+`extension_traffic`, `fresh_profile`, `shields_lists`, `native_debugger`,
+`complete_recording` and `light_recording` are off. A switch
 whose bits the mask lacks stays off, except that both recordings are refused with a mask that
 lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
@@ -687,6 +690,7 @@ agent session.
 | `browser_internal` | `REB_CAPTURE_BROWSER_INTERNAL=1` | Records requests of browser pages such as `brave://settings` and DevTools, which are otherwise counted and not recorded. |
 | `extension_traffic` | `REB_CAPTURE_EXTENSION_TRAFFIC=1` | Records requests of extension workers, which are otherwise counted and not recorded. |
 | `fresh_profile` | `REB_FRESH_PROFILE=1` | A new, empty browser profile for this session, in its session folder, instead of the shared agent research profile. |
+| `shields_lists` | `REB_BRAVE_COMPONENTS` | Shields' filter lists, from the folder of this name under `~/.config/origin-trace/shields-lists`. A name of 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit, never a path, so that a start can only use lists the researcher put there; the folder must not be a link. The launcher refuses one without the catalog, the default list, or a catalog that enables it. Not with `localhost_only`. With lists, blocked scripts do not run and Brave runs scripts of its own in pages ([filter lists](../docs/development/brave-filter-lists.md)). |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
 | `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks and every step, and lets a page wait for room instead of dropping a record. It takes no Wasm dispatch samples, because its stream holds every branch (`wasm_sampling` is then `null`); `wasm_dispatch`, `wasm_call_indirect` or `wasm_every_record` set `true` samples as well, keeping every record. It sets `request_content` and `request_stacks`, so asking for it beside one of them `false`, beside sampling with `wasm_every_record` `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
 | `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; a later replay is the way to steps, and no replay tool ships yet. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
@@ -706,8 +710,8 @@ content and target, and an agent names a sensitive switch `false` when the
 question does not need what it keeps. Named invocation sites are strict:
 `REB_NATIVE_JS_INVOCATION_IF_SUPPORTED` is removed, so a Brave without
 invocation capture refuses the start instead of silently dropping the sites.
-`REB_BRAVE_COMPONENTS` is removed too: no option names Shields' filter lists, so
-an agent session has none.
+An inherited `REB_BRAVE_COMPONENTS` is removed too: only `shields_lists` turns
+Shields' filter lists on for an agent session.
 The start result also has `js_dispatch_sites_left_out`: how many sites of
 `js_dispatch_sites` the launcher left out because this Brave was built before
 handler reads and if ladders could be armed, 0 when none, also without a site
@@ -909,7 +913,9 @@ is proven missing, and something cannot be proven present) or `incomplete`
 not checked` when a `complete` answer rests on stored artifact files whose
 contents were not read back, `recording checked by conditions 1 to 4 of its
 contract, not by the decoder` when a complete recording is judged complete
-(joined to the first by a semicolon), and null otherwise. `capture` is `live`,
+(joined to the first by a semicolon), `recording checked by conditions 1 to 4
+of its contract and for inputs marked as not kept, not by the decoder` when a
+light recording has nothing missing, and null otherwise. `capture` is `live`,
 `ended_clean`, `ended_unclean` or `unknown`.
 `summary` counts causes by certainty (`losses`, `unproven`, `exclusions`).
 `causes` lists losses first, then claims the files cannot prove, then named
@@ -940,8 +946,9 @@ verifier's report (`recording-verification.json`, beside `recording/`) is read, 
 the recording's streams; the rules are in
 [the complete recording](capture-completeness-v1.md#the-complete-recording).
 For a light recording `light_recording` is true, `inputs_only` says that the
-verifier found every stream sound and at least one light, and the state can also
-be `of_another_mode`: streams that hold steps in a session that asked for a light
+verifier found every stream sound, no input marked as not kept and at least one
+stream light, `inputs_checked` says that it looked for those marks, and the
+state can also be `of_another_mode`: streams that hold steps in a session that asked for a light
 recording ([the light recording](capture-completeness-v1.md#the-light-recording)).
 
 `get_session_summary` carries a `completeness` member: the same `verdict` and
@@ -1003,7 +1010,21 @@ plain message:
 | `js_dispatch_sites_left_out` | Severity `warning`: the launcher left `count` JavaScript dispatch sites out because this Brave was built before their shapes (`indexed-read`, `compare-chain`) could be armed. They leave no record and no gap, so their silence says nothing about whether that code ran. The launcher passes the count as `--session-js-dispatch-left-out`; a stored session opened later does not have it. |
 | `js_dispatch_workers_unsupported` | Severity `warning`: this Brave was built before Chromium patch `0073`, so JavaScript dispatch sites are armed in documents only. A worker or worklet that runs one leaves no record and no gap. The launcher passes `--session-js-dispatch-workers browser-unsupported`; a stored session opened later does not have it. |
 | `js_dispatch_workers_unknown` | Severity `warning`: the launcher could not read this Brave to tell which of the two it is (`--session-js-dispatch-workers unknown`). |
+| `js_dispatch_sites_quiet` | Severity `info`: `count` execution contexts compiled a script that holds an armed JavaScript dispatch site and have neither a record nor a `compiled_before_arming` gap for it; `js_dispatch_sites.contexts` names them. Not a known loss: the site may not have run ([contract](native-js-dispatch-v1.md#quiet-sites)). |
+| `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, and no compile of it was recorded; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, where a site it ran leaves no record and may leave no gap. |
+| `js_dispatch_sites_unreadable` | Severity `warning`: the session folder's armed site file cannot be read, so quiet contexts are not checked. |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
+
+`js_dispatch_sites` is present when the session folder holds the launcher's
+copy of the armed site file. `armed` counts its sites,
+`without_compiled_script` the sites whose text no `script_compiled` record
+matches, `stored_without_compile` lists those of them whose text the session
+stores all the same, and `quiet_contexts` counts the contexts of the
+`js_dispatch_sites_quiet` check. `contexts` names up to 256 of them
+(`contexts_omitted` counts the rest), each with its `session_id`,
+`execution_context_id`, `realm` (`document` or `worker_or_worklet`),
+`process_id`, `thread_id` and `site_slots`, the indexes of its quiet sites in
+the file.
 
 `response_bodies` counts every request's response body case from the request
 index's rows ([request index v2](request-index-v2.md)): `cases` lists each case
@@ -1475,7 +1496,7 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/15`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/16`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
 every broker refusal pair, every `capture_stream_end` record (one row each, so
 every span of a stream is kept) and the unreadable-line count, so a poll reads them
@@ -1671,7 +1692,8 @@ Without `after` it waits only for records written after the call starts. On a
 timeout it returns no events and `query.next_after`, which is the `after` for
 the next wait. `event_window` covers every byte read while waiting. The server
 checks the store length every 200 ms and holds no reader between checks. At
-most eight waits run at once; a ninth returns 503 `resource_limit`. Waiting
+most eight waits run at once, `get_requests` with `wait_ms` included; a ninth
+returns 503 `resource_limit`. Waiting
 changes nothing in the browser or the stores.
 
 ### Session request index
@@ -1684,7 +1706,24 @@ and domain `facets` are exact for the indexed bytes; filters (`tab_id`,
 `to_ns`), the Traffic filter grammar (`q`) and sort cover every request, and
 `offset` with `through` pages the same requests, whose fields stay live. Rows carry recorded sizes, MIME type,
 protocol and initiator class; the answer adds matching sizes and a start
-timeline. Each row names its root event and the
+timeline.
+
+The index follows the store in the background, so an answer can be behind it,
+right after a page finished or while a large store is first indexed. It then has
+`index.complete: false` and a top-level `incomplete` sentence, and its rows and
+counts miss records. `wait_ms` (0 to 60,000, default 0) waits on the server
+until the index has read the store up to its end as of the call, then answers;
+it returns as soon as that is true. The answer then has `index.wait` with
+`timed_out`, `timeout_ms`, `waited_ms` and `target_end`. A wait that ran out
+answers with what is indexed, still says `incomplete`, and has no ETag. Records
+written after the call are not waited for, so while capture runs
+`index.complete` can be false after a wait that did not time out. These waits
+and `wait_for_events` share eight slots; a ninth returns 503 `resource_limit`.
+Waiting folds the index, which changes nothing in the browser or the stores.
+`reb-api mcp` returns `incomplete` again as its own text block, and adds the
+wait to the client timeout.
+
+Each row names its root event and the
 `session_id`, `process_id` and `request_id` members whose records form it, so
 `get_events` with `category=network`, `after=first_offset` and the member's
 `records` as `limit` reads them. The
@@ -1712,7 +1751,8 @@ run at once; a third is refused with 429.
   interrupted or is still open keeps its entry with status 0. `_reb.outcome`
   says which: `redirect`, `failed`, `incomplete`, `pending`, `complete`, or
   `unlinked` for a row with no request start to join hops to, such as a
-  memory-cache reuse.
+  memory-cache reuse. `_reb.shields` is `blocked` or `replaced` on the final hop
+  of a request Brave Shields refused or answered themselves.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
   host, and `_reb.url_complete` is false.
@@ -1794,6 +1834,12 @@ reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-
   scripts and for the URLs it names. Such a citation is
   `{artifact_id, sha256}` instead of a row; `coverage.scripts_read` and
   `scripts_unreadable` count them.
+- What Brave Shields added is not read as the site's. A script artifact with
+  capture origin `shields_injected`, and a `stack_script` or
+  `runtime_allocating_script` copy of the same text, is left out and counted in
+  `coverage.shields_scripts_left_out`. A request Shields refused is the page's
+  own and stays, counted in `shields_blocked_entries`; from a stand-in Shields
+  answered with only the request is read (`shields_replaced_entries`).
 - Browser pages (new tab, theme, `chrome:` resources) are not the site's
   traffic: an entry whose URL is not http, https, ws or wss, or whose host-only
   row names no network host, is skipped and counted in

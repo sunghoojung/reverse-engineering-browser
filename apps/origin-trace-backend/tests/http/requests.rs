@@ -1,6 +1,8 @@
 //! Request reads: signal profiles, the request stack contract, request
 //! detail routes, HAR export and the request index of a large session.
-use crate::support::{Server, assert_contract_response, assert_schema, jsonl, specification};
+use crate::support::{
+    Server, assert_contract_response, assert_schema, jsonl, metadata_event, specification,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -278,23 +280,10 @@ async fn request_har_exports_redirect_and_failed_hops_with_their_headers() {
         let bytes = assert_contract_response(response, "get", route, 200).await;
         serde_json::from_slice(&bytes).unwrap()
     };
-    // An export holds the rows the request index has folded, and a read folds
-    // for a bounded slice first. On a loaded machine opening the index can
-    // spend that slice, and the archive says its index is behind the store.
-    let mut answers = 0;
-    let har = loop {
-        let har = read("").await;
-        if har["log"]["_reb"]["index"]["complete"] == true {
-            break har;
-        }
-        answers += 1;
-        assert!(
-            answers < 240,
-            "the export never covered the store: {}",
-            har["log"]["_reb"]
-        );
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    };
+    // An export holds the rows the request index has folded.
+    server.wait_for_index().await;
+    let har = read("").await;
+    assert_eq!(har["log"]["_reb"]["index"]["complete"], true);
     let log = &har["log"];
     assert_eq!(log["version"], "1.2");
     assert_eq!(log["_reb"]["complete"], true, "{log}");
@@ -434,11 +423,7 @@ async fn request_index_reaches_every_request_of_a_large_session() {
         5000,
         "the polling window still holds 2,500 requests"
     );
-    server
-        .wait_until("/api/requests?limit=1", |requests| {
-            requests["index"]["complete"] == true
-        })
-        .await;
+    server.wait_for_index().await;
     let first = server.get("/api/requests?limit=500").await;
     let etag = first.headers().get("etag").unwrap().clone();
     let first: Value = first.json().await.unwrap();
@@ -520,4 +505,68 @@ async fn request_index_reaches_every_request_of_a_large_session() {
         ["request_started", "request_completed"],
         "the oldest request is read from its own offset"
     );
+}
+
+/// `wait_ms` holds the answer until the index has read what the store held
+/// when the call came, so one read right after a write counts every request.
+#[tokio::test]
+async fn a_waiting_request_read_answers_over_everything_stored_at_the_call() {
+    let server = Server::start().await;
+    let route = "/api/requests";
+    // The index has seen the store empty before the requests are written.
+    let empty: Value = server
+        .get("/api/requests?limit=1")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        (&empty["total"], &empty["index"]["complete"]),
+        (&json!(0), &json!(true))
+    );
+    let store = jsonl(&(1..=300).map(metadata_event).collect::<Vec<_>>());
+    server.file("events.jsonl", &store);
+    let response = server.get("/api/requests?limit=1&wait_ms=20000").await;
+    let bytes = assert_contract_response(response, "get", route, 200).await;
+    let answer: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["total"], 300, "{answer}");
+    assert_eq!(answer["index"]["complete"], true);
+    assert_eq!(answer["index"]["wait"]["timed_out"], false);
+    assert_eq!(
+        answer["index"]["wait"]["target_end"],
+        store.len().to_string()
+    );
+    assert!(answer.get("incomplete").is_none(), "{answer}");
+    for query in ["wait_ms=60001", "wait_ms=-1", "wait_ms=soon"] {
+        let response = server.get(&format!("{route}?{query}")).await;
+        assert_contract_response(response, "get", route, 400).await;
+    }
+}
+
+/// Waiting reads share eight slots with `wait_for_events`.
+#[tokio::test]
+async fn a_waiting_request_read_is_refused_while_the_wait_slots_are_taken() {
+    let server = Server::start().await;
+    // Nine waits for events that never come. The first answer is the one
+    // refusal, so the other eight hold every slot; reading the slots any
+    // other way would take one from a wait that had not arrived yet.
+    let mut waits = tokio::task::JoinSet::new();
+    for _ in 0..9 {
+        // 60 s is how long the eight hold their slots, far past the refusal
+        // and the one read after it; the client allows that and the answer.
+        let request = server
+            .client
+            .get(format!("{}/api/events/wait?timeout_ms=60000", server.url))
+            .timeout(Duration::from_secs(90));
+        waits.spawn(request.send());
+    }
+    let first = waits.join_next().await.unwrap().unwrap().unwrap();
+    assert_eq!(first.status(), 503);
+    let response = server.get("/api/requests?wait_ms=1").await;
+    let bytes = assert_contract_response(response, "get", "/api/requests", 503).await;
+    let error: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(error["code"], "resource_limit");
+    // A read that does not wait needs no slot.
+    assert_eq!(server.get("/api/requests").await.status(), 200);
+    // Dropping the set ends the eight waits.
 }

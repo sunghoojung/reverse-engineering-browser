@@ -215,6 +215,31 @@ async fn smaller_snapshot_pages_continue_the_same_snapshot() {
     }
 }
 
+/// The first request waits for the index. The smaller pages and the next one
+/// continue what it found, so none of them waits again.
+#[tokio::test]
+async fn only_the_first_page_waits_for_the_index() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let page = |rows: usize| {
+        json!({"through": "9", "next_offset": rows, "total": 9,
+            "requests": vec![json!({"path": "p".repeat(2000)}); rows]})
+    };
+    let (base, requests) = serve_recording(vec![page(100), page(2)]);
+    let call = json!({"name": "get_requests", "arguments": {"wait_ms": 1000}});
+    let result = call_tool(&spec, &ops, full(&base), &call).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let lines: Vec<String> = requests.try_iter().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(query(&lines[0], "wait_ms").as_deref(), Some("1000"));
+    assert_eq!(query(&lines[1], "wait_ms"), None);
+    assert_eq!(query(&lines[1], "through").as_deref(), Some("9"));
+    assert_eq!(
+        result["structuredContent"]["mcp_page"]["next"],
+        json!({"offset": "2", "through": "9"})
+    );
+}
+
 /// An answer over what one response may hold in memory is asked for again
 /// smaller too, where it used to be an error.
 #[tokio::test]

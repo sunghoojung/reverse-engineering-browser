@@ -9,7 +9,7 @@
 //! artifact. Omissions are counted per reason with the first line, so a
 //! damaged store costs one entry rather than one per line.
 use super::{Phase, Progress, capture_mode::Provenance, event_reference, runtime_rule};
-use crate::{error::Result, evidence};
+use crate::{error::Result, evidence, js_dispatch_quiet};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -476,6 +476,8 @@ pub(super) struct Events {
     pub omissions: Omissions,
     pub modes: BTreeSet<&'static str>,
     pub digest: String,
+    /// What says whether an armed dispatch site stayed quiet.
+    pub quiet: js_dispatch_quiet::Seen,
 }
 
 type Identity = (u64, u32, u64);
@@ -551,6 +553,7 @@ pub(super) fn events(
     provenance: &Provenance,
     creators: &HashSet<(String, String)>,
     progress: &Progress,
+    armed: Option<&js_dispatch_quiet::Armed>,
 ) -> Result<Events> {
     let mut input = Events {
         records: Vec::new(),
@@ -560,6 +563,7 @@ pub(super) fn events(
         omissions: Omissions::default(),
         modes: BTreeSet::new(),
         digest: hex::encode(Sha256::digest([])),
+        quiet: Default::default(),
     };
     // Each identity the analysis reads, by the hash of its first line, and
     // where its kept record sits. A different line with the same identity
@@ -596,6 +600,16 @@ pub(super) fn events(
                 .add("invalid-event-contract", Some(line.number));
             return Ok(());
         };
+        if let Some(armed) = armed
+            && let Some(fact) = js_dispatch_quiet::fact(&event)
+        {
+            match fact {
+                // Only the compiles of armed texts are kept: a session has
+                // tens of thousands of others.
+                js_dispatch_quiet::Fact::Compiled { digest, .. } if !armed.wants(&digest) => {}
+                fact => input.quiet.add(fact),
+            }
+        }
         // Transport gap markers reuse the preceding retained event's
         // sequence. They are coverage evidence, not conflicting events.
         if event["type"] == "gap" {

@@ -80,6 +80,10 @@ pub struct StartOptions {
     /// A new, empty browser profile for this session only, in place of the
     /// agent sessions' research profile (`agent_profile_root`).
     pub fresh_profile: bool,
+    /// Shields' filter lists, off unless named: the name of a folder prepared
+    /// under `shields_lists_root`. A name, never a path, because the lists
+    /// decide what Brave blocks and which of its scripts it runs in pages.
+    pub shields_lists: Option<String>,
     /// A site file the agent wrote, armed from a private copy.
     pub js_invocation_sites: Option<PathBuf>,
     /// The agent's own saved site set, never the researcher's.
@@ -242,6 +246,7 @@ impl StartOptions {
             browser_internal: flag("browser_internal"),
             extension_traffic: flag("extension_traffic"),
             fresh_profile: flag("fresh_profile"),
+            shields_lists: value["shields_lists"].as_str().map(str::to_owned),
             promise_stacks: flag("promise_stacks"),
             native_debugger: flag("native_debugger"),
             js_invocation_sites: path("js_invocation_sites"),
@@ -288,6 +293,20 @@ impl StartOptions {
         ] {
             if path.as_ref().is_some_and(|path| !path.is_absolute()) {
                 return Err(format!("{name} must be an absolute path"));
+            }
+        }
+        if let Some(name) = &self.shields_lists {
+            let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"._-".contains(&byte);
+            if name.len() > 64
+                || !name.bytes().all(allowed)
+                || !name.starts_with(|first: char| first.is_ascii_alphanumeric())
+            {
+                return Err("shields_lists is the name of a folder under ~/.config/origin-trace/shields-lists, not a path: 1 to 64 letters, digits, dots, underscores or hyphens, starting with a letter or digit".into());
+            }
+            if self.localhost_only {
+                return Err(
+                    "localhost_only takes no filter lists, so leave shields_lists unset".into(),
+                );
             }
         }
         if self.guest_adapter.is_some() && !self.wasm_dispatch {
@@ -526,6 +545,7 @@ impl StartOptions {
             "browser_internal": self.browser_internal,
             "extension_traffic": self.extension_traffic,
             "fresh_profile": self.fresh_profile,
+            "shields_lists": self.shields_lists,
             "js_invocation_saved_sites": self.js_invocation_saved_sites,
             "js_invocation_digests": self.js_invocation_digests,
             "publish_canonical_endpoint": self.publish_canonical_endpoint,

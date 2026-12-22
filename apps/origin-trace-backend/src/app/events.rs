@@ -215,7 +215,7 @@ impl App {
             event_query::Cursor::Tail => None,
         };
         let waiter = self
-            .event_waiters
+            .waiters
             .clone()
             .try_acquire_owned()
             .map_err(|_| event_query::waiters_full())?;

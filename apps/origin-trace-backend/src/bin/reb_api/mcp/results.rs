@@ -159,7 +159,16 @@ pub(super) fn inline(value: Value, limit: usize) -> Value {
 
 /// A 200 document: inlined whole with its `mcp_page` when it fits the limit,
 /// else cut to its start.
-pub(super) fn project_document(mut document: Value, limit: usize, call: &CutCall<'_>) -> Value {
+pub(super) fn project_document(document: Value, limit: usize, call: &CutCall<'_>) -> Value {
+    let sentence = document["incomplete"].as_str().map(str::to_owned);
+    let mut result = whole_or_cut(document, limit, call);
+    if let Some(sentence) = sentence {
+        add_incomplete(&mut result, &sentence);
+    }
+    result
+}
+
+fn whole_or_cut(mut document: Value, limit: usize, call: &CutCall<'_>) -> Value {
     let paged = match (&call.page, document.as_object_mut()) {
         (Some(page), Some(fields)) => {
             fields.insert(PAGE_KEY.to_owned(), page.clone());
@@ -175,4 +184,13 @@ pub(super) fn project_document(mut document: Value, limit: usize, call: &CutCall
         fields.remove(PAGE_KEY);
     }
     inline(structural_summary(limit, &document, call), limit)
+}
+
+/// An answer the backend marks `incomplete`, such as a request index that was
+/// behind its store, says so again as its own text block after the document,
+/// where it is not one key among the rows.
+fn add_incomplete(result: &mut Value, sentence: &str) {
+    if let Some(content) = result["content"].as_array_mut() {
+        content.push(json!({"type": "text", "text": format!("Incomplete answer. {sentence}")}));
+    }
 }

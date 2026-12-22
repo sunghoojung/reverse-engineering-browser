@@ -60,6 +60,7 @@ pub(super) fn with_option_names(cause: &str) -> String {
         ("REB_CAPTURE_BROWSER_INTERNAL", "browser_internal"),
         ("REB_CAPTURE_EXTENSION_TRAFFIC", "extension_traffic"),
         ("REB_FRESH_PROFILE", "fresh_profile"),
+        ("REB_BRAVE_COMPONENTS", "shields_lists"),
         ("REB_CAPTURE_DURATION_SECONDS", "duration_seconds"),
         (
             "REB_NATIVE_JS_INVOCATION_SITES",

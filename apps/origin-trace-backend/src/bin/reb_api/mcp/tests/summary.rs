@@ -291,3 +291,32 @@ fn not_modified_is_a_status_object_and_errors_do_not_echo_bodies() {
     assert_eq!(running["isError"], false);
     assert_eq!(running["structuredContent"]["status"], "running");
 }
+
+#[test]
+fn an_incomplete_answer_says_so_in_its_own_block_inline_and_summarized() {
+    let sentence = "Index behind the store: requests and counts miss records.";
+    let rows: Vec<_> = (0..200)
+        .map(|row| json!({"path": format!("/{row}")}))
+        .collect();
+    let document = json!({"incomplete": sentence, "requests": rows});
+    for (limit, summarized) in [(131_072, false), (2048, true)] {
+        let result = cut(document.clone(), limit);
+        assert_eq!(
+            result["structuredContent"]["mcp_projection"] == "structural_summary",
+            summarized
+        );
+        assert_eq!(
+            result["content"][1]["text"],
+            format!("Incomplete answer. {sentence}")
+        );
+        assert_eq!(result["structuredContent"]["incomplete"], sentence);
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(sentence)
+        );
+    }
+    let complete = cut(json!({"requests": []}), 2048);
+    assert_eq!(complete["content"].as_array().unwrap().len(), 1);
+}

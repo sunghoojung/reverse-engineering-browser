@@ -184,7 +184,7 @@
         "start"
       ],
       "title": "Start a live capture session",
-      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again first ends the session this connection started. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect (both off with complete_recording, whose stream holds every branch), quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic and fresh_profile. Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
+      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again first ends the session this connection started. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect (both off with complete_recording, whose stream holds every branch), quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic, fresh_profile and shields_lists (Shields' filter lists, by the name of a prepared folder). Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
       "input": {
         "$ref": "#/components/schemas/LiveSessionStart"
       },
@@ -2970,12 +2970,25 @@
       "get": {
         "operationId": "get_requests",
         "summary": "Page through every network request of the session",
-        "description": "One row per request of the whole session, from an on-disk index the backend folds incrementally from the event store and keeps beside it (protocol/request-index-v2.md), so counts, filters, search and paging cover every request of the session with no row limit. A row is a Traffic row: method, path (URL path and query only when the session retained request content, else the host), status, type, time, tab, domain and the root event that get_origin_trace takes. Default order is capture order, oldest first. Page with offset and limit; pass a previous answer's through to keep paging the same requests, and since to count rows added after it. total and matching are exact for the indexed bytes; index.complete is false while a large store is still being indexed in the background, and index counts unreadable records. Read one request's records with get_events: for each member pass its session_id, process_id and request_id with category=network, after=first_offset and limit set to that member's records. Each row also carries the recorded transfer and resource sizes, MIME type, protocol, initiator class and response time; the answer adds the matching sizes, hidden_internal and a 120-bucket start timeline. Unknown parameters are rejected.",
+        "description": "One row per request of the whole session, from an on-disk index the backend folds incrementally from the event store and keeps beside it (protocol/request-index-v2.md), so counts, filters, search and paging cover every request of the session with no row limit. A row is a Traffic row: method, path (URL path and query only when the session retained request content, else the host), status, type, time, tab, domain and the root event that get_origin_trace takes. Default order is capture order, oldest first. Page with offset and limit; pass a previous answer's through to keep paging the same requests, and since to count rows added after it. total and matching are exact for the indexed bytes. The index follows the store in the background, so right after a page or action, or on a large store, it can be behind: then index.complete is false, rows and counts miss records, and a top-level incomplete sentence says so. Pass wait_ms (10000 is a good value) to wait until everything stored at the time of the call is indexed; index.wait says timed_out if the wait ran out first, and records written after the call can still leave index.complete false. At most eight waiting reads, wait_for_events included, run at once. index counts unreadable records. Read one request's records with get_events: for each member pass its session_id, process_id and request_id with category=network, after=first_offset and limit set to that member's records. Each row also carries the recorded transfer and resource sizes, MIME type, protocol, initiator class and response time; the answer adds the matching sizes, hidden_internal and a 120-bucket start timeline. Unknown parameters are rejected.",
         "tags": [
           "events"
         ],
         "x-source": "apps/origin-trace-backend/src/app.rs",
+        "x-reb-wait-parameter": "wait_ms",
         "parameters": [
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to read the store up to its end as of the call, before answering. Default 0 answers from what is indexed. index.wait says whether it got there.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
+            }
+          },
           {
             "name": "limit",
             "in": "query",
@@ -3222,6 +3235,8 @@
                 }
               },
               "ETag": {
+                "required": false,
+                "description": "Absent when the answer must not be reused: initiator frames were left for a later read, or a wait ran out.",
                 "schema": {
                   "type": "string"
                 }
@@ -3258,6 +3273,16 @@
               }
             }
           },
+          "503": {
+            "description": "Too many waiting reads (code resource_limit).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "304": {
             "description": "ETag unchanged; no response body.",
             "headers": {
@@ -3282,6 +3307,9 @@
           "pin": {
             "through": "through"
           },
+          "drop": [
+            "wait_ms"
+          ],
           "next": [
             {
               "cursor": {
@@ -4643,7 +4671,7 @@
       "get": {
         "operationId": "export_requests_har",
         "summary": "Export the selected Traffic rows as one HAR archive",
-        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote; the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, and complete false with the error when the export stopped after it began. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify; a response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, or rows with the exact row IDs to export in their order. It is whole unless offset or limit asks for a page of rows; through, from _reb.index, keeps the pages on the same requests. A page also ends before the row that would take it past 116 KiB, and a row that failed is named by error and skipped by next_offset. Through MCP it is a content read, listed only with --allow-content, and is read in pages.",
+        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote, and in _reb.shields whether Brave Shields refused the request (blocked) or answered it in the server's place (replaced); the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, and complete false with the error when the export stopped after it began. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify; a response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, or rows with the exact row IDs to export in their order. It is whole unless offset or limit asks for a page of rows; through, from _reb.index, keeps the pages on the same requests. A page also ends before the row that would take it past 116 KiB, and a row that failed is named by error and skipped by next_offset. Through MCP it is a content read, listed only with --allow-content, and is read in pages.",
         "tags": [
           "events"
         ],
@@ -15933,7 +15961,10 @@
               "declarations",
               "internal_entries",
               "scripts_read",
-              "scripts_unreadable"
+              "scripts_unreadable",
+              "shields_blocked_entries",
+              "shields_replaced_entries",
+              "shields_scripts_left_out"
             ],
             "properties": {
               "complete": {
@@ -16006,6 +16037,21 @@
               "scripts_unreadable": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "shields_blocked_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Requests Brave Shields refused. They are the page's own and stay in the map, with no response."
+              },
+              "shields_replaced_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Responses Shields made up in the server's place. Only what the page sent is read from them."
+              },
+              "shields_scripts_left_out": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Script artifacts on mapped hosts that hold code Shields ran in the page, which are not read."
               }
             }
           },
@@ -21661,6 +21707,14 @@
                       "js-dispatch-ladder-position-unknown"
                     ],
                     "description": "JavaScript if ladders only: why a ladder that the other fields would make a candidate is not one. Present only then, and the role is other. VM detector producers before 1.17.0 never write it."
+                  },
+                  "arming_withheld": {
+                    "enum": [
+                      "js-dispatch-switch-walks-in-order",
+                      "js-dispatch-switch-scans-ahead",
+                      "js-dispatch-switch-position-unknown"
+                    ],
+                    "description": "JavaScript switches only: why an interpreter candidate is not armed by itself. Present only then; the role stays interpreter-candidate. VM detector producers before 1.18.0 never write it."
                   }
                 }
               },
@@ -23345,8 +23399,58 @@
                         "js-dispatch-source-not-utf8",
                         "js-dispatch-ladder-walks-in-order",
                         "js-dispatch-ladder-scans-ahead",
-                        "js-dispatch-ladder-position-unknown"
+                        "js-dispatch-ladder-position-unknown",
+                        "js-dispatch-switch-walks-in-order",
+                        "js-dispatch-switch-scans-ahead",
+                        "js-dispatch-switch-position-unknown"
                       ]
+                    },
+                    "site": {
+                      "description": "The site file entry of a withheld switch, to arm it by hand. Present only for a js-dispatch-switch reason.",
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "anchor_offset",
+                        "artifact_id",
+                        "artifact_sha256",
+                        "byte_offset",
+                        "shape",
+                        "source_length",
+                        "source_sha256"
+                      ],
+                      "properties": {
+                        "anchor_offset": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 4294967295
+                        },
+                        "artifact_id": {
+                          "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/uint64"
+                        },
+                        "artifact_sha256": {
+                          "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/digest"
+                        },
+                        "byte_offset": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "shape": {
+                          "enum": [
+                            "switch",
+                            "indexed-call",
+                            "indexed-read",
+                            "compare-chain"
+                          ]
+                        },
+                        "source_length": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 4294967295
+                        },
+                        "source_sha256": {
+                          "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/digest"
+                        }
+                      }
                     }
                   }
                 }
@@ -25120,6 +25224,14 @@
                       "js-dispatch-ladder-position-unknown"
                     ],
                     "description": "JavaScript if ladders only: why a ladder that the other fields would make a candidate is not one. Present only then, and the role is other. VM detector producers before 1.17.0 never write it."
+                  },
+                  "arming_withheld": {
+                    "enum": [
+                      "js-dispatch-switch-walks-in-order",
+                      "js-dispatch-switch-scans-ahead",
+                      "js-dispatch-switch-position-unknown"
+                    ],
+                    "description": "JavaScript switches only: why an interpreter candidate is not armed by itself. Present only then; the role stays interpreter-candidate. VM detector producers before 1.18.0 never write it."
                   }
                 }
               },
@@ -25937,6 +26049,7 @@
           "resource_size",
           "from_cache",
           "from_service_worker",
+          "shields",
           "memory_cache",
           "static_data",
           "race_network",
@@ -26232,6 +26345,18 @@
           "from_service_worker": {
             "type": "boolean",
             "description": "A response_started record, or the renderer's own completion, says a service worker served the response or ended the request without one (protocol/native-network-v3.md)."
+          },
+          "shields": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "blocked",
+              "replaced",
+              null
+            ],
+            "description": "Brave Shields refused the request (blocked), or answered it with a stand-in of their own in place of the server (replaced); null otherwise (protocol/native-network-v3.md)."
           },
           "memory_cache": {
             "type": "boolean",
@@ -26962,6 +27087,10 @@
               "null"
             ]
           },
+          "incomplete": {
+            "type": "string",
+            "description": "Present only when rows and counts miss records: the index was behind the store and the call did not wait, or its wait ran out."
+          },
           "added": {
             "type": "integer",
             "minimum": 0,
@@ -27161,6 +27290,36 @@
                   "null"
                 ],
                 "description": "Why the index lives in a private temporary directory instead, such as a read-only evidence directory."
+              },
+              "wait": {
+                "type": "object",
+                "description": "Present when wait_ms was above 0.",
+                "additionalProperties": false,
+                "required": [
+                  "timed_out",
+                  "timeout_ms",
+                  "waited_ms",
+                  "target_end"
+                ],
+                "properties": {
+                  "timed_out": {
+                    "type": "boolean",
+                    "description": "False: everything stored at the time of the call is indexed."
+                  },
+                  "timeout_ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 60000
+                  },
+                  "waited_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "target_end": {
+                    "$ref": "#/components/schemas/Uint64String",
+                    "description": "The store's end, in bytes of complete records, when the call arrived."
+                  }
+                }
               }
             }
           },
@@ -43134,7 +43293,7 @@
                   "default_list_sha256",
                   "components"
                 ],
-                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled them at this start, by the version and digest named here. not_confirmed: given to Brave, which did not compile them in time, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Set only by REB_BRAVE_COMPONENTS for make live; a session started with start_live_session or reb-api session start has none. Not required: a backend from before this object omits it.",
+                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled them at this start, by the version and digest named here. not_confirmed: given to Brave, which did not compile them in time, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Off unless the session was started with shields_lists, the app's Shields filter lists option or REB_BRAVE_COMPONENTS for make live. Not required: a backend from before this object omits it.",
                 "properties": {
                   "state": {
                     "type": "string",
@@ -44384,7 +44543,8 @@
               "webassembly_embedder_compile",
               "webassembly_imported",
               "webassembly_deserialized",
-              "webassembly_validate"
+              "webassembly_validate",
+              "shields_injected"
             ]
           },
           "kind": {
@@ -50892,7 +51052,7 @@
           "version": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 3
+            "maximum": 4
           },
           "kind": {
             "type": "string",
@@ -51037,7 +51197,8 @@
                 "handler_onerror_signature",
                 "handler_name_truncated",
                 "error_text",
-                "text_not_read"
+                "text_not_read",
+                "shields_injected"
               ]
             }
           },
@@ -51872,7 +52033,14 @@
                   "boolean",
                   "null"
                 ],
-                "description": "Present only for a light recording: whether the report says nothing is missing from it. null unless state is judged."
+                "description": "Present only for a light recording: whether the report says nothing is missing from it and no input is marked as not kept. null unless state is judged."
+              },
+              "inputs_checked": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Present only for a light recording: whether the verifier looked for inputs marked as not kept, so that the verdict judges them. false for the report of an earlier verifier, null unless state is judged."
               },
               "state": {
                 "type": "string",
@@ -52730,6 +52898,87 @@
                 "earlier_snapshots": {
                   "$ref": "#/components/schemas/Uint64String",
                   "description": "Rows of every case that name an earlier snapshot: the sum of each case's earlier_snapshots."
+                }
+              }
+            },
+            "js_dispatch_sites": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Present when the session armed JavaScript dispatch sites: the execution contexts that compiled a script holding an armed site and have neither a dispatch record nor a compiled_before_arming gap for it (protocol/native-js-dispatch-v1.md). This is what is known, not a loss: a site may not have run.",
+              "required": [
+                "armed",
+                "without_compiled_script",
+                "stored_without_compile",
+                "quiet_contexts",
+                "contexts_omitted",
+                "contexts"
+              ],
+              "properties": {
+                "armed": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "without_compiled_script": {
+                  "$ref": "#/components/schemas/Uint64String",
+                  "description": "Armed sites whose script text no script_compiled record of the session matches."
+                },
+                "stored_without_compile": {
+                  "type": "array",
+                  "maxItems": 256,
+                  "items": {
+                    "type": "integer"
+                  },
+                  "description": "Those of without_compiled_script whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process."
+                },
+                "quiet_contexts": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "contexts_omitted": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "contexts": {
+                  "type": "array",
+                  "maxItems": 256,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "session_id",
+                      "execution_context_id",
+                      "realm",
+                      "process_id",
+                      "thread_id",
+                      "site_slots"
+                    ],
+                    "properties": {
+                      "session_id": {
+                        "$ref": "#/components/schemas/Uint64String"
+                      },
+                      "execution_context_id": {
+                        "$ref": "#/components/schemas/Uint64String"
+                      },
+                      "realm": {
+                        "type": "string",
+                        "enum": [
+                          "document",
+                          "worker_or_worklet"
+                        ]
+                      },
+                      "process_id": {
+                        "type": "integer"
+                      },
+                      "thread_id": {
+                        "type": "integer"
+                      },
+                      "site_slots": {
+                        "type": "array",
+                        "maxItems": 256,
+                        "items": {
+                          "type": "integer"
+                        },
+                        "description": "Indexes in the armed site file, from 0."
+                      }
+                    }
+                  }
                 }
               }
             },
@@ -55411,6 +55660,12 @@
             "type": "boolean",
             "default": false,
             "description": "Start signed out, in a new, empty browser profile kept in this session's folder. Off, the session uses the browser profile agent sessions share (~/.config/origin-trace/agent-sessions/research-profiles), so sign-ins and site data carry over; that profile is never the app's, and a session that finds it held by a running Brave is refused."
+          },
+          "shields_lists": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+            "description": "Turn on Shields' filter lists for this session, from the prepared folder of this name: ~/.config/origin-trace/shields-lists/<name>, which the researcher makes with tools/check-brave-parity.py components --out. It is a name and never a path, so a start cannot hand Brave lists from anywhere else: the lists decide what is blocked and which of Brave's scripts run in pages. The folder must be a folder, not a link, holding Brave's catalog of lists with the default list enabled and the default list itself, one version of each. Off by default and never inherited from the environment. With lists, blocked scripts do not run and Brave changes pages and runs scripts of its own in them; capture_options.shields_lists says what the session had. Not with localhost_only."
           },
           "js_invocation_sites": {
             "type": "string",

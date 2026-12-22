@@ -10,7 +10,7 @@ use super::{
     capture_mode, current_producer, current_profile, digest, dispatch_shape, finding,
     finish_classification, input,
 };
-use crate::{error::Result, evidence};
+use crate::{error::Result, evidence, js_dispatch_quiet};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -25,12 +25,21 @@ pub(super) fn build_documents(
     let capture_provenance = capture_mode::Provenance::read(root)?;
     let manifest_path = root.join("manifest.jsonl");
     let manifest = input::manifest(&manifest_path, &capture_provenance, progress)?;
+    // An unreadable site file is the session summary's to report.
+    let armed = js_dispatch_quiet::Armed::load(event_store, root)
+        .ok()
+        .flatten();
     let event_input = input::events(
         event_store,
         &capture_provenance,
         &manifest.creators,
         progress,
+        armed.as_ref(),
     )?;
+    let quiet = armed.map(|armed| {
+        let report = js_dispatch_quiet::report(&armed, &event_input.quiet);
+        (armed, report)
+    });
     let mut omissions = manifest.omissions.clone();
     omissions.extend(event_input.omissions);
     let capture_mode = if omissions.is_empty() {
@@ -214,6 +223,7 @@ pub(super) fn build_documents(
                 crate::vm_opcode::Losses {
                     budget: &dispatch_budget_losses,
                     native_js: &native_js_gaps,
+                    quiet: quiet.as_ref(),
                     samples_recorded,
                 },
             );

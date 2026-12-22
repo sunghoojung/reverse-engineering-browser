@@ -1,5 +1,5 @@
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
-index 1dd9c05..f98e28d 100644
+index 1dd9c05..ae7c976 100644
 --- a/test/cctest/test-reb-js-recording.cc
 +++ b/test/cctest/test-reb-js-recording.cc
 @@ -3095,6 +3095,44 @@ class RebJsRun final {
@@ -57,9 +57,9 @@ index 1dd9c05..f98e28d 100644
 +// recording has other flags: it is refused and the text is compiled.
 +UNINITIALIZED_TEST(RebJsNoCodeCacheEntersOrLeavesARecording) {
 +  const std::string source =
-+      "function pick(a) { if (a) { return 1; } return 2; }\n"
-+      "function twice(n) { return pick(n) + pick(0); }\n"
-+      "mark(twice(1)); mark(twice(0));";
++      "function pick(a) { if (a) { mark(1); return; } mark(2); }\n"
++      "function twice(n) { pick(n); pick(0); }\n"
++      "twice(1); twice(0);";
 +  std::vector<uint8_t> cache;
 +  {
 +    RunOptions options;
@@ -88,7 +88,7 @@ index 1dd9c05..f98e28d 100644
 +  CHECK_WITH_MSG(verdict.problems.empty(), verdict.problems.c_str());
 +  // The script, pick and twice.
 +  CHECK_EQ(3u, verdict.stream.functions.size());
-+  CHECK(run.marks == (std::vector<int32_t>{3, 4}));
++  CHECK(run.marks == (std::vector<int32_t>{1, 2, 2, 2}));
 +}
 +
  // Realms the inspector gave no ID are named by the stream, each one apart.

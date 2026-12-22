@@ -60,6 +60,15 @@ std::uint64_t Number(const std::map<std::string, std::string>& fields, const std
   return std::stoull(found->second);
 }
 
+// Every number of a loss line, for a failed check to say what did not add up.
+std::string Every(const std::map<std::string, std::string>& fields) {
+  std::string text;
+  for (const auto& [key, value] : fields) {
+    text += " " + key + "=" + value;
+  }
+  return text;
+}
+
 // Starts the broker client against a scripted broker that reads and then
 // stalls, and returns the emitter the session handed it.
 struct BrokerScenario {
@@ -102,8 +111,8 @@ void EmitFromThreads(const reb::NativeProbeEmitter emit,
 }
 
 // A lost broker counts what it did not take, by where it was held, and says so
-// on stderr. With `bounded` the spill refuses past two chunks, so the drops
-// that never reached the broker as a gap are counted too.
+// on stderr. With `bounded` the spill refuses past two chunks, and what it
+// refused is counted, whether or not a gap record told the broker first.
 void CheckLostBroker(const std::string& root, const bool bounded) {
   StderrCapture capture(root + "/stderr.txt");
   auto& client = reb::NativeProbeSocketClient::Get();
@@ -146,22 +155,96 @@ void CheckLostBroker(const std::string& root, const bool bounded) {
   Require(lost == held && lost > 0, "the loss is the sum of where it was held");
   Require(Number(line, "after_close") == kFinalDrain + 1,
           "the closing drains and end record of the stopping session are counted, not discarded");
-  Require(sent + lost == offered, "every record offered was sent or counted as lost");
+  // A slow machine can get a gap record out before the broker dies.
+  Require(sent - Number(line, "gap_records") + Number(line, "reported_drops") + lost == offered,
+          "every record offered was sent, reported as a drop or counted as lost: offered=" +
+              std::to_string(offered) + Every(line));
   Require(scenario.broker.Count() <= sent, "the broker read no more than the writer sent");
   Require(read_before_death <= scenario.broker.Count(), "the broker's count only grows");
+  // Whether the broker was told of a refusal before it died depends on how soon
+  // it stopped reading; lost-broker-after-gap holds the writer to have both.
+  const std::uint64_t refused = Number(line, "reported_drops") + Number(line, "unreported_drops");
   if (bounded) {
-    Require(Number(line, "unreported_drops") > 0,
-            "drops the spill refused before the broker could be told are counted");
+    Require(refused > 0, "what the bounded spill refused is counted:" + Every(line));
   } else {
-    Require(Number(line, "unreported_drops") == 0,
-            "at the default bound the spill kept everything and it is counted");
+    Require(refused == 0, "at the default bound the spill kept everything:" + Every(line));
   }
   std::cout << "PASS broker writer: lost broker with " << offered
             << " records offered: sent=" << sent << " (broker read " << scenario.broker.Count()
             << ") lost=" << lost << " ring=" << line.at("ring") << " spill=" << line.at("spill")
             << " in_flight=" << line.at("in_flight") << " after_close=" << line.at("after_close")
             << " unreported_drops=" << line.at("unreported_drops")
+            << " reported_drops=" << line.at("reported_drops")
+            << " gap_records=" << line.at("gap_records")
             << (bounded ? " (spill bounded to two chunks)" : "") << ", written to stderr\n";
+}
+
+// A gap record reaches the broker before it dies, as on a slow machine. The
+// drops it reported are no longer the browser's to count, and the gap record
+// is one of the records it sent, so the loss line names both and its reader
+// can still add it up.
+void CheckLostBrokerAfterGap(const std::string& root) {
+  StderrCapture capture(root + "/stderr.txt");
+  auto& client = reb::NativeProbeSocketClient::Get();
+  using Hold = BrokerScenario::HoldPoint;
+  static_cast<void>(client.SetSpillChunkLimitForTesting(2));
+  BrokerScenario scenario(root, "after-gap", Hold::kBeforePass);
+  auto& session = reb::NativeProbeSession::Get();
+  constexpr std::uint32_t kThreads = 3;
+  constexpr std::uint64_t kPerThread = 10'000;
+  const auto hold_writer = [&client] {
+    client.HoldWriterForTesting(Hold::kBeforePass);
+    Require(WaitFor([&] { return client.WriterWaitingForTesting() == Hold::kBeforePass; }),
+            "the writer finished its pass and waits");
+  };
+  const auto gaps = [&scenario] {
+    std::vector<reb::NativeProbeEvent> found;
+    for (const auto& event : scenario.broker.Events()) {
+      if (event.header.type == reb::NativeProbeType::kGap) {
+        found.push_back(event);
+      }
+    }
+    return found;
+  };
+  // The held writer lets the spill fill and refuse, then reports the refused
+  // records to a broker that is still reading.
+  hold_writer();
+  EmitFromThreads(scenario.emit, 60, kThreads, kPerThread);
+  client.HoldWriterForTesting(Hold::kNone);
+  Require(WaitFor([&] { return !gaps().empty(); }), "the broker was told of the refused records");
+  // Held again, it cannot report what is refused from here before the broker
+  // dies.
+  hold_writer();
+  const auto told = gaps();
+  std::uint64_t told_drops = 0;
+  for (const auto& gap : told) {
+    told_drops += reb::NativeProbeDropWeight(gap);
+  }
+  EmitFromThreads(scenario.emit, 70, kThreads, kPerThread);
+  scenario.broker.Kill();
+  client.HoldWriterForTesting(Hold::kNone);
+  Require(RunBrowserUntil([&session] { return session.stop_calls.load() == 1; }),
+          "the lost broker stops the session");
+  const auto line = FieldsOf(capture.Finish(), "REB_TRANSPORT_LOSS ");
+  Require(!line.empty() && line.at("reason") == "broker_disconnected",
+          "the loss is written to stderr");
+  // Both bursts and the browser stream's end record.
+  const std::uint64_t offered = 2 * kThreads * kPerThread + 1;
+  const std::uint64_t sent = Number(line, "sent");
+  const std::uint64_t lost = Number(line, "lost");
+  Require(Number(line, "gap_records") == told.size() &&
+              Number(line, "reported_drops") == told_drops && told_drops > 0,
+          "the line names the drops the broker was told of and the records that told it: broker "
+          "got " +
+              std::to_string(told.size()) + " gaps for " + std::to_string(told_drops) + ";" +
+              Every(line));
+  Require(Number(line, "unreported_drops") > 0,
+          "the second burst's refused records were never reported:" + Every(line));
+  Require(sent - Number(line, "gap_records") + Number(line, "reported_drops") + lost == offered,
+          "every record offered was sent, reported as a drop or counted as lost: offered=" +
+              std::to_string(offered) + Every(line));
+  std::cout << "PASS broker writer: a broker lost after it was told of drops, with " << offered
+            << " records offered:" << Every(line) << ", which adds up\n";
 }
 
 reb::NativeProbeEvent LastEvent(ScriptedBroker& broker) {
@@ -391,10 +474,9 @@ void CheckLostBrokerAfterSpillTaken(const std::string& root) {
   const std::uint64_t offered = kThreads * kPerThread + 1;
   const std::uint64_t lost = Number(line, "lost");
   const std::uint64_t sent = Number(line, "sent");
-  Require(sent + lost == offered,
-          "every record offered was sent or counted as lost: sent=" + line.at("sent") +
-              " lost=" + line.at("lost") + " ring=" + line.at("ring") +
-              " spill=" + line.at("spill") + " in_flight=" + line.at("in_flight"));
+  Require(sent + lost == offered && Number(line, "gap_records") == 0,
+          "every record offered was sent or counted as lost: offered=" + std::to_string(offered) +
+              Every(line));
   // The ring holds at most 8,160 of them: what the pass took out of the spill
   // is counted as unsent, in the writer's hands.
   Require(Number(line, "in_flight") >= (kThreads * kPerThread - 8'160) - 4096,

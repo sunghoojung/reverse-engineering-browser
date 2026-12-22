@@ -492,7 +492,9 @@ void NativeArtifactCaptureSink::OnRequestBodyRead(const std::uint64_t generation
   }
   const std::uint64_t artifact_id = outcome.artifact_id;
   if (artifact_id == 0) {
-    stream.Abort();
+    stream.Abort(outcome.state == NativeRequestBodyState::kEmpty
+                     ? NativeArtifactStreamAbortReason::kNothingToStore
+                     : NativeArtifactStreamAbortReason::kUnstated);
     if (open != pending_.end()) {
       pending_.erase(open);
     }

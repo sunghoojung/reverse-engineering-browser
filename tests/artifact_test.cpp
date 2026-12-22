@@ -327,6 +327,36 @@ void CheckStreams() {
                ManifestLine(manifest, 31).empty() && ManifestLine(manifest, 32).empty(),
            "refused, mismatched and aborted streams publish nothing and leave no file");
 
+    {
+      // An abort says why nothing is lost, and the receiver checks it against
+      // the bytes: only an empty stream is empty, and only bytes the store
+      // already has are stored. Every other one is named.
+      const auto reason = [](const reb::ArtifactStreamAbortReason value) {
+        return static_cast<std::uint64_t>(value);
+      };
+      const std::uint64_t empty = reason(reb::ArtifactStreamAbortReason::kNothingToStore);
+      const std::uint64_t stored = reason(reb::ArtifactStreamAbortReason::kAlreadyStored);
+      const reb::ArtifactReceiverStats before = receiver.Stats();
+      std::istringstream aborts(
+          Open(50) + Chunk(Op::kData, 50, "twice") + Chunk(Op::kEnd, 50, "", 0, 5) + Open(51) +
+          Chunk(Op::kData, 51, "twice") + Chunk(Op::kAbort, 51, "", stored) + Open(52) +
+          Chunk(Op::kAbort, 52, "", empty) + Open(53) + Chunk(Op::kData, 53, "never stored") +
+          Chunk(Op::kAbort, 53, "", stored) + Open(54) + Chunk(Op::kData, 54, "not empty") +
+          Chunk(Op::kAbort, 54, "", empty) + Open(55) + Chunk(Op::kAbort, 55));
+      while (aborts.peek() != std::char_traits<char>::eof()) {
+        Expect(receiver.ReceiveOne(aborts) == Status::kAccepted,
+               "abort reasons: " + receiver.LastError());
+      }
+      const reb::ArtifactReceiverStats after = receiver.Stats();
+      Expect(after.streams_aborted - before.streams_aborted == 5 &&
+                 after.streams_aborted_empty == 1 && after.streams_aborted_stored == 1,
+             "only the checked claims are counted as losing nothing");
+      const auto& named = receiver.AbortedStreams();
+      Expect(named.size() == 4 && named[1].artifact_id == 53 && named[1].bytes == 12 &&
+                 named[2].artifact_id == 54 && named[3].artifact_id == 55 && named[3].bytes == 0,
+             "every unproven abort is named");
+    }
+
     // An open stream holds its file until it publishes; a closed connection
     // abandons it.
     std::istringstream abandoned(Open(40) + Chunk(Op::kData, 40, std::string(512, 'z')));
@@ -344,7 +374,7 @@ void CheckStreams() {
       const reb::ArtifactReceiverStats ledger = receiver.Stats();
       const std::uint64_t accounted = ledger.streams_finished + ledger.streams_aborted +
                                       ledger.streams_abandoned + receiver.OpenStreams();
-      Expect(ledger.streams_aborted == 1 && ledger.streams_finished >= 3 &&
+      Expect(ledger.streams_aborted == 6 && ledger.streams_finished >= 4 &&
                  ledger.streams_opened >= accounted + 2,
              "stream counters: aborted, finished and refused-drop streams are counted apart");
     }

@@ -22,15 +22,7 @@
 #include "artifact_internal.hpp"
 
 namespace reb {
-namespace {
-
-using artifact_detail::CompleteManifestBytes;
-using artifact_detail::IsZeroDigest;
-using artifact_detail::kUnreadableManifest;
-using artifact_detail::ParseManifestRecord;
-using artifact_detail::RemoveAbandonedStreamFiles;
-using artifact_detail::SaturatingAdd;
-using artifact_detail::TruncateManifest;
+namespace artifact_detail {
 
 std::string DigestHex(const std::array<std::uint8_t, 32>& digest) {
   constexpr char kHex[] = "0123456789abcdef";
@@ -42,6 +34,19 @@ std::string DigestHex(const std::array<std::uint8_t, 32>& digest) {
   }
   return result;
 }
+
+}  // namespace artifact_detail
+
+namespace {
+
+using artifact_detail::CompleteManifestBytes;
+using artifact_detail::DigestHex;
+using artifact_detail::IsZeroDigest;
+using artifact_detail::kUnreadableManifest;
+using artifact_detail::ParseManifestRecord;
+using artifact_detail::RemoveAbandonedStreamFiles;
+using artifact_detail::SaturatingAdd;
+using artifact_detail::TruncateManifest;
 
 std::string JsonEscape(const std::string_view text) {
   std::ostringstream output;

@@ -397,6 +397,8 @@ void PrintStats(const reb::ArtifactReceiver& receiver) {
             << " streams_opened=" << stats.streams_opened
             << " streams_finished=" << stats.streams_finished
             << " streams_aborted=" << stats.streams_aborted
+            << " streams_aborted_empty=" << stats.streams_aborted_empty
+            << " streams_aborted_stored=" << stats.streams_aborted_stored
             << " stored_bytes=" << receiver.StoredBytes() << '\n';
 }
 
@@ -487,11 +489,24 @@ std::string StopRecord(const Options& options,
                  .Number("opened", stats.streams_opened)
                  .Number("finished", stats.streams_finished)
                  .Number("aborted", stats.streams_aborted)
+                 .Number("aborted_empty", stats.streams_aborted_empty)
+                 .Number("aborted_stored", stats.streams_aborted_stored)
                  .Number("abandoned", stats.streams_abandoned)
                  .Number("open_at_stop", receiver.OpenStreams())
                  .Number("dropped_after_refusal",
                          stats.streams_opened > resolved ? stats.streams_opened - resolved : 0)
                  .Finish());
+  std::string aborted = "[";
+  for (const reb::ArtifactAbortedStream& stream : receiver.AbortedStreams()) {
+    aborted += (aborted.size() > 1 ? "," : "") +
+               JsonObject()
+                   .String("artifact_id", std::to_string(stream.artifact_id))
+                   .String("creator_event_id", std::to_string(stream.creator_event_id))
+                   .String("kind", reb::ArtifactKindName(stream.kind))
+                   .Number("bytes", stream.bytes)
+                   .Finish();
+  }
+  record.Raw("aborted_streams", aborted + "]");
   record.Raw("artifacts", JsonObject()
                               .Number("accepted", stats.accepted)
                               .Number("bytes_accepted", stats.bytes_accepted)

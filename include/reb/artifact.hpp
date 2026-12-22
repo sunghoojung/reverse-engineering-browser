@@ -11,6 +11,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_set>
+#include <vector>
 
 #include "reb/evidence_guard.hpp"
 
@@ -129,6 +130,17 @@ enum class ArtifactStreamOp : std::uint16_t {
   kAbort = 4,
 };
 
+// Why a sender aborts a stream, in an abort frame's value. The receiver checks
+// each claim against the stream before it takes it
+// (protocol/capture-completeness-v1.md, "Aborted streams").
+enum class ArtifactStreamAbortReason : std::uint64_t {
+  kUnstated = 0,
+  // The bytes to store were empty.
+  kNothingToStore = 1,
+  // An artifact with these bytes is already stored.
+  kAlreadyStored = 2,
+};
+
 struct ArtifactStreamFrame final {
   std::uint32_t magic = kArtifactStreamMagic;
   std::uint16_t protocol_version = kArtifactStreamProtocolVersion;
@@ -139,7 +151,7 @@ struct ArtifactStreamFrame final {
   std::uint64_t session_id = 0;
   std::uint64_t artifact_id = 0;
   // kCheckpoint: the snapshot's artifact ID. kEnd: the creator record when the
-  // open header left it zero, else zero.
+  // open header left it zero, else zero. kAbort: an ArtifactStreamAbortReason.
   std::uint64_t value = 0;
   // kCheckpoint and kEnd: every byte sent so far.
   std::uint64_t content_size = 0;
@@ -214,7 +226,23 @@ struct ArtifactReceiverStats final {
   std::uint64_t streams_opened = 0;
   std::uint64_t streams_finished = 0;
   std::uint64_t streams_aborted = 0;
+  // The aborted streams that lost nothing: empty ones the sender called empty,
+  // and ones whose bytes are a blob already in the store.
+  std::uint64_t streams_aborted_empty = 0;
+  std::uint64_t streams_aborted_stored = 0;
 };
+
+// An aborted stream that nothing shows to have lost nothing.
+struct ArtifactAbortedStream final {
+  std::uint64_t artifact_id = 0;
+  // Zero when the sender had not named the creator record yet.
+  std::uint64_t creator_event_id = 0;
+  std::uint64_t bytes = 0;
+  ArtifactKind kind = {};
+};
+
+// The first ones are named; the stop record is a fixed 4096 bytes.
+inline constexpr std::size_t kArtifactAbortedStreamLimit = 16;
 
 struct ArtifactReceiverLimits final {
   std::uint64_t disk_reserve_bytes = kDefaultArtifactDiskReserveBytes;
@@ -238,6 +266,8 @@ class ArtifactReceiver final {
   [[nodiscard]] std::uint16_t ProtocolVersion() const noexcept;
   [[nodiscard]] std::size_t OpenStreams() const noexcept;
   [[nodiscard]] ArtifactReceiverStats Stats() const noexcept;
+  // At most kArtifactAbortedStreamLimit of them, in the order they ended.
+  [[nodiscard]] const std::vector<ArtifactAbortedStream>& AbortedStreams() const noexcept;
   [[nodiscard]] std::uint64_t StoredBytes() const noexcept;
   // The manifest's size, which mirrors the file on disk.
   [[nodiscard]] std::uint64_t ManifestBytes() const noexcept;
@@ -284,6 +314,7 @@ class ArtifactReceiver final {
                                               const std::string& temporary_name,
                                               const std::array<std::uint8_t, 32>& digest);
   void DropStream(std::uint64_t artifact_id) noexcept;
+  void AbortStream(std::uint64_t artifact_id, ArtifactStreamAbortReason reason);
   [[nodiscard]] ArtifactReceiveStatus Reject(ArtifactReceiveStatus status, std::string message);
   [[nodiscard]] ArtifactReceiveStatus RejectFrame(std::istream& stream,
                                                   std::uint64_t unread_metadata,
@@ -306,6 +337,7 @@ class ArtifactReceiver final {
   std::uint64_t last_artifact_id_ = 0;
   std::unordered_set<std::uint64_t> artifact_ids_;
   ArtifactReceiverStats stats_;
+  std::vector<ArtifactAbortedStream> aborted_streams_;
   std::string last_error_;
   ArtifactStreamPosition stream_position_ = ArtifactStreamPosition::kFrameBoundary;
   StoreState store_state_ = StoreState::kConsistent;

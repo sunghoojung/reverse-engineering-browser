@@ -65,13 +65,14 @@
         state.trafficWindowStart = window.start;
         state.trafficWindowAnchor = window.rows[0]?.id ?? null;
         const outside = id => id !== null && !state.trafficSearchMatches.has(id);
+        const positionOf = id => { const at = visible.findIndex(request => request.id === id); return at < 0 ? null : at; };
         const indexError = state.trafficIndex?.error();
         const note = unread ? `nothing read yet${indexError ? ` · request index unavailable (${indexError})` : ''}`
           : indexError ? 'request index unavailable; newest window shown' : 'newest window';
         const counted = unread ? {visible: null, total: null, totals: null} : {visible: visible.length, total: state.requests.length, totals};
         renderTrafficWindowStatus(counted.visible, counted.total, outside(state.selectedRequestId), note, counted.totals);
         const renderedView = {requests: state.requests, retainedCount: state.requests.length, filterKey, start: window.start, anchor: state.trafficWindowAnchor,
-          answer: undefined, visibleCount: counted.visible, totalCount: counted.total, outside, note, totals: counted.totals, mounted: null};
+          answer: undefined, visibleCount: counted.visible, totalCount: counted.total, outside, positionOf, note, totals: counted.totals, mounted: null};
         renderTrafficSortButtons();
         elements.requestRows.setAttribute('role', 'listbox');
         if (visible.length === 0) {
@@ -97,6 +98,7 @@
         renderRequestCount(visible.length, state.requests.length);
         state.trafficRenderedView = renderedView;
         finishTrafficFocus();
+        finishTrafficReveal();
         if (selectionCleared) {
           updateSelectionSummary(null);
           renderInspector();
@@ -217,6 +219,8 @@
         const mounted = new Set(rows.filter(Boolean).map(row => row.id));
         const located = page.located ?? {};
         const outside = id => id !== null && !mounted.has(id) && Object.hasOwn(located, id) && located[id] === null;
+        // Undefined until an answer was asked for this row.
+        const positionOf = id => mounted.has(id) ? start + rows.findIndex(row => row?.id === id) : located[id];
         const note = trafficIndexNote(page, index.error());
         const totals = {sizes: page.sizes, hiddenInternal: page.hidden_internal,
           unresolved: page.facets.tabs.find(tab => tab.tab_id === '0')?.count ?? 0};
@@ -232,8 +236,9 @@
           pending: index.error() ? 'Not loaded: the request index is unavailable' : 'Loading…', scale: trafficScale(timeline)});
         state.trafficWindowAnchor = rows.find(Boolean)?.id ?? null;
         state.trafficRenderedView = {requests: state.requests, retainedCount: state.requests.length, filterKey, start,
-          anchor: state.trafficWindowAnchor, answer: current, visibleCount: matching, totalCount: page.total, outside, note, totals, mounted};
+          anchor: state.trafficWindowAnchor, answer: current, visibleCount: matching, totalCount: page.total, outside, positionOf, note, totals, mounted};
         finishTrafficFocus();
+        finishTrafficReveal();
         // A loaded selection that gained records is read again, once per count.
         const selected = state.selectedRequestId !== null ? current.rows.find(row => row.id === state.selectedRequestId) : null;
         const loaded = selected && state.trafficLoaded.get(selected.id);

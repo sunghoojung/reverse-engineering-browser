@@ -107,8 +107,9 @@ the heading's title, stack count and state are whole and clear of the tools,
 that an empty timeline keeps only its head, that a card selected from the
 keyboard reads its stacks and the footer keeps their count whole, that V
 draws the lineage and V again returns, that Details counts nothing it does not
-list, and that Fit shows the whole session (screenshots `flow-graph-*`, Fit in
-both themes). With `REB_RENDERED_UI_FLOW_STORES` naming a session folder
+list, that the Key opens inside the pane with its first line shown, takes the
+keyboard, scrolls to its end and closes with Escape, and that Fit shows the
+whole session (screenshots `flow-graph-*`, Fit in both themes). With `REB_RENDERED_UI_FLOW_STORES` naming a session folder
 (`events.jsonl`, `origin-trace.jsonl`, `request-signals.jsonl`, `artifacts`),
 the driver serves it from a second packaged backend and the test opens that
 session too, printing how long the pane took to draw and the longest gap
@@ -152,7 +153,9 @@ control, and leave arming disabled. Nothing connects, arms or runs.
 sidebar must not overflow at the minimum window with Backend added. The map
 must load without an error notice, and the Stack and Hosts tabs must lay out
 without clipping and keep captured hosts inert. Right Arrow on the Stack tab
-must move to Hosts, and Down Arrow on the first host must select the next.
+must move to Hosts, and Down Arrow on the first host must select the next. A
+citation must open its Traffic row in view with the keyboard on it
+(`backend-citation-*`).
 Screenshots are `backend-stack-*`, `backend-hosts-*` and the light theme's
 `backend-hosts-light-*`.
 

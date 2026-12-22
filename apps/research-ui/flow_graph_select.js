@@ -11,6 +11,7 @@ function createFlowGraphSelection(panel) {
   const renderInspector = (...args) => panel.renderInspector(...args);
 
   // Selection and the lit stack ---------------------------------------------
+  const NO_REQUEST_STACK = 'No recorded stack for this request';
   /** The query of a renderer request's stacks. */
   const requestQuery = key => ({process_id: String(key.process), request_id: String(key.request)});
   /** The stacks that match `query`, from the backend (flow-graph-paths-v1):
@@ -35,6 +36,8 @@ function createFlowGraphSelection(panel) {
     if (stackAnswers.size > FLOW_GRAPH_PATH_CACHE) stackAnswers.delete(stackAnswers.keys().next().value);
     return answer;
   }
+  /** The chosen request's stacks when they are read, else null. */
+  const requestAnswer = () => (panel.requestKey ? stackAnswers.get(new URLSearchParams(requestQuery(panel.requestKey)).toString()) ?? null : null);
   /** Lights what `answer` walks; none clears the lit stack. */
   function applyAnswer(answer, label) {
     panel.highlight = answer?.total ? {...flowGraphHighlight(panel.display, answer), answer} : null;
@@ -63,9 +66,9 @@ function createFlowGraphSelection(panel) {
     renderLineageButton();
     // A chosen request whose stack another selection replaced can be lit
     // again, unless it is known to have none.
-    const known = panel.requestKey ? stackAnswers.get(new URLSearchParams(requestQuery(panel.requestKey)).toString()) : null;
+    const known = requestAnswer();
     requestAgain.hidden = !(panel.requestKey && !panel.highlightFromRequest && (!known || known.total));
-    if (panel.selected < 0 || !panel.display?.nodes[panel.selected]) { if (!panel.requestKey) setSelectionText(); return; }
+    if (panel.selected < 0 || !panel.display?.nodes[panel.selected]) { if (!panel.requestKey) setSelectionText(panel.requestUnrecorded ? NO_REQUEST_STACK : ''); return; }
     const node = panel.display.nodes[panel.selected], item = card(panel.selected), row = panel.selectedRow >= 0 ? item.rows[panel.selectedRow] : null;
     const parts = [flowGraphNodeName(node)];
     if (row) parts.push(`${row.op} ${row.target}${row.note ? ` (${row.note})` : ''}`);
@@ -172,7 +175,13 @@ function createFlowGraphSelection(panel) {
       process_id: context?.process_id ?? null, execution_context_id: context?.execution_context_id ?? null, url: node.url ?? null, artifact_id: node.artifact_id ?? null,
       function_index: node.function_index ?? null, row: item ? {index: rowIndex, site: item.site, op: item.op, target: item.target} : null,
       request: panel.highlightFromRequest && panel.requestKey ? {process: panel.requestKey.process, request: panel.requestKey.request} : null,
+      on_request: walkedByRequest(node) ? {process: panel.requestKey.process, request: panel.requestKey.request} : null,
       callers: cardNeighbours(index, true), callees: cardNeighbours(index, false)};
+  }
+  /** Whether the chosen request's stack, once read, walks a card. */
+  function walkedByRequest(node) {
+    const walked = requestAnswer()?.nodes;
+    return Boolean(walked?.some(item => node.members.includes(item)));
   }
   /** Every card on a drawn edge into (`incoming`) or out of a card, most
    * stacks first. */
@@ -255,11 +264,15 @@ function createFlowGraphSelection(panel) {
     }
   }
   /** The request show() names, lit for the host once the graph is drawn;
-   * none clears a stack it lit. */
-  function showRequest(request) {
+   * none clears a stack it lit. One no renderer recorded clears what is
+   * selected and says it has no stack, as a request without one does. */
+  function showRequest(request, unrecorded = false) {
+    panel.requestUnrecorded = false;
     if (!request) {
       if (panel.intent?.request) expect('request', null);
-      if (panel.highlightFromRequest) clearSelection();
+      if (panel.highlightFromRequest || unrecorded) clearSelection();
+      panel.requestUnrecorded = unrecorded;
+      renderSelection();
     } else if (panel.layout && !panel.layingOut) lightRequest(request);
     else expect('request', {reveal: true, cause: 'host'});
   }
@@ -316,7 +329,7 @@ function createFlowGraphSelection(panel) {
       // The previous request's stack must not stay lit for this one.
       clearSelection();
       panel.requestKey = key; requestAgain.hidden = true;
-      setSelectionText('The selected request has no recorded stack in this graph.');
+      setSelectionText(NO_REQUEST_STACK);
       return false;
     }
     applyAnswer(answer, 'Stack of the selected request');

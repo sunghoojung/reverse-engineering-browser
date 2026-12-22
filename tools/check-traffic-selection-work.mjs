@@ -129,7 +129,7 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
     renderRequestScopes = (...args) => { stats.scopes++; return scopes(...args); };
   `;
   const added = ['selectTrafficRow', 'loadTrafficRequest', 'rebuildTrafficRequests', 'renderIndexedRequests', 'trafficIndexActive', 'createTrafficIndex',
-    'trafficIndexChanged', 'trafficIndexUnchecked', 'trafficIndexRequest'];
+    'trafficIndexChanged', 'trafficIndexUnchecked', 'trafficIndexRequest', 'revealTrafficRow', 'openBackendMapRow'];
   // rebuildTrafficRequests is followed by requestDomain in traffic_list.js and
   // by renderShellStatus in a baseline app.js from before the split.
   const rebuild = appSource.includes('      function rebuildTrafficRequests(') ? partToNearest(appSource, '      function rebuildTrafficRequests(', '      function requestDomain(', '      function renderShellStatus(') : '';
@@ -223,6 +223,39 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
   assert.equal(t.state.selectedRequestId, before, 'Exact identity refusal still precedes selection');
 }
 
+{
+  // A request chosen on another screen (Flow, a citation, a link) is anywhere
+  // in the list, and only the rows near the view are mounted: the list scrolls
+  // to it once, when Traffic is next on screen, and never again.
+  const t = fixture(), list = t.elements.requestRows, screen = t.document.querySelector('#screen-traffic');
+  t.api.renderRequests();
+  const far = [...t.state.trafficSearchMatches.keys()][400];
+  const mountedRow = id => t.rows().find(row => row.dataset.requestId === id);
+  const inView = row => { const top = Number(row.dataset.position) * 24; return top >= list.scrollTop && top + 24 <= list.scrollTop + list.clientHeight; };
+  screen.hidden = true; list.clientHeight = 0;
+  t.api.selectRequest(far);
+  assert.equal(list.scrollTop, 0, 'a hidden list has no height to scroll by');
+  screen.hidden = false; list.clientHeight = 480;
+  t.api.renderRequests();
+  assert(mountedRow(far) && inView(mountedRow(far)), 'Traffic opens with the selected row in view');
+  assert.equal(mountedRow(far).getAttribute('aria-selected'), 'true');
+  list.scrollTop = 0; t.api.renderRequests();
+  assert.equal(list.scrollTop, 0, 'a later render leaves the researcher\'s own scroll alone');
+  // A citation takes the keyboard along, so the arrows go on from its row.
+  t.context.showScreen = () => {};
+  const cited = [...t.state.trafficSearchMatches.keys()][500];
+  await t.api.openBackendMapRow(cited);
+  assert.equal(t.state.selectedRequestId, cited);
+  assert(inView(mountedRow(cited)), 'the cited row is in view');
+  assert.equal(t.document.activeElement, mountedRow(cited), 'and has the keyboard');
+  // A row the filter hides has no place in the list, and the status line says so.
+  list.scrollTop = 0; t.api.renderRequests();
+  await t.api.openBackendMapRow(t.state.requests[0].id);
+  assert.equal(list.scrollTop, 0);
+  assert.match(t.nodes.get('#request-window-status').textContent, /Selection outside filter/);
+  assert.equal(t.state.trafficRevealId, null, 'and is not looked for again');
+}
+
 // The request index path: a real createTrafficIndex over scripted answers, the
 // production selection and load functions, and the shared row renderer.
 function indexFixture({windowCount = 6, holdIndex = false} = {}) {
@@ -313,6 +346,25 @@ const eventsOf = (id, records) => Array.from({length: records}, (_, sequence) =>
   assert.equal(t.state.trafficLoadingId, null);
   assert(t.state.trafficLoaded.has('request-5'), 'The store copy stays for the selection');
   assert.equal(t.document.activeElement?.dataset?.requestId, 'request-5', 'With focus on nothing, the row takes focus');
+}
+{
+  // A cited row past the loaded page: its records are read, then the list
+  // scrolls to the position the index gives for it.
+  const t = indexFixture({windowCount: 1});
+  t.setIndexRows(Array.from({length: 120}, (_, index) => t.row(index, 2)));
+  t.api.renderRequests(); await quiet();
+  t.context.showScreen = () => {};
+  const list = t.elements.requestRows, id = 'request-90';
+  assert(!t.rows().some(row => row.dataset.requestId === id));
+  const opening = t.api.openBackendMapRow(id);
+  await quiet();
+  assert.equal(t.pending.length, 1, 'one read of the store');
+  t.pending[0].gate.resolve(t.answer({events: eventsOf('90', 2), query: {limited: false, budget_exhausted: false, next_after: '9'}}));
+  await opening; await quiet();
+  const row = t.rows().find(node => node.dataset.requestId === id);
+  assert(row, 'the cited row is mounted');
+  assert(90 * 24 >= list.scrollTop && 91 * 24 <= list.scrollTop + list.clientHeight, `and in view: ${list.scrollTop}`);
+  assert.equal(t.document.activeElement, row, 'with the keyboard on it');
 }
 {
   // A service_worker_end_lost gap has no request ID, so the row's store read

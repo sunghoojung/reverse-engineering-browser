@@ -369,9 +369,11 @@
           requestAnimationFrame(() => {
             if (revision !== investigationRevision || investigationScreen() !== screenName) return;
             if (screenName === 'traffic') {
-              const selectedRow = [...elements.requestRows.querySelectorAll('.request-row')]
-                .find(row => row.dataset.requestId === state.selectedRequestId);
-              (selectedRow ?? elements.requestFilter).focus({ preventScroll: true });
+              // A citation already put the keyboard on the list.
+              if (elements.requestRows.contains(document.activeElement)) return;
+              const id = state.selectedRequestId;
+              if (id !== null && state.trafficRenderedView?.positionOf(id) !== null) holdRequestRowFocus(id);
+              else elements.requestFilter.focus({ preventScroll: true });
               return;
             }
             document.querySelector(`#screen-${screenName} .back-button`)?.focus({ preventScroll: true });
@@ -664,7 +666,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           return state.trafficIndex.search({from_ns: String(request.firstTimestamp ?? 0n), to_ns: String(request.lastTimestamp ?? 0n),
             sort: 'start', limit: '500'}, AbortSignal.timeout(10000));
         },
-        open: id => selectTrafficRow(id)});
+        open: async id => { await selectTrafficRow(id); revealTrafficRow(id); }});
       const requestStackPanel = createRequestStackPanel({
         refresh: () => { if (state.inspectorTab === 'initiator') renderInspector(); },
         open: frame => openResolvedFrame(frame.resolution)

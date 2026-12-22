@@ -51,13 +51,18 @@
 .flow-trail { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
 .flow-trail::-webkit-scrollbar { display: none; }
 .flow-trail-empty { color: var(--faint); font-size: 12px; white-space: nowrap; }
-.flow-crumb { flex: 0 0 auto; max-width: 16em; height: 24px; padding: 0 8px; overflow: hidden; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--crumb, var(--text)); font: 12px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.flow-crumb { flex: 0 0 auto; height: 24px; padding: 0 8px; overflow: hidden; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--crumb, var(--text)); font: 12px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+/* A crumb is whole while the trail has room. Crowded, the names take what
+ * there is before the request does; with none left the trail scrolls. */
+.flow-crumb-request { flex: 1 0 11em; max-width: max-content; }
+.flow-crumb-fn { flex: 100 0 9em; max-width: max-content; }
 .flow-crumb:hover { background: var(--panel-2); }
 .flow-crumb[aria-current="true"] { border-color: color-mix(in srgb, var(--crumb) 50%, transparent); background: color-mix(in srgb, var(--crumb) 14%, transparent); color: var(--text); }
 .flow-crumb-request { --crumb: var(--fw-rose-text); }
 .flow-crumb-call { --crumb: var(--fw-pine-text); }
 .flow-crumb-fn, .flow-crumb-site, .flow-crumb-sample { --crumb: var(--fw-iris-text); }
 .flow-crumb-separator { flex: none; color: var(--faint); font-size: 12px; }
+.flow-crumb-separator + .flow-crumb[aria-current="true"] { margin-left: 6px; }
 .flow-head-actions { flex: none; display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .flow-pane-toggles { display: flex; align-items: center; gap: 6px; }
 .flow-toggles-label { color: var(--muted); font-size: 12px; }
@@ -68,9 +73,10 @@
 
 /* Toolbar: the request picker and its trace actions, one quiet row. */
 #screen-backtrace .flow-toolbar { flex-wrap: nowrap; gap: 8px; padding: 6px 16px; }
-#screen-backtrace .flow-toolbar select { flex: 0 1 420px; min-width: 120px; min-height: 30px; height: 30px; font: 12px var(--mono); }
+/* The picker takes the room the buttons leave, so a long target shows its end. */
+#screen-backtrace .flow-toolbar select { flex: 100 1 420px; min-width: 120px; max-width: 860px; min-height: 30px; height: 30px; font: 12px var(--mono); }
 #screen-backtrace .flow-toolbar :is(button) { flex: none; min-height: 30px; white-space: nowrap; }
-.flow-toolbar-spacer { flex: 1 1 auto; }
+.flow-toolbar-spacer { flex: 1 1 0; }
 
 /* Tabs: the focused pane's switch in focus mode, and the pane switch when narrow. */
 .flow-tabs { flex: none; display: flex; align-items: stretch; gap: 2px; min-height: 38px; padding: 0 12px; overflow-x: auto; border-bottom: 1px solid var(--line); background: var(--chrome); scrollbar-width: none; }
@@ -160,6 +166,14 @@
 .flow-cfg-host { flex: 1 1 auto; min-height: 0; }
 .flow-cfg-host .block-graph-head { min-height: 32px; padding-left: 12px; background: var(--chrome); }
 .flow-cfg-host .block-graph-head .flow-pane-mark { margin-right: 2px; }
+/* The pane is narrower than Sources, so its note wraps instead of ending early. */
+.flow-cfg-host .block-graph-foot { height: auto; min-height: 24px; padding-block: 3px; }
+.flow-cfg-host .block-graph-foot > .block-graph-limits { line-height: 13px; white-space: normal; }
+/* In the side column a minimap would cover the block it is there to find. */
+@container (max-width: 380px) {
+  .flow-cfg-host .block-graph-minimap { display: none; }
+  .flow-cfg-host .block-graph-hud { max-width: calc(100% - 20px); }
+}
 #flow-cfg-head[data-has-view="true"] { display: none; }
 .flow-empty { margin: auto; max-width: 380px; padding: 24px; text-align: center; }
 .flow-empty h3 { margin: 0 0 8px; color: var(--text); font: 600 13px var(--sans); }
@@ -171,6 +185,8 @@
 .flow-keys { display: inline-flex; align-items: center; gap: 4px; font-family: var(--sans); }
 .flow-chip { height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fw-iris-text); font: 11.5px var(--mono); }
 .flow-chip:hover { border-color: var(--fw-iris); }
+.flow-cfg-callee { padding: 0; border: 0; border-radius: 3px; background: transparent; color: var(--fw-iris-text); font: inherit; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.flow-cfg-callee:focus-visible { outline-offset: 2px; }
 #flow-pane-cfg { container: flow-cfg / inline-size; }
 @container flow-cfg (max-width: 520px) {
   .flow-cfg-samples { flex-wrap: nowrap; gap: 6px; overflow-x: auto; overflow-y: hidden; }
@@ -179,6 +195,12 @@
   .flow-cfg-sample-text > span { overflow: hidden; text-overflow: ellipsis; }
   .flow-cfg-samples .flow-keys { display: none; }
   .flow-cfg-samples .secondary-button { min-height: 26px; padding: 0 8px; }
+  /* A picked sample's count shares a row with Previous and Next; its call,
+   * value and sequence have the row under them. */
+  .flow-cfg-samples[data-picked] { flex-wrap: wrap; overflow: visible auto; }
+  .flow-cfg-samples[data-picked] > .flow-cfg-sample-text { display: contents; white-space: normal; }
+  .flow-cfg-samples[data-picked] b { flex: 1 1 0; min-width: 0; }
+  .flow-cfg-samples[data-picked] > .flow-cfg-sample-text > span { order: 1; flex: 1 0 100%; overflow-wrap: anywhere; }
 }
 
 /* Lineage pane: inspector tabs, the request card, then the path back. */
@@ -189,8 +211,9 @@
 .flow-inspector-tab[aria-selected="true"] { border-bottom-color: var(--fw-rose); color: var(--text); }
 #flow-tab-lineage-cfg[aria-selected="true"] { border-bottom-color: var(--fw-iris); }
 .flow-request-card { flex: none; margin: 10px 12px 4px; border: 1px solid color-mix(in srgb, var(--fw-rose) 55%, var(--line)); border-radius: 8px; overflow: hidden; }
-.flow-request-card-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: color-mix(in srgb, var(--fw-rose) 14%, var(--panel)); }
-.flow-request-title { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text); font: 600 12px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.flow-request-card-head { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; background: color-mix(in srgb, var(--fw-rose) 14%, var(--panel)); }
+/* The target wraps; one past four lines ends there and is whole in its tooltip. */
+.flow-request-title { flex: 1 1 auto; min-width: 0; display: -webkit-box; overflow: hidden; color: var(--text); font: 600 12px/16px var(--mono); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
 .flow-kind-tag { flex: none; padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--fw-rose) 18%, transparent); color: var(--fw-rose-text); font: 600 10px/16px var(--sans); letter-spacing: .07em; text-transform: uppercase; }
 .flow-request-meta { padding: 5px 10px 7px; color: var(--muted); font: 11.5px var(--mono); }
 #screen-backtrace .trace-notice { flex: none; margin: 4px 12px 0; border: 1px solid var(--line-soft); border-radius: 6px; }
@@ -228,7 +251,7 @@
 
 /* Timeline pane: tracks of tracked calls, in record order. */
 #flow-pane-timeline .flow-pane-head { padding-top: 1px; }
-.flow-tl-process { flex: none; max-width: 200px; height: 24px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); font: 11px var(--mono); }
+.flow-tl-process { flex: none; max-width: 380px; height: 24px; padding: 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); font: 11px var(--mono); }
 .flow-timeline { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .flow-tl-banner { flex: none; display: flex; align-items: center; gap: 10px; padding: 5px 12px; border-bottom: 1px solid var(--line-soft); background: var(--panel-2); color: var(--muted); font-size: 11.5px; line-height: 1.45; }
 .flow-tl-banner-text { flex: 1 1 auto; min-width: 0; }
@@ -276,7 +299,7 @@
 .flow-tl-chip-meta { flex: none; color: var(--muted); }
 .flow-tl-chip[aria-pressed="true"] { border-color: var(--fw-rose); box-shadow: 0 0 12px color-mix(in srgb, var(--fw-rose) 30%, transparent); }
 .flow-tl-detail { flex: none; display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 4px 8px 4px 12px; border-top: 1px solid var(--line-soft); color: var(--muted); font: 11.5px var(--mono); }
-.flow-tl-detail-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flow-tl-detail-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .flow-tl-detail .secondary-button { flex: none; min-height: 26px; padding: 0 10px; font-family: var(--sans); }
 
 /* Related rail (focus mode): what links to the selection; each entry jumps. */

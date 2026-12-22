@@ -107,6 +107,8 @@
         trafficWindowAnchor: null,
         // A keyboard target outside the mounted rows, selected once its row renders.
         trafficFocusPosition: null,
+        // A row chosen from outside the list, until the list has scrolled to it.
+        trafficRevealId: null,
         trafficNewIds: new Set(),
         trafficFlags: {invert: false, hideInternal: false, thirdParty: false, failed: false},
         // A selected time range in nanoseconds ({from, to}, BigInt), or null.

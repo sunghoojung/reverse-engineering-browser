@@ -82,8 +82,34 @@ counted in `replay.json`:
 | `matched` | 0 | The same run. The values are the live run's |
 | `left` | 3 | A word differs. The verdict names the first one, the record it is in and the page code that was running. Values read before that word are kept and marked unproved |
 | `refused` | 4 | The replay cannot go on, or cannot start, and says at which word and why |
-| `matched_incomplete` | 5 | Every word the recording holds matched, and it is not the whole run: no `stream_end`, words discarded, a stream the recorder gave up on, or a recording not closed or marked incomplete. `recording_lacks` says which |
+| `matched_incomplete` | 5 | Every word the recording holds matched, and the stream is not whole: [see below](#when-a-match-is-whole). `recording_lacks` says why |
 | usage error | 2 | A bad argument, an unreadable file, no `manifest.json`, or a recording whose chunks do not fit it |
+
+### When a match is whole
+
+`matched` is for a stream that is whole as `reb-recording-verify` means it,
+steps 1 to 4 of ["Complete"](../../protocol/native-recording-stream-v1.md#complete):
+
+1. The manifest is closed, lists the stream as `ended` or `producer_gone` with no
+   discarded word, gives no reason and leaves no stream folder out. What the
+   browser said of the recorder is not in the recording's folder:
+   `replay-recording.py` takes it from the session's
+   `recording-verification.json`, and a session without one is not called whole,
+   nor is one whose report names another session or other word counts than the
+   recording holds.
+2. The chunks are the ones the manifest lists. Otherwise nothing is replayed.
+3. and 4. No record is cut, an `ended` stream ends in its `stream_end`, and every
+   `stream_end` and `checkpoint` names its own index.
+
+In one case the replay asks for more than the verifier: step 4 lets a
+`producer_gone` stream cut its last record, and a replay of such a stream is
+`matched_incomplete`.
+
+`ended_by`, also in `run.json` and in the printed line, is `stream_end` when V8
+closed the stream and `process_exit` when it stops where its process did, as a
+renderer's main stream does. Neither says that the page had finished: a match
+covers what the page did until the recording stopped. It is `neither` for a
+stream the recorder or the producer gave up.
 
 A changed input that alters no decision and nothing the page hands out cannot be
 seen by any replay. The digests of the chunk files are what protect against that,
@@ -94,6 +120,15 @@ be hostile. The program is built only with a hardened libc++, which checks each
 index, and it checks each range, cast and blob number it takes from a record.
 `buffers_with_unrecorded_writes` counts the buffers the recorder could not
 watch: a value read from one can differ under `matched`.
+
+The browser writes records of its own into a stream, and each ends the branch
+word before it. A replay has none of them, so the two streams cut their words
+differently from there to the next record. Those stretches are compared decision
+by decision instead of word by word.
+
+The locale and the time zone are the recording's, never the host's. A stream
+with no configuration record read no outside input and runs with UTC. A page
+whose locale, time zone or ICU changed while it was recorded is refused.
 
 ## What it refuses
 
@@ -110,6 +145,13 @@ Before running:
 While running, at the word that needs it:
 
 - a value the stream marks as not kept, when the page is about to receive it;
+- an object type that this program's V8 numbers differently from the browser's.
+  The build arguments of the two decide the numbers, so build the program in the
+  source tree of the browser that recorded;
+- a stack overflow that the recorded page met while entering a function, when the
+  replay runs out at one of V8's earlier checks instead. Which check a recorded
+  page reached depends on how its process was laid out, so one program's
+  recordings can replay and another's be refused;
 - memory shared with another thread, and dropped crossings;
 - a second global in one thread, such as a frame of the same site;
 - a Wasm module the browser compiled or started itself;

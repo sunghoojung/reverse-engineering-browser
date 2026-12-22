@@ -302,9 +302,10 @@ python3 tools/replay-recording.py --session "$SESSION" --stream 1 \
 
 Write down, from the `replay.json` the last line names:
 
-1. `verdict`. A browser that is closed with its page leaves no `stream_end`, so
-   the best verdict there is `matched_incomplete` (exit 5), with `recording_lacks`
-   saying so. With `left` or `refused`, note the `why`, `word` and `place`. That
+1. `verdict` and `ended_by`. A browser that is closed with its page ends the
+   main stream with its process (`process_exit`), and a whole one can be
+   `matched`, [by these rules](../product/replay-tool-v1.md#when-a-match-is-whole).
+   With `matched_incomplete`, `recording_lacks` says why. With `left` or `refused`, note the `why`, `word` and `place`. That
    sentence is the finding: it names the first thing a real page needs that the
    tool lacks. How far it came is `compared_words` of `recording.words`.
 2. `flag_hash`: when the two differ, the browser ran V8 with flags the replay did
@@ -312,6 +313,35 @@ Write down, from the `replay.json` the last line names:
 3. `global.problems` and `callbacks_with_more_than_one_function`.
 4. The same page with its script reduced to one line. If that is refused too, the
    cause is the global or the start of the page and not the program.
+
+### The Wasm VM page
+
+`wasm-vm` is the page that depends on how the program was built. V8's build
+arguments decide the numbers of its object types, and the recording holds such a
+number for a Module and an Instance when the browser lacks patch `0042`. The
+standalone V8 this program was written against numbers them 8 lower than Brave,
+so it refuses that recording. A program built in the browser's own tree should
+not. **That has not been run.**
+
+1. If the copy already has an older `0039` (`src/v8/src/reb-replay` exists), take
+   it out with `git -C "$SIDE/src/v8" apply -R --exclude='test/*'` and the patch
+   it was applied from.
+2. Apply this checkout's `0039` and build `reb-replay` as above, with the
+   browser's `args.gn`.
+3. Dump the global as above, then record and replay the one page:
+
+```sh
+cd "$REPO"
+make broker artifact-receiver recorder recording-verify heap-snapshot decoder origin-trace-backend
+python3 tools/first-real-recording.py --brave-binary "$REB_BRAVE_BINARY" --case wasm-vm \
+  --replay-program "$SIDE/src/out/Replay/reb-replay" \
+  --replay-global "$HOME/reb-shape/bare.json"
+```
+
+The case passes when every replay matched. If the replay says that the program
+"numbers its object types differently", the two builds still differ: compare
+`out/Replay/args.gn` with the browser's. Any other refusal or `left` is a new
+finding; send the `replay.json`.
 
 ## Clearing a session
 

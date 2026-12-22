@@ -12,7 +12,7 @@ use super::{
     static_handlers::static_handlers,
     wasm,
 };
-use crate::{lone_surrogates, vm};
+use crate::{lone_surrogates, session_completeness::files::SAMPLES_LEFT_TO_RECORDING, vm};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,6 +40,8 @@ pub(crate) struct Analysis<'a> {
 pub(crate) struct Losses<'a> {
     pub budget: &'a [DispatchBudgetLoss],
     pub native_js: &'a [native_js::Gap],
+    /// The session is a complete recording that armed no Wasm sampler.
+    pub samples_recorded: bool,
 }
 
 /// Whether an analysis result has an opcode workspace. A ranked Wasm table
@@ -65,6 +67,7 @@ pub(crate) fn workspace(
     let Losses {
         budget: budget_losses,
         native_js: native_js_gaps,
+        samples_recorded,
     } = losses;
     if !has_workspace(
         result["runtime"].as_str().unwrap_or(""),
@@ -241,6 +244,9 @@ pub(crate) fn workspace(
     {
         omissions.push(json!({"reason":"sampler-unavailable", "detail":
             "No native dispatch samples were retained. Rebuild with native guest capture, enable an exact matching adapter, and inspect capture omissions. Static dispatch, Canvas calls and snapshots alone do not prove a guest PC."}));
+        if samples_recorded && artifact["kind"] == "wasm" {
+            omissions.last_mut().expect("just pushed")["detail"] = json!(SAMPLES_LEFT_TO_RECORDING);
+        }
     }
     if sample_count > retained_samples.len() as u64 {
         omissions.push(json!({"reason":"sample-limit", "detail":"Only the first 4096 accepted sample records are retained; counts include all accepted samples."}));

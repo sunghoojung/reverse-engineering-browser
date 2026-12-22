@@ -334,7 +334,7 @@ fn agent_session_options_are_named_never_inherited() {
 }
 
 /// Complete recording is named, never inherited: it turns on request content,
-/// strict request stacks, Wasm dispatch and every Wasm record, shows in the
+/// strict request stacks and no Wasm sampling, shows in the
 /// result and the session context, and a start that contradicts it is refused
 /// before anything launches. The caller's environment has it on and changes
 /// nothing for a start that does not name it.
@@ -359,7 +359,7 @@ fn agent_complete_recording_is_named_never_inherited() {
             "cannot start with request_stacks false",
         ),
         (
-            json!({"complete_recording": true, "wasm_every_record": false}),
+            json!({"complete_recording": true, "wasm_dispatch": true, "wasm_every_record": false}),
             "cannot start with wasm_every_record false",
         ),
         (
@@ -413,19 +413,16 @@ fn agent_complete_recording_is_named_never_inherited() {
     );
     fixture.wait_ended("4242");
     let result = &started["result"]["structuredContent"];
-    for option in [
-        "complete_recording",
-        "request_content",
-        "request_stacks",
-        "wasm_dispatch",
-        "wasm_call_indirect",
-        "wasm_every_record",
-    ] {
+    for option in ["complete_recording", "request_content", "request_stacks"] {
         assert_eq!(result["options"][option], true, "{option}");
+    }
+    // Its stream holds every branch, so no sampler is armed unasked.
+    for option in ["wasm_dispatch", "wasm_call_indirect", "wasm_every_record"] {
+        assert_eq!(result["options"][option], false, "{option}");
     }
     assert_eq!(
         std::fs::read_to_string(fixture.session("4243").join("complete")).unwrap(),
-        "1 1 1\n"
+        "1 0 0\n"
     );
     assert_eq!(
         std::fs::read_to_string(fixture.session("4243").join("stacks")).unwrap(),
@@ -436,6 +433,7 @@ fn agent_complete_recording_is_named_never_inherited() {
     let context: Value = serde_json::from_str(tool_text(&context)).unwrap();
     assert_eq!(context["capture_options"]["complete_recording"], true);
     assert_eq!(context["capture_options"]["request_content"], true);
+    assert_eq!(context["capture_options"]["wasm_sampling"], Value::Null);
 }
 
 /// Light recording is named the same way, takes no Wasm samples, and is

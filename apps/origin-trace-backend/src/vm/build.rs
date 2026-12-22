@@ -63,6 +63,8 @@ pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documen
     let native_js_sources = std::cell::RefCell::new(BTreeSet::new());
     let profile = current_profile();
     let mut results = Results::new(root)?;
+    let samples_recorded =
+        crate::session_completeness::files::samples_left_to_recording(event_store);
     for failure in manifest.failures {
         results.push(failure)?;
     }
@@ -201,6 +203,7 @@ pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documen
                 crate::vm_opcode::Losses {
                     budget: &dispatch_budget_losses,
                     native_js: &native_js_gaps,
+                    samples_recorded,
                 },
             );
             if let Some(roles) = &roles {

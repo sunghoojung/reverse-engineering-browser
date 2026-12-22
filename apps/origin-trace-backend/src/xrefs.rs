@@ -115,6 +115,8 @@ struct Anchor {
 #[derive(Default)]
 struct PassFacts {
     saw_samples: bool,
+    /// The session is a complete recording that armed no Wasm sampler.
+    samples_recorded: bool,
     saw_gap_reasons: BTreeSet<String>,
     initiator_found: bool,
     /// A memory-cache reuse's named source request was found.
@@ -223,7 +225,12 @@ fn full_pass(
         Sink::new(wants(Direction::In), query.offset, query.limit),
         Sink::new(wants(Direction::Out), query.offset, query.limit),
     ];
-    let mut facts = PassFacts::default();
+    let mut facts = PassFacts {
+        samples_recorded: crate::session_completeness::files::samples_left_to_recording(
+            &stores.events,
+        ),
+        ..PassFacts::default()
+    };
     if let Plan::VmHandler { parents, .. } = plan.as_ref() {
         facts.link_parents = parents.clone();
     }

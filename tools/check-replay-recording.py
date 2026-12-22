@@ -23,6 +23,7 @@ TOOL = ROOT / "tools/replay-recording.py"
 STAND_IN = r"""
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,13 +36,18 @@ static const char* option(int argc, char** argv, const char* name) {
 }
 int main(int argc, char** argv) {
   char path[4096], line[256] = "matched";
-  int code = 0, port = 0;
+  int code = 0, port = 0, victim = 0;
+  char secret[1024] = "";
   const char* out = option(argc, argv, "--out");
   /* What to do stands in the recording: verdict, exit code, port to call. */
   snprintf(path, sizeof path, "%s/script", option(argc, argv, "--recording"));
   FILE* script = fopen(path, "r");
   if (!script || fscanf(script, "%255s %d %d", line, &code, &port) != 3) return 2;
+  /* Then, when given: a process to signal and a file of the user's to read. */
+  if (fscanf(script, "%d %1023[^\n]", &victim, secret) != 2) victim = 0;
   fclose(script);
+  int signalled = victim > 0 && kill(victim, SIGTERM) == 0;
+  int read_it = secret[0] != 0 && open(secret, O_RDONLY) >= 0;
   if (!strcmp(line, "sleep")) { sleep(60); }
   int called = -1;
   int s = socket(AF_INET, SOCK_STREAM, 0);
@@ -53,9 +59,10 @@ int main(int argc, char** argv) {
   snprintf(path, sizeof path, "%s/replay.json", out);
   FILE* report = fopen(path, "wx");
   if (!report) return 2;
-  fprintf(report, "{\"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"global\": \"%s\"}\n",
+  fprintf(report, "{\"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"global\": \"%s\"}\n",
           line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
-          getenv("REB_TEST_SECRET") ? "true" : "false", strrchr(option(argc, argv, "--global"), '/') ?
+          getenv("REB_TEST_SECRET") ? "true" : "false", signalled ? "true" : "false",
+          read_it ? "true" : "false", strrchr(option(argc, argv, "--global"), '/') ?
           strrchr(option(argc, argv, "--global"), '/') + 1 : "");
   fclose(report);
   printf("reb-replay: %s\n", line);
@@ -93,7 +100,9 @@ def refused(done, session, why):
 def check(scratch):
     compiler = shutil.which("cc") or shutil.which("clang")
     assert compiler, "no C compiler"
-    program = scratch / "stand in"
+    # The program may read what lies beside it, so it lies alone.
+    (scratch / "bin").mkdir()
+    program = scratch / "bin/stand in"
     subprocess.run([compiler, "-x", "c", "-", "-o", str(program)], input=STAND_IN, text=True, check=True)
     server = socket.create_server(("127.0.0.1", 0))
     port = server.getsockname()[1]
@@ -107,6 +116,8 @@ def check(scratch):
                    capture_output=True)
     assert json.loads((loose / "replay.json").read_text())["network"] is True
 
+    private = scratch / "a file of the user's"
+    private.write_text("x")
     refused(run(session, program, confirm=False), session, "--confirm-offline-execution")
     done = run(session, program, "--seconds", "20")
     if "no way to run the program without a network" in done.stderr:
@@ -133,17 +144,31 @@ def check(scratch):
     for path in [session / "recording-replays", *(session / "recording-replays").rglob("*")]:
         assert path.stat().st_mode & 0o077 == 0, path
 
+    # Another process of the user's and another of their files.
+    victim = subprocess.Popen(["sleep", "60"])
+    (session / "recording/script").write_text(f"matched 0 {port} {victim.pid} {private}")
+    done = run(session, program)
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    told = json.loads((session / "recording-replays/2/replay.json").read_text())
+    if sys.platform == "darwin":
+        assert told["signalled"] is False and told["read"] is False and victim.poll() is None, told
+    else:
+        # Only the network is taken away, and the tool says so.
+        assert "no network ONLY" in done.stdout, done.stdout
+    victim.kill()
+    victim.wait()
+
     # A second run is beside the first, and each verdict keeps its exit code.
-    for verdict, code in (("left", 3), ("refused", 4)):
+    for verdict, code in (("left", 3), ("refused", 4), ("matched_incomplete", 5)):
         (session / "recording/script").write_text(f"{verdict} {code} {port}")
         assert run(session, program).returncode == code
-    assert {path.name for path in (session / "recording-replays").iterdir()} >= {"1", "2", "3"}
-    assert json.loads((session / "recording-replays/3/run.json").read_text())["verdict"] == "refused"
+    assert {path.name for path in (session / "recording-replays").iterdir()} >= {"1", "2", "3", "4", "5"}
+    assert json.loads((session / "recording-replays/4/run.json").read_text())["verdict"] == "refused"
 
     # A report that says another thing than the exit code is no verdict.
     (session / "recording/script").write_text(f"left 0 {port}")
     assert run(session, program).returncode == 1
-    assert json.loads((session / "recording-replays/4/run.json").read_text())["verdict"] == "failed"
+    assert json.loads((session / "recording-replays/6/run.json").read_text())["verdict"] == "failed"
     (session / "recording/script").write_text(f"sleep 0 {port}")
     done = run(session, program, "--seconds", "1")
     assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done

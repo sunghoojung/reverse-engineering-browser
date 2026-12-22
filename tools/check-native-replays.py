@@ -31,7 +31,8 @@ RECORD_BIT, ENTRY_BIT = 1 << 63, 1 << 62
 STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA, JS_SCRIPT = 1, 8, 9, 4, 5, 0x17
 HOST_RETURN, HOST_READ = 0x33, 0x39
 INT_TAG, NOT_KEPT_TAG = 0x04, 0x0D
-VERDICTS = {0: "matched", 3: "left", 4: "refused"}
+VERDICTS = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}
+HOST_BUFFER = 0x36
 
 # Recordings the program must refuse, with the reason it must give. Everything
 # else must match. A recording that starts to match, or fails another way, fails
@@ -100,10 +101,31 @@ def first_difference(recorded, replayed):
     return None if len(recorded) == len(replayed) else min(len(recorded), len(replayed))
 
 
+def whole(words):
+    """Whether the stream's last record is its end, so that it can be matched whole."""
+    last = [(at, kind, count) for at, kind, _, count in records(words)][-1]
+    return last[1] == STREAM_END and last[0] + 1 + last[2] == len(words)
+
+
+def matched_as(words):
+    return "matched" if whole(words) else "matched_incomplete"
+
+
+def write_manifest(folder):
+    """The recorder's account of a whole stream, over the chunks that are there."""
+    chunks = sorted((folder / "streams/1").glob("*.rebr"), key=lambda path: int(path.stem))
+    listed = [{"words": (len(data) - 64) // 8, "sha256": hashlib.sha256(data[64:]).hexdigest()}
+              for data in (chunk.read_bytes() for chunk in chunks)]
+    (folder / "manifest.json").write_text(json.dumps({
+        "schema": "reb-recording-manifest-v1", "session_id": "1", "closed": True, "incomplete": [],
+        "streams": [{"stream": 1, "state": "ended", "discarded_words": 0, "chunks": listed}]}))
+
+
 def write_recording(folder, words):
     (folder / "streams/1").mkdir(parents=True)
     header = b"REBCHNK1" + struct.pack("<IIQQQQ", 1, 0, 1, 0, 0, len(words)) + bytes(16)
     (folder / "streams/1/0.rebr").write_bytes(header + struct.pack(f"<{len(words)}Q", *words))
+    write_manifest(folder)
 
 
 class Replays:
@@ -113,7 +135,8 @@ class Replays:
     def run(self, recording, name, *extra, global_file=None):
         self.count += 1
         out = self.scratch / f"out-{name}-{self.count}"
-        command = [str(self.program), "--recording", str(recording), "--out", str(out), *extra]
+        command = [str(self.program), "--recording", str(recording), "--out", str(out),
+                   "--isolated-by-launcher", "yes", *extra]
         global_file = global_file or recording / "global.json"
         if global_file.is_file():
             command += ["--global", str(global_file)]
@@ -148,17 +171,18 @@ def check_recording(replays, folder):
     version = words_of(folder)[0] & (1 << 48) - 1
     refused = REFUSED.get(name) if version == 1 else f"the stream is of version {version}"
     wrong = None
-    if answer["verdict"] == "matched":
+    if answer["verdict"] == matched_as(words_of(folder)):
         differs = first_difference(words_of(folder), words_of(answer["out"] / "recording"))
         if differs is not None:
-            wrong = f"called matched, and word {differs} differs"
+            wrong = f"called {answer['verdict']}, and word {differs} differs"
         elif refused:
             wrong = "matched, and it is one that is refused"
     elif answer["verdict"] != "refused" or not refused or refused not in answer["why"]:
         wrong = f"{answer['verdict']} at word {answer.get('word')}: {answer['why']} ({answer.get('place')})"
     if wrong and replays.failures:
         shutil.copytree(folder, replays.failures / name / "recorded", dirs_exist_ok=True)
-        shutil.copytree(answer["out"], replays.failures / name / "replayed", dirs_exist_ok=True)
+        if answer["out"].is_dir():
+            shutil.copytree(answer["out"], replays.failures / name / "replayed", dirs_exist_ok=True)
     shutil.rmtree(answer["out"], ignore_errors=True)
     return name, answer, wrong
 
@@ -261,7 +285,7 @@ def check_values(replays, folder, recipe, as_logged):
     path = replays.scratch / f"recipe-{folder.name}.json"
     path.write_text(json.dumps(recipe))
     answer = replays.run(folder, folder.name, "--values", str(path))
-    assert answer["verdict"] == "matched", answer
+    assert answer["verdict"] == matched_as(words_of(folder)), answer
     truth = [json.loads(line) for line in (folder / "truth.jsonl").read_text().splitlines()]
     read = [json.loads(line) for line in (answer["out"] / "values.jsonl").read_text().splitlines()]
     assert [state["step"] for state in read] == list(range(len(read)))
@@ -331,6 +355,108 @@ def check_broken(replays, folders, scratch):
     return checked
 
 
+def first_buffer(words, inline):
+    """The header of the first host_buffer record that holds bytes, inline or in a blob."""
+    for at, kind, payload, count in records(words):
+        if kind == HOST_BUFFER and count >= 3 and (payload >> 42) == (1 if inline else 0):
+            return at
+    return None
+
+
+def wrapping_offset(words, at):
+    # offset + length wraps to 8, which is inside any buffer of 16 bytes.
+    words[at + 1], words[at + 2] = (1 << 64) - 4096, 4104
+
+
+def longer_than_the_record(words, at):
+    words[at + 1], words[at + 2] = 0, 1 << 32
+
+
+def no_such_blob(words, at):
+    words[at + 3] = 1 << 40
+
+
+def script_of_no_blob(words):
+    at = next(at for at, kind, _, _ in records(words) if kind == JS_SCRIPT)
+    words[at + 1] = 1 << 40
+    return at
+
+
+def check_crafted(replays, folders, scratch):
+    """Words a hostile page could have put there. Each ends the replay with a verdict that says so."""
+    checked = []
+    for inline, name, change in ((True, "a buffer offset that wraps", wrapping_offset),
+                                 (False, "a buffer offset that wraps, in a blob", wrapping_offset),
+                                 (True, "more inline bytes than the record holds", longer_than_the_record),
+                                 (False, "a buffer blob that is not there", no_such_blob)):
+        for folder in sorted(folders.iterdir()):
+            if not (folder / "streams/1").is_dir() or folder.name in REFUSED:
+                continue
+            words = words_of(folder)
+            at = first_buffer(words, inline) if words[0] & (1 << 48) - 1 == 1 else None
+            if at is None:
+                continue
+
+            def alter(altered, change=change, at=at):
+                change(altered, at)
+                return at
+            checked.append(check_altered_either(replays, folder, name, alter))
+            break
+        else:
+            raise AssertionError(f"no recording has a buffer to make {name}")
+    stack = folders / "host-inputs-Replay-values-stack-machine"
+    checked.append(check_altered(replays, stack, "a script of a blob that is not there", script_of_no_blob,
+                                 "refused", lambda answer, _: "a blob it does not hold" in answer["why"]))
+    return checked
+
+
+def check_altered_either(replays, folder, name, change):
+    """A crafted record ends the replay, left or refused, and never in a crash."""
+    altered = words_of(folder)
+    change(altered)
+    broken = replays.scratch / f"crafted-{replays.count}"
+    write_recording(broken, altered)
+    if (folder / "global.json").is_file():
+        shutil.copy(folder / "global.json", broken)
+    answer = replays.run(broken, folder.name)
+    told = f"{name}: {answer['verdict']} at word {answer.get('word')}: {answer.get('why')}"
+    print("  " + told, flush=True)
+    said = ("a buffer is smaller", "whose bytes the recording does not hold")
+    assert answer["verdict"] in ("left", "refused") and any(text in answer["why"] for text in said), told
+    return told
+
+
+def check_not_whole(replays, folders, scratch):
+    """What is not the whole run is never plain "matched"."""
+    stack = folders / "host-inputs-Replay-values-stack-machine"
+    words = words_of(stack)
+    while whole(words):
+        words = words[:[at for at, kind, _, _ in records(words) if kind == STREAM_END][-1]]
+    checked = []
+    ended = scratch / "without-end"
+    write_recording(ended, words)
+    shutil.copy(stack / "global.json", ended)
+    answer = replays.run(ended, stack.name)
+    assert answer["verdict"] == "matched_incomplete", answer
+    checked.append(f"no stream_end: {answer['why']}")
+    lost = scratch / "discarded"
+    write_recording(lost, words)
+    shutil.copy(stack / "global.json", lost)
+    manifest = json.loads((lost / "manifest.json").read_text())
+    manifest["streams"][0].update(discarded_words=7, state="disk_full")
+    (lost / "manifest.json").write_text(json.dumps(manifest))
+    answer = replays.run(lost, stack.name)
+    assert answer["verdict"] == "matched_incomplete" and "discarded" in answer["why"], answer
+    checked.append(f"discarded words: {answer['why']}")
+    (lost / "manifest.json").unlink()
+    answer = replays.run(lost, stack.name)
+    assert answer["verdict"] == "exit 2" and "manifest.json" in answer["why"], answer
+    checked.append("no manifest: nothing replayed")
+    for line in checked:
+        print("  " + line, flush=True)
+    return checked
+
+
 def check_browser_global(replays, program, folders, scratch):
     """How far the global of a real page is made again, and that programs run on it."""
     dump = json.loads(gzip.decompress(BROWSER_GLOBAL.read_bytes()))
@@ -373,6 +499,11 @@ def main():
     args = parser.parse_args()
     folders = args.recordings.resolve() / "javascript"
     names = sorted(path for path in folders.iterdir() if (path / "streams/1").is_dir())
+    # The tests write chunks alone, and the program takes no recording without
+    # the recorder's account of it.
+    for folder in names:
+        if not (folder / "manifest.json").is_file():
+            write_manifest(folder)
     failures, told, tally = [], {}, collections.Counter()
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory).resolve()
@@ -390,6 +521,8 @@ def main():
         extra = {}
         for label, check in (
             ("broken", lambda: check_broken(replays, folders, scratch)),
+            ("crafted", lambda: check_crafted(replays, folders, scratch)),
+            ("not whole", lambda: check_not_whole(replays, folders, scratch)),
             ("stack machine", lambda: check_values(
                 replays, folders / "host-inputs-Replay-values-stack-machine",
                 javascript_recipe(folders / "host-inputs-Replay-values-stack-machine", "switch (op)",

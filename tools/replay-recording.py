@@ -7,7 +7,8 @@
 
 It runs the page's recorded code again, so it asks for that confirmation each
 time, and SAFETY.md says when it may be used. The program runs without a network
-and can write into its own folder alone; where this cannot be set up nothing runs.
+and, on macOS, reads and writes only what it needs; on Linux only the network is
+taken away. Where the network cannot be taken away nothing runs.
 
 Every run gets a new folder, <session>/recording-replays/<number>/, beside the
 recording and never in it. Its run.json says that a replay made the folder.
@@ -15,7 +16,8 @@ Nothing reads it back into the captured evidence, evidence packages leave it out
 and `capture clear` removes it with the recording.
 
 The exit code is the program's: 0 matched, 3 left the recording, 4 refused,
-2 could not start, and 1 when the program failed or ran out of time.
+5 matched what a recording that is not whole holds, 2 could not start, and 1
+when the program failed or ran out of time.
 """
 import argparse
 import contextlib
@@ -33,7 +35,7 @@ import time
 
 FOLDER = "recording-replays"
 LOCK = "recorder.lock"
-VERDICTS = {0: "matched", 3: "left", 4: "refused"}
+VERDICTS = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}
 CANNOT_START = 2
 FAILED = 1
 MIB = 1 << 20
@@ -85,17 +87,47 @@ def quoted(path):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def isolated(command, out):
-    """The command, cut off from the network and from every other folder's files."""
+def rules(kind, paths):
+    return "".join(f"({kind} {quoted(path)})" for path in paths)
+
+
+def darwin_profile(program, recording, out):
+    """A sandbox that denies everything a replay does not need.
+
+    The program may read itself and what lies beside it, the recording and its own
+    folder, and the system's libraries. It may write its own folder, signal
+    itself, and nothing else: no network, no other process, no other file."""
+    home = Path.home().resolve()
+    if home.is_relative_to(program.parent):
+        raise Refused(f"{program.parent} holds the home folder, which the program would then read; "
+                      "put the program in a folder of its own")
+    readable = [program.parent, recording, out]
+    ancestors = sorted({str(parent) for path in readable for parent in path.parents})
+    system = rules("subpath", ["/usr/lib", "/System"])
+    return (f"(version 1)(deny default)"
+            f"(allow process-exec (literal {quoted(program)}))"
+            f"(allow file-read* {rules('literal', ['/', '/dev/null', '/dev/random', '/dev/urandom'])}{system})"
+            # The data volume is also reachable under /System.
+            f"(deny file-read* {rules('subpath', ['/System/Volumes/Data'])})"
+            f"(allow file-read* {rules('subpath', readable)})"
+            f"(allow file-read-metadata {rules('literal', ancestors)})"
+            f"(allow file-map-executable (literal {quoted(program)}){system})"
+            f"(allow file-write* (subpath {quoted(out)})(literal \"/dev/null\"))"
+            "(allow sysctl-read)(allow signal (target self))")
+
+
+def isolated(command, recording, out):
+    """The command, cut off from what it does not need, and what that covers."""
     if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists():
-        profile = (f"(version 1)(allow default)(deny network*)(deny process-fork)(deny process-exec)"
-                   f"(allow process-exec (literal {quoted(command[0])}))"
-                   f"(deny file-write*)(allow file-write* (subpath {quoted(out)}))(deny mach-lookup)")
-        return ["/usr/bin/sandbox-exec", "-p", profile, *command], "sandbox-exec: no network, writes only its own folder"
+        profile = darwin_profile(Path(command[0]), recording, out)
+        return (["/usr/bin/sandbox-exec", "-p", profile, *command],
+                "sandbox-exec: no network; reads its own folders and the system's libraries; "
+                "writes its own folder; signals itself only")
     if sys.platform.startswith("linux") and shutil.which("unshare"):
         prefix = ["unshare", "--user", "--map-root-user", "--net"]
         if subprocess.run([*prefix, "true"], capture_output=True, check=False).returncode == 0:
-            return [*prefix, *command], "unshare: no network"
+            return ([*prefix, *command],
+                    "unshare: no network ONLY. The program can read, write and signal whatever this user can")
     raise Refused("this machine has no way to run the program without a network (sandbox-exec or unshare)")
 
 
@@ -151,9 +183,10 @@ def replay(options):
         if shutil.disk_usage(session).free < needed:
             raise Refused(f"a replay needs {needed // MIB} MiB of free disk, its reserve included")
         # Asked for once before a folder is made, so that a refusal leaves none.
-        isolated([str(program)], session)
+        isolated([str(program)], recording, session)
         folder = new_folder(session / FOLDER)
-        command = [str(program), "--recording", str(recording), "--out", str(folder)]
+        command = [str(program), "--recording", str(recording), "--out", str(folder),
+                   "--isolated-by-launcher", "yes"]
         if options.stream is not None:
             command += ["--stream", str(options.stream)]
         for name, data in inputs.items():
@@ -162,7 +195,7 @@ def replay(options):
             command += [f"--{name}", str(path)]
         if options.v8_flags:
             command += ["--v8-flags", options.v8_flags]
-        run, isolation = isolated(command, folder)
+        run, isolation = isolated(command, recording, folder)
         began = time.time()
         problem = None
         with open(folder / "program.log", "xb") as log:
@@ -206,7 +239,7 @@ def replay(options):
     if verdict is None:
         print(f"The replay failed: {problem}\n{folder}")
         return CANNOT_START if code == CANNOT_START else FAILED
-    print(f"{(folder / 'program.log').read_text(errors='replace').strip()}\n{folder}")
+    print(f"{(folder / 'program.log').read_text(errors='replace').strip()}\nisolation: {isolation}\n{folder}")
     return code
 
 

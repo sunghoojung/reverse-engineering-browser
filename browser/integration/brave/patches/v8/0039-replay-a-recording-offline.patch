@@ -1908,10 +1908,10 @@ index 00000000..8286ca80
 +#endif  // V8_REB_REPLAY_JSON_H_
 diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
 new file mode 100644
-index 00000000..21369d3c
+index 00000000..fc5b2a37
 --- /dev/null
 +++ b/src/reb-replay/main.cc
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,529 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1937,6 +1937,7 @@ index 00000000..21369d3c
 +#include <cstring>
 +#include <map>
 +#include <memory>
++#include <set>
 +#include <string>
 +#include <vector>
 +
@@ -1966,6 +1967,7 @@ index 00000000..21369d3c
 +constexpr int kExitUsage = 2;
 +constexpr int kExitLeft = 3;
 +constexpr int kExitRefused = 4;
++constexpr int kExitMatchedIncomplete = 5;
 +
 +// The recorded page may have used all of a renderer's stack. The replay has the
 +// frames of a program and not of a browser below it, and ends where the
@@ -1991,6 +1993,7 @@ index 00000000..21369d3c
 +  std::string walker;
 +  std::string v8_flags;
 +  std::string block_coverage;
++  std::string isolated;
 +  uint64_t stream = 0;
 +};
 +
@@ -1999,7 +2002,7 @@ index 00000000..21369d3c
 +               "reb-replay: %s\n"
 +               "usage: reb-replay --recording DIR --out DIR [--stream N] "
 +               "[--global FILE] [--values FILE] [--block-coverage yes] "
-+               "[--v8-flags FLAGS]\n"
++               "[--v8-flags FLAGS] --isolated-by-launcher yes\n"
 +               "       reb-replay --describe-global FILE --walker FILE --out "
 +               "DIR\n",
 +               why.c_str());
@@ -2015,6 +2018,7 @@ index 00000000..21369d3c
 +      {"--describe-global", &arguments.describe},
 +      {"--walker", &arguments.walker},       {"--v8-flags", &arguments.v8_flags},
 +      {"--block-coverage", &arguments.block_coverage},
++      {"--isolated-by-launcher", &arguments.isolated},
 +  };
 +  for (int at = 1; at < argc; ++at) {
 +    std::string name = argv[at];
@@ -2043,6 +2047,13 @@ index 00000000..21369d3c
 +  if (arguments.out.empty()) Usage("--out is needed");
 +  if (arguments.describe.empty() == arguments.recording.empty()) {
 +    Usage("one of --recording and --describe-global is needed");
++  }
++  // The program takes nothing away from itself. What keeps the recorded code
++  // from the network and the researcher's files is tools/replay-recording.py.
++  if (!arguments.recording.empty() && arguments.isolated != "yes") {
++    Usage("a replay runs recorded page code. Start it with "
++          "tools/replay-recording.py, which isolates it and then passes "
++          "--isolated-by-launcher yes");
 +  }
 +  if (!arguments.describe.empty() && arguments.walker.empty()) {
 +    Usage("--describe-global needs --walker, tools/global-shape/walk.js");
@@ -2145,10 +2156,16 @@ index 00000000..21369d3c
 +      line += !value.empty() && value[0] == '<' ? JsonText(value) : value;
 +    }
 +    line += "]}\n";
++    ++states_;
++    // The page decides how often it passes a site, and how large a value is.
++    values_bytes_ += line.size();
++    if (values_bytes_ > kMostValuesBytes) {
++      values_truncated_ = true;
++      return;
++    }
 +    if (std::fwrite(line.data(), 1, line.size(), values_) != line.size()) {
 +      Broken("values.jsonl could not be written");
 +    }
-+    ++states_;
 +  }
 +
 +  // Writes everything and ends the process, from wherever V8 is.
@@ -2170,8 +2187,41 @@ index 00000000..21369d3c
 +    std::string text = "{\n  \"schema\": \"reb-replay-v1\",\n";
 +    text += "  \"produced_by\": \"a replay of the recording; nothing here was "
 +            "captured from a page\",\n";
-+    text += "  \"verdict\": \"" + std::string(NameOf(outcome.verdict)) + "\",\n";
-+    text += "  \"why\": " + JsonText(outcome.why) + ",\n";
++    // A recording that is not the whole run cannot be matched whole.
++    std::vector<std::string> lacking = recording_.incomplete;
++    if (!session_->expected().whole) {
++      lacking.push_back("the stream has no stream_end");
++    }
++    const bool partly =
++        outcome.verdict == Verdict::kMatched && !lacking.empty();
++    const std::string verdict =
++        partly ? "matched_incomplete" : NameOf(outcome.verdict);
++    std::string why = outcome.why;
++    std::string lacks;
++    for (const std::string& one : lacking) {
++      if (!lacks.empty()) lacks += ", ";
++      lacks += JsonText(one);
++      if (partly) {
++        why += (why.empty() ? "what the recording holds matched, but " : "; ") +
++               one;
++      }
++    }
++    text += "  \"verdict\": \"" + verdict + "\",\n";
++    text += "  \"why\": " + JsonText(why) + ",\n";
++    text += "  \"recording_lacks\": [" + lacks + "],\n";
++    // What the recorder could not watch: the page may have read another value
++    // there than the replay has, with no word differing.
++    std::set<uint64_t> unwatched;
++    for (const HostRecord& record : session_->stream().records) {
++      if (record.kind == reb_input::kRecordBuffer &&
++          (record.payload >> 42 & 2) != 0 && record.words.size() > 2 &&
++          record.words[2] == static_cast<uint64_t>(
++                                 reb_input::NotKeptReason::kUnwatched)) {
++        unwatched.insert(record.payload & ((uint64_t{1} << 42) - 1));
++      }
++    }
++    text += "  \"buffers_with_unrecorded_writes\": " +
++            std::to_string(unwatched.size()) + ",\n";
 +    text += "  \"word\": " + std::to_string(outcome.at) + ",\n";
 +    if (outcome.differs) {
 +      text += "  \"recorded_word\": " + HexText(outcome.recorded) + ",\n";
@@ -2219,7 +2269,9 @@ index 00000000..21369d3c
 +    }
 +    if (!sites_.empty()) {
 +      text += "  \"values\": {\"recipe_sha256\": \"" + recipe_digest_ +
-+              "\", \"states\": " + std::to_string(states_) + ", \"sites\": [";
++              "\", \"states\": " + std::to_string(states_) +
++              ", \"file_is_truncated\": " +
++              (values_truncated_ ? "true" : "false") + ", \"sites\": [";
 +      const auto& armed = session_->armed();
 +      for (size_t i = 0; i < armed.size(); ++i) {
 +        if (i != 0) text += ", ";
@@ -2239,9 +2291,9 @@ index 00000000..21369d3c
 +      _exit(kExitUsage);
 +    }
 +    std::printf("reb-replay: %s, %zu of %zu words compared%s%s%s%s\n",
-+                NameOf(outcome.verdict), compared,
++                verdict.c_str(), compared,
 +                session_->expected().words.size(),
-+                outcome.why.empty() ? "" : ": ", outcome.why.c_str(),
++                why.empty() ? "" : ": ", why.c_str(),
 +                outcome.verdict == Verdict::kMatched
 +                    ? ""
 +                    : (" (word " + std::to_string(outcome.at) + "; ").c_str(),
@@ -2249,7 +2301,8 @@ index 00000000..21369d3c
 +                    ? ""
 +                    : (outcome.place + ")").c_str());
 +    std::fflush(stdout);
-+    _exit(outcome.verdict == Verdict::kMatched
++    _exit(partly ? kExitMatchedIncomplete
++          : outcome.verdict == Verdict::kMatched
 +              ? kExitMatched
 +              : outcome.verdict == Verdict::kLeft ? kExitLeft : kExitRefused);
 +  }
@@ -2270,6 +2323,9 @@ index 00000000..21369d3c
 +  std::string recipe_digest_;
 +  std::vector<Site> sites_;
 +  std::unique_ptr<Session> session_;
++  static constexpr size_t kMostValuesBytes = size_t{1} << 30;
++  size_t values_bytes_ = 0;
++  bool values_truncated_ = false;
 +  FILE* values_ = nullptr;
 +  size_t states_ = 0;
 +};
@@ -2387,10 +2443,10 @@ index 00000000..21369d3c
 +}
 diff --git a/src/reb-replay/recording.cc b/src/reb-replay/recording.cc
 new file mode 100644
-index 00000000..c86fc4c6
+index 00000000..acf6d77a
 --- /dev/null
 +++ b/src/reb-replay/recording.cc
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,309 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2544,9 +2600,8 @@ index 00000000..c86fc4c6
 +
 +  // What the recorder says about the stream.
 +  std::vector<std::pair<uint64_t, std::string>> listed;
-+  bool has_manifest = false;
 +  const std::string manifest_path = folder + "/manifest.json";
-+  if (access(manifest_path.c_str(), F_OK) == 0) {
++  {
 +    std::string text;
 +    if (!ReadFileInto(manifest_path, &text, error)) return false;
 +    Json manifest;
@@ -2577,6 +2632,24 @@ index 00000000..c86fc4c6
 +                             std::to_string(stream));
 +    }
 +    if (const Json* state = mine->Find("state")) recording->state = state->text;
++    if (recording->state != "ended" && recording->state != "producer_gone") {
++      recording->incomplete.push_back("the recorder left the stream " +
++                                      (recording->state.empty()
++                                           ? std::string("in no state")
++                                           : recording->state));
++    }
++    const Json* discarded = mine->Find("discarded_words");
++    if (discarded == nullptr || discarded->Integer(-1) != 0) {
++      recording->incomplete.push_back("the recorder discarded words of it");
++    }
++    const Json* closed = manifest.Find("closed");
++    if (closed == nullptr || !closed->boolean) {
++      recording->incomplete.push_back("the recording was not closed");
++    }
++    const Json* lacks = manifest.Find("incomplete");
++    if (lacks == nullptr || !lacks->items.empty()) {
++      recording->incomplete.push_back("the recording says it is incomplete");
++    }
 +    if (const Json* chunks = mine->Find("chunks")) {
 +      for (const Json& chunk : chunks->items) {
 +        const Json* words = chunk.Find("words");
@@ -2588,14 +2661,13 @@ index 00000000..c86fc4c6
 +                            digest->text);
 +      }
 +    }
-+    has_manifest = true;
 +  }
 +
 +  const std::string base = folder + "/streams/" + std::to_string(stream);
 +  std::vector<uint64_t> chunks;
 +  if (!Numbered(base, ".rebr", &chunks, error)) return false;
 +  if (chunks.empty()) return Fail(error, base + " holds no chunk");
-+  if (has_manifest && chunks.size() != listed.size()) {
++  if (chunks.size() != listed.size()) {
 +    return Fail(error, base + " holds " + std::to_string(chunks.size()) +
 +                           " chunks and the manifest lists " +
 +                           std::to_string(listed.size()));
@@ -2627,8 +2699,7 @@ index 00000000..c86fc4c6
 +        (number + 1 < chunks.size() && count != kChunkWords)) {
 +      return Fail(error, path + ": not as many words as it should hold");
 +    }
-+    if (has_manifest &&
-+        (listed[number].first != count ||
++    if ((listed[number].first != count ||
 +         listed[number].second !=
 +             Sha256(bytes.data() + kHeaderBytes, count * 8))) {
 +      return Fail(error, path + ": not what the manifest's digest is of");
@@ -2638,7 +2709,7 @@ index 00000000..c86fc4c6
 +    std::memcpy(recording->words.data() + before, bytes.data() + kHeaderBytes,
 +                count * 8);
 +  }
-+  recording->digests_checked = has_manifest;
++  recording->digests_checked = true;
 +  return true;
 +}
 +
@@ -2687,10 +2758,10 @@ index 00000000..c86fc4c6
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/recording.h b/src/reb-replay/recording.h
 new file mode 100644
-index 00000000..aaf5c45c
+index 00000000..74b31bc5
 --- /dev/null
 +++ b/src/reb-replay/recording.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,51 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2713,6 +2784,8 @@ index 00000000..aaf5c45c
 +  std::vector<uint64_t> words;
 +  // Whether a manifest named the stream and every digest in it matched. A
 +  // recording of a test has no manifest.
++  // Why the recorder's own account says the stream is not all of the run.
++  std::vector<std::string> incomplete;
 +  bool digests_checked = false;
 +  std::string state;       // the manifest's word for how the stream ended
 +  std::string session_id;  // of the manifest, when it has one
@@ -2742,10 +2815,10 @@ index 00000000..aaf5c45c
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..96a709d8
+index 00000000..9200a1a7
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,1971 @@
+@@ -0,0 +1,2015 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2994,10 +3067,11 @@ index 00000000..96a709d8
 +
 +// --- Cells to values -------------------------------------------------------------
 +
-+const std::string& Replayer::BlobOf(uint64_t cell) const {
++const std::string& Replayer::BlobOf(uint64_t cell) {
 +  const uint64_t number = reb::CellData(cell);
-+  CHECK_GE(number, 1);
-+  CHECK_LE(number, stream_.blobs.size());
++  if (number < 1 || number > stream_.blobs.size()) {
++    Refuse("the recording names a blob it does not hold", pos_);
++  }
 +  return stream_.blobs[number - 1];
 +}
 +
@@ -3034,6 +3108,9 @@ index 00000000..96a709d8
 +    }
 +    case Tag::kString2: {
 +      const std::string& blob = BlobOf(cell);
++      if (blob.size() % 2 != 0) {
++        Refuse("the recording has half a code unit in a string", pos_);
++      }
 +      std::vector<uint16_t> units(blob.size() / 2);
 +      if (!units.empty()) std::memcpy(units.data(), blob.data(), blob.size());
 +      return v8::String::NewFromTwoByte(isolate_, units.data(),
@@ -3043,7 +3120,7 @@ index 00000000..96a709d8
 +    }
 +    case Tag::kBigInt: {
 +      const std::string& blob = BlobOf(cell);
-+      CHECK(!blob.empty());
++      if (blob.empty()) Refuse("the recording has an empty big integer", pos_);
 +      std::vector<uint64_t> magnitude((blob.size() - 1 + 7) / 8);
 +      for (size_t i = 1; i < blob.size(); ++i) {
 +        magnitude[(i - 1) / 8] |= static_cast<uint64_t>(
@@ -3112,6 +3189,7 @@ index 00000000..96a709d8
 +    const uint64_t buffer = record.words[at];
 +    if (Is(buffer, Tag::kObject) &&
 +        bound_.count(reb::ObjectNumber(buffer)) == 0) {
++      Need(value->IsArrayBufferView());
 +      Bind(reb::ObjectNumber(buffer), value.As<v8::ArrayBufferView>()->Buffer());
 +    }
 +  }
@@ -3174,7 +3252,9 @@ index 00000000..96a709d8
 +          v8::Function::New(context, Call).ToLocalChecked();
 +      if (!name.empty()) {
 +        size_t at = 1;
-+        function->SetName(Value(record.words, &at).As<v8::String>());
++        v8::Local<v8::Value> text = Value(record.words, &at);
++        Need(text->IsString());
++        function->SetName(text.As<v8::String>());
 +      }
 +      return bind(function);
 +    }
@@ -3216,6 +3296,7 @@ index 00000000..96a709d8
 +      bind(buffer);
 +      for (size_t at : definition.buffers) ApplyBuffer(records()[at], buffer);
 +      if ((entity.flags & reb::kEntityDetached) != 0) {
++        Need(buffer->IsArrayBuffer());
 +        buffer.As<v8::ArrayBuffer>()
 +            ->Detach(v8::Local<v8::Value>())
 +            .Check();
@@ -3231,7 +3312,9 @@ index 00000000..96a709d8
 +      if (name == "Date" && !entity.extra.empty()) {
 +        size_t at = 1;
 +        SkipCell(record.words, &at);
-+        const double time = Value(record.words, &at).As<v8::Number>()->Value();
++        v8::Local<v8::Value> number = Value(record.words, &at);
++        Need(number->IsNumber());
++        const double time = number.As<v8::Number>()->Value();
 +        return bind(v8::Date::New(context, time).ToLocalChecked());
 +      }
 +      Refuse("the embedder hands out an object of class " + name +
@@ -3279,7 +3362,9 @@ index 00000000..96a709d8
 +    case EntityKind::kRegExp: {
 +      size_t at = 1;
 +      SkipCell(record.words, &at);
-+      v8::Local<v8::String> source = Value(record.words, &at).As<v8::String>();
++      v8::Local<v8::Value> pattern = Value(record.words, &at);
++      Need(pattern->IsString());
++      v8::Local<v8::String> source = pattern.As<v8::String>();
 +      const std::string letters =
 +          *v8::String::Utf8Value(isolate_, Value(record.words, &at));
 +      v8::Local<v8::Value> last_index = Value(record.words, &at);
@@ -3323,18 +3408,22 @@ index 00000000..96a709d8
 +  SkipCell(record.words, &at);
 +  v8::Local<v8::Value> value = Value(record.words, &at);
 +  if (value->IsNumber()) {
++    Need(value->IsNumber());
 +    return v8::NumberObject::New(isolate_, value.As<v8::Number>()->Value());
 +  }
 +  if (value->IsBoolean()) {
 +    return v8::BooleanObject::New(isolate_, value->IsTrue());
 +  }
 +  if (value->IsString()) {
++    Need(value->IsString());
 +    return v8::StringObject::New(isolate_, value.As<v8::String>());
 +  }
 +  if (value->IsSymbol()) {
++    Need(value->IsSymbol());
 +    return v8::SymbolObject::New(isolate_, value.As<v8::Symbol>());
 +  }
 +  CHECK(value->IsBigInt());
++  Need(value->IsBigInt());
 +  return v8::BigIntObject::New(isolate_, value.As<v8::BigInt>()->Int64Value());
 +}
 +
@@ -3345,6 +3434,19 @@ index 00000000..96a709d8
 +  v8::Local<v8::Value> buffer = Value(record.words, &at);
 +  const size_t offset = static_cast<size_t>(reb::IntValue(record.words[at++]));
 +  const int64_t type = reb::IntValue(record.words[at++]);
++  Need(buffer->IsArrayBuffer() || buffer->IsSharedArrayBuffer());
++  const size_t held =
++      buffer->IsSharedArrayBuffer()
++          ? buffer.As<v8::SharedArrayBuffer>()->ByteLength()
++          : buffer.As<v8::ArrayBuffer>()->ByteLength();
++  static constexpr size_t kItem[] = {0, 1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8, 1, 2};
++  if (type < 1 || type >= static_cast<int64_t>(std::size(kItem))) {
++    Refuse("a view of type " + std::to_string(type), pos_);
++  }
++  if (offset % kItem[type] != 0 || offset > held ||
++      entity.size > held - offset) {
++    Refuse("a view that does not lie in its buffer", RecordAt(record.at));
++  }
 +  auto make = [&](auto typed) -> v8::Local<v8::Value> {
 +    switch (type) {
 +#define REB_VIEW(number, Type, item) \
@@ -3365,16 +3467,13 @@ index 00000000..96a709d8
 +      REB_VIEW(13, Float16Array, 2)
 +#undef REB_VIEW
 +      default:
-+        return v8::Local<v8::Value>();
++        UNREACHABLE();
 +    }
 +  };
 +  v8::Local<v8::Value> view =
 +      buffer->IsSharedArrayBuffer()
 +          ? make(buffer.As<v8::SharedArrayBuffer>())
 +          : make(buffer.As<v8::ArrayBuffer>());
-+  if (view.IsEmpty()) {
-+    Refuse("a view of type " + std::to_string(type), pos_);
-+  }
 +  return view;
 +}
 +
@@ -3508,6 +3607,9 @@ index 00000000..96a709d8
 +      buffer->IsSharedArrayBuffer()
 +          ? buffer.As<v8::SharedArrayBuffer>()->GetBackingStore()
 +          : buffer.As<v8::ArrayBuffer>()->GetBackingStore();
++  if (record.words.size() < 3) {
++    Refuse("a change of memory without its three words", RecordAt(record.at));
++  }
 +  if ((flags & 2) != 0) {
 +    if (record.words[2] ==
 +        static_cast<uint64_t>(reb::NotKeptReason::kUnwatched)) {
@@ -3523,8 +3625,16 @@ index 00000000..96a709d8
 +  }
 +  const uint64_t offset = record.words[0];
 +  const uint64_t length = record.words[1];
-+  if (offset + length > store->ByteLength()) {
++  // Never offset + length, which wraps.
++  if (length > store->ByteLength() || offset > store->ByteLength() - length) {
 +    Left("a buffer is smaller than the recorded one", RecordAt(record.at));
++  }
++  if ((flags & 1) != 0 ? length > (record.words.size() - 2) * 8
++                       : record.words[2] < 1 ||
++                             record.words[2] > stream_.blobs.size() ||
++                             stream_.blobs[record.words[2] - 1].size() != length) {
++    Refuse("a change of memory whose bytes the recording does not hold",
++           RecordAt(record.at));
 +  }
 +  uint8_t* target = static_cast<uint8_t*>(store->Data()) + offset;
 +  if ((flags & 1) != 0) {
@@ -3534,7 +3644,6 @@ index 00000000..96a709d8
 +    }
 +  } else {
 +    const std::string& blob = stream_.blobs[record.words[2] - 1];
-+    CHECK_EQ(length, blob.size());
 +    if (length != 0) std::memcpy(target, blob.data(), length);
 +  }
 +}
@@ -4071,6 +4180,8 @@ index 00000000..96a709d8
 +        }
 +        (void)target->DefineProperty(context, key, descriptor);
 +      };
++      if ((flags & 2) != 0) Need(getter->IsFunction() || getter->IsUndefined());
++      if ((flags & 4) != 0) Need(setter->IsFunction() || setter->IsUndefined());
 +      if ((flags & 6) != 0) {
 +        // An empty handle is a half that is not in the descriptor.
 +        v8::PropertyDescriptor descriptor(
@@ -4280,12 +4391,14 @@ index 00000000..96a709d8
 +    context->AllowCodeGenerationFromStrings(Value(words, &at)->IsTrue());
 +    return;
 +  } else if (name == "Context::SetErrorMessageForCodeGenerationFromStrings") {
-+    context->SetErrorMessageForCodeGenerationFromStrings(
-+        Value(words, &at).As<v8::String>());
++    v8::Local<v8::Value> text = Value(words, &at);
++    Need(text->IsString());
++    context->SetErrorMessageForCodeGenerationFromStrings(text.As<v8::String>());
 +    return;
 +  } else if (name == "Context::SetErrorMessageForWasmCodeGeneration") {
-+    context->SetErrorMessageForWasmCodeGeneration(
-+        Value(words, &at).As<v8::String>());
++    v8::Local<v8::Value> text = Value(words, &at);
++    Need(text->IsString());
++    context->SetErrorMessageForWasmCodeGeneration(text.As<v8::String>());
 +    return;
 +  }
 +  Refuse("the embedder called " + name + ", which has no player here", index);
@@ -4308,7 +4421,7 @@ index 00000000..96a709d8
 +  if (kind == 5) {
 +    if (name == "Context::Global") {
 +      result = context->Global();
-+    } else if (name == "Function::GetBoundFunction") {
++    } else if (name == "Function::GetBoundFunction" && holder->IsFunction()) {
 +      result = holder.As<v8::Function>()->GetBoundFunction();
 +    } else if (name == "WasmMemoryObject::Buffer" &&
 +               holder->IsWasmMemoryObject()) {
@@ -4586,7 +4699,9 @@ index 00000000..96a709d8
 +  v8::ModifyCodeGenerationFromStringsResult result;
 +  result.codegen_allowed = reb::IntValue(words[at++]) != 0;
 +  if (!Is(words[at], Tag::kUndefined)) {
-+    result.modified_source = self->Value(words, &at).As<v8::String>();
++    v8::Local<v8::Value> other = self->Value(words, &at);
++    self->Need(other->IsString());
++    result.modified_source = other.As<v8::String>();
 +  }
 +  return result;
 +}
@@ -4609,7 +4724,9 @@ index 00000000..96a709d8
 +  const Words& words = self->records()[self->NextQuestion(3)].words;
 +  size_t at = words.size() - 1;
 +  if (!Is(words[at], Tag::kObject)) return {};
-+  return self->Value(words, &at).As<v8::Promise>();
++  v8::Local<v8::Value> promise = self->Value(words, &at);
++  self->Need(promise->IsPromise());
++  return promise.As<v8::Promise>();
 +}
 +
 +void Replayer::AskImportMeta(v8::Local<v8::Context>, v8::Local<v8::Module>,
@@ -4719,10 +4836,10 @@ index 00000000..96a709d8
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..7f997a2f
+index 00000000..5da7efb3
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,301 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4905,7 +5022,11 @@ index 00000000..7f997a2f
 +  void Sync();
 +
 +  // --- Cells to values ---
-+  const std::string& BlobOf(uint64_t cell) const;
++  const std::string& BlobOf(uint64_t cell);
++  // V8 does not check a cast in this build, and the recording chose the value.
++  void Need(bool right) {
++    if (!right) Refuse("the recording has a value of another type here", pos_);
++  }
 +  v8::Local<v8::Value> Value(const Words& words, size_t* at);
 +  v8::Local<v8::String> Text(const std::string& utf8);
 +  v8::Local<v8::Value> Entity(uint64_t number);
@@ -5022,10 +5143,10 @@ index 00000000..7f997a2f
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..43983230
+index 00000000..ed811e50
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,680 @@
+@@ -0,0 +1,690 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5517,7 +5638,8 @@ index 00000000..43983230
 +            std::to_string(range >> 32) + " of script " +
 +            std::to_string(script);
 +    auto text = stream_.scripts.find(script);
-+    if (text != stream_.scripts.end() && text->second.name != 0) {
++    if (text != stream_.scripts.end() && text->second.name != 0 &&
++          text->second.name <= stream_.blobs.size()) {
 +      place += " (" + stream_.blobs[text->second.name - 1] + ")";
 +    }
 +  }
@@ -5576,6 +5698,15 @@ index 00000000..43983230
 +Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
 +  if (stream_.begin.size() < 4) {
 +    End(At(Verdict::kRefused, "the stream does not begin with stream_begin", 0));
++  }
++  for (const auto& entry : stream_.scripts) {
++    if (entry.second.source > stream_.blobs.size() ||
++        entry.second.name > stream_.blobs.size()) {
++      End(At(Verdict::kRefused,
++             "the recording names a blob it does not hold, for script " +
++                 std::to_string(entry.first),
++             entry.second.at));
++    }
 +  }
 +  const uint64_t version = expected_.words[0] & Recorder::kMaxPayload;
 +  if (version != 1) {
@@ -6791,10 +6922,10 @@ index 00000000..4dde28df
 +#endif  // V8_REB_REPLAY_STATE_READER_H_
 diff --git a/src/reb-replay/stream.cc b/src/reb-replay/stream.cc
 new file mode 100644
-index 00000000..d1e5f6dc
+index 00000000..1ab6e411
 --- /dev/null
 +++ b/src/reb-replay/stream.cc
-@@ -0,0 +1,413 @@
+@@ -0,0 +1,415 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6954,9 +7085,11 @@ index 00000000..d1e5f6dc
 +  return words_[at_];
 +}
 +
++// A number the stream has no blob for reads as empty here, where the text is for
++// a person. The replayer refuses it where the page would get it.
 +const std::string& Reader::Blob(uint64_t number) const {
-+  CHECK_GE(number, 1);
-+  CHECK_LE(number, stream_.blobs.size());
++  static const std::string kNone;
++  if (number < 1 || number > stream_.blobs.size()) return kNone;
 +  return stream_.blobs[number - 1];
 +}
 +
@@ -6994,7 +7127,7 @@ index 00000000..d1e5f6dc
 +      return "u\"" + Utf16(Blob(reb::CellData(cell))) + "\"";
 +    case reb::Tag::kBigInt: {
 +      const std::string& blob = Blob(reb::CellData(cell));
-+      CHECK(!blob.empty());
++      if (blob.empty()) return "?" + Hex(cell, 16);
 +      std::string text = blob[0] != 0 ? "n-0x" : "n+0x";
 +      for (size_t i = blob.size(); i > 1; --i) {
 +        text += Hex(static_cast<uint8_t>(blob[i - 1]), 2);
@@ -7210,10 +7343,10 @@ index 00000000..d1e5f6dc
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/stream.h b/src/reb-replay/stream.h
 new file mode 100644
-index 00000000..459a8d34
+index 00000000..94e9db90
 --- /dev/null
 +++ b/src/reb-replay/stream.h
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,165 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -7235,6 +7368,14 @@ index 00000000..459a8d34
 +#include "include/v8-native-recording.h"
 +#include "src/execution/reb-host-inputs-format.h"
 +#include "src/execution/reb-recorder.h"
++
++// The process that recorded also ran the page, so every word may be hostile. A
++// replay indexes by numbers the recording chose and relies on each index being
++// checked.
++#if !defined(_LIBCPP_VERSION) || !defined(_LIBCPP_HARDENING_MODE) || \
++    _LIBCPP_HARDENING_MODE == _LIBCPP_HARDENING_MODE_NONE
++#error "build reb-replay with a hardened libc++ (enable_safe_libcxx)"
++#endif
 +
 +namespace v8::internal::reb_replay {
 +

@@ -37,6 +37,7 @@ second product with its own V8.
 ```text
 reb-replay --recording DIR --out DIR [--stream N] [--global FILE]
            [--values FILE] [--block-coverage yes] [--v8-flags FLAGS]
+           --isolated-by-launcher yes
 reb-replay --describe-global FILE --walker tools/global-shape/walk.js --out DIR
 ```
 
@@ -50,6 +51,11 @@ reb-replay --describe-global FILE --walker tools/global-shape/walk.js --out DIR
 recordings of V8's own tests. `--describe-global` replays nothing: it rebuilds a
 global, walks it with the same walker and writes `rebuilt.json`, which
 `tools/global-shape/compare.mjs` compares with the browser's.
+
+The program takes nothing away from itself, so it replays only when it is told
+it was isolated. `tools/replay-recording.py` isolates it and passes the option;
+do not start a replay by hand. A `values.jsonl` past 1 GiB is cut there, and
+`replay.json` says `file_is_truncated`.
 
 There is no other input. Script and Wasm module text come from the stream's own
 blobs, by digest.
@@ -76,19 +82,26 @@ counted in `replay.json`:
 | `matched` | 0 | The same run. The values are the live run's |
 | `left` | 3 | A word differs. The verdict names the first one, the record it is in and the page code that was running. Values read before that word are kept and marked unproved |
 | `refused` | 4 | The replay cannot go on, or cannot start, and says at which word and why |
-| usage error | 2 | A bad argument, an unreadable file, or a recording whose chunks do not fit its manifest |
+| `matched_incomplete` | 5 | Every word the recording holds matched, and it is not the whole run: no `stream_end`, words discarded, a stream the recorder gave up on, or a recording not closed or marked incomplete. `recording_lacks` says which |
+| usage error | 2 | A bad argument, an unreadable file, no `manifest.json`, or a recording whose chunks do not fit it |
 
 A changed input that alters no decision and nothing the page hands out cannot be
 seen by any replay. The digests of the chunk files are what protect against that,
 and the program checks them first.
+
+A recording is written by the process that ran the page, so every word of it may
+be hostile. The program is built only with a hardened libc++, which checks each
+index, and it checks each range, cast and blob number it takes from a record.
+`buffers_with_unrecorded_writes` counts the buffers the recorder could not
+watch: a value read from one can differ under `matched`.
 
 ## What it refuses
 
 Before running:
 
 - a recording whose chunks are missing or are not what the manifest's digests say.
-  A stream that was cut short is played to its last word, and `replay.json` says
-  `recording_is_cut`;
+  A stream that was cut short is played to its last word, and ends as
+  `matched_incomplete`;
 - a coverage word without JavaScript, Wasm or outside inputs;
 - another V8 version;
 - a script whose text the stream does not hold;

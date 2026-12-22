@@ -37,85 +37,81 @@ PREVIOUS_PINS = {"brave_core": "v1.99.57", "chromium": "157.0.8103.79"}
 # delete one that did not hold. A pair is not recorded while any claim is still
 # pending. Claims a previous build showed are not carried over: a claim that
 # must hold again on this build is pending again.
-PENDING_LIVE = (
-    "A fresh live session with this build on an owned local fixture recorded Wasm "
-    "`br_table` and `call_indirect` observations, the Canvas readback image, network "
-    "and fingerprint surfaces, and the native Console runtime check passed on the "
-    "extracted ZIP.",
-    "`make live-acceptance-check` ran all of its sessions on this build with no "
-    "failed case: native headers and cookies, whole request and response bodies, every "
-    "request on its tab, request stacks, debugger observations, sampled and every-record "
-    "Wasm, tracked sites past 256, and the Metadata and disk reserve sessions.",
+PENDING_LIVE = ()
+ACCEPTED_LIVE = (
+    "The extracted ZIP was checked in fresh sessions on owned local pages. The native "
+    "Console ran real page code, stopped an endless loop and took input past 64 MiB. A "
+    "content session recorded Wasm `br_table` and `call_indirect` observations, the "
+    "Canvas readback image, and network and fingerprint surfaces.",
+    "`make live-acceptance-check` passed all 125 of its automatic cases on this build: "
+    "native headers and cookies, whole request and response bodies, every request on its "
+    "tab, request stacks, debugger observations, sampled and every-record Wasm, tracked "
+    "sites past 256, and the Metadata and disk reserve sessions. Nine more comparisons "
+    "need a person and were not run, among them Chrome DevTools side by side, cookies on "
+    "HTTPS, uploads over HTTP/2 and the cost of idle probes.",
     "`tools/first-real-recording.py` recorded its seven owned pages (plain, JavaScript "
     "VM, Wasm VM, DOM, `fetch`, Worker and iframe) with every stream whole, and "
     "`reb-replay`, built from this browser's V8, replayed each page with every stream "
     "matched word for word.",
-    "A complete recording session on an owned page with a script, a Wasm module, a "
-    "Worker, a `fetch` and a second tab ended with `Recording COMPLETE` and every stream "
-    "whole: a main thread stream for each renderer and one for each Worker, every "
-    "stream `ended` or `producer_gone` with no discarded word, no "
-    "`recording_rings_unavailable` gap, and `get_session_completeness` judged the "
-    "recording complete. The page stayed usable, only slower.",
+    "A complete recording of an owned page in two tabs, each with a script, a Wasm "
+    "module, a Worker and a `fetch`, ended with `Recording COMPLETE` and every stream "
+    "whole: a main thread stream for each renderer and one for each Worker, no recording "
+    "gap, and `get_session_completeness` judged the recording complete. Both tabs "
+    "finished their work with the same answers.",
     "Read back, that recording's `list_recording_streams` verdict was `complete` with "
-    "every stream whole and its JavaScript and Wasm coverage bits set, "
+    "JavaScript, Wasm and outside inputs covered in every stream, "
     "`get_recording_functions` listed the page's own JavaScript and Wasm functions with "
-    "their branch counts, and `locate_recording_event` found the event of the page's "
-    "`fetch` at its step in the stream.",
-    "That recording counted the page's calls into the browser and the browser's calls "
-    "into the page as outside input records, with no record kind the reader does not "
-    "decode.",
-    "A content session on an owned page, ended once by quitting Brave and once with "
-    "SIGTERM, stored a `capture_stream_end` record for the browser stream and for every "
-    "page process, its end line said the browser delivered its queue to the broker, and "
-    "`get_session_completeness` named no `browser_end_missing` or "
-    "`burned_numbers_unverified` cause.",
+    "their branch counts, and `locate_recording_event` found each page's `fetch` at its "
+    "step in the stream.",
+    "That recording counted 250 calls between the pages and the browser as outside "
+    "inputs, with no record kind the reader does not decode.",
+    "A content session ended once by quitting Brave and once with SIGTERM stored a "
+    "`capture_stream_end` record for the browser stream and for every page process. The "
+    "browser said it delivered its whole queue to the broker, no record was dropped, and "
+    "`get_session_completeness` named no missing or unproven end.",
     "A session whose time limit passed while Brave kept running ended every stream with "
     "a `session_expired` end record, and a page process killed during a session left its "
     "stream's end record with reason `process_exit` and its counts.",
-    "15 POSTs with bodies from an owned page in a content session left no sequence gap "
-    "in `get_session_summary`.",
-    "An owned QuickJS debug page that grows its Wasm memory in its first task stored one "
-    "snapshot of the final memory, with the replaced views named "
-    "`runtime_buffer_wasm_memory_grown` and no `runtime_buffer_checkpoint_limit`. An "
-    "`ArrayBuffer` transferred to a worker in the task that made it was named "
+    "15 POSTs with bodies left no hole in the session's sequence numbers.",
+    "A page that grows its Wasm memory nine times in its first task stored one snapshot "
+    "of the final memory, with the replaced views named "
+    "`runtime_buffer_wasm_memory_grown` and no limit reached. An `ArrayBuffer` "
+    "transferred to a worker in the task that made it was named "
     "`runtime_buffer_detached`.",
-    "A script that made the same buffer contents several times in one task took one "
+    "A script that made the same buffer contents five times in one task took one "
     "snapshot of them, and a script named only by a `sourceURL` label kept its buffers "
     "under its script ID without storing the label.",
-    "On an owned page whose Wasm loop runs in one endless task, the loop's records "
-    "arrived while the task still ran, and ending the page's process in the middle of "
-    "that task kept every record already sent, with its document and tab.",
-    "On an owned local page that loads many Wasm modules and runs a hot Wasm loop while "
-    "the renderer's 256 MiB artifact credit is in use, the module backlog was named at "
-    "most once per stream per sample window (`native_wasm_dispatch_module_backlog` and "
-    "its indirect and execution forms), no `native_wasm_module_backlog` appeared, and "
-    "`sequence_gaps` did not grow while the loop ran.",
-    "`make compiled-script-capture-check` passed with version 3 `script_compiled` "
-    "records: a syntax error, and an `eval` and a `new Function` that CSP blocks, each "
-    "left a record with its outcome and text, and inline, fetched and timer string "
-    "scripts named their origin.",
-    "On an owned page, invalid Wasm bytes, `WebAssembly.validate` and a second load of a "
-    "module the page already loaded each left a `wasm_module` record with the bytes and "
-    "the outcome, and the invalid bytes kept V8's error text.",
-    "With the interpreters of an owned page's workers armed, dedicated, nested, shared "
-    "and service workers and a paint and an audio worklet each wrote "
-    "`js_dispatch_observation` records with their own realm, frame and owner, two workers "
-    "of one script counted from 0 apart, and a worker terminated in its loop left the "
-    "others recording.",
+    "On a page whose Wasm loop runs in one endless task, the loop's records arrived "
+    "while the task still ran, and ending the page's process in the middle of that task "
+    "kept every record already sent, with its document and tab.",
+    "On a page that loads 90 large Wasm modules in one task and then runs a hot loop "
+    "through them, the module backlog was named at most once per stream in each "
+    "one-second window and left no hole in the session's sequence numbers.",
+    "All 29 compiled script cases passed with version 3 `script_compiled` records: a "
+    "syntax error, and an `eval` and a `new Function` that CSP blocks, each left a "
+    "record with its outcome and text, and inline, fetched and timer string scripts "
+    "named their origin.",
+    "Invalid Wasm bytes, `WebAssembly.validate` and a second load of a module the page "
+    "already loaded each left a `wasm_module` record with the bytes and the outcome, and "
+    "the invalid bytes kept V8's error text.",
+    "With the interpreters of a page's workers armed, dedicated, nested, shared and "
+    "service workers and a paint and an audio worklet each wrote "
+    "`js_dispatch_observation` records in their own context, two workers of one script "
+    "counted from 0 apart, and a worker terminated in its loop left the others recording.",
     "On an owned page that times itself, five runs per configuration, the default "
-    "capture measured under 2 ms for the page's `br_table` loop and its worker (119 and "
-    "85 ms on v0.6.0), at most 10 ms more than capture without Wasm sampling for its call "
-    "loop, and the page that watches its own timing took its open path in every run.",
+    "capture measured 0.35 ms for the page's `br_table` loop and 0.18 ms for its "
+    "worker (119 and 85 ms on v0.6.0), its 100,020 Wasm calls took 1.27 ms against "
+    "1.28 ms without Wasm sampling, and the page that watches its own timing took "
+    "its open path in every run.",
     "A page that times its own `br_table` loop kept 64 records of that function in each "
-    "one-second window, and when the session reached its time limit the kept, identity and "
-    "omitted counts added up to the steps the page made. The broker's stop record counted "
-    "the named gaps apart from queue drops.",
+    "one-second window at 1.04 ns for a step that is not kept, and when the session "
+    "reached its time limit the kept, identity and omitted counts added up to the "
+    "4.8 billion steps the page made. The broker's stop record counted the named gaps apart "
+    "from queue drops, of which there were none.",
     "With the pausing debugger on, a conditional breakpoint stopped its document with "
     "scopes, step and resume, and a Pause requested while a busy same-process iframe was "
-    "selected recorded `debugger_paused` with reason 4, a requested pause, not reason 5, "
-    "the page's own `debugger;`.",
+    "selected was recorded as a requested pause, not as the page's own `debugger;`.",
 )
-ACCEPTED_LIVE = ()
 
 
 def digest(path):

@@ -151,6 +151,21 @@ function initializePaneLayout() {
       if (end - start < 24 || position < (horizontal ? clip.left : clip.top) || position > (horizontal ? clip.right : clip.bottom)) return null;
       return { panes, tracks, total, minimum, size: horizontal ? a.width : a.height, position, start, end, gap };
     };
+    // A divider that retires while it has focus (the window shrank below its
+    // range, or its dock closed) would drop focus to <body> and restart Tab at
+    // the top of the document. Focus goes to the first visible control of the
+    // pane it resized, else of the other pane, else the pane itself, so the
+    // next Tab continues from where the divider stood.
+    const keepFocus = () => {
+      const tabbable = 'a[href], button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
+      const panes = configuration.panes.map(selector => parent.querySelector(selector))
+        .filter(pane => pane && pane.getClientRects().length).reverse();
+      for (const pane of panes) {
+        const target = [...pane.querySelectorAll(tabbable)].find(control => control.getClientRects().length);
+        if (target) { target.focus({ preventScroll: true }); return; }
+      }
+      if (panes.length) { panes[0].tabIndex = -1; panes[0].focus({ preventScroll: true }); }
+    };
     const apply = ratio => {
       if (!geometry) return;
       const size = Math.max(geometry.minimum[0], Math.min(geometry.total - geometry.minimum[1], geometry.total * ratio));
@@ -175,7 +190,9 @@ function initializePaneLayout() {
             toolbar.getBoundingClientRect().bottom - parent.getBoundingClientRect().top)}px`);
         }
       }
+      const hadFocus = document.activeElement === handle;
       handle.hidden = !geometry;
+      if (!geometry && hadFocus) keepFocus();
       if (!geometry) {
         if (dragging?.layout === layout) finish(false);
         return;

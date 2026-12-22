@@ -3958,6 +3958,15 @@ default Console in the smallest window, where the Console has no room to move
 and no divider, and 540 px keeps VM's handler listing and the Sources toolbar
 whole. A dock's divider also runs beside an open Console, whose width it sets.
 Below 1000 px a dock covers the workspace edge and has no divider.
+Where the workspace is shorter or narrower than a screen's controls need, as
+beside the open Console, a screen scrolls or wraps rather than cutting them
+off: VM keeps its finding detail at 424 px (`--vm-detail-floor`) and Evidence
+its observation list at 304 px (`--evidence-layout-floor`) and the workspace
+scrolls, VM's handler listing stacks over the selected handler where its detail
+is under 560 px wide, Flow keeps 200 px for its panes, and Analyst's columns
+follow the workspace width, not the window's. A divider that retires while it
+has keyboard focus (the window shrinks below its range) moves focus to the
+first visible control of the pane it resized, so Tab continues from there.
 The divider shows an accent on hover or keyboard focus; in the workspace gap the
 gap itself is the line until then. Tab to a divider and use
 the arrow keys along its axis; Shift changes the step from 10 to 50 pixels.

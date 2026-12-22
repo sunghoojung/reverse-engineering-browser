@@ -33,6 +33,9 @@
 /* The screen is the container the layout queries; widths are its own, so a
  * docked Console or agent narrows the workspace the same way a window does. */
 #screen-backtrace { container: flow-screen / inline-size; }
+/* Under the smallest workspace (the narrow window's default Console) the panes
+   keep 200 px for the graph's tools and the screen scrolls, instead of cutting them off. */
+#screen-backtrace:not([hidden]) { overflow: hidden auto; overscroll-behavior: contain; }
 #screen-backtrace :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 #screen-backtrace kbd { font: 500 10px/14px var(--sans); color: var(--faint); }
 
@@ -80,7 +83,7 @@
 .flow-tabs-hint { margin-left: auto; align-self: center; padding-left: 16px; color: var(--muted); font-size: 11px; white-space: nowrap; }
 
 /* Body: the panes. Narrow (the default) shows one pane at a time. */
-.flow-body { --flow-layout: compact; position: relative; flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "main"; background: var(--panel); }
+.flow-body { --flow-layout: compact; position: relative; flex: 1 1 auto; min-height: 200px; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); grid-template-areas: "main"; background: var(--panel); }
 .flow-pane { grid-area: main; position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--panel); }
 .flow-pane[data-shown="false"], .flow-related[hidden] { display: none; }
 .flow-pane:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
@@ -128,6 +131,8 @@
 /* Wide: every pane at once, the timeline as a dock under them. */
 @container flow-screen (min-width: 1240px) {
   .flow-body { --flow-layout: wide; }
+  /* 160 px for the graph and its tools above the timeline dock's 120 px minimum. */
+  .flow-body[data-mode="split"] { min-height: 280px; }
   .flow-body[data-mode="split"] { grid-template-columns: minmax(320px, 1fr) var(--flow-cfg-track, 0px) var(--flow-lineage-track, 340px); grid-template-rows: minmax(0, 1fr) var(--flow-dock-track, 240px); }
   .flow-body[data-mode="split"] > [data-pane="graph"] { grid-row: 1; grid-column: 1; }
   .flow-body[data-mode="split"] > [data-pane="cfg"] { grid-row: 1; grid-column: 2; }
@@ -189,7 +194,8 @@
 .flow-kind-tag { flex: none; padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--fw-rose) 18%, transparent); color: var(--fw-rose-text); font: 600 10px/16px var(--sans); letter-spacing: .07em; text-transform: uppercase; }
 .flow-request-meta { padding: 5px 10px 7px; color: var(--muted); font: 11.5px var(--mono); }
 #screen-backtrace .trace-notice { flex: none; margin: 4px 12px 0; border: 1px solid var(--line-soft); border-radius: 6px; }
-#screen-backtrace .trace-empty { flex: none; width: auto; max-width: none; margin: 10px 12px; padding: 20px 16px; }
+/* In a short Lineage column the empty state shrinks and scrolls: its button was cut off. */
+#screen-backtrace .trace-empty { flex: 0 1 auto; min-height: 0; overflow: hidden auto; overscroll-behavior: contain; width: auto; max-width: none; margin: 10px 12px; padding: 20px 16px; }
 #screen-backtrace .trace-layout { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 #screen-backtrace .trace-list-pane { flex: 1 1 auto; }
 #screen-backtrace .trace-list-heading { flex-wrap: wrap; padding: 8px 12px; background: transparent; border-bottom: 1px solid var(--line-soft); font-size: 11px; }

@@ -136,6 +136,21 @@ class Api:
                 return rows
             offset = page["next_offset"]
 
+    def wait_indexed(self, seconds: float) -> str | None:
+        """Wait until the request index has read the whole event store.
+
+        Rows come from an index that follows the store, and a fast page can
+        write faster than it reads. Returns what is still missing at the end.
+        """
+        deadline = time.monotonic() + seconds
+        while True:
+            index = self.get("/api/requests", limit=1)["index"]
+            if index["complete"]:
+                return None
+            if time.monotonic() >= deadline:
+                return f"the request index is at byte {index['indexed_end']} of {index['store_end']}"
+            time.sleep(0.2)
+
     def events(self, types: str, **filters: object) -> list[dict]:
         found, after = [], "0"
         while True:

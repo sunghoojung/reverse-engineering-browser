@@ -325,11 +325,16 @@
         for (const site of arming.sites) {
           panel.append(textElement('p', 'vm-effect-detail', `${site.shape} · byte ${site.byte_offset} · UTF-16 anchor ${site.anchor_offset}`));
         }
+        if (arming.file !== null) panel.append(textElement('pre', 'vm-effect-detail vm-evidence-audit', arming.file));
         for (const row of arming.refused) {
           panel.append(textElement('p', 'vm-effect-detail', `Not armed: ${row.instruction} at byte ${row.byte_offset} (${row.reason})`));
+          if (row.site) {
+            panel.append(textElement('p', 'vm-effect-detail', arming.file === null ? 'This may be an ordinary loop over data. If it is an interpreter, save this as the site file:'
+              : 'This may be an ordinary loop over data. If it is an interpreter, add this entry to the sites of the file above:'),
+              textElement('pre', 'vm-effect-detail vm-evidence-audit', vmCanonicalJson({sites: [row.site], version: 1})));
+          }
         }
         if (arming.omitted_refused_count) panel.append(textElement('p', 'vm-workspace-notice', `${arming.omitted_refused_count} more refused sites were not listed by the earlier detector that produced this document.`));
-        if (arming.file !== null) panel.append(textElement('pre', 'vm-effect-detail vm-evidence-audit', arming.file));
       }
 
       function renderVmJavaScriptNestedGuests(workspace, panel) {
@@ -359,13 +364,42 @@
         return panel;
       }
 
+      // An instance without samples whose bytes ran as another artifact: names
+      // the best-sampled ones and opens them. All of them are listed first in
+      // Program Trees.
+      function vmSiblingSampleNotice(workspace) {
+        if (!workspace || vmRuntimeSamples(workspace).total > 0 ||
+            workspace.coverage?.omissions?.some(row => row?.reason === 'caller-samples-unverified')) return null;
+        const siblings = vmSampledSiblings(state.vmOpcodeWorkspace, workspace), named = siblings.slice(0, 3);
+        if (!named.length) return null;
+        const notice = document.createElement('div');
+        notice.className = 'vm-workspace-notice vm-sibling-samples';
+        notice.dataset.kind = 'static-only';
+        notice.setAttribute('role', 'status');
+        const more = siblings.length > named.length ? `, and ${siblings.length - named.length} more` : '';
+        notice.append(textElement('span', '', 'No runtime samples were retained for this artifact. The same bytes have samples as ' +
+          `${named.map(item => `artifact ${item.artifactId} (${item.samples.text})`).join(', ')}${more}.`));
+        for (const {artifactId} of named) {
+          const finding = state.vmFindings.find(item => item.sourceArtifactId === artifactId && vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, item));
+          if (!finding) continue;
+          const open = textElement('button', 'secondary-button', `Show artifact ${artifactId}`); open.type = 'button';
+          open.addEventListener('click', () => {
+            [...elements.vmList.querySelectorAll('.vm-row')].find(row => row.dataset.findingId === finding.findingId)?.click();
+          });
+          notice.append(open);
+        }
+        return notice;
+      }
+
       function renderVmOpcodeWorkspace(selected) {
         const workspace = vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, selected);
         const container = document.createElement('section'); container.className = 'vm-workspace';
         container.setAttribute('aria-label', 'Opcode workspace');
         const notice = vmWorkspaceNotice(workspace);
         if (notice) container.append(notice);
-        const staticSampleText = vmStaticSampleNoticeText(workspace);
+        const siblingNotice = vmSiblingSampleNotice(workspace);
+        const staticSampleText = siblingNotice ? null : vmStaticSampleNoticeText(workspace);
+        if (siblingNotice) container.append(siblingNotice);
         if (staticSampleText) {
           const staticNotice = document.createElement('div');
           staticNotice.className = 'vm-workspace-notice';
@@ -568,9 +602,10 @@
         const selected = state.vmFindings.find(finding => finding.findingId === state.selectedVmFindingId);
         if (!selected) {
           const symbols = document.querySelector('#vm-symbol-list');
-          symbols?.replaceChildren(textElement('p', '', 'Select a finding to browse its retained handlers.'));
-          symbols?.setAttribute('aria-busy', 'false');
-          elements.vmDetail.replaceChildren(textElement('div', 'vm-empty', 'No valid VM findings have been captured. Capture stays separate from interpretation, so the lab does not synthesize sample conclusions.'));
+          symbols?.replaceChildren(textElement('p', '', vmAnalysisPending() ? 'Handlers appear with the findings.'
+            : 'Select a finding to browse its retained handlers.'));
+          symbols?.setAttribute('aria-busy', String(vmAnalysisPending()));
+          elements.vmDetail.replaceChildren(textElement('div', 'vm-empty', vmNoFindingText()));
           return;
         }
         if (selected.analysis) {

@@ -20,9 +20,12 @@ use std::collections::BTreeMap;
 
 pub mod artifact_store;
 mod broker;
+mod derived_stores;
 pub mod files;
+mod gaps;
 mod receiver;
 pub mod recording;
+mod recording_files;
 mod stop_schema;
 mod streams;
 #[cfg(test)]
@@ -111,6 +114,9 @@ pub struct IndexState {
     pub indexed_to: u64,
     pub scanned_to: u64,
     pub file_end: u64,
+    /// The last line has no newline and is already longer than any record. The
+    /// totals count it as a line that is no event.
+    pub long_line: bool,
     /// Why the index cannot read past `indexed_to`, when it cannot.
     pub stopped: Option<String>,
 }
@@ -156,6 +162,21 @@ pub struct ArtifactNames {
     pub examples: Vec<u64>,
 }
 
+/// What a capture exclusion left out, for one and for more of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LeftOut {
+    pub one: &'static str,
+    pub many: &'static str,
+}
+
+/// Header blocks and cookie lists a content capture took in and could put on
+/// no request (`network_headers_unattributed`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unattributed {
+    pub blocks: u64,
+    pub lists: u64,
+}
+
 /// Everything the verdict reads. The index parts come from the event index at
 /// one position, the files from the session folder.
 pub struct Inputs<'a> {
@@ -163,7 +184,7 @@ pub struct Inputs<'a> {
     pub totals: &'a Totals,
     pub ends: &'a Ends,
     /// Capture exclusions by what they left out, summed over classes.
-    pub exclusions: &'a [(&'static str, u64)],
+    pub exclusions: &'a [(LeftOut, u64)],
     /// The exclusion records (`capture_exclusion`) by (session, carrier,
     /// process): the stream that carries them and the process whose requests
     /// they count, each with its classes and the browser's newest count. A
@@ -179,6 +200,7 @@ pub struct Inputs<'a> {
     pub left_out: &'a [(String, u64)],
     pub failures: &'a [(String, u64)],
     pub content: &'a [(String, String, u64)],
+    pub unattributed: Unattributed,
     pub index: &'a IndexState,
     /// The backend sees a live broker, whatever the lock says.
     pub broker_connected: bool,
@@ -216,18 +238,36 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     if inputs.index.behind() {
         return;
     }
-    for (label, count) in inputs.exclusions {
+    for (kind, count) in inputs.exclusions {
         causes.push(
             Cause::new(
                 "capture_exclusion",
                 Certainty::Exclusion,
                 format!(
-                    "{} of {label} were counted instead of recorded, on purpose; the count is kept. This is a named exclusion, not a loss.",
-                    text(*count)
+                    "{} {} counted instead of recorded, on purpose; the count is kept. This is a named exclusion, not a loss.",
+                    plural(*count, kind.one, kind.many),
+                    if *count == 1 { "was" } else { "were" }
                 ),
             )
             .count(*count)
-            .with("kind", json!(label)),
+            .with("kind", json!(kind.many)),
+        );
+    }
+    let Unattributed { blocks, lists } = inputs.unattributed;
+    if blocks > 0 || lists > 0 {
+        causes.push(
+            Cause::new(
+                "network_headers_unattributed",
+                Certainty::Loss,
+                format!(
+                    "{} and {} arrived for requests the capture no longer tracked (ended, or past 4,096 in flight), so they are on no request and not stored.",
+                    plural(blocks, "network header block", "network header blocks"),
+                    plural(lists, "cookie list", "cookie lists")
+                ),
+            )
+            .count(blocks.saturating_add(lists))
+            .with("header_blocks", json!(text(blocks)))
+            .with("cookie_lists", json!(text(lists))),
         );
     }
     if !inputs.left_out.is_empty() {
@@ -269,8 +309,8 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 "artifact_capture_failed",
                 Certainty::Loss,
                 format!(
-                    "{} artifact captures failed, so those bytes are not stored. The record of each failure is in the event store.",
-                    text(total)
+                    "{} failed, so those bytes are not stored. The record of each failure is in the event store.",
+                    plural(total, "artifact capture", "artifact captures")
                 ),
             )
             .count(total)
@@ -283,10 +323,11 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             Cause::new(
                 "request_content_not_retained",
                 Certainty::Loss,
-                format!(
-                    "{} {category} bodies were not retained ({reason}); their requests are recorded without the content.",
-                    text(*count)
-                ),
+                if *count == 1 {
+                    format!("1 {category} was not retained ({reason}); its request is recorded without the content.")
+                } else {
+                    format!("{count} of kind {category} were not retained ({reason}); their requests are recorded without the content.")
+                },
             )
             .count(*count)
             .with("category", json!(category))
@@ -335,8 +376,8 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                     "{} and not counted as evidence: {}.",
                     plural(
                         totals.malformed_lines,
-                        "stored line is not a valid event",
-                        "stored lines are not valid events"
+                        "line of the event store is not a valid event",
+                        "lines of the event store are not valid events"
                     ),
                     totals.unreadable.places()
                 ),
@@ -350,8 +391,8 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 "duplicate_event_identity",
                 Certainty::Unproven,
                 format!(
-                    "{} carry a session, process and sequence number an earlier record already held. Either a line was written twice, or a second process took the process id of one that ended and numbered its records from 1 again; nothing in a record tells the two apart, so neither stream's counts can be trusted.",
-                    plural(totals.duplicate_identities, "record", "records")
+                    "{} a session, process and sequence number an earlier record already held. Either a line was written twice, or a second process took the process id of one that ended and numbered its records from 1 again; nothing in a record tells the two apart, so neither stream's counts can be trusted.",
+                    plural(totals.duplicate_identities, "record carries", "records carry")
                 ),
             )
             .count(totals.duplicate_identities),
@@ -393,8 +434,8 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 "queue_drops",
                 Certainty::Loss,
                 format!(
-                    "{} events were dropped because a queue was full and are missing from this store. The drop markers in the store say where.",
-                    text(drops)
+                    "{} missing from this store: dropped because a queue was full. The drop markers in the store say where.",
+                    plural(drops, "event is", "events are")
                 ),
             )
             .count(drops)
@@ -409,21 +450,7 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
         if in_recording && recording::is_recording_gap(gap) {
             continue;
         }
-        causes.push(
-            Cause::new(
-                "named_gap",
-                Certainty::Loss,
-                format!(
-                    "{} {} records were not kept ({}). The store holds a gap marker for each.",
-                    text(gap.count),
-                    gap.category,
-                    gap.reason
-                ),
-            )
-            .count(gap.count)
-            .with("category", json!(gap.category))
-            .with("reason", json!(gap.reason)),
-        );
+        causes.push(gaps::cause(gap));
     }
     let refused: u64 = totals
         .broker_refusals
@@ -463,9 +490,19 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
     stored_losses(inputs, &mut causes);
     let streams = streams::assess(inputs, &broker, &mut causes);
     let receiver = receiver::assess(inputs, &mut causes);
-    let (recorded, recording_qualifier) = recording::assess(inputs, &broker, &mut causes);
+    let (mut recorded, recording_qualifier) = recording::assess(inputs, &broker, &mut causes);
+    let read_back = if recording::mode(inputs.files).is_some() && !broker.live(inputs.files) {
+        recorded["files"] = recording_files::assess(inputs, &mut causes);
+        recording_files::qualifier(&inputs.files.recording_files)
+    } else {
+        None
+    };
+    derived_stores::assess(inputs, broker.ending, &mut causes);
     exclusions(inputs, &mut causes);
     broker::configuration(inputs, &mut causes);
+    if !inputs.index.present && !causes.iter().any(|cause| cause.code == "store_missing") {
+        causes.push(no_event_store());
+    }
     causes.sort_by_key(|cause| (cause.certainty, cause.code));
     let count = |certainty| {
         causes
@@ -489,10 +526,14 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
     // read back, says so beside the word.
     let qualifier = matches!(verdict, "complete" | "complete_with_named_exclusions")
         .then(|| {
-            let held: Vec<&str> = [inputs.files.artifact_store.qualifier(), recording_qualifier]
-                .into_iter()
-                .flatten()
-                .collect();
+            let held: Vec<&str> = [
+                inputs.files.artifact_store.qualifier(),
+                recording_qualifier,
+                read_back.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
             (!held.is_empty()).then(|| held.join("; "))
         })
         .flatten();
@@ -561,7 +602,7 @@ fn sources(files: &Files) -> Value {
     })
 }
 
-/// The answer for a session with no event store at all.
+/// The answer for a session with no event store and no record of one.
 pub fn no_store() -> Value {
     json!({
         "protocol_version": 1,
@@ -570,11 +611,15 @@ pub fn no_store() -> Value {
         "qualifier": null,
         "capture": "unknown",
         "summary": {"losses": "0", "unproven": "1", "exclusions": "0"},
-        "causes": [Cause::new(
-            "no_event_store",
-            Certainty::Unproven,
-            "There is no event store for this session, so nothing can be shown complete.",
-        ).json()],
+        "causes": [no_event_store().json()],
         "streams": {"reported": "0", "unreported": "0", "listed": [], "omitted": "0"},
     })
+}
+
+fn no_event_store() -> Cause {
+    Cause::new(
+        "no_event_store",
+        Certainty::Unproven,
+        "There is no event store for this session, so nothing can be shown complete.",
+    )
 }

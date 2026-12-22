@@ -44,19 +44,28 @@ export async function checkMagicDecoderUI(run) {
   assert.deepEqual([...identityGroup[1].matchAll(/value="([^"]+)"/g)].map(match => match[1]),
     ['magic-inspect', 'sha256', 'sha384', 'sha512']);
 
-  const state = {decoderPending: false, decoderSteps: [], decoderSelectedStepId: null, decoderNoticeRevision: 0,
-    decoderInputSnapshot: null, decoderNextOperationId: 1, decoderEngine: {available: true}};
-  const toolsElements = {input: {value: 'deadbeef'}, inputEncoding: {value: 'text'},
-    operation: {value: 'magic-inspect'}, notice: {dataset: {}, textContent: ''}};
+  const state = {decoderPending: false, jwtPending: false, decoderSteps: [], decoderSelectedStepId: null, decoderNoticeRevision: 0,
+    decoderInputSnapshot: null, decoderNextOperationId: 1, decoderEngine: {available: true}, toolsTab: 'decoder', decoderView: 'text',
+    decoderEngineNotice: ['error', 'Decoder service unavailable: connection reset']};
+  // Fields the page listens to keep their listeners, so an edit here runs the
+  // production handler; every other control only takes what renders write.
+  const control = value => ({value, dataset: {}, textContent: '', listeners: {}, replaceChildren() {},
+    addEventListener(type, listener) { this.listeners[type] = listener; }});
+  const toolsElements = new Proxy({input: control('deadbeef'), inputEncoding: control('text'), operation: control('magic-inspect'), viewButtons: []},
+    {get: (target, name) => target[name] ??= control('')});
+  const node = () => ({style: {}, append() {}, setAttribute() {}, addEventListener() {}});
   const calls = [];
   // Set to hold the next request until the page aborts it.
   let holdNext = false;
   const ui = runInNewContext(
     section('      const decoderNativeOperations =', '      function isJwtInspection') +
     section('      function decoderBytesToBase64', '      async function refreshDecoderEngine') +
-    section('      function startToolsOperation(', '      function decoderHexDump') +
-    ';({isDecoderEngine, appendDecoderTransform, decoderBase64ToBytes})', {
+    section('      function startToolsOperation(', '      function renderJwt()') +
+    section('      let decoderInputRenderFrame = 0;', '    function bindToolsControls()') +
+    section("      toolsElements.input.addEventListener('input'", "      toolsElements.useField.addEventListener('click'") +
+    ';({isDecoderEngine, appendDecoderTransform, decoderBase64ToBytes, renderDecoder})', {
       state, toolsElements, TextEncoder, TextDecoder, atob, btoa, setInterval, clearInterval, AbortController,
+      document: {createElement: node}, textElement: node, requestAnimationFrame: callback => { callback(); return 0; },
       isPlainObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
       isSafeIntegerInRange: (value, minimum, maximum) => Number.isSafeInteger(value) && value >= minimum && value <= maximum,
       renderTools() {}, formatByteSize: value => `${value} bytes`,
@@ -123,12 +132,52 @@ export async function checkMagicDecoderUI(run) {
   assert.equal(state.decoderSteps.length, 1);
   assert.equal(state.decoderSteps[0].utf8_text, createHash('sha512').update('deadbeef').digest('hex'));
   assert.deepEqual({...state.decoderInputSnapshot}, snapshot);
-  const completed = state.decoderSteps[0], requestCount = calls.length;
-  toolsElements.input.value = 'changed input';
+  const sha512Step = state.decoderSteps[0];
+  // Other input runs at once as a new chain. Until it has run, the badge
+  // counts the input in the form and the result says which input it is from.
+  const edit = (field, value) => { field.value = value; (field.listeners.input ?? field.listeners.change)(); };
+  edit(toolsElements.input, 'abc'); ui.renderDecoder();
+  assert.match(state.decoderMessage, /^Input changed\. The next run starts a new chain/);
+  assert.equal(toolsElements.inputBadge.textContent, '3 bytes');
+  assert.equal(toolsElements.outputMeta.textContent, 'Step 1: sha512, from the earlier input.');
+  assert.equal(toolsElements.append.disabled, false);
+  // A new chain that fails keeps the earlier one, and typing the earlier
+  // input back continues it.
+  edit(toolsElements.operation, 'gzip-decompress');
   await ui.appendDecoderTransform();
-  assert.equal(calls.length, requestCount); assert.equal(state.decoderSteps[0], completed);
-  assert.match(state.decoderMessage, /Input changed/);
-  toolsElements.input.value = 'deadbeef'; state.decoderEngine.available = false;
+  assert.equal(state.decoderStatus, 'error'); assert.equal(state.decoderSteps[0], sha512Step);
+  assert.deepEqual({...state.decoderInputSnapshot}, snapshot);
+  edit(toolsElements.operation, 'sha256');
+  assert.equal(state.decoderStatus, 'ready', 'An error does not outlive the operation it was about');
+  await ui.appendDecoderTransform(); ui.renderDecoder();
+  assert.equal(state.decoderSteps.length, 1);
+  assert.equal(state.decoderSteps[0].utf8_text, createHash('sha256').update('abc').digest('hex'));
+  assert.equal(state.decoderInputSnapshot.base64, Buffer.from('abc').toString('base64'));
+  assert.equal(toolsElements.outputMeta.textContent, 'Step 1: sha256');
+  // Input that cannot be read says why beside the earlier result.
+  edit(toolsElements.inputEncoding, 'hex'); ui.renderDecoder();
+  assert.equal(toolsElements.append.disabled, true);
+  assert.match(toolsElements.outputMeta.textContent, /from the earlier input\. The new input cannot run: Hex input must contain complete byte pairs\.$/);
+  // An error about earlier input goes with that input, and an engine that is
+  // unavailable is what the notice falls back to.
+  edit(toolsElements.input, '1f8b'); edit(toolsElements.operation, 'gzip-decompress');
+  await ui.appendDecoderTransform();
+  assert.equal(state.decoderMessage, 'Authored malformed input rejected');
+  edit(toolsElements.input, 'abc');
+  assert.doesNotMatch(state.decoderMessage, /malformed/);
+  state.decoderStatus = 'error'; state.decoderEngine.available = false; state.decoderInputSnapshot = null; state.decoderSteps = [];
+  edit(toolsElements.input, 'abcd');
+  assert.deepEqual([state.decoderStatus, state.decoderMessage], state.decoderEngineNotice);
+  state.decoderEngine.available = true; state.decoderSelectedStepId = null;
+  state.toolsTab = 'jwt'; state.decoderStatus = 'error'; state.decoderMessage = 'Authored token rejected';
+  edit(toolsElements.jwtToken, 'a.b.c');
+  assert.deepEqual([state.decoderStatus, state.decoderMessage.slice(0, 11)], ['ready', 'Paste a JWT']);
+  state.toolsTab = 'decoder';
+  edit(toolsElements.inputEncoding, 'text'); edit(toolsElements.input, 'deadbeef'); edit(toolsElements.operation, 'sha512');
+  await ui.appendDecoderTransform();
+  const completed = state.decoderSteps[0], requestCount = calls.length;
+  assert.equal(completed.utf8_text, sha512Step.utf8_text);
+  state.decoderEngine.available = false;
   await ui.appendDecoderTransform();
   assert.equal(calls.length, requestCount); assert.equal(state.decoderSteps[0], completed);
   assert.match(state.decoderMessage, /unavailable/);
@@ -143,12 +192,12 @@ export async function checkMagicDecoderUI(run) {
   assert.equal(state.decoderPending, false); assert.equal(state.decoderController, null);
   assert.match(state.decoderMessage, /was cancelled\. The chain is unchanged/);
   assert.equal(state.decoderSteps.length, 1); assert.equal(state.decoderSteps[0], completed);
-  // A cancelled first step roots no chain, so other input runs next.
+  // A cancelled first step roots no chain.
   state.decoderInputSnapshot = null; state.decoderSteps = []; state.decoderSelectedStepId = null;
   holdNext = true; toolsElements.input.value = 'first input';
   const first = ui.appendDecoderTransform();
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(state.decoderInputSnapshot.key, 'text\u0000first input');
+  assert.equal(state.decoderInputSnapshot, null, 'Only a finished step roots a chain');
   state.decoderController.abort();
   await first;
   assert.equal(state.decoderInputSnapshot, null); assert.equal(state.decoderSteps.length, 0);
@@ -161,7 +210,7 @@ export async function checkMagicDecoderUI(run) {
   assert.equal(state.decoderSteps.length, 20, state.decoderMessage);
   assert.equal(state.decoderInputSnapshot.bytes, 2 * 1048576 + 1);
   assert.equal(Buffer.from(state.decoderSteps.at(-1).output_base64, 'base64').toString(), 'a'.repeat(2 * 1048576 + 1));
-  console.log('PASS exact C++/Rust/Swift/UI/OpenAPI operation parity and production chain: explicit-only Magic, preserved root/history, failed-step retention, report-byte hashing, explicit branching, unavailable/changed-input refusal, Cancel keeping the chain or rooting none, a 2 MiB input and 20 steps (not rendered QA)');
+  console.log('PASS exact C++/Rust/Swift/UI/OpenAPI operation parity and production chain: explicit-only Magic, preserved root/history, failed-step retention, report-byte hashing, explicit branching, new chains from changed input, errors that end with their input, unavailable refusal, Cancel keeping the chain or rooting none, a 2 MiB input and 20 steps (not rendered QA)');
 
   // Engine availability is separate from the notice: a probe never replaces
   // an operation's outcome, never reports ready while one runs, and a failed

@@ -254,6 +254,7 @@ impl App {
                             store: &options.store,
                             artifacts: &options.artifacts,
                             credentials: request_headers::Credentials::Returned,
+                            source_bodies: false,
                         },
                         |row, entries| {
                             map.add_row(row, entries);
@@ -269,6 +270,7 @@ impl App {
                     // The whole manifest, without the bounded scan's deadline,
                     // so a long session's scripts are all read.
                     let (manifest, _) = evidence::manifest_from(&options.artifacts, 0)?;
+                    let from_shields = backend_map::shields_texts(&manifest);
                     let scripts = manifest
                         .into_iter()
                         .filter(|artifact| artifact["kind"] == "javascript");
@@ -283,9 +285,14 @@ impl App {
                                 })
                             })
                             .map(|host| host.to_ascii_lowercase());
-                        if !host.is_some_and(|host| hosts.contains(&host))
-                            || !seen.insert(artifact["sha256"].as_str().unwrap_or("").to_owned())
-                        {
+                        if !host.is_some_and(|host| hosts.contains(&host)) {
+                            continue;
+                        }
+                        if backend_map::from_shields(&artifact, &from_shields) {
+                            map.script_from_shields();
+                            continue;
+                        }
+                        if !seen.insert(artifact["sha256"].as_str().unwrap_or("").to_owned()) {
                             continue;
                         }
                         match evidence::read(&options.artifacts, &artifact)
@@ -626,6 +633,7 @@ impl App {
                     store: &options.store,
                     artifacts: &options.artifacts,
                     credentials,
+                    source_bodies: true,
                 },
             );
         });

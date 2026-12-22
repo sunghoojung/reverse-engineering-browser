@@ -24,10 +24,10 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so a typed array was not copied"
         }
         "runtime_buffer_checkpoint_limit" => {
-            "one task made more than 64 buffers, or 16 in builds through v0.6.0, so these were not read when it ended. Builds through v0.6.0 also keep a place for each view a growing Wasm memory has already emptied, so views of the final memory can be among them"
+            "one task kept more waiting than its page thread holds until it ends, 256 MiB of buffers and their scripts, so these were not read. Older builds counted instead: more than 64 buffers in v0.6.1, or 16 through v0.6.0. Builds through v0.6.0 also keep a place for each view a growing Wasm memory has already emptied, so views of the final memory can be among them"
         }
         "runtime_typed_array_session_limit" => {
-            "a page process had sent its 64 buffer snapshots, or the session had its 1024, so later buffers were not copied. Builds through v0.6.0 stop at 16 and count every repeat of the same content"
+            "only builds through v0.6.1 report this: a page process had sent its 64 buffer snapshots, or the session had its 1024, so later buffers were not copied. Builds through v0.6.0 stop at 16 and count every repeat of the same content"
         }
         "runtime_buffer_checkpoint_invalid" => {
             "each buffer was detached, resized or shared before its task ended. Builds through v0.6.0 also report every view a growing Wasm memory replaced here"
@@ -154,6 +154,36 @@ pub(super) fn content_meaning(category: &str, reason: &str, count: u64) -> Strin
     format!("{count} {what} {why}.")
 }
 
+/// Whether a gap reason counts Wasm sampling windows and not records. The
+/// renderer names each of these once per window and stream, however many
+/// executions the window left out; the browser's own reasons
+/// (`_browser_`, `_unbound` and the rest) take one record's slot each.
+pub(crate) fn counts_windows(reason: &str) -> bool {
+    filled_window(reason)
+        || ["dispatch", "indirect", "execution"].iter().any(|stream| {
+            reason
+                .strip_prefix("native_wasm_")
+                .and_then(|rest| rest.strip_prefix(stream))
+                .is_some_and(|rest| {
+                    matches!(rest, "_filtered" | "_input_unavailable" | "_module_backlog")
+                })
+        })
+}
+
+/// A window that ended early because its sampling budget was used up.
+fn filled_window(reason: &str) -> bool {
+    matches!(
+        reason,
+        "native_wasm_dispatch_budget_incomplete"
+            | "native_wasm_indirect_budget_incomplete"
+            | "native_wasm_execution_budget_incomplete"
+            | "native_wasm_dispatch_function_budget_incomplete"
+            | "native_wasm_indirect_function_budget_incomplete"
+            | "native_wasm_dispatch_site_budget_incomplete"
+            | "native_wasm_indirect_site_budget_incomplete"
+    )
+}
+
 /// Plain-language meaning of a producer gap reason, from its shape. The reason
 /// itself stays in the check, so an unfamiliar one is never hidden.
 pub(super) fn gap_meaning(reason: &str) -> &'static str {
@@ -180,14 +210,7 @@ pub(super) fn gap_meaning(reason: &str) -> &'static str {
         "A sample policy excluded these observations before a sample slot was taken. Retained observations are unchanged."
     } else if reason.contains("limit_or_invalid") || reason.contains("module_invalid") {
         "The record was malformed or outside a structural bound, so it was refused before a sample slot was taken."
-    } else if matches!(
-        reason,
-        "native_wasm_dispatch_budget_incomplete"
-            | "native_wasm_indirect_budget_incomplete"
-            | "native_wasm_dispatch_function_budget_incomplete"
-            | "native_wasm_indirect_function_budget_incomplete"
-            | "native_wasm_indirect_site_budget_incomplete"
-    ) {
+    } else if filled_window(reason) {
         "A one-second Wasm sampling budget filled. Retained samples are exact, and the next second samples again. The count is the windows that filled, not lost records. A session started with wasm_every_record has no such window (protocol/native-wasm-dispatch-v1.md)."
     } else if reason.contains("budget") || reason.contains("limit") || reason.contains("capped") {
         "A sampling budget or limit was reached, so later occurrences were not sampled. Sample fewer sites, or start a new session for a fresh budget."

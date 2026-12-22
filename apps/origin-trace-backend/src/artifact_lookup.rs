@@ -14,7 +14,7 @@ use crate::{
     evidence,
     index_db::{
         self, Indexed, Position, SqlResult, Unreadable, leave_out,
-        unreadable::{DUPLICATE, LINE, NOT_A_RECORD, TOO_LONG},
+        unreadable::{CUT_OFF, DUPLICATE, LINE, NOT_A_RECORD, TOO_LONG},
     },
 };
 use hex::FromHex;
@@ -29,13 +29,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod responses;
+pub use responses::response_sources;
+
 pub const SUFFIX: &str = ".lookup-v1";
 /// The second layout adds the summary's counts and manifest order, the
 /// third JavaScript artifacts by digest and URL, the fourth Wasm modules.
 /// The fifth folds records of any URL length, which the fourth recorded as
 /// damage past 8 KiB, the sixth adds the flow graph's content by SHA-256, and
 /// the seventh the retained response bodies, which the compiled script join
-/// reads, and the ninth the byte range of every row left out.
+/// reads, the eighth the scripts and modules by the response that created
+/// them, which the HAR export reads, and the ninth the byte range of every row
+/// left out.
 const FORMAT: &str = "reb-artifact-lookup-v1/9";
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS artifacts(id INTEGER PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, parent INTEGER NOT NULL);
@@ -52,7 +57,11 @@ const SCHEMA: &str = "
     -- artifacts, 2 scripts and modules), as the flow graph reads them.
     CREATE TABLE IF NOT EXISTS digests(session INTEGER NOT NULL, content INTEGER NOT NULL,
         sha256 BLOB NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
-        PRIMARY KEY(session, content, sha256)) WITHOUT ROWID;";
+        PRIMARY KEY(session, content, sha256)) WITHOUT ROWID;
+    -- Scripts and modules a network response created, by its response_started.
+    CREATE TABLE IF NOT EXISTS responses(session INTEGER NOT NULL, creator INTEGER NOT NULL,
+        start INTEGER NOT NULL, end INTEGER NOT NULL,
+        PRIMARY KEY(session, creator, start)) WITHOUT ROWID;";
 /// A manifest line, its newline included, as the receiver writes it: one
 /// with a URL as long as Chromium carries, 2 MiB, fits.
 pub const RECORD_BYTES: usize = crate::artifact_query::MANIFEST_RECORD_BYTES;
@@ -241,6 +250,7 @@ impl ArtifactIndex {
                     return leave_out(tx, (start, end), DUPLICATE, &reason);
                 }
                 digest(tx, &value, start, end)?;
+                responses::fold(tx, &value, start, end)?;
                 count(tx, &value)
             })?;
             let moved = position.indexed_to != before || position.long_line;
@@ -259,21 +269,14 @@ impl ArtifactIndex {
             return Ok(None);
         };
         let behind = || Error::new(408, "Artifact manifest read exceeded its deadline");
-        let too_long = position.long_line && position.scanned_to >= position.file_end;
-        if !too_long && position.file_end - position.indexed_to > RECORD_BYTES as u64 {
+        let Some(last) = last_line(&mut file, &position)? else {
             return Err(behind());
-        }
-        let bytes = if too_long {
-            Vec::new()
-        } else {
-            read(&mut file, position.indexed_to, position.file_end)?
         };
-        if bytes.contains(&b'\n') {
-            return Err(behind());
-        }
-        // A last line that is no record yet is one still being written, or
-        // torn when its writer stopped. The records before it stand.
-        let mut unterminated = parse(&bytes).ok();
+        let torn = matches!(last, Last::Torn);
+        let mut unterminated = match last {
+            Last::Record(value) => Some(value),
+            Last::Torn | Last::Folded => None,
+        };
         let mut repeated = None;
         if let Some(value) = &unterminated {
             let key = artifact_key(value);
@@ -294,6 +297,7 @@ impl ArtifactIndex {
             file,
             position,
             unterminated,
+            torn,
             repeated,
         }))
     }
@@ -314,7 +318,10 @@ impl ArtifactIndex {
             Some(value) => Ok(value),
             None => {
                 let connection = self.index.sidecar().connection();
-                let lines = Unreadable::read(connection, &ready.position, LINE)?;
+                let mut lines = Unreadable::read(connection, &ready.position, LINE)?;
+                if ready.torn {
+                    lines.push(ready.position.indexed_to, ready.position.file_end, CUT_OFF);
+                }
                 Err(not_found(&lines))
             }
         }
@@ -448,11 +455,42 @@ impl ArtifactIndex {
     }
 }
 
+/// What follows the manifest's last newline.
+enum Last {
+    /// Nothing, or a line the index already names as too long.
+    Folded,
+    /// A whole record that still lacks its newline.
+    Record(Value),
+    /// Part of a record: one still being written, or one its writer never
+    /// finished. The records before it stand.
+    Torn,
+}
+
+/// The manifest's last line, or None when the index is further behind it.
+fn last_line(file: &mut File, position: &Position) -> Result<Option<Last>> {
+    if position.long_line && position.scanned_to >= position.file_end {
+        return Ok(Some(Last::Folded));
+    }
+    if position.file_end - position.indexed_to > RECORD_BYTES as u64 {
+        return Ok(None);
+    }
+    let bytes = read(file, position.indexed_to, position.file_end)?;
+    Ok(if bytes.contains(&b'\n') {
+        None
+    } else if bytes.iter().all(u8::is_ascii_whitespace) {
+        Some(Last::Folded)
+    } else {
+        Some(parse(&bytes).map_or(Last::Torn, Last::Record))
+    })
+}
+
 struct Ready {
     file: File,
     position: Position,
     /// The manifest's last record when it still lacks its newline.
     unterminated: Option<Value>,
+    /// The manifest ends in part of a record.
+    torn: bool,
     /// The ID of that record when an earlier one has it already.
     repeated: Option<u64>,
 }
@@ -769,6 +807,11 @@ fn counted(
         file_end: position.file_end,
         ..Summary::default()
     };
+    if summary.complete && matches!(last_line(&mut file, &position)?, Some(Last::Torn)) {
+        summary
+            .unreadable
+            .push(position.indexed_to, position.file_end, CUT_OFF);
+    }
     fill(connection, &mut file, &mut summary)?;
     Ok(summary)
 }

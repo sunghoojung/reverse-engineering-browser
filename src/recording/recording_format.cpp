@@ -378,7 +378,8 @@ std::string ManifestToJson(const Manifest& manifest) {
     }
     out += "{\"owner\": " + std::to_string(process.owner) +
            ", \"process_id\": " + std::to_string(process.process_id) +
-           ", \"rings\": " + std::to_string(process.rings) + "}";
+           ", \"rings\": " + std::to_string(process.rings) +
+           (process.unused ? ", \"unused\": true}" : "}");
   }
   out += "],\n \"streams\": [";
   for (std::size_t index = 0; index < manifest.streams.size(); ++index) {
@@ -467,6 +468,14 @@ bool ParseManifest(const std::string_view text, Manifest& manifest, std::string&
           !ReadNumber(entry, "rings", process.rings, error)) {
         error = "process entry: " + error;
         return false;
+      }
+      // Absent for every process that got a page.
+      if (const Json* unused = entry.Find("unused")) {
+        if (unused->type != Json::Type::kBool) {
+          error = "process entry: the key \"unused\" is not true or false";
+          return false;
+        }
+        process.unused = unused->boolean;
       }
       if (!announced.insert(process.owner).second) {
         error = "process owner " + std::to_string(process.owner) + " is listed more than once";

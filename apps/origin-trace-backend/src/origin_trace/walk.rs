@@ -285,15 +285,18 @@ pub(crate) fn trace(
                     };
                     let adjacent = adjacent_candidate(&siblings, &visited, &current)
                         .and_then(|event| step(&event, "temporal_adjacency", "time_adjacent").ok());
-                    gaps.push(gap(
-                        "no_predecessor",
-                        steps.len() - 1,
-                        if adjacent.is_some() {
-                            "No earlier observed relationship reaches this event. The next row is time-adjacent only: it shares this request identity in another process within a bounded timestamp window, which is not a predecessor and not value flow."
-                        } else {
-                            "No earlier observed relationship reaches this event."
-                        },
-                    ));
+                    // With no store of relationships there is nothing to say
+                    // about them, which is not that there was none.
+                    let mut detail = match evidence.missing_edge_store() {
+                        Some(name) => format!(
+                            "The store of observed relationships ({name}) is not in this session, so none can be read. An earlier relationship may have been recorded."
+                        ),
+                        None => "No earlier observed relationship reaches this event.".to_owned(),
+                    };
+                    if adjacent.is_some() {
+                        detail.push_str(" The next row is time-adjacent only: it shares this request identity in another process within a bounded timestamp window, which is not a predecessor and not value flow.");
+                    }
+                    gaps.push(gap("no_predecessor", steps.len() - 1, &detail));
                     // Adjacency is terminal. Walking on from a timestamp match
                     // would hang identity edges off a guess and count them as
                     // correlated links, so traversal always stops here.

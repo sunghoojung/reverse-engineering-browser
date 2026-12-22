@@ -23,7 +23,7 @@ const ownershipFunctionNames = ['sourceIdentity', 'isSourceArtifact', 'sourceIsC
   'capturedSources', 'selectedSource', 'deobfuscationKey', 'validateSourceAnalysis', 'loadDeobfuscation',
   'sourceDisplayView', 'sourceHexView', 'sourceViewLabel', 'sourceDerivedView', 'loadArtifactContent', 'renderSourceLoading', 'cancelSourcePreview', 'refreshArtifacts', 'applyDocumentSearch', 'sourceFindFor', 'markSourceMatch',
   'closeSource',
-  'sourceDisplayName', 'sourceKindLabel', 'sourceIcon', 'renderSourceWindowControls', 'revealSourceColumn', 'moveSourceWindow', 'revealPagedLine', 'renderWasmInspectionPending', 'syncSourceDisplayControls', 'renderSourceTabs', 'retrySourcePreview', 'renderSourceContent', 'renderSourceLanguage', 'recolorSourceWindow',
+  'sourceDisplayName', 'sourceKindLabel', 'sourceIcon', 'renderSourceWindowControls', 'revealSourceColumn', 'revealSourceBounds', 'moveSourceWindow', 'revealPagedLine', 'renderWasmInspectionPending', 'syncSourceDisplayControls', 'syncSourceDigest', 'sourceRewritten', 'sourceFindElsewhere', 'renderSourceTabs', 'retrySourcePreview', 'renderSourceContent', 'renderSourceLanguage', 'recolorSourceWindow',
   'sourceArtifactIdentityMatches', 'selectArtifact', 'sourceRepresentation', 'sourceWantedLine', 'sourceOriginalHighlighter', 'sourceFormattedView', 'sourceFormatWanted', 'sourcePositionText', 'syncFloat32Panel', 'textElement', 'deobfuscationRow', 'deobfuscationOwner', 'cancelDeobfuscation', 'retryDeobfuscation', 'retireDeobfuscationReveal',
   'discardStaticCleanup', 'toggleStaticCleanupComparison', 'updateDeobfuscationView', 'setDeobfuscationDisclosure', 'revealDeobfuscationChange', 'deobfuscationButton', 'deobfuscationDisclosure', 'renderDeobfuscationReport'];
 const canvasProductionRules=runInNewContext(
@@ -396,7 +396,7 @@ function sourceReviewDOM() {
   const document={activeElement:null,querySelector:()=>({hidden:false})};
   document.createElement=tag=>new SourceReviewNode(tag,document);
   document.createTextNode=text=>{const node=new SourceReviewNode('text',document);node.textContent=text;return node;};
-  const elements=Object.fromEntries(['sourceLanguage','sourceCode','sourceCodeEmpty','sourceCodeWrap','sourceEditorTabs','sourceTree','sourcePosition','sourceViewKind','sourceWasm','sourcePretty','sourceDeob','sourceHookPivot','deobfuscationReport','deobfuscationIntrinsics'].map(key=>[key,new SourceReviewNode('div',document)]));
+  const elements=Object.fromEntries(['sourceLanguage','sourceCode','sourceCodeEmpty','sourceCodeWrap','sourceEditorTabs','sourceTree','sourcePosition','sourceViewKind','sourceSize','sourceHash','sourceWasm','sourcePretty','sourceDeob','sourceHookPivot','deobfuscationReport','deobfuscationIntrinsics'].map(key=>[key,new SourceReviewNode('div',document)]));
   return {document,elements};
 }
 {
@@ -418,7 +418,7 @@ function sourceReviewDOM() {
   const ctx=ownedContext({state:{artifacts:[artifact],selectedArtifactId:'20001'},document,elements,sourceOccurrenceRange:()=>null,
     functions:['applySourceSearch','moveSourceCaretInMountedPage'],renderSources(){}});
   ctx.api.renderSourceContent(ctx.api.selectedSource());elements.sourceSearch.value='lateNeedle';ctx.api.applySourceSearch();
-  assert.equal(ctx.state.sourceEditorView.window.line,20000);assert.match(elements.sourcePosition.textContent,/1 of 1 matches.*Line 20001, Column 7/);
+  assert.equal(ctx.state.sourceEditorView.window.line,20000);assert.match(elements.sourcePosition.textContent,/1 of 1 match · Line 20001, Column 7/);
   assert.equal(elements.sourceCode.querySelector('[data-local-line="20000"]').querySelector('.source-text').textContent,'const lateNeedle="😀";');
   assert(elements.sourceCode.children.length<=1000);
   elements.sourceSearch.value='no-match';ctx.api.applySourceSearch();assert.match(elements.sourcePosition.textContent,/complete retained text/);
@@ -488,11 +488,20 @@ function sourceReviewDOM() {
   assert.match(gutter.title,/^Original 1:\d+ · show the original source$/);
   assert.equal(Number(gutter.title.match(/^Original 1:(\d+)/)[1])-1,anchors[2],'each row maps through its page anchor');
   elements.sourceSearch.value='needle';ctx.api.applySourceSearch();
-  assert.match(elements.sourcePosition.textContent,/1 of 1 matches · original 1:\d+ · reading its part of the layout/);
+  assert.match(elements.sourcePosition.textContent,/1 of 1 match · original 1:\d+ · reading its part of the layout/);
   assert.equal(ctx.state.sourceWindow.line,3000);loaded.add(3);
   ctx.api.renderSourceContent(ctx.api.selectedSource());
   assert.equal(editor().window.line,laid.length-4,'Find moves to the match once its page is read');
-  assert.match(elements.sourcePosition.textContent,new RegExp(`1 of 1 matches · Line ${laid.length-3}, Column 5`));
+  assert.match(elements.sourcePosition.textContent,new RegExp(`1 of 1 match · Line ${laid.length-3}, Column 5`));
+  // A move to other lines leaves the match behind: the position is the shown
+  // line's, and nothing says its page is being read, because it is not.
+  assert(ctx.api.moveSourceWindow(2100,0));ctx.api.applySourceSearch(false,0,{reveal:false});
+  assert.match(elements.sourcePosition.textContent,/^Line 2101, Column 1 .*· 1 of 1 match, at original 1:\d+$/);
+  // Next continues from the match Find is on, however far the view moved from it.
+  elements.sourceSearch.value='function';ctx.api.applySourceSearch();loaded.add(1);
+  for(const rank of [2,3])ctx.api.applySourceSearch(false,1);
+  assert.match(elements.sourcePosition.textContent,/^3 of 900 matches · Line/);
+  assert(ctx.api.moveSourceWindow(3100,0));ctx.api.applySourceSearch(false,1);assert.match(elements.sourcePosition.textContent,/^4 of 900 matches · Line/);
   sourceOwnershipReceipt.push({test:'paged_oxc_layout_absolute_lines_pending_page_find_across_pages',status:'passed'});
 }
 // Live script column selection retired with the CDP source transport.

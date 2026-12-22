@@ -300,6 +300,7 @@
         const axes = `${site.dispatch_kind} / ${site.selector_source} / ${site.repeats}`;
         if (site.role === 'multiplexer') return `${axes} · router, no guest opcodes claimed`;
         const helper = site.selector.through_helper ? ', fetched through a helper' : '';
+        if (site.selector.arming_withheld) return `${axes} · cursor-loop interpreter candidate${helper}, not armed by itself (${site.selector.arming_withheld})`;
         if (site.role === 'interpreter-candidate') return `${axes} · cursor-loop interpreter candidate${helper}`;
         if (['string', 'arguments'].includes(site.buffer_kind)) return `${axes} · ${site.buffer_kind} scan, no guest opcodes claimed`;
         if (site.selector.ladder_left_out) return `${axes} · may be ordinary code (${site.selector.ladder_left_out}), no guest opcodes claimed`;

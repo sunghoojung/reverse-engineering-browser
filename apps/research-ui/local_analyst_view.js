@@ -235,18 +235,36 @@
         return metadata;
       }
 
-      // Everything the page holds for each chosen kind, whole. The selected
-      // artifact is named, not copied: its host reads the stored bytes.
-      function buildAnalystEvidence() {
+      // Every stored record of one kind. The page itself keeps only the newest
+      // events, so a run reads the store from its first record to where it
+      // ended when the read began; a live capture cannot keep it going.
+      async function readAnalystStore(path, key, signal, progress) {
+        const records = [];
+        let after = '0', end = null, unreadable = 0;
+        for (;;) {
+          const response = await fetch(`${path}?after=${after}&limit=5000`, {cache: 'no-store', signal});
+          const body = await response.json();
+          if (!response.ok) throw new Error(body?.error || `the evidence store returned ${response.status}`);
+          const query = body?.query;
+          if (!Array.isArray(body?.[key]) || ![query?.next_after, query?.store_end].every(offset => /^(0|[1-9][0-9]{0,19})$/u.test(offset))) {
+            throw new TypeError('the evidence store returned a malformed page');
+          }
+          for (const record of body[key]) records.push(record);
+          unreadable += query.malformed_lines ?? 0;
+          end ??= BigInt(query.store_end);
+          const next = BigInt(query.next_after);
+          if (next >= end || !(query.limited || query.budget_exhausted)) return {records, unreadable};
+          if (next <= BigInt(after)) throw new Error('the evidence store repeated a page');
+          progress(Number(next * 100n / end));
+          after = query.next_after;
+        }
+      }
+
+      // The stored events and artifact records whole, and for the other kinds
+      // what the page has loaded now. The selected artifact is named, not
+      // copied: its host reads the stored bytes.
+      async function buildAnalystEvidence(signal, progress = () => {}) {
         const selected = analystElements.includeSelected.checked ? selectedAnalystArtifact() : null;
-        if (analystElements.includeSelected.checked && !selected) {
-          throw new TypeError('Select one stored artifact in Sources before including its bytes.');
-        }
-        if (selected?.sensitive && !analystElements.confirmSensitive.checked) {
-          throw new TypeError('Separately confirm inclusion of sensitive selected artifact bytes.');
-        }
-        const events = analystElements.includeEvents.checked ? state.events : [];
-        const artifacts = analystElements.includeArtifacts.checked ? state.artifacts.map(analystArtifactMetadata) : [];
         const traceEdges = analystElements.includeTrace.checked ? (state.originTrace?.steps ?? []) : [];
         const signalProfiles = analystElements.includeSignals.checked && state.signalProfile ? [state.signalProfile] : [];
         const vmAnalysis = analystElements.includeVm.checked ? {
@@ -256,17 +274,86 @@
           findings: state.vmFindings,
           malformed_findings: state.malformedVmFindings
         } : null;
+        const summary = {
+          captured_at_ms: Date.now(),
+          workspace_generation: state.localAnalyst.generation,
+          selected_request_id: state.selectedRequestId
+        };
+        const nothing = {records: [], unreadable: 0};
+        const includeArtifacts = analystElements.includeArtifacts.checked;
+        const stored = analystElements.includeEvents.checked
+          ? await readAnalystStore('/api/events', 'events', signal, share => progress('events', share)) : nothing;
+        const catalog = includeArtifacts
+          ? await readAnalystStore('/api/artifacts', 'artifacts', signal, share => progress('artifacts', share)) : nothing;
+        const events = stored.records, artifacts = catalog.records.map(analystArtifactMetadata);
         return {
           events, artifacts, trace_edges: traceEdges, signal_profiles: signalProfiles, vm_analysis: vmAnalysis,
           selected_artifact: selected ? {artifact_id: selected.artifact_id, sha256: selected.sha256} : null,
           summary: {
-            captured_at_ms: Date.now(),
-            workspace_generation: state.localAnalyst.generation,
-            selected_request_id: state.selectedRequestId,
+            ...summary,
             included: {events: events.length, artifacts: artifacts.length, trace_edges: traceEdges.length,
-              signal_profiles: signalProfiles.length, selected_artifact_bytes: selected?.byte_size ?? 0}
+              signal_profiles: signalProfiles.length, selected_artifact_bytes: selected?.byte_size ?? 0},
+            unreadable_event_lines: stored.unreadable
           }
         };
+      }
+
+      // What keeps the chosen script from starting, and the field that
+      // answers it; null when a run may start.
+      function analystRunRefusal() {
+        if (state.analystDraftDirty || state.localAnalystNeedsReload || state.localAnalystPendingSave) {
+          return {message: 'Save or discard the draft, and reload any uncertain save, before running this script.', field: null};
+        }
+        try { analystVariables(); }
+        catch (error) { return {message: error.message, field: analystElements.variables}; }
+        const selected = analystElements.includeSelected.checked ? selectedAnalystArtifact() : null;
+        if (analystElements.includeSelected.checked && !selected) {
+          return {message: 'Select one stored artifact in Sources before including its bytes.', field: analystElements.includeSelected};
+        }
+        if (selected?.sensitive && !analystElements.confirmSensitive.checked) {
+          return {message: 'Not run: the selected artifact is sensitive. Tick its own confirmation above.', field: analystElements.confirmSensitive};
+        }
+        if (!analystElements.confirm.checked) {
+          return {message: 'Not run: tick the confirmation above to let this script read the evidence.', field: analystElements.confirm};
+        }
+        return null;
+      }
+
+      // Says why nothing ran beside the Run button, where the click was, and
+      // puts focus on what to change. Any edit in the run form clears it.
+      function showAnalystRunRefusal(refusal) {
+        const previous = state.analystRunRefusal?.field;
+        previous?.removeAttribute('aria-invalid');
+        previous?.removeAttribute('aria-describedby');
+        state.analystRunRefusal = refusal;
+        analystElements.runStatus.hidden = !refusal;
+        analystElements.runStatus.textContent = refusal?.message ?? '';
+        if (!refusal?.field) return;
+        const disclosure = refusal.field.closest('details');
+        if (disclosure) disclosure.open = true;
+        refusal.field.setAttribute('aria-invalid', 'true');
+        refusal.field.setAttribute('aria-describedby', 'analyst-run-status');
+        refusal.field.focus();
+      }
+
+      // What each kind contributes, from the same state a run reads. Events and
+      // artifact records come whole from the store; the rest is what is loaded.
+      function renderAnalystSnapshot(selected) {
+        const loaded = (count, one, many, none) => count ? `${count.toLocaleString()} loaded ${count === 1 ? one : many}` : none;
+        analystElements.snapshot.replaceChildren(...[
+          ['Events', analystElements.includeEvents.checked && 'Every stored event'],
+          ['Artifact metadata', analystElements.includeArtifacts.checked && 'Every stored artifact'],
+          ['Origin Trace edges', analystElements.includeTrace.checked && loaded(state.originTrace?.steps?.length ?? 0, 'edge', 'edges', 'No trace loaded')],
+          ['Signal profile', analystElements.includeSignals.checked && (state.signalProfile ? 'The loaded profile' : 'No profile loaded')],
+          ['VM analysis', analystElements.includeVm.checked && loaded(state.vmFindings.length, 'finding', 'findings', 'No findings loaded')],
+          ['Selected artifact', selected && analystElements.includeSelected.checked && 'Whole, SHA-256 verified'],
+          ['Result and logs', 'Kept whole'],
+          ['Runtime', 'Until done or cancelled']
+        ].map(([label, text]) => {
+          const fact = document.createElement('div');
+          fact.append(textElement('span', '', label), textElement('strong', '', text || 'Not included'));
+          return fact;
+        }));
       }
 
       function renderAnalystExecution() {
@@ -286,7 +373,14 @@
           (analystElements.includeTrace.checked ? state.originTrace?.steps?.length ?? 0 : 0) +
           (analystElements.includeSignals.checked && state.signalProfile ? 1 : 0) +
           (analystElements.includeVm.checked && state.vmAnalysisStatus === 'ready' ? state.vmFindings.length : 0);
-        analystElements.snapshotBadge.textContent = `${snapshotCount} records`;
+        // The page can hold less than the store; a run then reads more than this.
+        const more = (analystElements.includeEvents.checked && state.eventsLimited) ||
+          (analystElements.includeArtifacts.checked && state.artifactCatalogLimit > 0);
+        analystElements.snapshotBadge.textContent = `${snapshotCount.toLocaleString()}${more ? '+' : ''} records`;
+        analystElements.snapshotBadge.title = more ? 'Loaded in this window so far. A run also reads the older stored records.' : '';
+        renderAnalystSnapshot(selected);
+        // A refusal belongs to the script it was about.
+        if (state.analystRunRefusal && state.analystRunRefusal.fileId !== file?.id) showAnalystRunRefusal(null);
         const runnable = file?.kind === 'analyst-script' && !state.analystDraftDirty && !state.localAnalystNeedsReload &&
           !state.localAnalystPendingSave && runnerAvailable && !runnerBusy &&
           !state.analystRunPending;
@@ -347,11 +441,15 @@
       }
 
       function analystEvidenceText(summary) {
-        const included = summary?.included ?? {};
-        const records = (included.events ?? 0) + (included.artifacts ?? 0) + (included.trace_edges ?? 0) +
-          (included.signal_profiles ?? 0);
-        return `${records.toLocaleString()} records${included.selected_artifact_bytes
-          ? ` + ${formatByteSize(included.selected_artifact_bytes)} artifact` : ''}`;
+        if (!summary) return 'no evidence read';
+        const included = summary.included ?? {};
+        const parts = [[included.events, 'event'], [included.artifacts, 'artifact'], [included.trace_edges, 'trace edge'],
+          [included.signal_profiles, 'signal profile']].filter(([count]) => count)
+          .map(([count, noun]) => `${count.toLocaleString()} ${noun}${count === 1 ? '' : 's'}`);
+        if (included.selected_artifact_bytes) parts.push(`${formatByteSize(included.selected_artifact_bytes)} of artifact bytes`);
+        const unreadable = summary.unreadable_event_lines ?? 0;
+        return `read ${parts.join(', ') || 'no records'}${unreadable
+          ? `, not ${unreadable.toLocaleString()} unreadable event ${unreadable === 1 ? 'line' : 'lines'}` : ''}`;
       }
 
       function renderAnalystHistory() {

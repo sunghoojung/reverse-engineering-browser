@@ -93,7 +93,6 @@ fn a_drop_while_a_request_ran_makes_its_missing_block_unsure() {
         std::fs::write(&store, lines.join("\n") + "\n").unwrap();
         let state = CaptureState {
             instance_id: "1:2",
-            store: &store,
             capture_mode: "live",
             broker_connected: true,
             capture_stopped: false,
@@ -126,7 +125,6 @@ fn every_request_is_followed_across_folds_and_a_later_drop_reaches_earlier_ones(
     std::fs::create_dir_all(&artifacts).unwrap();
     let state = CaptureState {
         instance_id: "1:2",
-        store: &store,
         capture_mode: "live",
         broker_connected: true,
         capture_stopped: false,
@@ -284,7 +282,6 @@ fn header_refusals_and_missing_final_blocks_are_counted_with_reasons() {
     std::fs::write(&store, lines.join("\n") + "\n").unwrap();
     let state = CaptureState {
         instance_id: "1:2",
-        store: &store,
         capture_mode: "live",
         broker_connected: true,
         capture_stopped: false,
@@ -401,7 +398,6 @@ fn a_body_refused_after_it_was_read_counts_with_the_refused_ones() {
     ];
     let state = CaptureState {
         instance_id: "1:2",
-        store: &store,
         capture_mode: "live",
         broker_connected: true,
         capture_stopped: false,
@@ -485,7 +481,6 @@ fn older_limits_are_named_as_the_recording_browsers_and_the_reserve_as_its_own()
     std::fs::write(&store, lines.join("\n") + "\n").unwrap();
     let state = CaptureState {
         instance_id: "1:2",
-        store: &store,
         capture_mode: "live",
         broker_connected: true,
         capture_stopped: false,

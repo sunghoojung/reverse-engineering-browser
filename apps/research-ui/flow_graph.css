@@ -104,7 +104,7 @@
 .flow-graph { --graph-canvas: var(--code-bg); }
 
 .flow-graph[hidden], .flow-graph-state[hidden], .flow-graph-banner[hidden], .flow-graph-tooltip[hidden], .flow-graph-menu[hidden], .flow-graph-inspector[hidden] { display: none; }
-.flow-graph { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) 26px; background: var(--graph-canvas); container: flow-graph / inline-size; }
+.flow-graph { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) 26px; background: var(--graph-canvas); container: flow-graph / size; }
 .flow-graph-body { position: relative; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .flow-graph[data-details] .flow-graph-body { grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); }
 .flow-graph-stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--graph-canvas); container: flow-stage / size; }
@@ -264,10 +264,13 @@ ol.flow-inspector-list { padding-left: 18px; list-style: decimal; color: var(--t
 .flow-graph-request-again[hidden] { display: none; }
 .flow-graph-status .flow-graph-tool { min-height: 20px; }
 .flow-graph-details-toggle[aria-pressed="true"] { background: var(--accent-soft); color: var(--text); }
-.flow-graph-legend { position: absolute; z-index: 8; right: 70px; bottom: 30px; display: none; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; align-items: center; max-width: min(460px, calc(100% - 24px)); max-height: min(640px, calc(100vh - 120px)); overflow: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-3); box-shadow: 0 10px 26px var(--shadow); color: var(--text); font: 11.5px var(--sans); }
-.flow-graph-legend h4 { grid-column: 1 / -1; margin: 6px 0 0; color: var(--muted); font: 600 11px var(--sans); }
-.flow-graph-legend h4:first-child { margin-top: 0; }
-.flow-graph-legend p { grid-column: 1 / -1; margin: 6px 0 0; color: var(--muted); line-height: 1.45; white-space: normal; }
+/* The key keeps inside the pane, whose height is the container's, and scrolls
+ * there; a wide pane sets its two columns side by side. */
+.flow-graph-legend { position: absolute; z-index: 8; right: 12px; bottom: 30px; display: none; grid-template-columns: minmax(0, 1fr); gap: 12px 28px; width: min(460px, calc(100% - 24px)); max-height: calc(100cqh - 38px); overflow: auto; overscroll-behavior: contain; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-3); box-shadow: 0 10px 26px var(--shadow); color: var(--text); font: 11.5px var(--sans); }
+.flow-graph-key-column { display: grid; gap: 12px; align-content: start; }
+.flow-graph-key-section { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; align-items: center; }
+.flow-graph-legend h4 { grid-column: 1 / -1; margin: 0; color: var(--muted); font: 600 11px var(--sans); }
+.flow-graph-legend p { grid-column: 1 / -1; margin: 0; color: var(--muted); line-height: 1.45; white-space: normal; }
 .flow-graph-status[data-key-open] > .flow-graph-legend { display: grid; }
 .flow-graph-key { display: contents; }
 .flow-graph-key-kinds { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
@@ -312,10 +315,19 @@ ol.flow-inspector-list { padding-left: 18px; list-style: decimal; color: var(--t
 @container flow-stage (max-width: 380px) {
   .flow-graph-minimap { display: none; }
 }
-/* The status bar yields its summary first; on a narrow panel details become
- * a sheet over the bottom of the canvas. */
+/* The status bar yields its summary first, sooner to a selection, which needs
+ * the row; on a narrow panel details become a sheet over the bottom of the
+ * canvas. */
+@container flow-graph (max-width: 1250px) {
+  .flow-graph-selection:not([data-empty]) ~ .flow-graph-summary { display: none; }
+}
 @container flow-graph (max-width: 980px) {
   .flow-graph-summary { display: none; }
+  /* Details names each realm's engine. */
+  .flow-graph-selection:not([data-empty]) ~ .flow-graph-engine { display: none; }
+}
+@container flow-graph (min-width: 900px) {
+  .flow-graph-legend { grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(860px, calc(100% - 24px)); }
 }
 @container flow-graph (max-width: 760px) {
   .flow-graph[data-details] .flow-graph-body { grid-template-columns: minmax(0, 1fr); }

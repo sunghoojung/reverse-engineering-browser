@@ -183,9 +183,10 @@ from an older configuration is accepted and ignored. None of these flags is
 authorization.
 
 `x-reb-mcp.content_reads` names the operations whose purpose is captured
-content, `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`
-and `export_requests_har`, the offline Wasm runs `run_wasm_function`,
-`get_wasm_runs` and `get_wasm_run_memory`, since running captured code
+content, `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`,
+`get_recording_function_source` and `export_requests_har`, the offline Wasm runs
+`run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, since running
+captured code
 discloses what it computes, and `get_browser_screenshot`, whose pixels are
 the page. They are listed only
 with `--allow-content` (which `full` sets, and which conflicts with
@@ -581,9 +582,13 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   area, never DevTools, a side panel or a `chrome://` or `brave://` page.
   `list_inputs` returns up to 200 controls with a short `role`, an accessible
   `name` of at most 120 characters, a viewport rectangle in points, `visible`
-  (the center lies inside every enclosing frame), `frame_depth` and `checked`.
+  (the center lies inside every enclosing frame), `frame_depth` and the state
+  that applies: `checked` (with `mixed` when partly checked, `null` when the
+  browser did not say), `selected` for an option or a tab, `expanded` for a
+  control that opens something, and `disabled`.
   Names are page text; field values are not read directly, but a name can
-  include label text that embeds one. `click` takes `x` and `y` in viewport
+  include label text that embeds one. The options of a list box are `option`,
+  those of an open select `menuitem`. `click` takes `x` and `y` in viewport
   points or a `role` and case-insensitive `name` matching exactly one visible
   control (or `nth`), plus `count`; there is no right click, because a context
   menu reaches browser features. `type` takes up to 200 characters without
@@ -593,8 +598,34 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   browser's page under the point, and the named control for a named click.
   Before every key, the keyboard focus must be inside the page, so keys never
   reach the address bar, a browser dialog or a menu; only Escape is allowed
-  anywhere in the browser. The frameworks are loaded at run time, only in the
-  backend process, never in its sandboxed analysis workers. They
+  anywhere in the browser. No event carries or presses Command, Shift, Option,
+  Control or Caps Lock, every key and button that goes down comes up again
+  when an action fails, and a modifier an action is found to have turned on is
+  released before it answers.
+
+  Each of `click`, `type`, `press` and `scroll` answers with `confirmed`, and
+  with `unconfirmed` saying in words what is known when it is false. It is
+  true when an effect was seen: a control's state changed, a text field took
+  the focus, the field holds the typed text, the page or the focus moved, or a
+  dialog opened. `ok` is false when the action was sent and is seen not to
+  have worked, such as a checkbox that stayed as it was; `ok` true with
+  `confirmed` false means it was sent and nothing speaks against it, as for a
+  button that shows no state. After `type` the field is read back:
+  `field_characters` is its length, and `ok` is true only when it holds the
+  text. Its content is never returned. An option of an open select is chosen
+  through accessibility, because macOS draws that list apart from the page;
+  the page gets trusted `input` and `change` events. An option of a closed
+  select is refused.
+
+  A page's alert, confirm, prompt or beforeunload dialog stops the page. While
+  one is open `click`, `type`, `press`, `scroll`, `open_url` and every
+  `browser_action` but `answer_dialog` and `wait` are refused with 409
+  `dialog_open`. Results name the open dialog under `dialog` with its `kind`
+  and `title`; kind `browser` is one of the browser's own, such as a permission
+  request or a sign-in, which refuses nothing by itself.
+
+  The frameworks are loaded at run time, only in the backend process, never in
+  its sandboxed analysis workers. The actions
   refuse with 409 `dependency_unavailable` when macOS has not granted
   Accessibility to the app that started the session, or off macOS; with 409
   `target_unavailable` when there is no window, page, focus or match; with
@@ -613,8 +644,8 @@ returns 409 `dependency_unavailable` for these actions.
 `guest_adapter`, `js_dispatch_sites`, `quiet`, `category_mask`,
 `duration_seconds`, `localhost_only`, `canvas_images`, `request_content`,
 `request_stacks`, `promise_stacks`, `document_start`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording`,
-`light_recording`, `js_invocation_sites`,
+`extension_traffic`, `fresh_profile`, `shields_lists`, `native_debugger`,
+`complete_recording`, `light_recording`, `js_invocation_sites`,
 `js_invocation_saved_sites`, `js_invocation_digests`, `confirm_sensitive_capture`,
 `publish_canonical_endpoint`, `brave_binary`, `timeout_seconds`,
 `wasm_every_record`, `wasm_samples_per_function`,
@@ -631,8 +662,8 @@ the Origin Trace app's default, and `false` turns it off: `wasm_dispatch` and
 `document_start` are on; with the consent, `request_content` (bits 256 and
 1024), `canvas_images` (bits 1 and 1024) and, with named sites and request
 content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording` and
-`light_recording` are off. A switch
+`extension_traffic`, `fresh_profile`, `shields_lists`, `native_debugger`,
+`complete_recording` and `light_recording` are off. A switch
 whose bits the mask lacks stays off, except that both recordings are refused with a mask that
 lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
@@ -658,6 +689,7 @@ agent session.
 | `browser_internal` | `REB_CAPTURE_BROWSER_INTERNAL=1` | Records requests of browser pages such as `brave://settings` and DevTools, which are otherwise counted and not recorded. |
 | `extension_traffic` | `REB_CAPTURE_EXTENSION_TRAFFIC=1` | Records requests of extension workers, which are otherwise counted and not recorded. |
 | `fresh_profile` | `REB_FRESH_PROFILE=1` | A new, empty browser profile for this session, in its session folder, instead of the shared agent research profile. |
+| `shields_lists` | `REB_BRAVE_COMPONENTS` | Shields' filter lists, from the folder of this name under `~/.config/origin-trace/shields-lists`. A name of 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit, never a path, so that a start can only use lists the researcher put there; the folder must not be a link. The launcher refuses one without the catalog, the default list, or a catalog that enables it. Not with `localhost_only`. With lists, blocked scripts do not run and Brave runs scripts of its own in pages ([filter lists](../docs/development/brave-filter-lists.md)). |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
 | `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks and every step, and lets a page wait for room instead of dropping a record. It takes no Wasm dispatch samples, because its stream holds every branch (`wasm_sampling` is then `null`); `wasm_dispatch`, `wasm_call_indirect` or `wasm_every_record` set `true` samples as well, keeping every record. It sets `request_content` and `request_stacks`, so asking for it beside one of them `false`, beside sampling with `wasm_every_record` `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
 | `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; a later replay is the way to steps, and no replay tool ships yet. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
@@ -677,8 +709,15 @@ content and target, and an agent names a sensitive switch `false` when the
 question does not need what it keeps. Named invocation sites are strict:
 `REB_NATIVE_JS_INVOCATION_IF_SUPPORTED` is removed, so a Brave without
 invocation capture refuses the start instead of silently dropping the sites.
-`REB_BRAVE_COMPONENTS` is removed too: no option names Shields' filter lists, so
-an agent session has none.
+An inherited `REB_BRAVE_COMPONENTS` is removed too: only `shields_lists` turns
+Shields' filter lists on for an agent session.
+The start result also has `js_dispatch_sites_left_out`: how many sites of
+`js_dispatch_sites` the launcher left out because this Brave was built before
+handler reads and if ladders could be armed, 0 when none, also without a site
+file. The launcher says it in its log before its ready line
+(`REB_LIVE_SESSION_JS_DISPATCH_LEFT_OUT: <count>`). It is null when the
+launcher did not say, such as a `REB_LIVE_SESSION_SCRIPT` of an older build,
+and then the number is unknown. Those sites leave no record and no gap.
 The start result's `options` (and `js_invocation_sites_armed`), the first
 line of the launch log (`Agent session options: {...}`) and the session
 context's `capture_options` show what the session runs with. A launcher
@@ -741,10 +780,12 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   own tab widgets are never listed.
 - `GET /api/browser/snapshot` (`get_browser_snapshot`) walks the active page,
   cross-origin frames included, into `nodes`: links (with `url`), every
-  control role `list_inputs` knows (with `name`, `checked`, `disabled`,
+  control role `list_inputs` knows (with `name`, the states above and
   `focused`), frames (`frame_depth`), and, with `page_text=1`, headings
   (`level`), text runs, image descriptions and field `value`s. Each node has
-  a viewport rectangle, `visible`, and a `ref` (`e1`, `e2`, ...). A ref stays
+  a viewport rectangle, `visible` (the browser cuts a rectangle to what is
+  scrolled into view, so one below the fold keeps no height), and a `ref`
+  (`e1`, `e2`, ...). A ref stays
   with its element across snapshots while the element exists, and `click`,
   `type` and `scroll` accept it. Password fields are `masked` and their values
   are never read. A walk keeps at most 2000 links, controls and frames, and
@@ -757,7 +798,9 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   1000, default 200) and stops early after 60,000 characters of page text;
   `next_offset` with the same `snapshot_id` reads the next page from the
   stored snapshot, so pages agree. Only the latest snapshot is kept; an older
-  `snapshot_id` is 409 `state_conflict`. When a page is too large to inline,
+  `snapshot_id` is 409 `state_conflict`. `dialog` names an open dialog, and
+  with `page_text=1` also gives its `message` and a prompt's `default_text`.
+  When a page is too large to inline,
   `reb-api mcp` asks again with a halved `limit` and that page's
   `snapshot_id` (`x-reb-mcp-page.pin`), so the page is walked once, not once
   per round. Below `page_text=1`, text nodes are
@@ -770,7 +813,8 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   `jpeg` (default) or `png`. JPEG quality, then width, steps down until the
   image is at most 1 MiB, otherwise 409 `resource_limit`. `refs=1` draws the
   latest snapshot's visible link and control refs, at their current
-  positions, as labeled boxes (409 `state_conflict` without a snapshot of the
+  positions, as boxes with the number beside each, off the control's own text
+  where there is room (409 `state_conflict` without a snapshot of the
   page shown now, as after `switch_tab`). The
   response is JSON with `image.base64`, `image.media_type`, size, `scale` and
   `refs_drawn`. It needs Screen Recording granted to the app that started the
@@ -783,9 +827,10 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
 - `POST /api/browser/actions` (`browser_action`) takes one action object.
   `click` (`ref`, or `x` and `y`, or `role` and `name`, plus `count`),
   `type` (`text`, optional `ref` to click first, `clear` to select and delete
-  the field's text first, `submit` to press Enter after), `press` and
-  `scroll` (`dx` and `dy`, or `ref` to scroll that element into view) are the
-  input actions above with refs. `navigate` opens an HTTP(S) URL without
+  the field's text first, without any key combination, `submit` to press Enter
+  after, which is not pressed when the field does not hold the text), `press`
+  and `scroll` (`dx` and `dy`, or `ref` to scroll that element into view) are
+  the input actions above with refs. `navigate` opens an HTTP(S) URL without
   credentials in a new tab through the `open_url` relay, then presses the
   replaced tab's own close button; the new page has no back history, and
   `previous_tab_kept` names why the old tab stayed, if it did. `new_tab`
@@ -801,7 +846,11 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   button in the tab (409 `dependency_unavailable` when none is), and never
   closes the last tab (409 `state_conflict`). A narrow inactive tab hides
   its button, so it is selected first, and a close that then fails says the
-  active tab moved. `wait` polls the store every
+  active tab moved. `answer_dialog` presses the OK or Cancel button of the
+  page's open dialog (`accept` true or false), after writing `text` into a
+  prompt, and waits for it to close; it answers `ok` false when the dialog is
+  still there, and refuses the browser's own dialogs (409
+  `target_unavailable`). `wait` polls the store every
   100 ms and returns `settled` once no network record arrived for `quiet_ms`
   (100 to 10,000, default 500) and, with `until` `load`, the active page also
   reports it loaded; at most `timeout_ms` (100 to 20,000, default 10,000),
@@ -864,8 +913,11 @@ stored session holds everything its capture produced, from the files on disk
 ([capture completeness v1](capture-completeness-v1.md)). It takes one query
 parameter, `verify=contents` (no other value or parameter is accepted), which
 reads every stored artifact blob back and compares its SHA-256 with its name,
+and every chunk file of a recording with the recording manifest's digest,
 as much as 8 seconds allows and carrying on where it stopped in the next
-answer; without it the stored files are checked for presence and size only. It
+answer (`qualifier` then says `recording files read back: N of M, ask again for
+the rest`); without it the stored files are checked for presence and size only, and
+a chunk file that changed after the recording was verified is read back. It
 is tagged by its bytes, so `If-None-Match` answers 304 when nothing changed.
 `verdict` is `complete`, `complete_with_named_exclusions`, `unproven` (nothing
 is proven missing, and something cannot be proven present) or `incomplete`
@@ -873,13 +925,16 @@ is proven missing, and something cannot be proven present) or `incomplete`
 not checked` when a `complete` answer rests on stored artifact files whose
 contents were not read back, `recording checked by conditions 1 to 4 of its
 contract, not by the decoder` when a complete recording is judged complete
-(joined to the first by a semicolon), and null otherwise. `capture` is `live`,
+(joined to the first by a semicolon), `recording checked by conditions 1 to 4
+of its contract and for inputs marked as not kept, not by the decoder` when a
+light recording has nothing missing, and null otherwise. `capture` is `live`,
 `ended_clean`, `ended_unclean` or `unknown`.
 `summary` counts causes by certainty (`losses`, `unproven`, `exclusions`).
 `causes` lists losses first, then claims the files cannot prove, then named
 exclusions. Each has a `code`, a `certainty`, a plain `message` and, when it
-counts something, a decimal-string `count`, with the streams, categories or
-reasons it touches (at most 16 listed, then `streams_omitted`). `streams`
+counts something, a decimal-string `count`, with the streams, categories,
+reasons or files it touches (at most 16 listed, then `streams_omitted` or
+`files_omitted`). A `named_gap` says in `unit` what its `count` counts. `streams`
 reports `reported` (streams whose browser end record is stored), `unreported`
 (streams in the store with none), `end_records` (the end records the store
 holds, which the broker's own count must equal) and `listed` with, for each
@@ -898,14 +953,20 @@ as the configuration says it (true, false or null), and, when true, its `state`
 (`judged`, `not_judged_yet`, `report_missing`, `report_unreadable`,
 `of_another_session`, `report_stale`), `complete` as the verifier's report says
 it, the report's `streams`, `whole_streams` and `words`, the `conditions_checked`
-(`1 to 4`: the verifier does not run the decoder), the `gap_events` the browser wrote
-about renderers it could not record, and the `excluded_renderers` it counted. The
-verifier's report (`recording-verification.json`, beside `recording/`) is read, never
-the recording's streams; the rules are in
+(`1 to 4`: the verifier does not run the decoder) with `verdict_rests_on`, which
+says so in words and names `list_recording_streams` as the read of condition 5,
+the `gap_events` the browser wrote about renderers it could not record, and the
+`excluded_renderers` it counted. The
+verifier's report (`recording-verification.json`, beside `recording/`) is read and
+the recording's streams are never decoded. Once the session has ended `files`
+counts the recording's chunk files as they are now: `listed` in the manifest,
+`missing`, `damaged`, `unlisted`, `unchecked` and `read_back`, whatever the
+report says; the rules are in
 [the complete recording](capture-completeness-v1.md#the-complete-recording).
 For a light recording `light_recording` is true, `inputs_only` says that the
-verifier found every stream sound and at least one light, and the state can also
-be `of_another_mode`: streams that hold steps in a session that asked for a light
+verifier found every stream sound, no input marked as not kept and at least one
+stream light, `inputs_checked` says that it looked for those marks, and the
+state can also be `of_another_mode`: streams that hold steps in a session that asked for a light
 recording ([the light recording](capture-completeness-v1.md#the-light-recording)).
 
 `get_session_summary` carries a `completeness` member: the same `verdict` and
@@ -915,7 +976,8 @@ repeat the causes and does not read the stored contents.
 
 A session recorded before these records existed answers 200 with `unproven`
 and a cause for each missing record, never an error. A session with no event
-store answers `unproven` with `no_event_store`. A capture still running
+store answers `incomplete` with `store_missing` when the broker's stop record
+says it wrote one, and `unproven` with `no_event_store` otherwise. A capture still running
 answers `unproven` with `capture_running`, or `incomplete` when a loss is
 already proven. The
 answer holds counts, identifiers and reasons only, never payloads, source or
@@ -941,8 +1003,9 @@ plain message:
 | `broker_disconnected` | Live capture whose broker is gone; nothing new arrives. |
 | `artifact_receiver_disconnected` | New scripts and Wasm modules are not stored. |
 | `no_events` | The store is empty. |
+| `store_missing`, `derived_store_missing`, `derived_store_damaged`, `recording_files_missing`, `recording_files_damaged` | A file of the session is gone or is not what was written. The message names it; the same causes are in `get_session_completeness` ([capture completeness v1](capture-completeness-v1.md#cause-codes)). |
 | `wasm_without_artifacts` | Wasm compiled, but no Wasm module was stored. |
-| `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that made more than 64 buffers, or 16 in builds through v0.6.0, and `runtime_typed_array_session_limit` a page process or session that filled its snapshot limit. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
+| `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that kept more than 256 MiB of buffers and their scripts waiting for its checkpoint; builds through v0.6.1 counted instead, at 64 buffers, or 16 through v0.6.0. Only builds through v0.6.1 report `runtime_typed_array_session_limit`, a page process or session that filled its snapshot count, and `allocating_script_registry_limit` and `runtime_buffer_snapshot_contention`, the same counts seen from the allocating scripts and from two threads. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
 | `request_content_not_retained` | A content session kept less than the whole of some request bodies, full targets, response bodies, header blocks or cookie lists; `category` names which (`request_headers`, `response_headers` and `cookie_list` among them), `reason` the state and `count` how many. `not_captured_disk_reserve` means the artifact receiver's free-disk reserve refused the content. For a request or response body it also counts one whose own record says `captured` and whose artifact an `artifact_capture_failed` record then reports refused for `disk_reserve`: the browser had read the body before the refusal arrived. The budget reasons (`not_captured_session_budget`, `not_retained_session_budget`), `captured_truncated` and `not_captured_type` appear only in records an older browser wrote, and their messages say so; current capture has no budget, size limit or media exception. |
 | `network_headers_unattributed` | Severity `warning`: `blocks` network header blocks and `lists` cookie lists arrived for requests the capture no longer tracked, so no row shows them. |
 | `final_headers_missing` | `count` requests of a content session ended with provisional headers and no cookie lists, one check per `reason`: `download`, `service_worker`, `from_cache` or `failed` (`info`, no request reached the network or it failed first), `not_reported` (`warning`, no observer or an untracked block) and `record_dropped` (`warning`, a full queue dropped records while it ran, so the block may have been lost). See [missing final blocks](native-network-v3.md#missing-final-blocks). |
@@ -967,7 +1030,21 @@ plain message:
 | `js_dispatch_sites_left_out` | Severity `warning`: the launcher left `count` JavaScript dispatch sites out because this Brave was built before their shapes (`indexed-read`, `compare-chain`) could be armed. They leave no record and no gap, so their silence says nothing about whether that code ran. The launcher passes the count as `--session-js-dispatch-left-out`; a stored session opened later does not have it. |
 | `js_dispatch_workers_unsupported` | Severity `warning`: this Brave was built before Chromium patch `0073`, so JavaScript dispatch sites are armed in documents only. A worker or worklet that runs one leaves no record and no gap. The launcher passes `--session-js-dispatch-workers browser-unsupported`; a stored session opened later does not have it. |
 | `js_dispatch_workers_unknown` | Severity `warning`: the launcher could not read this Brave to tell which of the two it is (`--session-js-dispatch-workers unknown`). |
+| `js_dispatch_sites_quiet` | Severity `info`: `count` execution contexts compiled a script that holds an armed JavaScript dispatch site and have neither a record nor a `compiled_before_arming` gap for it; `js_dispatch_sites.contexts` names them. Not a known loss: the site may not have run ([contract](native-js-dispatch-v1.md#quiet-sites)). |
+| `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, and no compile of it was recorded; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, where a site it ran leaves no record and may leave no gap. |
+| `js_dispatch_sites_unreadable` | Severity `warning`: the session folder's armed site file cannot be read, so quiet contexts are not checked. |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
+
+`js_dispatch_sites` is present when the session folder holds the launcher's
+copy of the armed site file. `armed` counts its sites,
+`without_compiled_script` the sites whose text no `script_compiled` record
+matches, `stored_without_compile` lists those of them whose text the session
+stores all the same, and `quiet_contexts` counts the contexts of the
+`js_dispatch_sites_quiet` check. `contexts` names up to 256 of them
+(`contexts_omitted` counts the rest), each with its `session_id`,
+`execution_context_id`, `realm` (`document` or `worker_or_worklet`),
+`process_id`, `thread_id` and `site_slots`, the indexes of its quiet sites in
+the file.
 
 `response_bodies` counts every request's response body case from the request
 index's rows ([request index v2](request-index-v2.md)): `cases` lists each case
@@ -1110,6 +1187,8 @@ replace the [advisory effects and common guards](#execution-metadata).
 
 Invalid action bodies return schema-derived `allowed_actions` and, where
 unambiguous, `missing_fields` inside details. Submitted values are not echoed.
+`dialog_open` means a dialog of the page is open and nothing was sent; answer
+it with `browser_action` `answer_dialog`.
 `idle_backend` is an idle process. `native_capture_unavailable` means a live
 backend whose native capture broker is not connected.
 `live_admission` on session context uses the same distinction and adds
@@ -1504,7 +1583,10 @@ Filters combine with AND and compare stored fields exactly:
 
 - `type` and `category`: comma-separated lowercase names, at most 16;
 - `session_id`, `navigation_id`, `frame_id`, `tab_id`, `process_id`,
-  `artifact_id`, `request_id`, `parent_event_id`: canonical decimal integers;
+  `artifact_id`, `request_id`, `parent_event_id`, `sequence_number`: canonical
+  decimal integers. `session_id`, `process_id` and `sequence_number` together
+  name one record, wherever in the store it is; a gap marker repeats the number
+  of the record before it;
 - `since_ns` (inclusive) and `until_ns` (exclusive) on `monotonic_time_ns`.
 
 Without a cursor the read starts at the last complete record and returns the
@@ -1693,7 +1775,8 @@ run at once; a third is refused with 429.
   interrupted or is still open keeps its entry with status 0. `_reb.outcome`
   says which: `redirect`, `failed`, `incomplete`, `pending`, `complete`, or
   `unlinked` for a row with no request start to join hops to, such as a
-  memory-cache reuse.
+  memory-cache reuse. `_reb.shields` is `blocked` or `replaced` on the final hop
+  of a request Brave Shields refused or answered themselves.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
   host, and `_reb.url_complete` is false.
@@ -1702,15 +1785,45 @@ run at once; a third is refused with 429.
   named in `_reb.request_headers`. Credential values are written only with
   `credential_values=1`. Below it such a header has an empty value,
   `_reb_withheld` and its byte length, and its cookies are left out.
-- The request body and the final response body are written when their
-  artifacts were retained whole and verify. A response body that is not
-  UTF-8 is base64 (`content.encoding`), and a request body that is not is in
-  `postData._reb_base64`. `_reb.response_body` keeps the body's case.
+- The request body (`request_body` payload versions 1 and 2) and the final
+  response body are written when their artifacts were retained whole and
+  verify. A script or Wasm response is read from the one source artifact its
+  `response_started` record created. A response body that is not UTF-8 is
+  base64 (`content.encoding`), and a request body that is not is in
+  `postData._reb_base64`. `content.size` is the decoded length of the text.
+- A request's body is recorded once, at its start. A redirect that kept the
+  method sent it again, so its hop repeats it with `_reb.request_body_hop` 0;
+  one that changed the method to GET has `no_body`.
+- `_reb.request_body` is the body's state: `no_body`, `empty`, `captured`, or
+  why it was not kept (the [record's states](native-network-v3.md#record)),
+  with `no_record` when the session has no body record of the request and
+  `malformed` when no known payload version explains it. `_reb.response_body`
+  is the response's [body case](native-network-v3.md#bodies-the-proxy-never-sees).
+  `request_body_artifact_id` and `response_body_artifact_id` name the bytes.
+- `_reb.missing` lists what the entry does not hold as it was on the wire, each
+  with its `part` (`url`, `request_headers`, `request_body`,
+  `response_headers`, `response_body`), a `reason`, and the `artifact_id` of
+  what was kept, if any. A reason is a body state or case;
+  `artifact_missing`, `artifact_mismatch` (its bytes no longer have their size
+  or SHA-256) or `artifact_unreadable`; `source_artifact_missing` or
+  `source_artifact_ambiguous`; `host_only` or `target_cut` for a URL;
+  `credential_values_withheld`; or, for headers, a block's state or
+  `network_block_<reason>` when the network service never reported a block that
+  may have been sent, so the browser's provisional one stands. A body that
+  stopped early (`partial`, `aborted`, `cancelled`) is written as far as it
+  came and is listed too. `content.comment` and `postData.comment` repeat it
+  for readers that skip `_reb`.
+- `log._reb.missing` counts those entries by part and reason, and
+  `incomplete_entries` the entries that miss anything. `log._reb.complete` is
+  true only when nothing is missing, no error ended the export and the index
+  had read the whole store and every record of it: `index.malformed_records`
+  counts those it could not read, any of which may have been a request's.
 - Native capture keeps a monotonic clock only. `startedDateTime` is that
   clock written as an offset from the Unix epoch, exact in order and spacing
   and not a calendar date, and `log.comment` says so.
 - The status line is sent before the rows are read. A failure after it closes
-  the archive as valid JSON with `log._reb.complete` false and the error.
+  the archive as valid JSON with `log._reb.complete` false and
+  `log._reb.error`, which is null when every selected row was written.
 
 Through MCP it is a content read, listed only with `--allow-content`, which
 also passes `credential_values=1`. A large archive returns a structural
@@ -1775,6 +1888,12 @@ reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-
   scripts and for the URLs it names. Such a citation is
   `{artifact_id, sha256}` instead of a row; `coverage.scripts_read` and
   `scripts_unreadable` count them.
+- What Brave Shields added is not read as the site's. A script artifact with
+  capture origin `shields_injected`, and a `stack_script` or
+  `runtime_allocating_script` copy of the same text, is left out and counted in
+  `coverage.shields_scripts_left_out`. A request Shields refused is the page's
+  own and stays, counted in `shields_blocked_entries`; from a stand-in Shields
+  answered with only the request is read (`shields_replaced_entries`).
 - Browser pages (new tab, theme, `chrome:` resources) are not the site's
   traffic: an entry whose URL is not http, https, ws or wss, or whose host-only
   row names no network host, is skipped and counted in
@@ -1807,7 +1926,9 @@ and every answer carries `index` (`words`, `indexed_words`, `indexed_steps`,
 `checkpoints`, `complete`, `error`) so a caller sees how much of the stream the
 counts cover. `error` is the first place a damaged stream cannot be read, with
 the reason: the counts end there, though `complete` says the index will not
-grow. A stream still being written is read up to the last word it holds.
+grow. It also names a chunk file that is gone or is not what the manifest lists
+(reason `container`), so a list that is empty for that never reads as "nothing
+ran". A stream still being written is read up to the last word it holds.
 
 The stream is the only authority, so an index is never trusted for what it
 says about itself. On open the reader compares what the index recorded about its
@@ -1815,7 +1936,16 @@ source with the stream now in that place: the manifest's name for the stream, a
 digest of the first words, a digest of the words before the last checkpoint, the
 digest of every closed chunk inside the indexed part, and that the stream has
 not got shorter. An index that is missing, from another version or fails any of
-them is thrown away and built again from the stream. A recording that was
+them is thrown away and built again from the stream. The files can also change
+after that, so every answer first compares the size, times and inode of each
+chunk file with those the index was built from. One that changed is hashed
+again: with the digest it had the index stands, and with another the index is
+thrown away and `error` and condition 2 name the chunk. An answer that would
+need more than a second of hashing is 409 `state_conflict` and says to ask
+again. When `recording/` or its manifest is gone while
+`recording-verification.json` says there was one, `list_recording_streams` is
+`not_complete` and names it, never `recorded: false`, and the other reads
+answer 422 with the same reason. A recording that was
 replaced in the same folder, longer or shorter, therefore never answers `whole`
 from the old one. Until the first checkpoint of a rebuilt index exists, a step,
 word or locate request that needs one answers 500 `the index holds no checkpoint
@@ -1861,7 +1991,11 @@ The message names a replay of the recording as the way to get them.
   fails (an unreadable manifest, an incomplete reason, a duplicate stream
   number, an unlisted folder, a stream not whole), and `pending` while nothing
   failed and something is undecided: a recorder still writing, a chunk whose
-  digest is `null` because the chunk is still open, an index still being built.
+  digest is `null` because the chunk is still open, an index still being built,
+  chunks not compared with their digests yet (condition 2 says how many; one
+  answer hashes for up to two seconds, and a worker goes on). When a chunk file
+  is gone or cut, conditions 3 to 5 are pending too: they say how many of the
+  stream's words the files hold, and claim nothing about its end.
   A closed recording with no stream is `not_complete` (it recorded nothing; an
   open one is `pending`), never complete by having nothing to check. It answers
   as `reb-recording-verify` of the recorder does for the same folder, plus
@@ -1904,8 +2038,13 @@ The message names a replay of the recording as the way to get them.
   stream ran with entry and step counts, paged by `next_cursor`, filtered by
   `kind` and `id`; with `kind=wasm&id=&function=` or `kind=js&id=`, one function's
   summary: every branch site with the count of each outcome (a loop's back edge
-  count is its iterations), callers and callees with counts. A JavaScript
-  function also has `text_location` from the `js_script` record of its script:
+  count is its iterations), callers and callees with counts. An outcome is 0 or
+  1, the index of a `br_table` or a `switch`, or `none` for a `switch` whose
+  value has no case, here and in every other recording read. The bit a
+  JavaScript return leaves in the stream is no decision, so a return is no
+  branch site. A JavaScript function has `source_range` (below) with the name
+  its source gives it, or `source_unavailable`, and also `text_location` from
+  the `js_script` record of its script:
   the blob number and SHA-256 of the whole source and of its name or URL, the
   length in UTF-16 units and the lone surrogate flag (both checked against the
   bytes of the blob), and `missing` for a script with flag 8, V8 had no source
@@ -1928,7 +2067,16 @@ The message names a replay of the recording as the way to get them.
 - `GET /api/recording/steps` (`get_recording_steps`): the executed steps from
   `from_step` or `from_word` (default step 0), at `detail` `call`, `branch` or
   `instruction`, with `next` (a step and how many of its items were returned)
-  to continue, or backward from `before_step` and `before_skip` with `previous`.
+  to continue, or backward from `before_step` and `before_skip`; every page says
+  in `previous` where the one before it ends, null at the start of the stream.
+  `call` pages hold calls and the ways a frame left (`call`, `return`, `unwind`,
+  `tail_call`), `branch` pages those and every decision, `instruction` pages
+  every instruction with its decision and no call items. A call, return, unwind
+  or tail call has the step of the instruction that runs next, and `offset` is
+  the instruction that called or left: for a direct call or a return that one
+  ran at `step` - 1, which is what the executions of a site say.
+  `function_names` gives the JavaScript functions of the page their names, by
+  `js:<function number>`.
   A start deep in a multi-gigabyte stream opens from the nearest checkpoint.
   `limit` is 1 to 1000 and `budget_ms` 1 to 10000 (default 2000); a page the
   budget cut short says `budget_exhausted` and `next` continues it.
@@ -1971,6 +2119,58 @@ The message names a replay of the recording as the way to get them.
   several steps is one handler, a Wasm `br_if` ladder is not joined, and
   handlers that each choose the next from a call of their own have no one
   dispatcher, so such a program shows as several places with a part each.
+  A JavaScript function has no function index: its rows leave `function` out,
+  a request may too, and `function=0` is accepted and ignored. Each ranked row
+  carries `sequence_call` and, for JavaScript, `source_call`, the tool and
+  arguments of the next call as they are accepted. An `offset` at which nothing
+  chose is answered 404 with the offsets that do.
+
+  A JavaScript dispatcher and each of its handler functions have
+  `source_range`: `sha256` of the whole script, the `artifact_id` of the stored
+  artifact with that digest (null when the session holds none), `start_byte`
+  and `end_byte` in those bytes (V8's range, which starts at the parameter
+  list), `name` with `name_from`, and `written_at`. The name and place are read
+  from the parsed source only: the function's own name, or the property,
+  variable or member it is written as; an element of an array literal or a
+  property of an object literal gives `written_at`. A computed key gives
+  nothing. `handler_keys` says what is known of the key behind each handler.
+  For a `br_table` or a `switch` the recording holds the index, so a place
+  handler has `selected_by` (`br_table_index`, `switch_case` values or
+  `generator_resume_point`, and `default`). For a test ladder or a call through
+  an array, object or Wasm table it does not: the recording holds which function
+  ran, not the key it was read with, and `written_at` is where the source puts
+  the function, which a program may have changed since.
+
+  A sequence says `total_choices`, the choices of the whole stream that reached
+  a handler as the index counts them (a call that entered no recorded function
+  is a null choice and is not counted), and `returned`; a page that does not
+  reach the end also says `more`, and `budget_exhausted` when `budget_ms` ended
+  it rather than `limit`. `format=compact` gives the same page as
+  columns (`handlers`, `choices` as indexes into it with -1 for null,
+  `step_deltas` with the first step first, and one `depth` or one per choice),
+  with `limit` 1 to 10000 (default 1000).
+
+  While the index does not cover the stream, a ranking or a page has a top-level
+  `incomplete` sentence, which says how far it is. `wait_ms` (0 to 60000, default 0), here
+  and on `list_recording_streams`, waits on the server for the index to cover
+  every word the stream holds, and `index.wait` says whether it did
+  (`timed_out`) and how long that took; at most eight waiting reads run at once,
+  the event waits included (503 beyond).
+  `list_recording_streams` has `index` with the percentage over all streams, a
+  verdict that is pending on the decoder says how many words it has read, and
+  `recording.verdict_rests_on` names the checks behind the verdict: conditions
+  1 to 5, where [`get_session_completeness`](#session-completeness) rests on the
+  verifier's 1 to 4 and says so in `recording.verdict_rests_on`.
+- `GET /api/recording/source` (`get_recording_function_source`): captured
+  content, listed by MCP only with `--allow-content`. The source text of the
+  JavaScript function `kind=js&id=`, or with `offset=` of every function the
+  dispatcher at that offset of it chose, ordered by number, the dispatcher
+  itself (`role` `dispatcher`) included when some handlers are `at:` places
+  inside it. A page holds at most `limit` bytes of text as JSON writes them
+  (1024 to 98304, default 65536); a function longer than that goes on, and
+  `next_cursor` is null at the end. The ranges are in the dispatcher answers at
+  every level. A Wasm function has no source text (400), and `not_javascript`
+  says how many handlers of a dispatcher are such functions.
 - `GET /api/recording/locate` (`locate_recording_event`): the step, word and
   frames at which the stream holds a copy of the event with `process_id` and
   `sequence`. A Wasm frame whose function has returned to the embedder is not

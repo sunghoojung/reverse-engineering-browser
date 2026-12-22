@@ -202,6 +202,8 @@ function createRequestStackPanel({open, refresh, load = null}) {
     node.textContent = text;
     return node;
   }
+  const counted = (count, noun) => `${Number(count).toLocaleString('en-US')} ${noun}${Number(count) === 1 ? '' : 's'}`;
+
   function row(text, className) {
     const item = document.createElement('li');
     item.className = className;
@@ -240,7 +242,7 @@ function createRequestStackPanel({open, refresh, load = null}) {
       if (frame.kind.startsWith('promise_')) continue;
       list.append(frameItem(frame));
       if (stack.omitted_after_index === frame.index) {
-        list.append(row(`${Number(stack.omitted).toLocaleString('en-US')} frames omitted`, 'request-stack-separator'));
+        list.append(row(`${counted(stack.omitted, 'frame')} omitted`, 'request-stack-separator'));
       }
     }
     // Each async task that led here, nearest first, with the stack that scheduled it.
@@ -366,7 +368,7 @@ function createRequestStackPanel({open, refresh, load = null}) {
     if (REQUEST_STACK_NOTES[record.state]) nodes.push(note(REQUEST_STACK_NOTES[record.state]));
     if (record.thread && record.thread !== 'document') nodes.push(note(`Started in ${REQUEST_STACK_THREAD_NAMES[record.thread]}.`));
     if (!entry || entry.status === 'loading') {
-      nodes.push(note(`${record.total} synchronous frames${record.asyncFrames ? ` and ${record.asyncFrames} async frames` : ''}${record.taskSegments ? ` after ${record.taskSegments} async tasks` : ''}. Resolving frames from retained sources.`));
+      nodes.push(note(`${counted(record.total, 'synchronous frame')}${record.asyncFrames ? ` and ${counted(record.asyncFrames, 'async frame')}` : ''}${record.taskSegments ? ` after ${counted(record.taskSegments, 'async task')}` : ''}. Resolving frames from retained sources.`));
       return nodes;
     }
     if (entry.status === 'error') {

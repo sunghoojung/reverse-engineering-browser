@@ -54,7 +54,7 @@ function createBlockGraphView(root, options = {}) {
   const ctx = canvas.getContext?.('2d'), miniCtx = minimap.getContext?.('2d');
   const tokenNames = {bg: '--graph-canvas', card: '--graph-card', head: '--graph-card-head', line: '--graph-card-line', text: '--text', muted: '--muted', faint: '--faint', mono: '--mono', control: '--syntax-control', fn: '--syntax-function',
     selection: '--graph-selection', selectionSoft: '--graph-selection-soft', match: '--graph-match', overview: '--graph-card-overview', overviewDead: '--graph-card-overview-unreached',
-    fallthrough: '--graph-edge-fallthrough', branch: '--graph-edge-branch', taken: '--graph-edge-taken', notTaken: '--graph-edge-not-taken', table: '--graph-edge-table', exception: '--graph-edge-exception', unresolved: '--graph-edge-unresolved', call: '--graph-edge-call', assumed: '--graph-edge-assumed', sequence: '--graph-edge-sequence', dead: '--graph-card-unreached', gap: '--graph-card-gap'};
+    fallthrough: '--graph-edge-fallthrough', branch: '--graph-edge-branch', taken: '--graph-edge-taken', notTaken: '--graph-edge-not-taken', table: '--graph-edge-table', exception: '--graph-edge-exception', unresolved: '--graph-edge-unresolved', call: '--graph-edge-call', assumed: '--graph-edge-assumed', sequence: '--graph-edge-sequence', dead: '--graph-card-unreached', gap: '--graph-card-gap', remark: '--researcher-name'};
   let tokens = {};
   const readTokens = () => { const style = getComputedStyle(root); const result = {}; for (const [key, name] of Object.entries(tokenNames)) result[key] = style.getPropertyValue(name).trim(); tokens = result; miniDirty = true; };
   /* `current` is the drawn result: {graph, starts, layout} from the layout
@@ -67,6 +67,9 @@ function createBlockGraphView(root, options = {}) {
   let outs = null, ins = null, order = null, rank = null, byFirstRow = null, exits = null, lowerRows = null;
   // The Find in the drawn rows: matched rows and blocks, and the one shown.
   let find = null;
+  // Module byte offsets of instructions that carry a researcher comment.
+  let commented = null;
+  const rowOffset = row => Number.parseInt(graph.rows.slice(starts[row], starts[row + 1] - 1), 16);
   // Label chips drawn in the last frame, in graph units, for pointer hits.
   let chips = [];
   const edgeStyles = {
@@ -389,6 +392,9 @@ function createBlockGraphView(root, options = {}) {
         }
         ctx.globalAlpha = 1;
       }
+      // A commented instruction has a mark in the card's right padding; the
+      // comment's text is in the list under the heading.
+      if (commented?.has(Number.parseInt(offset, 16))) { ctx.fillStyle = tokens.remark; ctx.fillRect(x + w - 7, ry + m.rowH / 2 - 2, 4, 4); }
       ctx.fillStyle = tokens.faint; ctx.fillText(offset, x + m.padX, line);
       ctx.fillStyle = /^(br|if|else|end|loop|block|return|try|catch|throw|rethrow|delegate|unreachable)/.test(mnemonic) ? tokens.control : /^call/.test(mnemonic) ? tokens.fn : tokens.text;
       ctx.fillText(mnemonic, mnemonicX, line);
@@ -795,7 +801,8 @@ function createBlockGraphView(root, options = {}) {
     else handled = false;
     if (handled) event.preventDefault();
   });
-  canvas.addEventListener('focus', () => { if (layout && selectedBlock < 0 && canvas.matches?.(':focus-visible')) select(Math.max(0, graph.roots?.[0] ?? 0)); });
+  // The arrow keys start at the entry block; focus alone is no pick.
+  canvas.addEventListener('focus', () => { if (layout && selectedBlock < 0 && canvas.matches?.(':focus-visible')) select(Math.max(0, graph.roots?.[0] ?? 0), -1, {silent: true}); });
   minimap.addEventListener('pointerdown', event => {
     if (!layout) return;
     const rect = minimap.getBoundingClientRect(), scale = Math.min(minimap.width / layout.width, minimap.height / layout.height);
@@ -870,6 +877,24 @@ function createBlockGraphView(root, options = {}) {
     return status;
   }
 
+  /** The byte offset of the selected instruction, or of the selected block's
+   * first one; null with nothing selected. */
+  function selectedOffset() {
+    if (!layout || selectedBlock < 0) return null;
+    const offset = selectedRow >= 0 ? rowOffset(selectedRow) : graph.offsets[selectedBlock];
+    return Number.isSafeInteger(offset) ? offset : null;
+  }
+  /** Selects the instruction at a module byte offset and shows it, as a click does. */
+  function selectOffset(offset) {
+    if (!layout) return false;
+    for (let block = 0; block < graph.count; block += 1) {
+      for (let row = graph.firstRow[block], end = row + graph.rowCount[block]; row < end; row += 1) {
+        if (rowOffset(row) === offset) { select(block, row, {reveal: true}); return true; }
+      }
+    }
+    return false;
+  }
+
   let observer = null;
   const themeObserver = typeof MutationObserver !== 'undefined' ? new MutationObserver(() => { if (active) { readTokens(); requestDraw(); } }) : null;
   return {
@@ -889,7 +914,8 @@ function createBlockGraphView(root, options = {}) {
       canvas.width = 0; canvas.height = 0; minimap.width = 300; minimap.height = 220;
       setState('empty', '');
     },
-    measurements: () => ({...m}), setResult, setState, search,
+    measurements: () => ({...m}), setResult, setState, search, selectedOffset, selectOffset,
+    setCommentOffsets(offsets) { commented = offsets; requestDraw(); },
     /** The host's selection: it never reports back through onSelect. */
     select: (block, row = -1) => select(block, row, {silent: true}),
     focus: () => canvas.focus(), hasGraph: () => Boolean(layout), tools,

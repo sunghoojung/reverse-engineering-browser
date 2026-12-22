@@ -218,45 +218,61 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
   }, 'Lay out the large realms with Triskel', 'flow-graph-tool flow-graph-triskel');
   triskelButton.hidden = true;
   const limits = make('span', 'flow-graph-limits', FLOW_GRAPH_LIMITS);
+  // The key scrolls in the pane, so it takes focus: the arrow keys read it.
   const legend = make('div', 'flow-graph-legend'); legend.id = `flow-graph-legend-${Math.random().toString(36).slice(2, 8)}`;
+  legend.tabIndex = 0; legend.setAttribute('role', 'region'); legend.setAttribute('aria-label', 'Key to the flow graph');
   const requestAgain = button('Request stack', () => { if (requestKey) lightRequest(requestKey); canvas.focus({preventScroll: true}); }, 'Light the stack of the chosen request again', 'flow-graph-tool flow-graph-request-again');
   requestAgain.hidden = true;
-  const keyToggle = button('Key', () => setKey(!status.hasAttribute('data-key-open')), 'Show the key', 'flow-graph-tool flow-graph-key-toggle');
+  const keyToggle = button('Key', () => {
+    const opening = !status.hasAttribute('data-key-open');
+    setKey(opening);
+    if (opening) { legend.scrollTop = 0; legend.focus({preventScroll: true}); }
+  }, 'Show the key', 'flow-graph-tool flow-graph-key-toggle');
   keyToggle.setAttribute('aria-expanded', 'false'); keyToggle.setAttribute('aria-controls', legend.id);
   const setKey = isOpen => { status.toggleAttribute('data-key-open', isOpen); keyToggle.setAttribute('aria-expanded', String(isOpen)); };
-  status.addEventListener('keydown', event => { if (event.key === 'Escape' && status.hasAttribute('data-key-open')) { event.stopPropagation(); setKey(false); keyToggle.focus(); } });
   status.addEventListener('focusout', event => { if (event.relatedTarget && !status.contains(event.relatedTarget)) setKey(false); });
   // WebKit does not focus a clicked button, so focus alone never closes the
   // key there: any press outside it, or Escape anywhere in the view, does.
   host.ownerDocument?.addEventListener?.('pointerdown', event => { if (status.hasAttribute('data-key-open') && !legend.contains(event.target) && event.target !== keyToggle) setKey(false); }, true);
-  host.addEventListener('keydown', event => { if (event.key === 'Escape' && status.hasAttribute('data-key-open')) { event.stopPropagation(); setKey(false); } }, true);
-  const keyRow = (mark, label) => { const item = make('span', 'flow-graph-key'); item.append(mark, make('span', '', label)); legend.append(item); };
+  // The keyboard goes from the key back to its button, never to the page.
+  host.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !status.hasAttribute('data-key-open')) return;
+    event.stopPropagation(); setKey(false);
+    if (status.contains(event.target)) keyToggle.focus();
+  }, true);
+  // Two columns, side by side in a wide pane: what is drawn, then the rest.
+  let keyColumn = null, keyPart = null;
+  const addKeyColumn = () => { keyColumn = make('div', 'flow-graph-key-column'); legend.append(keyColumn); };
+  const keySection = title => { keyPart = make('section', 'flow-graph-key-section'); keyPart.append(make('h4', '', title)); keyColumn.append(keyPart); };
+  const keyRow = (mark, label) => { const item = make('span', 'flow-graph-key'); item.append(mark, make('span', '', label)); keyPart.append(item); };
   const keyTag = (text, tone, kind) => { const tag = make('b', 'flow-graph-key-tag', text); if (tone) tag.dataset.tone = tone; if (kind) tag.dataset.kind = kind; return tag; };
-  legend.append(make('h4', '', 'Edges'));
+  addKeyColumn();
+  keySection('Edges');
   for (const [family, label] of [['call', 'call'], ['async', 'await or posted task'], ['cross', 'crosses a frame, JS ↔ Wasm or into eval'], ['sink', 'request, navigation or cookie write'], ['omitted', 'frames omitted']]) keyRow(make('i', `flow-graph-key-line flow-graph-key-${family}`), label);
   keyRow(make('i', 'flow-graph-key-line flow-graph-key-glow'), 'the lit stack glows; edges off it fade');
-  legend.append(make('h4', '', 'Rows'));
+  keySection('Rows');
   keyRow(keyTag('call', 'call'), 'a mnemonic in its edge\u2019s colour');
   keyRow(keyTag('setTimeout', 'async'), 'an await or a posted task');
   keyRow(keyTag('; → frame', 'cross'), 'what a call crosses, after its callee');
   keyRow(keyTag('request', 'sink'), 'a request, navigation or cookie write it made');
-  legend.append(make('h4', '', 'Cards'));
+  keySection('Cards');
   // The kinds in one wrapped row: each tints its card's header and names
   // its pill.
   const kinds = make('div', 'flow-graph-key-kinds');
   for (const kind of ['javascript', 'eval', 'wasm', 'request', 'chain']) { const item = make('span', 'flow-graph-key-kind'); item.append(keyTag(FLOW_GRAPH_KIND_TAGS[kind].toUpperCase(), null, kind), make('span', '', FLOW_GRAPH_KIND_LABELS[kind])); kinds.append(item); }
   kinds.append(make('span', 'flow-graph-key-kinds-note', 'each tints its card\u2019s header'));
-  legend.append(kinds);
+  keyPart.append(kinds);
   keyRow(keyTag('18', 'badge'), 'distinct stacks that passed through the card');
   keyRow(make('i', 'flow-graph-key-mark'), 'dashed: an unresolved frame');
   keyRow(make('i', 'flow-graph-key-stub'), 'a dashed stub above: earlier async callers not recorded');
   keyRow(make('i', 'flow-graph-key-sample'), 'a dashed ring around it: the function a timeline sample is in');
-  legend.append(make('h4', '', 'Realms'));
+  addKeyColumn();
+  keySection('Realms');
   keyRow(make('i', 'flow-graph-key-band'), 'a band each, stacked in call order: a realm that calls or posts into another sits above it');
-  legend.append(make('h4', '', 'Keys'));
+  keySection('Keys');
   for (const [keys, label] of [['\u2190\u2191\u2192\u2193', 'move between cards'], ['J K', 'step through calls'], ['\u21a9', 'follow the call, or open'], ['\u232b', 'go back'], ['U', 'go to the caller'], ['O  S', 'open in Sources, copy call site'],
     ['I  F  M', 'details, center, minimap'], ['C  L', 'copy name, location'], ['V', 'lineage of the lit stack'], ['/', 'find'], ['0  +  \u2212', 'fit and zoom']]) keyRow(keyTag(keys, 'call'), label);
-  const keyLimits = make('p', '', FLOW_GRAPH_LIMITS); legend.append(keyLimits);
+  const keyLimits = make('p', '', FLOW_GRAPH_LIMITS); keyColumn.append(keyLimits);
   const detailsToggle = button('Details', () => setDetails(!detailsOpen), 'Show details', 'flow-graph-tool flow-graph-details-toggle');
   detailsToggle.setAttribute('aria-pressed', 'false');
   status.append(selectionText, requestAgain, summary, engineLabel, engineRun, triskelButton, limits, keyToggle, legend, detailsToggle);
@@ -316,7 +332,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
   // `triskelAll` sends every realm, whatever its size, until the session
   // changes or a run is stopped; `triskelWait` stops the elapsed seconds.
   let triskelAll = false, triskelRunning = false, triskelWait = null;
-  let collapse = true, expanded = new Set(), selected = -1, selectedRow = -1, highlight = null, highlightLabel = '', matches = [], matchSet = new Set(), matchIndex = -1, requestKey = null, shownRequest = '', visible = false;
+  let collapse = true, expanded = new Set(), selected = -1, selectedRow = -1, highlight = null, highlightLabel = '', matches = [], matchSet = new Set(), matchIndex = -1, requestKey = null, requestUnrecorded = false, shownRequest = '', visible = false;
   // The workspace's timeline mark: a Wasm function (and row) a sample points
   // to, apart from the selection. The selection last reported to onSelect.
   let mark = null, markTarget = null, reported = '', keyIndex = null, labelSides = null;
@@ -398,13 +414,15 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
     miniKey = ''; miniHighlightKey = '';
     syncToolsWidth();
     if (needsStart && layout && cssW > 1) { needsStart = false; start(); return; }
-    // A rail opening beside the stage never hides the card it was opened
-    // for: the view pans, at the same zoom, until the card's right edge is in
-    // view or its left edge would leave.
+    // A pane opening beside or under the stage never hides the selected card:
+    // the view pans, at the same zoom, until the card's right and bottom edges
+    // are in view or its left or top edge would leave.
     if (shown) {
       const box = nodeBox(selected), area = freeArea(), margin = 24;
-      const left = (box.x - view.x) * view.z - area.left - margin, over = (box.x + box.w - view.x) * view.z + margin - area.right;
-      if (over > 0 && left > 0) view.x += Math.min(over, left) / view.z;
+      const pan = (from, to, low, high) => Math.max(0, Math.min(to + margin - high, from - margin - low)) / view.z;
+      const x = (box.x - view.x) * view.z, y = (box.y - view.y) * view.z;
+      view.x += pan(x, x + box.w * view.z, area.left, area.right);
+      view.y += pan(y, y + box.h * view.z, area.top, area.bottom);
     }
     requestDraw();
   }
@@ -753,6 +771,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
     get matchSet() { return matchSet; }, set matchSet(value) { matchSet = value; },
     get matchIndex() { return matchIndex; }, set matchIndex(value) { matchIndex = value; },
     get requestKey() { return requestKey; }, set requestKey(value) { requestKey = value; },
+    get requestUnrecorded() { return requestUnrecorded; }, set requestUnrecorded(value) { requestUnrecorded = value; },
     get visible() { return visible; },
     get mark() { return mark; }, set mark(value) { mark = value; },
     get markTarget() { return markTarget; }, set markTarget(value) { markTarget = value; },
@@ -807,8 +826,10 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
   createFlowGraphInput(panel);
 
   return {
-    /** Shows the view for one session; loads it the first time or when the session changes. */
-    show({session: next, request = null, stacks = null}) {
+    /** Shows the view for one session; loads it the first time or when the
+     * session changes. `unrecorded` names a chosen request that no renderer
+     * recorded, so it has no stack to read. */
+    show({session: next, request = null, unrecorded = '', stacks = null}) {
       const wasVisible = visible;
       visible = true; host.hidden = false;
       // Tokens change only with the theme, which the observers above follow.
@@ -832,15 +853,17 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
         // asked for in another session does not carry over, and this
         // session's request is lit afresh.
         if (!first) intent = null;
-        shownRequest = '';
+        shownRequest = ''; requestKey = null; requestUnrecorded = false;
         as('host', notify);
       }
       // Evidence polls re-render Flow; only a newly chosen request moves
       // the highlight, so a card the researcher picked stays lit.
-      const requestText = request ? `${request.process}:${request.request}` : '';
+      const requestText = request ? `${request.process}:${request.request}` : unrecorded ? `unrecorded ${unrecorded}` : '';
       const newRequest = requestText !== shownRequest;
       shownRequest = requestText;
-      requestKey = request;
+      // A poll names the same request in a new object; the one whose stack is
+      // being read stays, or its answer would be dropped as another request's.
+      if (newRequest) requestKey = request;
       // The stage's size is the ResizeObserver's, except as the view appears.
       if (!wasVisible) resize();
       // Polls call show() often. An empty or failed graph asks again only
@@ -851,7 +874,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
       const more = stacks !== null && loadedStacks !== null && stacks > loadedStacks;
       if (settled && (!wasVisible || more)) load(true);
       else if (!model && !settled) load();
-      if (newRequest) as('host', () => showRequest(request));
+      if (newRequest) as('host', () => showRequest(request, Boolean(unrecorded)));
     },
     /** Hides the view. A read or layout in flight runs on in the pipeline
      * and lands while hidden, so showing the view again draws at once. */

@@ -66,7 +66,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 175] = [
+const UI_ASSETS: [&str; 180] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -78,6 +78,9 @@ const UI_ASSETS: [&str; 175] = [
     "block_graph_layout.js",
     "wasm_diff_view.css",
     "wasm_diff_view.js",
+    "wasm_comments.css",
+    "wasm_comments.js",
+    "wasm_carry.js",
     "graph_layout_client.js",
     "flow_graph.css",
     "flow_graph.js",
@@ -147,6 +150,8 @@ const UI_ASSETS: [&str; 175] = [
     "evidence_models_vm_opcodes.js",
     "evidence_models_vm_dispatch.js",
     "evidence_models_vm_workspace.js",
+    "evidence_records.js",
+    "evidence_observations.js",
     "evidence_package.js",
     "float32_inspector.js",
     "evidence_comparison.js",
@@ -615,6 +620,7 @@ impl App {
             "/api/recording/steps" => self.recording_steps_route(q).await?,
             "/api/recording/site" => self.recording_site_route(q).await?,
             "/api/recording/dispatchers" => self.recording_dispatchers_route(q).await?,
+            "/api/recording/source" => self.recording_source_route(q).await?,
             "/api/recording/locate" => self.recording_locate_route(q).await?,
             "/api/requests/har" => {
                 let credentials = q.credentials()?;

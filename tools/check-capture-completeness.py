@@ -476,6 +476,31 @@ def no_event_store(tools, folder):
     assert verdict["streams"]["reported"] == "0", verdict
 
 
+def stores_that_are_gone(tools, folder):
+    """A store the broker's stop record says it wrote is missed by name when it is not there."""
+    session = Session(tools, folder)
+    # The second record names the first as its parent, which is one link in the trace store.
+    records = bytearray(stream(1, 24))
+    struct.pack_into("<Q", records, 320 + 72, 1)
+    session.complete_session(bytes(records))
+    trace = session.root / "origin-trace.jsonl"
+    links = trace.read_bytes()
+    assert links.count(b"\n") == 1, links
+    assert read(session)["verdict"] == "complete"
+    for change, code in ((trace.unlink, "derived_store_missing"),
+                         (lambda: trace.write_bytes(b"x" * (len(links) - 1) + b"\n"),
+                          "derived_store_damaged")):
+        change()
+        found = cause_of(faulty(session, code), code)
+        assert found["certainty"] == "unproven" and found["file"] == trace.name, found
+        trace.write_bytes(links)
+        assert read(session)["verdict"] == "complete"
+    session.events.unlink()
+    verdict = faulty(session, "store_missing")
+    assert verdict["verdict"] == "incomplete", verdict
+    assert "events.jsonl" in cause_of(verdict, "store_missing")["message"], verdict
+
+
 def cleared_session(tools, folder):
     """A clear's journal line, as protocol/capture-completeness-v1.md writes it."""
     session = Session(tools, folder)
@@ -1602,6 +1627,20 @@ def a_complete_recording_is_judged_by_the_verifiers_report(tools, folder):
     shutil.rmtree(stream_folder)
     assert verify_recording(tools, session) == 0
 
+    # The report still says whole, and a file it was about is not what it was.
+    chunk = session.root / "recording" / "streams" / "1" / "0.rebr"
+    whole = chunk.read_bytes()
+    middle = len(whole) // 2
+    flipped = whole[:middle] + bytes([whole[middle] ^ 1]) + whole[middle + 1:]
+    for change, code in ((lambda: chunk.write_bytes(flipped), "recording_files_damaged"),
+                         (lambda: chunk.write_bytes(whole[:middle]), "recording_files_damaged"),
+                         (chunk.unlink, "recording_files_missing")):
+        change()
+        found = cause_of(faulty(session, code), code)
+        assert found["certainty"] == "loss" and "recording/streams/1/0.rebr" in found["message"], found
+        chunk.write_bytes(whole)
+        assert read(session)["verdict"] == "complete"
+
     # The recording was written again after the verifier ran: its report is not about it.
     manifest = session.root / "recording" / "manifest.json"
     report = session.root / "recording-verification.json"
@@ -1656,7 +1695,8 @@ def a_light_recording_is_never_complete(tools, folder):
     recording = verdict["recording"]
     assert (recording["light_recording"], recording["state"], recording["complete"],
             recording["inputs_only"], recording["whole_streams"]) == (True, "judged", False, True, "0"), recording
-    assert "whether every input value was held is not in this verdict" in verdict["qualifier"], verdict
+    assert verdict["qualifier"].endswith("for inputs marked as not kept, not by the decoder"), verdict
+    assert recording["inputs_checked"] is True, recording
 
     # A lost input makes a replay impossible, so it is a loss as in a complete recording.
     assert verify_recording(tools, session, browser_status=browser_status(session, announces_failed=1)) == 1
@@ -1768,7 +1808,8 @@ def main() -> int:
     skipped = {}
     scenarios = [clean_stop, burned_numbers, overclaimed_ledger, exclusions_only, capture_limits,
                  missing_end_record, drop_count, named_gap_is_no_drop, start_and_end_loss, broker_killed, receiver_killed,
-                 torn_last_line, missing_records, old_session, no_event_store, cleared_session,
+                 torn_last_line, missing_records, old_session, no_event_store,
+                 stores_that_are_gone, cleared_session,
                  full_disk, stop_record_that_lacks_a_group, broker_and_store_count_the_same_end_records,
                  two_spans_each_checked, drain_after_a_burst, end_record_after_the_signal,
                  sender_continues_after_the_signal, stop_before_the_connection_is_accepted,

@@ -70,6 +70,18 @@ export async function checkCollectionController(root, fixtureOnly = false) {
   ui.moveCollectionTreeSelection({key:'ArrowDown',currentTarget:document.activeElement,preventDefault(){}});assert.equal(state.collectionSelectedRequestId,2);assert.equal(document.activeElement.dataset.requestId,'2');
   ui.selectCollectionRequest(1);elements.collectionRequestBody.value='draft survives';state.collectionDraftDirty=true;
   const failed=ui.saveCollectionRequest();assert.equal(pending.length,1);pending.shift().resolve(Response.json({error:'Synthetic disk failure'},{status:503}));assert.equal(await failed,false);assert(state.collectionDraftDirty);assert.equal(elements.collectionRequestBody.value,'draft survives');assert.match(state.apiCollectionMessage,/Save could not be confirmed/);
+  assert.equal(elements.collectionRetry.hidden,false,'An unconfirmed save offers the reload it asks for');
+  // A refusal is decided before anything is written, so it says so and asks
+  // for no reload. The loaded collection stays the saved one.
+  state.apiCollectionEtag='"api-collection-3"';
+  for(const [status,error] of [[400,'Request header is a framing header, invalid, or duplicated.'],[413,'Synthetic size refusal']]){
+    const refused=ui.saveCollectionRequest();pending.shift().resolve(Response.json({error},{status}));assert.equal(await refused,false);
+    assert.equal(state.apiCollectionMessage,`Not saved: ${error.replace(/\.$/,'')}. The saved collection is unchanged and your edits are kept.`);
+    assert.equal(state.apiCollectionStatus,'error');assert(state.collectionDraftDirty);assert.equal(elements.collectionRequestBody.value,'draft survives');
+    assert.equal(elements.collectionRetry.hidden,true,'Nothing to load again after a refusal');assert.equal(state.apiCollectionEtag,'"api-collection-3"');
+  }
+  const unreadable=ui.saveCollectionRequest();pending.shift().resolve(new Response('<html>',{status:400}));assert.equal(await unreadable,false);
+  assert.match(state.apiCollectionMessage,/^Save could not be confirmed/,'An answer that is not a refusal document stays unconfirmed');
   const conflict=ui.saveCollectionRequest();pending.shift().resolve(Response.json({error:'Generation conflict'},{status:409}));await new Promise(resolve=>setTimeout(resolve,0));
   // The conflict reload belongs to the save: returning to the screen re-renders
   // with Save still disabled, and a second save is refused rather than run.
@@ -114,6 +126,25 @@ export async function checkCollectionController(root, fixtureOnly = false) {
   assert.equal(sent.requests.length,1500);assert.equal(sent.requests.find(request=>request.id===3).body.length,body.length);
   assert.equal(sent.requests.find(request=>request.id===3).headers[0].value.length,7+70*1024);
   const savedLarge=structuredClone(large);savedLarge.generation=10;largeRequest.resolve(Response.json(savedLarge));assert.equal(await largeSave,true);
-  assert.equal(actions.length,0,'Collection authoring never invokes browser actions');
-  console.log('PASS native-only Collection CRUD: drafts, folders, focus, failed/conflicting/removed saves, stale loads, no deadline, old limits and a collection of any size; no browser execution');
+  // The screen adds to such a collection like to any other: the empty state's
+  // button and the toolbar's are one action, and nothing counts toward a limit.
+  assert.equal(elements.collectionCount.textContent,'1,500');
+  const editor=app.indexOf('      for (const button of [elements.collectionNewRequest, elements.collectionEmptyNewRequest]) {'),editorEnd=app.indexOf('      elements.collectionFolderForm.addEventListener',editor);
+  assert(editor>=0&&editorEnd>editor);runInNewContext(app.slice(editor,editorEnd),Object.assign(context,{createCollectionRequest:ui.createCollectionRequest}));
+  assert.equal(ui.selectCollectionFolder(203),true,'A folder 200 levels deep');
+  for(const name of ['collectionNewRequest','collectionEmptyNewRequest','collectionNewFolder','collectionDuplicateRequest'])assert.notEqual(elements[name].disabled,true,name);
+  for(const name of ['collectionNewRequest','collectionEmptyNewRequest']){
+    elements[name].click();const post=pending.shift(),next=JSON.parse(post.options.body);
+    assert.equal(next.requests.length,state.apiCollection.requests.length+1,name);assert.equal(next.requests.at(-1).folder_id,203);
+    for(const button of ['collectionNewRequest','collectionEmptyNewRequest'])assert.equal(elements[button].disabled,true,'Both wait for the save');
+    post.resolve(Response.json({...structuredClone(state.apiCollection),generation:state.apiCollection.generation+1,
+      requests:next.requests.map(request=>({...request,created_at_ms:1000,updated_at_ms:1000}))}));
+    await new Promise(resolve=>setTimeout(resolve,0));assert.equal(state.collectionSelectedRequestId,next.requests.at(-1).id);
+  }
+  assert.equal(elements.collectionCount.textContent,'1,502');
+  assert.equal(ui.selectCollectionFolder(203),true);elements.collectionNewFolderName.value='One deeper';
+  const deeper=ui.createCollectionFolder();const deeperPost=JSON.parse(pending.shift().options.body);
+  assert.equal(deeperPost.folders.at(-1).parent_id,203);assert.equal(deeperPost.folders.length,state.apiCollection.folders.length+1);
+  assert.equal(actions.length,0,'Collection authoring never invokes browser actions');void deeper;
+  console.log('PASS native-only Collection CRUD: drafts, folders, focus, failed/refused/conflicting/removed saves, stale loads, no deadline, old limits, a collection of any size and adding to it from either button; no browser execution');
 }

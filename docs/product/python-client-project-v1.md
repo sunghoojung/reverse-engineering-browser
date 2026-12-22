@@ -1,12 +1,11 @@
 # Offline Python client projects v1
 
-Traffic and retained Repeater-run **Export…** dialogs expose both Python providers through **Format → Client project**, then **Runtime**. A redacted copy is selected initially; raw output requires an explicit policy choice. The UI and this CLI share the same generator; native ZIP validation accepts only the fixed Python layout.
-
 This optional repository export reuses one reviewed saved exact-request input,
 its immutable evidence and the existing configuration/response-check vocabulary.
-It produces a Python-only project using Requests or HTTPX. The native
-Go/JavaScript export and Save-panel archive are unchanged. This is one observed
-operation, not endpoint discovery, schema inference or a complete SDK.
+It produces a Python-only project using Requests or HTTPX. It is an offline
+command, like the [Go/JavaScript project](client-project-v1.md): the app's
+**Export…** does not offer it. This is one observed operation, not endpoint
+discovery, schema inference or a complete SDK.
 
 ## Export and use
 
@@ -39,9 +38,10 @@ the client refuses other provider versions before sending. Transitive dependency
 resolution is not a full lockfile. Export never installs
 packages or connects to a target. Copy the example configuration to `config.json`,
 review its contents and set `allowedOrigin`; only `python client.py --send`
-performs a request. The module also exposes `send_request` and typed `ClientError`
-with a code and optional bounded result; only literal `send=True` opts into a
-library send.
+performs a request. Without `config.json` the dry run uses the defaults and says
+that the file is missing, and `--send` stops with `missing_config`. The module
+also exposes `send_request` and typed `ClientError` with a code and optional
+bounded result; only literal `send=True` opts into a library send.
 
 ## Explicit timeout difference
 
@@ -66,8 +66,10 @@ and [HTTPX timeouts](https://www.python-httpx.org/advanced/timeouts/).
 
 Each deliberate call owns a fresh provider client, with TLS verification on,
 ambient environment/netrc/proxy configuration disabled, redirects disabled and
-transport retries set to zero. Original browser cookies/authentication are never
-loaded. A configured `SSLKEYLOGFILE` is rejected before importing the provider;
+transport retries set to zero. No browser cookie jar or saved login is loaded:
+`cookiePolicy` is `omit`. A `Cookie` or `Authorization` header in the reviewed
+request is sent as written, so remove it from `config.request` to send without
+it. A configured `SSLKEYLOGFILE` is rejected before importing the provider;
 this client will not silently write TLS secrets. Neither provider supports the
 optional Go browser-profile adapter or claims browser fingerprint parity.
 

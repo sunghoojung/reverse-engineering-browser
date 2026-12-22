@@ -369,6 +369,8 @@ function createSourceFactsController({getSource, onChange, onNavigate, protocol,
 
 function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
   const toggle = document.querySelector('#source-facts-toggle');
+  // An item of the closed More menu cannot take focus; the menu's summary can.
+  const focusToggle = () => (toggle.closest('details:not([open])')?.querySelector('summary') ?? toggle).focus();
   const details = document.querySelector('#source-facts-details');
   const container = document.querySelector('#source-facts-report');
   // The panel keeps one node per section and rebuilds a section only when what
@@ -437,7 +439,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
     const list = container.querySelector('.source-facts-list');
     if (list) list.setAttribute('aria-busy', String(model.pageStatus === 'loading'));
     for (const control of container.querySelectorAll('[data-facts-original]')) control.disabled = busy;
-    for (const control of container.querySelectorAll('[data-facts-view]')) control.disabled = model.status === 'loading';
+    for (const control of container.querySelectorAll('[data-facts-view]')) control.disabled = model.status === 'loading' || control.dataset.factsEnd !== undefined;
     if (busy && (focused === run || focused?.dataset.factsOriginal !== undefined)) cancel.focus({preventScroll: true});
     else if (!working && focused === cancel) run.focus({preventScroll: true});
     // Elapsed time is the progress of a request with no deadline.
@@ -468,7 +470,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
     const actions = node('div', '', 'source-facts-actions');
     const run = button('Analyze captured source', () => controller.load()); run.dataset.factsRun = '';
     const cancel = button('Cancel', () => controller.cancel()); cancel.dataset.factsCancel = '';
-    actions.append(run, cancel, button('Close', () => { details.open = false; controller.cancel(); toggle.focus(); }));
+    actions.append(run, cancel, button('Close', () => { details.open = false; controller.cancel(); focusToggle(); }));
     content.push(actions);
     sections.status = node('p', '', 'source-facts-status');
     sections.status.tabIndex = 0; sections.status.setAttribute('aria-label', 'Source facts status');
@@ -480,7 +482,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
   function renderCoverage(report) {
     if (!report) { rebuild(sections.coverage, []); return; }
     const {coverage, counts} = report;
-    const nodes = [node('p', `${coverage.status === 'complete' ? 'Complete within lexical-effects-v1 only' : coverage.status === 'partial' ? 'Partial coverage: unknown effects remain' : 'Analysis unavailable'} · whole artifact analyzed · ${counts.frontiers} unknown frontiers`, 'source-facts-coverage')];
+    const nodes = [node('p', `${coverage.status === 'complete' ? 'Complete within lexical-effects-v1 only' : coverage.status === 'partial' ? 'Partial coverage: unknown effects remain' : 'Analysis unavailable'} · whole artifact analyzed · ${counts.frontiers} unknown ${counts.frontiers === 1 ? 'frontier' : 'frontiers'}`, 'source-facts-coverage')];
     for (const message of coverage.diagnostics) nodes.push(node('p', message));
     nodes.push(node('p', 'The last successful facts remain visible for these exact original bytes.', 'source-facts-retained'));
     rebuild(sections.coverage, nodes);
@@ -549,7 +551,9 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
     const previous = button('Previous', () => move(Math.max(0, page.offset - sourceFactsPageRows)));
     const next = button('Next', () => move(page.offset + sourceFactsPageRows));
     previous.disabled = !page || page.offset === 0; next.disabled = !page || page.offset + sourceFactsPageRows >= page.total;
-    previous.dataset.factsView = ''; next.dataset.factsView = '';
+    // renderStatus disables every view control while a report is read; a page
+    // button at an end stays disabled after it.
+    for (const control of [previous, next]) { control.dataset.factsView = ''; if (control.disabled) control.dataset.factsEnd = ''; }
     pages.append(previous, next); nodes.push(pages);
     const list = node('div', '', 'source-facts-list');
     if (page) {
@@ -620,7 +624,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
   });
   details.addEventListener('keydown', event => {
     if (event.key === 'Escape' && (event.isComposing || event.keyCode === 229)) { event.stopPropagation(); return; }
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); details.open = false; controller.cancel(); toggle.focus(); }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); details.open = false; controller.cancel(); focusToggle(); }
   });
   details.addEventListener('toggle', () => { if (!details.open) controller.cancel(); toggle.setAttribute('aria-expanded', String(details.open)); });
   return {...controller, sync(source) { controller.sync(source); render(controller.model); }};

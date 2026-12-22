@@ -146,7 +146,9 @@ enum StoredEvidenceBackendChecks {
       precondition(save(query) == nil, query)
       let archive = (try JSONSerialization.jsonObject(with: Data(contentsOf: har)) as? [String: Any])?["log"] as? [String: Any]
       let summary = archive?["_reb"] as? [String: Any]
-      precondition(summary?["complete"] as? Bool == true && (archive?["entries"] as? [Any])?.isEmpty == false, "\(query): \(String(describing: archive))")
+      // Whole, though no entry is: these requests have no header or body record.
+      let entries = (archive?["entries"] as? [Any])?.count ?? 0
+      precondition(summary?["error"] is NSNull && entries > 0 && summary?["incomplete_entries"] as? Int == entries, "\(query): \(String(describing: archive))")
     }
     let before = try Data(contentsOf: har)
     let missingRow = save("rows=missing-row")

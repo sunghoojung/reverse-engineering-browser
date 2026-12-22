@@ -7,6 +7,8 @@
 //! sizes. A stream still being written is read the same way: its last chunk
 //! is measured again whenever a reader reaches the end of what it knew.
 use super::error::{Reason, Result, StreamError};
+use crate::file_stamp::Stamp;
+use crate::session_completeness::recording::{REPORT_FILE, was_recorded};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -71,7 +73,7 @@ impl WordSource for MemorySource {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestChunk {
     pub words: u64,
     /// `None` for a chunk the recorder still writes: its digest exists once
@@ -89,7 +91,7 @@ pub const STATES: [&str; 6] = [
     "lost",
 ];
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestStream {
     pub stream: u64,
     pub process_id: u64,
@@ -245,7 +247,7 @@ impl Manifest {
 }
 
 /// One chunk file as the reader last saw it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChunkMeta {
     pub number: u64,
     pub path: PathBuf,
@@ -257,14 +259,17 @@ pub struct ChunkMeta {
     /// The header's own count, 0 while the chunk is still written.
     pub header_words: u64,
     pub file_bytes: u64,
+    /// The state of the file these were read from.
+    pub stamp: Stamp,
     pub stream: u64,
     /// Why the header cannot be trusted, if so.
     pub damage: Option<String>,
 }
 
-fn parse_chunk(path: &Path, number: u64) -> Result<ChunkMeta> {
+pub fn parse_chunk(path: &Path, number: u64) -> std::io::Result<ChunkMeta> {
     let file = File::open(path)?;
-    let file_bytes = file.metadata()?.len();
+    let stamp = Stamp::of(&file.metadata()?);
+    let file_bytes = stamp.bytes;
     let mut meta = ChunkMeta {
         number,
         path: path.to_path_buf(),
@@ -272,6 +277,7 @@ fn parse_chunk(path: &Path, number: u64) -> Result<ChunkMeta> {
         words: 0,
         header_words: 0,
         file_bytes,
+        stamp,
         stream: 0,
         damage: None,
     };
@@ -322,18 +328,23 @@ fn parse_chunk(path: &Path, number: u64) -> Result<ChunkMeta> {
 
 /// What the reader last saw of a stream's chunk files, shared so a read does
 /// not copy a table of thousands of chunks.
-struct Table {
-    chunks: Vec<ChunkMeta>,
+#[derive(PartialEq, Eq)]
+pub struct Table {
+    pub chunks: Vec<ChunkMeta>,
     /// Chunks that form the unbroken run from word 0, and its words.
     run: usize,
     words: u64,
 }
 
+/// An open chunk file, by number and inode: a file put in a chunk's place is
+/// another file.
+type OpenChunk = ((u64, u64), Arc<File>);
+
 /// The chunks of one stream.
 pub struct StreamFiles {
     dir: PathBuf,
     table: Mutex<Arc<Table>>,
-    open: Mutex<Vec<(u64, Arc<File>)>>,
+    open: Mutex<Vec<OpenChunk>>,
     producer_gone: std::sync::atomic::AtomicBool,
     growing: std::sync::atomic::AtomicBool,
 }
@@ -374,9 +385,10 @@ impl StreamFiles {
         self.growing.store(growing, order);
     }
 
-    /// Looks at the directory again: new chunks, and the words of the one
-    /// still written. A chunk whose header says it is finished is not read
-    /// twice.
+    /// Looks at the directory again: new chunks, the words of the one still
+    /// written, and chunks that are gone or not the file they were. A chunk
+    /// whose header says it is finished is read again only when its file has
+    /// another stamp, so this costs one `stat` for each.
     pub fn refresh(&self) -> Result<()> {
         let mut numbers = Vec::new();
         match std::fs::read_dir(&self.dir) {
@@ -402,23 +414,43 @@ impl StreamFiles {
             let known = old
                 .chunks
                 .binary_search_by_key(&number, |chunk| chunk.number);
-            match known.map(|at| &old.chunks[at]) {
-                Ok(chunk) if chunk.header_words != 0 && chunk.damage.is_none() => {
-                    next.push(chunk.clone())
-                }
-                _ => next.push(parse_chunk(
-                    &self.dir.join(format!("{number}.rebr")),
-                    number,
-                )?),
-            }
+            let same = known.map(|at| &old.chunks[at]).ok().filter(|chunk| {
+                chunk.header_words != 0
+                    && std::fs::metadata(&chunk.path)
+                        .is_ok_and(|metadata| Stamp::of(&metadata) == chunk.stamp)
+            });
+            next.push(match same {
+                Some(chunk) => chunk.clone(),
+                None => match parse_chunk(&self.dir.join(format!("{number}.rebr")), number) {
+                    Ok(chunk) => chunk,
+                    // Removed since the folder was listed.
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                },
+            });
         }
         let (run, words) = contiguous(&next);
-        *self.table.lock().unwrap() = Arc::new(Table {
+        let next = Table {
             chunks: next,
             run,
             words,
-        });
+        };
+        // The same table is kept as it was, so a reader sees by its address
+        // that nothing changed.
+        if next != *old {
+            self.open.lock().unwrap().retain(|((number, inode), _)| {
+                next.chunks
+                    .iter()
+                    .any(|chunk| (chunk.number, chunk.stamp.inode) == (*number, *inode))
+            });
+            *self.table.lock().unwrap() = Arc::new(next);
+        }
         Ok(())
+    }
+
+    /// What was last seen of the files. The address changes when they do.
+    pub fn table(&self) -> Arc<Table> {
+        self.table.lock().unwrap().clone()
     }
 
     pub fn chunks(&self) -> Vec<ChunkMeta> {
@@ -432,15 +464,16 @@ impl StreamFiles {
     }
 
     fn file(&self, chunk: &ChunkMeta) -> Result<Arc<File>> {
+        let key = (chunk.number, chunk.stamp.inode);
         let mut open = self.open.lock().unwrap();
-        if let Some((_, file)) = open.iter().find(|(number, _)| *number == chunk.number) {
+        if let Some((_, file)) = open.iter().find(|(held, _)| *held == key) {
             return Ok(file.clone());
         }
         let file = Arc::new(File::open(&chunk.path)?);
         if open.len() == OPEN_FILES {
             open.remove(0);
         }
-        open.push((chunk.number, file.clone()));
+        open.push((key, file.clone()));
         Ok(file)
     }
 }
@@ -518,20 +551,35 @@ impl WordSource for StreamFiles {
 pub struct Recording {
     pub dir: PathBuf,
     pub manifest: Option<Manifest>,
-    /// Why `manifest.json` cannot be read, when it is there and cannot.
+    /// Why `manifest.json` cannot be read: it is damaged, or it is gone from a
+    /// recording that was closed.
     pub manifest_error: Option<String>,
     /// Stream numbers found as folders, ascending.
     pub folders: Vec<u64>,
 }
 
 impl Recording {
-    /// `None` when the session folder has no recording folder.
+    /// `None` when the session has no recording. A recording that was there and
+    /// is not now, or lost its manifest, is one that cannot be read.
     pub fn open(session: &Path) -> Result<Option<Recording>> {
         let dir = session.join("recording");
         if !dir.is_dir() {
-            return Ok(None);
+            return Ok(was_recorded(session).then(|| Recording {
+                dir,
+                manifest: None,
+                manifest_error: Some(format!(
+                    "the folder recording/ is gone, and {REPORT_FILE} says there was one"
+                )),
+                folders: Vec::new(),
+            }));
         }
         let (manifest, manifest_error) = match Manifest::read(&dir) {
+            Ok(None) if was_recorded(session) => (
+                None,
+                Some(format!(
+                    "recording/manifest.json is gone, and {REPORT_FILE} read one"
+                )),
+            ),
             Ok(manifest) => (manifest, None),
             Err(error) if error.reason == Reason::Container => (None, Some(error.message)),
             Err(error) => return Err(error),

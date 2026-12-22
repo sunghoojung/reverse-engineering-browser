@@ -152,6 +152,7 @@ async function loadHarness(root) {
       renderVmOpcodeWorkspaceInPlace: noop, investigationRevision: 0,
       requestAnimationFrame: noop, renderDebugger: noop, renderSources: noop, selectedSource: () => null,
       renderRequests: noop, updateSelectionSummary: noop, renderInspector: noop, renderRuntimeHookTraffic: noop,
+      sourceDisplayName: artifact => artifact.url || `artifact ${artifact.artifact_id}`,
       selectArtifact: (...args) => sourceSelections.push(args)
     });
     Object.assign(fixture, api);

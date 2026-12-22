@@ -20,6 +20,7 @@ pub const MARKER: i64 = 8;
 
 pub const TOO_LONG: &str = "longer than any record";
 pub const NOT_A_RECORD: &str = "not a valid record";
+pub const CUT_OFF: &str = "the last line, cut off before its end";
 
 /// Records that the line at `[start, end)` was left out, and why. The first
 /// reason of a line stands.

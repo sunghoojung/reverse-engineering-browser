@@ -134,11 +134,66 @@ export async function checkNotebookCore(root) {
   assert.equal(await slowBody.load(), null); assert.equal(slowBody.model.busy, false, 'Body deadline does not wait for a stalled producer cleanup');
   for (const path of ['apps/origin-trace-backend/src/app.rs', 'apps/research-ui/macos/OriginTraceApp.swift', 'scripts/build-research-app.sh', 'apps/research-ui/index.html'])
     assert((await readFile(join(root, path), 'utf8')).includes('investigation_notebook.js'), path);
+  await checkNotebookStoredRecords(root);
   await checkNotebookController(root);
   console.log('PASS notebook closed document, full scoped fingerprints, unknown extension refusal, async receiving guard, private library preservation, save receipts, cancellation/uncertainty, conflict and deadline (not rendered QA)');
 }
 
 
+// Version 3 records, and records older than the newest window. All synthetic.
+const version3 = (sequence, type, fields) => ({protocol_version: 3, session_id: '11', sequence_number: sequence, monotonic_time_ns: `${sequence}000`,
+  process_id: 17, thread_id: 4, tab_id: 2, navigation_id: '0', frame_id: '17', artifact_id: '0', parent_event_id: '0', request_id: '0',
+  browser_context_id_high: '0', browser_context_id_low: '0', encoded_data_length: '0', decoded_body_length: '0', status_code: 0, error_code: 0,
+  resource_type: 0, flags: 0, initiator_request_id: 0, initiator_process_id: 0, payload_truncated: false, type, ...fields});
+const payload = text => ({payload_size: Buffer.byteLength(text), payload_encoding: 'hex', payload: Buffer.from(text).toString('hex')});
+export async function checkNotebookStoredRecords(root) {
+  const {api} = await notebookModels(root);
+  const request = version3('41', 'request_started', {category: 'network', request_id: '91', scheme_class: 1, loader_kind: 1, ...payload('GET fixture.invalid')});
+  // The backend sends the decoded sample beside the stored record.
+  const words = [3 | 128 << 16, 23, 595, 1023, 1, 5119], sample = Buffer.alloc(128);
+  words.forEach((word, index) => sample.writeUInt32LE(word >>> 0, index * 4));
+  const wasm = version3('42', 'wasm_dispatch_observation', {category: 'vm', artifact_id: '7', payload_size: 128, payload_encoding: 'hex', payload: sample.toString('hex')});
+  const sent = {...wasm, wasm_observation: {status: 'decoded', function_index: 23, module_byte_offset: 595, selector: 1023, table_count: 1, sample_index: 5119}};
+  assert(api.eventCanonical(request).includes('"scheme_class":1'), 'A version 3 request keeps its scheme and loader in its fingerprint');
+  assert.equal(api.eventCanonical(sent), api.eventCanonical(wasm), 'What the backend derives from the payload is not part of the stored record');
+  assert.throws(() => api.eventCanonical({...request, scheme_label: 'https'}), /identity/, 'A field nobody declared is still refused');
+
+  // Neither record is in the newest window: both are read from the store.
+  let stored = {41: [request], 42: [sent]}, reads = [], events = [];
+  const readRecord = async (reference, signal) => {reads.push([reference.session, reference.process, reference.sequence, signal]); return stored[reference.sequence];};
+  const context = () => ({events, artifacts: [], readRecord}), windowOnly = () => ({events, artifacts: []});
+  for (const record of [request, sent]) {
+    const reference = copy(await api.eventReference(record, context)), {signal} = new AbortController();
+    const ready = await api.resolve(reference, context, signal);
+    assert.equal(ready.status, 'ready', `${record.type} outside the window is verified in the store`);
+    assert.deepEqual(reads.at(-1), ['11', '17', record.sequence_number, signal], 'The read names one record and can be stopped');
+    assert(api.stillMatches(reference, ready, context));
+    events = [{...record, status_code: 201}];
+    assert.equal(api.stillMatches(reference, ready, context), false, 'A different record that arrived in the window meanwhile is not accepted');
+    events = [];
+    await assert.rejects(api.eventReference(record, windowOnly), /missing/, 'Without a store read the window still decides');
+    const outside = await api.resolve(reference, windowOnly);
+    assert.equal(outside.status, 'missing'); assert.match(outside.message, /outside the retained window/);
+  }
+  const reference = await api.eventReference(request, context), before = reads.length;
+  events = [request];
+  assert.equal((await api.resolve(reference, context)).status, 'ready'); assert.equal(reads.length, before, 'A record in the window is not read again');
+  events = [];
+  stored = {41: [{...request, status_code: 503}]}; assert.equal((await api.resolve(reference, context)).status, 'changed');
+  stored = {41: [request, {...request}]}; assert.equal((await api.resolve(reference, context)).status, 'ambiguous');
+  stored = {41: []}; const gone = await api.resolve(reference, context);
+  assert.equal(gone.status, 'missing'); assert.match(gone.message, /not in the stored session/, 'Absence is claimed only after the store answered');
+  const failed = await api.resolve(reference, () => ({events, artifacts: [], readRecord: async () => {throw new Error('fixture store is busy');}}));
+  assert.equal(failed.status, 'unavailable', 'A failed read is not reported as absence'); assert.match(failed.message, /fixture store is busy/);
+
+  // The whole window and catalog count, not their first or last 5,000 entries.
+  events = [request, ...Array.from({length: 5000}, (_, index) => version3(String(index + 100), 'request_started', {category: 'network', ...payload('GET fixture.invalid')}))];
+  assert.equal((await api.resolve(reference, windowOnly)).status, 'ready');
+  const artifact = {session_id: '11', artifact_id: '7', sha256: 'a'.repeat(64), byte_size: 90, kind: 'javascript'};
+  const catalog = [...Array.from({length: 5000}, (_, index) => ({...artifact, artifact_id: String(index + 100)})), artifact];
+  assert.equal((await api.resolve(api.artifactReference(artifact), () => ({events: [], artifacts: catalog}))).status, 'ready');
+  console.log('PASS notebook version 3 records: scheme and loader fingerprinted, derived fields left out, records outside the window verified in the store, missing/changed/ambiguous/unreadable told apart (production module, not rendered QA)');
+}
 
 // Explicit real-store check. The caller supplies the built backend; the normal
 // browser fixture never presents its synthetic store as disk persistence proof.
@@ -213,11 +268,39 @@ export async function checkNotebookController(root) {
   const {api, empty, validateLibrary} = await notebookModels(root, {document, window: {addEventListener() {}}, location: {protocol: 'http:'}});
   let library = fixtureLibrary(empty), failContext = false, posts = 0, opened = 0, hold = false, release;
   const original = copy(library.files), artifact = {session_id: '11', artifact_id: '7', sha256: 'a'.repeat(64), byte_size: 90, kind: 'javascript'};
+  let selection = {kind: 'artifact', artifact, range: {start: 1, end: 4}}, readRecord = async () => [], openReference = () => {opened++; return true;};
   const fetcher = async (_url, options = {}) => {if (hold) await new Promise(resolve => {release = resolve;}); if (options.method === 'POST') {posts++; library = replaceLibrary(library, JSON.parse(options.body));} return Response.json(library);};
   const ui = api.mount({button, protocol: 'http:', validateLibrary, fetcher,
-    getContext: () => {if (failContext) throw new Error('Authored unavailable retained window'); return {artifacts: [artifact], events: [baselineEvent()]};},
-    getSelection: () => ({kind: 'artifact', artifact, range: {start: 1, end: 4}}), openReference: () => {opened++; return true;}});
+    getContext: () => {if (failContext) throw new Error('Authored unavailable retained window'); return {artifacts: [artifact], events: [baselineEvent()], readRecord: (reference, signal) => readRecord(reference, signal)};},
+    getSelection: () => selection, openReference: (...values) => openReference(...values)});
   const node = id => document.body.querySelector(`#notebook-${id}`);
+  // An observation older than the newest window: read to pin it, read again to
+  // save and open it, and stopped by whatever the reader does next.
+  async function checkStoredPin() {
+    const older = {...baselineEvent(), sequence_number: '8'}, reads = [], until = async (done, reason) => {
+      for (let turn = 0; turn < 200 && !done(); turn++) await new Promise(resolve => setTimeout(resolve, 1));
+      assert(done(), reason);
+    };
+    selection = {kind: 'event', event: older}; readRecord = async reference => {reads.push(reference.sequence); return [older];};
+    await node('add').fire('click'); await node('editor').fire('submit');
+    assert.deepEqual(reads, ['8', '8'], 'The stored record is checked when it is pinned and again before the save');
+    assert.deepEqual(JSON.parse(library.files[2].content).pins.map(pin => pin.reference.sequence), [undefined, '8']);
+    let answer, still, signal;
+    readRecord = (_reference, owner) => {signal = owner; return new Promise(resolve => {answer = resolve;});};
+    const stopped = node('open').fire('click'); await until(() => answer, 'Opening reads the stored record');
+    await node('cancel').fire('click'); assert.equal(signal.aborted, true, 'Stop ends the read');
+    answer([older]); await stopped; assert.equal(ui.dialog.open, true, 'A stopped check opens nothing');
+    readRecord = async () => [older];
+    let finish; openReference = (reference, token, current) => {still = current; assert.equal(reference.sequence, '8'); assert.equal(token, api.eventCanonical(older)); return new Promise(resolve => {finish = resolve;});};
+    const refused = node('open').fire('click'); await until(() => finish, 'A verified record goes to its view');
+    assert.equal(still(), true); finish(false); await refused;
+    assert.equal(ui.dialog.open, true, 'A view that could not open the record leaves the notebook up'); assert(node('cancel').hidden);
+    finish = null; const accepted = node('open').fire('click'); await until(() => finish, 'Open can be tried again');
+    finish(true); await accepted; assert.equal(ui.dialog.open, false);
+    await ui.show(); await document.body.querySelector('[data-pin-id="3"]').fire('click');
+    await node('delete-pin').fire('click'); await node('delete-pin').fire('click'); assert.equal(JSON.parse(library.files[2].content).pins.length, 1);
+    selection = {kind: 'artifact', artifact, range: {start: 1, end: 4}};
+  }
   await ui.show(); node('new-name').value = 'Mounted case'; await document.body.querySelector('.notebook-create').fire('submit');
   assert.equal(library.files.length, 3); await node('add').fire('click');
   node('pin-name').value = 'Mounted source'; await node('pin-name').fire('input'); node('pin-note').value = 'Authored note'; await node('pin-note').fire('input');
@@ -232,6 +315,7 @@ export async function checkNotebookController(root) {
   assert(node('cancel').hidden, 'Rejected verification releases busy state and preserves the editor'); assert.equal(node('save').disabled, false);
   failContext = false; await node('editor').fire('submit'); assert.equal(JSON.parse(library.files[2].content).pins.length, 2);
   await node('delete-pin').fire('click'); await node('delete-pin').fire('click'); assert.equal(JSON.parse(library.files[2].content).pins.length, 1);
+  await checkStoredPin();
   hold = true; const refresh = node('refresh').fire('click'); await Promise.resolve();
   assert.equal(ui.hasUnsavedWork(), false, 'Loading the library is not unsaved work');
   assert.equal(document.activeElement, node('cancel'));

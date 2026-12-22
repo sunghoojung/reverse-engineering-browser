@@ -12,7 +12,7 @@ import {network,savedRequests} from './saved-traffic-fixture.mjs';
 const root = resolve(new URL('..',import.meta.url).pathname);
 const code = await Promise.all(['traffic_view.js','traffic_view_rows.js','traffic_view_coverage.js','captured_client_templates.js','captured_client.js','captured_export_dialog.js'].map(name=>readFile(join(root,'apps/research-ui',name),'utf8')));
 const globals = {TextEncoder,TextDecoder,Uint8Array,URL,atob,btoa,AbortController,setTimeout,clearTimeout};
-const api = runInNewContext(code.join('\n')+'\n;({capturedRequestIdentity,capturedClientCapture,capturedClientRun,capturedClientProject,capturedClientZip,capturedClientIssues,capturedClientSend})',globals);
+const api = runInNewContext(code.join('\n')+'\n;({capturedRequestIdentity,capturedClientCapture,capturedClientProject,capturedClientZip,capturedClientIssues,capturedClientSend})',globals);
 const copy = value => JSON.parse(JSON.stringify(value));
 const inputBody = '\ufeff雪\r\n{"duplicate":1,"duplicate":2,"inert":"${process.exit()} ` </script>"}';
 function fixture(url = 'https://example.test/a%2Fb?x=1&%78=2&empty=&q=a+b&q=a%20b') {
@@ -41,7 +41,7 @@ const capture = value => api.capturedClientCapture(requests(value)[0]);
 }
 const base = fixture(), original = JSON.stringify(base), source = capture(base);
 assert.deepEqual(copy(source.input),{method:'POST',url:base.requests[0].url,headers:base.requests[0].request.headers,body:inputBody,timeout_ms:15000});
-assert.equal(source.problems.length,0);assert.equal(source.templateProblems.length,0);
+assert.equal(source.problems.length,0);
 const raw = api.capturedClientProject(source,'raw'), redacted = api.capturedClientProject(source,'redacted_copy');
 const file = (project,path) => project.files.find(item=>item.path==='reb-client-project/'+path).text;
 assert.deepEqual(JSON.parse(file(raw,'evidence/capture.json')).record,base.requests[0]);
@@ -114,7 +114,7 @@ for (const header of [['Authorization','Bearer synthetic-only'],['Cookie','sid=s
 }
 for (const text of ['{{variable}}','{{=escaped}}']) {
   const value=fixture();value.requests[0].request.body.text=text;const selected=capture(value);
-  assert.equal(selected.problems.length,0);assert.equal(selected.templateProblems.length,1);
+  assert.equal(selected.problems.length,0);
   assert.equal(JSON.parse(file(api.capturedClientProject(selected,'raw'),'requests/request-001.json')).body,text);
 }
 for (const path of ['../escape','reb-client-project/../escape','reb-client-project/.','reb-client-project/a\\b','reb-client-project/a:stream','reb-client-project/trailing.','reb-client-project//empty']) {
@@ -124,17 +124,7 @@ assert.throws(()=>api.capturedClientZip([{path:'reb-client-project/a',text:'a'},
 assert.throws(()=>api.capturedClientZip(Array.from({length:17},(_,i)=>({path:'reb-client-project/'+i,text:''}))),/count/);
 assert.throws(()=>api.capturedClientZip([{path:'reb-client-project/a',text:'x'.repeat(1048577)}]),/bound/);
 assert.throws(()=>api.capturedClientProject(source,'other'),/Choose/);
-const run={id:7,started_at_ms:123,request:{...copy(source.input),headers:source.input.headers.map(([name,value])=>({name,value}))},
-  resolved_request:{...copy(source.input),headers:source.input.headers.map(([name,value])=>({name,value}))},
-  response:{status:200,url:source.input.url,headers:[{name:'X-Response',value:'response-secret'}],body:'response-secret',body_sha256:'digest',error:'private-error'}};
-const runSource=api.capturedClientRun(run,'isolated-context',{identity:source.identity,evidence:source.evidence,relation:'Reviewed draft source; client normalization applies.'});
-const runRaw=api.capturedClientProject(runSource,'raw'),runCopy=api.capturedClientProject(runSource,'redacted_copy');
-assert.deepEqual(JSON.parse(file(runRaw,'evidence/repeater-run.json')).run,copy(run));
-assert.deepEqual(JSON.parse(file(runRaw,'evidence/capture.json')).record,base.requests[0]);
-assert(!file(runCopy,'evidence/repeater-run.json').includes('response-secret'));
-assert(!file(runCopy,'evidence/repeater-run.json').includes('private-error'));
-assert.equal(api.capturedClientProject(api.capturedClientRun(run,'ctx'),'raw').provenance.capture_identity,null);
-console.log('PASS exact capture/run evidence, structured project layout, redacted-copy immutability, unsupported input matrix and deterministic safe bounded ZIP');
+console.log('PASS exact capture evidence, structured project layout, redacted-copy immutability, unsupported input matrix and deterministic safe bounded ZIP');
 
 await checkGeneratedProject();
 await checkConfiguredProject();
@@ -259,7 +249,6 @@ syncBuiltinESMExports();
     assert.notEqual(result.code,0);assert.match(result.stderr,/^timeout:/m);
     assert.equal(receivedWithoutTimeout(),5,'Already-aborted transport must not send');
     const output=join(root,'build/client-project-qa');await mkdir(output,{recursive:true});
-    await writeFile(join(output,'authored-example.zip'),raw.bytes);
     await writeFile(join(output,'validation.json'),JSON.stringify({status:'passed',fixture:'authored loopback only',requests:seen.length,checks:['ZIP CRC and extraction','generated syntax','default dry run','exact method/query/header/text body','origin gate','manual redirect','timeout without retry','bounded response','credential refusal','redacted explicit configuration']},null,2)+'\n');
   } finally {
     server.closeAllConnections();await new Promise(done=>server.close(done));

@@ -11,7 +11,7 @@
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 use crate::{
     error::{Code, Error, Result},
-    native_input::Rect,
+    native_input::{Rect, ScreenLayout},
 };
 
 pub const WIDTH_DEFAULT: u32 = 1024;
@@ -118,6 +118,79 @@ pub fn label_cells(number: u64) -> (Vec<(u32, u32)>, u32, u32) {
     (cells, digits.len() as u32 * 4 - 1, 5)
 }
 
+/// The area two boxes share.
+fn shared(a: &Rect, b: &Rect) -> f64 {
+    let width = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+    let height = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+    width.max(0.0) * height.max(0.0)
+}
+
+/// Where each box's label of the given size goes in an image `width` by
+/// `height`, both counted down from the top-left: against the outside of its
+/// box, so the text of the control stays readable, and off the other boxes,
+/// the labels and the page's `texts` where there is room. Only a box that
+/// leaves no room around it has its label inside.
+pub fn place_labels(
+    boxes: &[(Rect, f64, f64)],
+    texts: &[Rect],
+    width: f64,
+    height: f64,
+) -> Vec<Rect> {
+    let mut placed: Vec<Rect> = Vec::with_capacity(boxes.len());
+    for (index, (frame, label_width, label_height)) in boxes.iter().enumerate() {
+        let (left, top) = (frame.x, frame.y);
+        let (right, bottom) = (left + frame.width, top + frame.height);
+        let (end, foot) = (right - label_width, bottom - label_height);
+        let middle = left + (frame.width - label_width) / 2.0;
+        let in_image = |(x, y): (f64, f64)| Rect {
+            x: x.clamp(0.0, (width - label_width).max(0.0)),
+            y: y.clamp(0.0, (height - label_height).max(0.0)),
+            width: *label_width,
+            height: *label_height,
+        };
+        let outside = [
+            (left, top - label_height),
+            (end, top - label_height),
+            (middle, top - label_height),
+            (left, bottom),
+            (end, bottom),
+            (middle, bottom),
+            (left - label_width, top),
+            (right, top),
+            (left - label_width, foot),
+            (right, foot),
+        ];
+        // Text usually starts at the left.
+        let inside = [(end, top), (end, foot), (left, foot), (left, top)];
+        let spots = outside
+            .map(in_image)
+            .into_iter()
+            .filter(|spot| shared(spot, frame) == 0.0)
+            .chain(inside.map(in_image));
+        let mut best: Option<(f64, Rect)> = None;
+        for spot in spots {
+            // Its own box counts most: that is the text it names.
+            let covered = boxes
+                .iter()
+                .enumerate()
+                .map(|(other, (frame, ..))| {
+                    shared(&spot, frame) * if other == index { 3.0 } else { 1.0 }
+                })
+                .chain(placed.iter().map(|label| shared(&spot, label) * 2.0))
+                .chain(texts.iter().map(|text| shared(&spot, text)))
+                .sum::<f64>();
+            if best.as_ref().is_none_or(|(least, _)| covered < *least) {
+                best = Some((covered, spot));
+            }
+            if covered == 0.0 {
+                break;
+            }
+        }
+        placed.extend(best.map(|(_, spot)| spot));
+    }
+    placed
+}
+
 fn denied() -> Error {
     let named = crate::native_input::grant_subject();
     Error::conflict(format!(
@@ -142,21 +215,16 @@ pub fn granted() -> Result<()> {
     }
 }
 
-/// Captures the page of the capture browser `pid`. `viewport` is the page in
-/// screen points; `refs` are frames relative to it.
-pub fn capture(
-    pid: i32,
-    viewport: Rect,
-    request: &ShotRequest,
-    refs: &[(u64, Rect)],
-) -> Result<Shot> {
+/// Captures the page of the capture browser `pid`, with the refs of `layout`
+/// drawn on it.
+pub fn capture(pid: i32, layout: &ScreenLayout, request: &ShotRequest) -> Result<Shot> {
     #[cfg(target_os = "macos")]
     {
-        mac::capture(pid, viewport, request, refs)
+        mac::capture(pid, layout, request)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (pid, viewport, request, refs);
+        let _ = (pid, layout, request);
         Err(
             Error::conflict("Screenshots are available only on macOS. Nothing was captured.")
                 .with_code(Code::DependencyUnavailable),
@@ -417,13 +485,7 @@ mod mac {
     }
 
     /// Scales the page image into a new bitmap and draws the ref labels.
-    fn render(
-        source: CFTypeRef,
-        width: u32,
-        height: u32,
-        viewport: &Rect,
-        refs: &[(u64, Rect)],
-    ) -> Option<Owned> {
+    fn render(source: CFTypeRef, width: u32, height: u32, layout: &ScreenLayout) -> Option<Owned> {
         let a = api();
         let space = Owned(unsafe { (a.device_rgb)() });
         let context = Context(unsafe {
@@ -454,46 +516,52 @@ mod mac {
                 source,
             );
         }
-        let scale = w / viewport.width.max(1.0);
+        let scale = w / layout.viewport.width.max(1.0);
         let cell = if width >= 1024 { 2.0 } else { 1.5 };
-        for (number, frame) in refs {
-            // Core Graphics counts y up from the bottom.
-            let rect = CGRect {
-                x: frame.x * scale,
-                y: h - (frame.y + frame.height) * scale,
-                width: frame.width * scale,
-                height: frame.height * scale,
-            };
-            let (cells, columns, rows) = label_cells(*number);
-            let label_width = (f64::from(columns) + 2.0) * cell;
-            let label_height = (f64::from(rows) + 2.0) * cell;
-            let left = rect.x.clamp(0.0, (w - label_width).max(0.0));
-            let top = (rect.y + rect.height).clamp(label_height, h);
+        let scaled = |frame: &Rect| Rect {
+            x: frame.x * scale,
+            y: frame.y * scale,
+            width: frame.width * scale,
+            height: frame.height * scale,
+        };
+        let boxes = layout
+            .refs
+            .iter()
+            .map(|(number, frame)| {
+                let (_, columns, rows) = label_cells(*number);
+                (
+                    scaled(frame),
+                    (f64::from(columns) + 2.0) * cell,
+                    (f64::from(rows) + 2.0) * cell,
+                )
+            })
+            .collect::<Vec<_>>();
+        let texts = layout.texts.iter().map(scaled).collect::<Vec<_>>();
+        let labels = place_labels(&boxes, &texts, w, h);
+        // Core Graphics counts y up from the bottom.
+        let flipped = |rect: &Rect| CGRect {
+            x: rect.x,
+            y: h - rect.y - rect.height,
+            width: rect.width,
+            height: rect.height,
+        };
+        for (((number, _), (frame, ..)), label) in layout.refs.iter().zip(&boxes).zip(&labels) {
+            let (cells, ..) = label_cells(*number);
             unsafe {
                 (a.stroke_color)(context.0, 0.92, 0.44, 0.57, 1.0);
                 (a.line_width)(context.0, 2.0);
-                (a.stroke_rect)(context.0, rect);
+                (a.stroke_rect)(context.0, flipped(frame));
                 (a.fill_color)(context.0, 0.92, 0.44, 0.57, 1.0);
-                (a.fill_rect)(
-                    context.0,
-                    CGRect {
-                        x: left,
-                        y: top - label_height,
-                        width: label_width,
-                        height: label_height,
-                    },
-                );
+                (a.fill_rect)(context.0, flipped(label));
                 (a.fill_color)(context.0, 1.0, 1.0, 1.0, 1.0);
                 for (column, row) in cells {
-                    (a.fill_rect)(
-                        context.0,
-                        CGRect {
-                            x: left + (f64::from(column) + 1.0) * cell,
-                            y: top - (f64::from(row) + 2.0) * cell,
-                            width: cell,
-                            height: cell,
-                        },
-                    );
+                    let lit = Rect {
+                        x: label.x + (f64::from(column) + 1.0) * cell,
+                        y: label.y + (f64::from(row) + 1.0) * cell,
+                        width: cell,
+                        height: cell,
+                    };
+                    (a.fill_rect)(context.0, flipped(&lit));
                 }
             }
         }
@@ -559,13 +627,9 @@ mod mac {
         Ok(())
     }
 
-    pub fn capture(
-        pid: i32,
-        viewport: Rect,
-        request: &ShotRequest,
-        refs: &[(u64, Rect)],
-    ) -> Result<Shot> {
+    pub fn capture(pid: i32, layout: &ScreenLayout, request: &ShotRequest) -> Result<Shot> {
         granted()?;
+        let viewport = layout.viewport;
         let a = api();
         let window = window(pid, &viewport).ok_or_else(|| {
             Error::conflict(
@@ -602,7 +666,7 @@ mod mac {
                 return Err(Error::conflict("The page has no visible area to capture.")
                     .with_code(Code::TargetUnavailable));
             }
-            let image = render(source.0, width, height, &viewport, refs)
+            let image = render(source.0, width, height, layout)
                 .ok_or_else(|| Error::new(500, "The screenshot could not be drawn"))?;
             let qualities: &[f64] = match request.format {
                 Format::Jpeg => &JPEG_QUALITIES,
@@ -653,6 +717,76 @@ mod tests {
         assert_eq!(columns, 7);
         // The zero starts after one blank column.
         assert!(cells.contains(&(4, 0)) && !cells.iter().any(|(column, _)| *column == 3));
+    }
+
+    #[test]
+    fn labels_stay_off_the_text_of_the_controls_they_name() {
+        let rect = |x: f64, y: f64, width: f64, height: f64| Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        let beside = |boxes: &[Rect], texts: &[Rect]| {
+            let boxes = boxes
+                .iter()
+                .map(|frame| (*frame, 18.0, 14.0))
+                .collect::<Vec<_>>();
+            place_labels(&boxes, texts, 400.0, 300.0)
+        };
+        let place = |boxes: &[Rect]| beside(boxes, &[]);
+        // Above its box where there is room, below it at the page's top.
+        assert_eq!(
+            place(&[rect(50.0, 100.0, 60.0, 20.0)]),
+            [rect(50.0, 86.0, 18.0, 14.0)]
+        );
+        assert_eq!(
+            place(&[rect(50.0, 0.0, 60.0, 20.0)]),
+            [rect(50.0, 20.0, 18.0, 14.0)]
+        );
+        // A checkbox under a heading, with its own words to its right: the
+        // label goes below.
+        assert_eq!(
+            beside(
+                &[rect(50.0, 100.0, 16.0, 16.0)],
+                &[rect(50.0, 80.0, 90.0, 18.0), rect(68.0, 99.0, 60.0, 18.0)]
+            ),
+            [rect(50.0, 116.0, 18.0, 14.0)]
+        );
+        // A tight column of controls, then a tight row, a control as small
+        // as its label and one at each edge: no label is on any box.
+        let boxes = [
+            rect(50.0, 40.0, 60.0, 18.0),
+            rect(50.0, 60.0, 60.0, 18.0),
+            rect(50.0, 80.0, 60.0, 18.0),
+            rect(200.0, 100.0, 40.0, 20.0),
+            rect(242.0, 100.0, 40.0, 20.0),
+            rect(284.0, 100.0, 40.0, 20.0),
+            rect(150.0, 200.0, 13.0, 13.0),
+            rect(0.0, 280.0, 60.0, 20.0),
+            rect(390.0, 200.0, 10.0, 20.0),
+        ];
+        let labels = place(&boxes);
+        assert_eq!(labels.len(), boxes.len());
+        for (index, label) in labels.iter().enumerate() {
+            assert!(
+                boxes.iter().all(|frame| shared(label, frame) == 0.0),
+                "{index}"
+            );
+            assert!(
+                labels[..index]
+                    .iter()
+                    .all(|other| shared(label, other) == 0.0),
+                "{index}"
+            );
+            assert!(label.x >= 0.0 && label.x + label.width <= 400.0);
+            assert!(label.y >= 0.0 && label.y + label.height <= 300.0);
+        }
+        // A box as large as the page has no outside; its corner is used.
+        assert_eq!(
+            place(&[rect(0.0, 0.0, 400.0, 300.0)]),
+            [rect(382.0, 0.0, 18.0, 14.0)]
+        );
     }
 
     #[test]

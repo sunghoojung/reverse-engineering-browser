@@ -502,7 +502,11 @@ bool NativeProbeSocketClient::ReportSpillDrops() {
     return false;
   }
   ++sent_records_;
+  // Together, so a loss line never names drops without the record that told
+  // them.
+  base::AutoLock lock(spill_lock_);
   reported_spill_dropped_.store(dropped, std::memory_order_relaxed);
+  ++gap_records_;
   return true;
 }
 
@@ -709,6 +713,8 @@ NativeProbeSocketClient::TransportLoss NativeProbeSocketClient::CollectUnsent(
     }
     const std::uint64_t reported = reported_spill_dropped_.load(std::memory_order_relaxed);
     loss.unreported_drops = spill_dropped_ > reported ? spill_dropped_ - reported : 0;
+    loss.reported_drops = reported;
+    loss.gap_records = gap_records_;
   }
   if (writer_stopped) {
     // The ring closes so no producer claims a slot after the tally. A slot a
@@ -762,7 +768,9 @@ void NativeProbeSocketClient::ReportTransportLoss(const std::string_view reason,
                      " in_flight=" + std::to_string(loss.in_flight) +
                      " after_close=" + std::to_string(loss.after_close) +
                      " unreported_drops=" + std::to_string(loss.unreported_drops) +
-                     " unsent_artifacts=" + std::to_string(loss.artifacts);
+                     " unsent_artifacts=" + std::to_string(loss.artifacts) +
+                     " reported_drops=" + std::to_string(loss.reported_drops) +
+                     " gap_records=" + std::to_string(loss.gap_records);
   // Nothing unsent is not a loss: the broker ended the session as the launcher
   // does when it stops it, and the log line alone says so.
   if (loss.total() != 0 || loss.artifacts != 0) {

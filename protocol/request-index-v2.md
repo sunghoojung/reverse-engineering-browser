@@ -46,13 +46,14 @@ Rows also carry what the lifecycle records hold beyond the row model:
 | --- | --- |
 | `transfer_size`, `resource_size` | The last terminal record's `encoded_data_length` and `decoded_body_length`; null when negative or absent |
 | `from_cache`, `from_service_worker` | `response_started` flags 2 and 4, or those flags on a renderer `request_completed` or `request_failed` ([requests answered in the renderer](native-network-v3.md#requests-answered-in-the-renderer)) |
+| `shields` | `blocked` for a `request_failed` with payload `blocked_by_shields` and error -20, `replaced` for a `response_started` payload `synthetic_shields; mime`, else null ([what Shields did](native-network-v3.md#what-shields-did)) |
 | `memory_cache`, `static_data` | The row is a `memory_cache_reuse` record, and its static-data flag ([native network v3](native-network-v3.md#memory-cache-reuse)) |
 | `race_network` | A renderer `request_completed` or `request_failed` with flag 4 (`from_service_worker`) on a row that also has browser records: a service worker race route, whose response the worker or the network may have answered (the records do not say which). Its `failed`, `interrupted`, `status` and `error_code` are that completion's, what the page received, not the browser records' network attempt ([service worker ends](native-network-v3.md#service-worker-ends-without-a-response)) |
 | `status` | As `requestsFromEvents`: the HTTP status, else `failed`, `incomplete` or `pending`; a `memory_cache_reuse` row with no HTTP status (an MHTML archive resource, which carries none) is `finished`, because the load completed |
 | `end_lost` | A `gap` with payload `service_worker_end_lost` names the row by `initiator_process_id` and `initiator_request_id`; a row with no response and no end then has status `incomplete` instead of `pending` |
 | `response_body` | Why the row's response body is or is not retained, as `responseBodyCase` in `apps/research-ui/traffic_response.js` decides ([bodies the proxy never sees](native-network-v3.md#bodies-the-proxy-never-sees)): `case` is the state of the newest `response_body` record whose parent is the row's newest `response_started` (or `malformed`), else why there is none; with a record, its artifact, lengths, partial index, `shared`, digest, sequence and time; and the final `response_started` (session, process, sequence), the creator of the row's script, Wasm or response body artifact. When that record names no bytes (a refusal or a malformed record), `earlier_snapshot` names the newest retained `partial` of the same response (artifact, lengths, partial index, digest, sequence, time), else null. The index keeps the newest record of each parent, and each one's newest retained snapshot |
 | `memory_cache_source` | For a version 2 `memory_cache_reuse` that names the request whose response Blink reused, that row's `id`, and `found` only when that row exists, was requested from the reuse's web host and started before the reuse; else `reason` is `not_recorded`, `host_differs` or `started_after` ([bodies the proxy never sees](native-network-v3.md#bodies-the-proxy-never-sees)). A found source adds its method, path, type, MIME type and `response_body` as above. Else null |
-| `mime_type`, `protocol` | The latest `response_started` payload, `mime; protocol=alpn` or `synthetic_shields; mime`: the MIME essence lowercased, and the ALPN token |
+| `mime_type`, `protocol` | The latest `response_started` payload, `mime; protocol=alpn` or `synthetic_shields; mime`: the MIME essence lowercased, and the ALPN token. Chromium writes `unknown` for a connection that negotiated none, such as plain HTTP; `protocol` is then null |
 | `response_time_ns` | The first `response_started` record's time |
 | `error_code` | The last non-zero `error_code` |
 | `loader_observed` | Any lifecycle record other than `request_initiated` and `memory_cache_reuse` |
@@ -160,12 +161,12 @@ index that matches its offset, and reads never wait for a periodic write. It
 holds one row per request (the folded row, plus the columns that queries
 filter, sort and count by), the members of each row, the correlation keys, the
 worker tab sets, the script identities, the `script_cookie` byte ranges, the
-indexed byte offset, the store's device and inode, and SHA-256 digests of the
-first and the last 4 KiB before that offset, and the store's length and
-modification time. A script identity is kept per process, isolate and script
-ID, as its record names them (since layout 5; layout 3 kept those of a worker under
-the main isolate, where workers with the same script ID replaced each other). An
-index of another row layout is rebuilt. A version 1 `<store>.requests-v1` file
+indexed byte offset, the store's device and inode, SHA-256 digests of the
+first and the last 4 KiB before that offset, and the store's length and times
+when it was read. A script identity is kept per process, isolate and script
+ID, as its record names them (since layout 5; earlier ones kept those of a
+worker under the main isolate, where workers with the same script ID replaced
+each other). An index of another row layout is rebuilt. A version 1 `<store>.requests-v1` file
 is removed.
 
 On every call the backend checks that identity and both digests against the
@@ -173,9 +174,11 @@ store. A truncated, rewritten or replaced store discards the index, rebuilds it
 from byte 0 and changes `index.epoch`, also when the change lands while the
 index is reading the store: the digests it records are those of the bytes it
 indexed, never a later read of the file. So does an edit in place, which keeps
-the length and changes the modification time. An edit that is followed by an
-append before the next call is noticed only when a read reaches a record it
-moved. A matching index is reopened after a
+the length and changes the times. The time the file's metadata changed is one
+of them, so an edit that puts the modification time back is noticed too, and a
+store whose permissions changed is indexed again although its bytes did not. An
+edit that is followed by an append before the next call is noticed only when a
+read reaches a record it moved. A matching index is reopened after a
 restart (`index.reopened`), so reopening a session reads only records appended
 since. When the store's directory cannot hold the database, such as read-only
 evidence, the index lives in a private temporary directory for as long as the
@@ -240,8 +243,8 @@ labels, or three when the last is two letters and the one before at most three.
 There is no public suffix list, so this is an approximation.
 
 The answer has exact `total`, `matching` and `through`, `failed` (failed
-requests in the snapshot), `facets.tabs` (count, first time and up to 8 domains
-per tab, a linked row counted in each of its tabs, extension traffic under
+requests in the snapshot), `facets.tabs` (count, first time, up to 8 domains and
+`page`, the `path` of the newest `main_frame` row or null, per tab, a linked row counted in each of its tabs, extension traffic under
 `extension:<id>` and a row with no owner under tab `0`) and `facets.domains` (every domain within the `tab_id` filter with its count), `sizes` (the
 matching rows' summed `transfer_size` and `resource_size`), `hidden_internal`
 (rows `hide_internal` removed that every other filter admitted), `timeline`

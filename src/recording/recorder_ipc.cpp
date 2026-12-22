@@ -176,10 +176,11 @@ bool RecorderClient::Grant(const std::uint64_t owner,
   return true;
 }
 
-bool RecorderClient::Release(const std::uint64_t owner, std::string& error) {
+bool RecorderClient::Release(const std::uint64_t owner, std::string& error, const bool unused) {
   RecorderRequest request;
   request.kind = RecorderRequestKind::kRelease;
   request.owner = owner;
+  request.unused = unused ? 1 : 0;
   return SendRequest(socket_, request, error);
 }
 

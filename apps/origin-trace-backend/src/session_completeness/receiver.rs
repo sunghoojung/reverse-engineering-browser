@@ -1,5 +1,5 @@
 //! The artifact receiver's stop record and what it left in the store.
-use super::artifact_store::{Contents, Manifest, Store};
+use super::artifact_store::{self, Contents, Manifest, Store};
 use super::stop_schema::{self, RECEIVER_RUNNING, RECEIVER_STOPPED};
 use super::{Cause, Certainty, Inputs, files::Record, plural, text};
 use serde_json::{Value, json};
@@ -144,9 +144,15 @@ fn names(inputs: &Inputs<'_>, stop: Option<&Value>, summary: &mut Value, causes:
             "artifact_ids_unaccounted",
             Certainty::Loss,
             format!(
-                "{} the events name are in no manifest entry, and no failure event or receiver count explains them (the receiver's own refusals and unfinished streams account for {}), so those artifacts are not stored. The lowest ids: {}.",
-                plural(remaining, "artifact", "artifacts"),
+                "{} in no manifest entry, and no failure event or receiver count explains {} (the receiver's own refusals and unfinished streams account for {}), so {}. The lowest ids: {}.",
+                plural(
+                    remaining,
+                    "artifact the events name is",
+                    "artifacts the events name are"
+                ),
+                if remaining == 1 { "it" } else { "them" },
                 text(accounted),
+                not_stored(remaining),
                 names
                     .examples
                     .iter()
@@ -287,8 +293,9 @@ fn stop_record<'a>(
                 "artifact_streams_lost",
                 Certainty::Loss,
                 format!(
-                    "{} the receiver was part-way through never finished, so those artifacts are not stored. Their events say what they were.",
-                    plural(lost, "stream", "streams")
+                    "{} the receiver was part-way through never finished, so {}. The events say what was being stored.",
+                    plural(lost, "stream", "streams"),
+                    not_stored(lost)
                 ),
             )
             .count(lost),
@@ -297,10 +304,13 @@ fn stop_record<'a>(
     let unproven = unproven_aborts(record);
     if unproven > 0 {
         let named = named_aborts(record);
-        let mut message = format!(
-            "{} were aborted by the sender before they finished, and nothing shows they held nothing to store, so those artifacts are not stored.",
-            plural(unproven, "stream", "streams")
-        );
+        let mut message = if unproven == 1 {
+            "1 stream was aborted by the sender before it finished, and nothing shows it held nothing to store, so that artifact is not stored.".to_owned()
+        } else {
+            format!(
+                "{unproven} streams were aborted by the sender before they finished, and nothing shows they held nothing to store, so those artifacts are not stored."
+            )
+        };
         if let Some(first) = named.first() {
             message.push_str(&format!(
                 " The first: a {} of {} bytes, artifact {}, created by event {}.",
@@ -324,8 +334,8 @@ fn stop_record<'a>(
                 "artifact_streams_not_needed",
                 Certainty::Exclusion,
                 format!(
-                    "{} were closed without publishing on purpose: {} held no bytes and {} held bytes the store already has. The receiver checked each. This is a named exclusion, not a loss.",
-                    plural(empty + stored, "stream", "streams"),
+                    "{} closed without publishing on purpose: {} held no bytes and {} held bytes the store already has. The receiver checked each. This is a named exclusion, not a loss.",
+                    plural(empty + stored, "stream was", "streams were"),
                     text(empty),
                     text(stored),
                 ),
@@ -344,12 +354,13 @@ fn stop_record<'a>(
                 "artifacts_refused",
                 Certainty::Loss,
                 format!(
-                    "The artifact receiver refused {} (invalid {}, conflicts {}, write errors {}, disk reserve {}), so those artifacts are not stored.",
+                    "The artifact receiver refused {} (invalid {}, conflicts {}, write errors {}, disk reserve {}), so {}.",
                     plural(refused, "artifact", "artifacts"),
                     text(refusal("invalid")),
                     text(refusal("conflicts")),
                     text(refusal("io_errors")),
                     text(refusal("disk_reserve")),
+                    not_stored(refused),
                 ),
             )
             .count(refused),
@@ -361,8 +372,12 @@ fn stop_record<'a>(
                 "sensitive_artifacts_withheld",
                 Certainty::Exclusion,
                 format!(
-                    "{} were withheld on purpose because they hold credentials or secrets (SAFETY.md). This is a named exclusion, not a loss.",
-                    plural(refusal("sensitive_rejected"), "artifact", "artifacts")
+                    "{} credentials or secrets (SAFETY.md). This is a named exclusion, not a loss.",
+                    plural(
+                        refusal("sensitive_rejected"),
+                        "artifact was withheld on purpose because it holds",
+                        "artifacts were withheld on purpose because they hold"
+                    )
                 ),
             )
             .count(refusal("sensitive_rejected")),
@@ -375,8 +390,9 @@ fn stop_record<'a>(
                 "earlier_receiver_streams_lost",
                 Certainty::Loss,
                 format!(
-                    "{} left by an earlier receiver that was killed were removed when this one started; those artifacts are not stored.",
-                    plural(recovered, "half-written stream", "half-written streams")
+                    "An earlier receiver that was killed left {}, removed when this one started; {}.",
+                    plural(recovered, "half-written stream", "half-written streams"),
+                    not_stored(recovered)
                 ),
             )
             .count(recovered),
@@ -397,6 +413,22 @@ fn stop_record<'a>(
         );
     }
     (summary, (!running).then_some(record))
+}
+
+fn those(count: u64) -> &'static str {
+    if count == 1 {
+        "that artifact"
+    } else {
+        "those artifacts"
+    }
+}
+
+fn not_stored(count: u64) -> &'static str {
+    if count == 1 {
+        "that artifact is not stored"
+    } else {
+        "those artifacts are not stored"
+    }
 }
 
 /// What the store holds, as the answer shows it.
@@ -490,18 +522,35 @@ fn store_causes(store: &Store, stop: Option<&Value>, causes: &mut Vec<Cause>) {
             );
         }
     }
-    if scan.damaged() > 0 {
+    let (damaged, repeated) = (scan.damaged(), scan.repeated);
+    if damaged > 0 || repeated > 0 {
+        let mut wrong = Vec::new();
+        if damaged > 0 {
+            wrong.push(plural(
+                damaged,
+                "line does not read as an artifact record",
+                "lines do not read as artifact records",
+            ));
+        }
+        if repeated > 0 {
+            wrong.push(plural(
+                repeated,
+                "line repeats an artifact id",
+                "lines repeat an artifact id",
+            ));
+        }
         causes.push(
             Cause::new(
                 "artifact_manifest_damaged",
                 Certainty::Unproven,
                 format!(
-                    "{} of the artifact manifest do not read as artifact records ({}), so what they held cannot be checked against the receiver's counts or the blobs.",
-                    plural(scan.damaged(), "line", "lines"),
-                    scan.first.as_deref().unwrap_or("no detail"),
+                    "The artifact manifest (manifest.jsonl in the artifact store) is damaged: {} ({}). What such a line held cannot be checked against the receiver's counts or the blobs, and an artifact it names cannot be read by its id. Every other artifact can.",
+                    wrong.join(" and "),
+                    scan.first_damage.as_deref().unwrap_or("no detail"),
                 ),
             )
-            .count(scan.damaged()),
+            .count(damaged + repeated)
+            .with("file", json!(artifact_store::MANIFEST_FILE)),
         );
     }
     if !scan.done && bytes.is_some() {
@@ -525,9 +574,14 @@ fn store_causes(store: &Store, stop: Option<&Value>, causes: &mut Vec<Cause>) {
                 "artifact_blobs_missing",
                 Certainty::Loss,
                 format!(
-                    "{} name a stored file that is not there ({}), so those artifacts cannot be read.",
-                    plural(scan.missing, "manifest entry", "manifest entries"),
+                    "{} a stored file that is not there ({}), so {} cannot be read.",
+                    plural(
+                        scan.missing,
+                        "manifest entry names",
+                        "manifest entries name"
+                    ),
                     scan.first.as_deref().unwrap_or("no detail"),
+                    those(scan.missing),
                 ),
             )
             .count(scan.missing),
@@ -539,9 +593,10 @@ fn store_causes(store: &Store, stop: Option<&Value>, causes: &mut Vec<Cause>) {
                 "artifact_blobs_changed",
                 Certainty::Loss,
                 format!(
-                    "{} name a stored file that is not the size or kind the entry names ({}), so those artifacts are not what was captured.",
-                    plural(scan.changed, "manifest entry", "manifest entries"),
+                    "{} a stored file that is not the size or kind the entry names ({}), so {} not what was captured.",
+                    plural(scan.changed, "manifest entry names", "manifest entries name"),
                     scan.first.as_deref().unwrap_or("no detail"),
+                    if scan.changed == 1 { "that artifact is" } else { "those artifacts are" },
                 ),
             )
             .count(scan.changed),
@@ -581,8 +636,9 @@ fn store_causes(store: &Store, stop: Option<&Value>, causes: &mut Vec<Cause>) {
                 "artifact_blobs_corrupt",
                 Certainty::Loss,
                 format!(
-                    "{} name a stored file whose contents hash to something else than its name ({why}), so those artifacts are not what was captured.",
-                    plural(count, "manifest entry", "manifest entries"),
+                    "{} a stored file whose contents hash to something else than its name ({why}), so {} not what was captured.",
+                    plural(count, "manifest entry names", "manifest entries name"),
+                    if count == 1 { "that artifact is" } else { "those artifacts are" },
                 ),
             )
             .count(count),

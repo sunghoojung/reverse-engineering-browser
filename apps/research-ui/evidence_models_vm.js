@@ -382,7 +382,7 @@
 
       function vmHostLinkOmissionText(reason) {
         return {
-          'dispatch-samples-unavailable': 'No retained native dispatch samples. guest_position stays null. Static handlers can still be listed. This is the missing sampler, not an empty workspace.',
+          'dispatch-samples-unavailable': 'No runtime samples were retained for this artifact, so guest_position stays null. Static handlers can still be listed.',
           'dispatch-sample-retention-limit': 'Accepted samples were dropped from the retained set, so those samples cannot prove a guest position.',
           'host-events-unavailable': 'No host event shared this interpreter session, navigation, and frame.'
         }[reason] ?? String(reason ?? '');
@@ -428,7 +428,7 @@
         const frameHosts = Number.isSafeInteger(row.frame_host_records) ? row.frame_host_records : 0;
         let headline;
         if (staticOnly && frameHosts > 0) {
-          headline = 'Static only. Reason dispatch-samples-unavailable. guest_position is null on every listed row and unknown for every counted host event. Same session, navigation, and frame is correlation, not a proven Wasm loader and not request-value provenance. Static handlers stay listed. This is the missing sampler, not an empty workspace. Session sources lists stored artifacts only.';
+          headline = 'Static only. Reason dispatch-samples-unavailable. guest_position is null on every listed row and unknown for every counted host event. Same session, navigation, and frame is correlation, not a proven Wasm loader and not request-value provenance. Static handlers stay listed, so this is not an empty workspace. Session sources lists stored artifacts only.';
         } else if (staticOnly) {
           headline = 'Static only. Reason dispatch-samples-unavailable. guest_position is null because no native dispatch samples were retained, and no host event shared this session, navigation, and frame (host-events-unavailable). This is not an empty workspace.';
         } else if (links.length === 0) {
@@ -446,6 +446,46 @@
         };
       }
 
+      // The runtime samples a workspace retained, by the stream that took them.
+      // Producers before 2.7.0 also add the native counts to sample_count;
+      // caller-supplied rows are reports, not samples.
+      function vmRuntimeSamples(workspace) {
+        const streams = [['native_guest_sample_count', 'guest sample'], ['native_wasm_observation_count', 'br_table sample'],
+          ['native_wasm_indirect_observation_count', 'call_indirect sample'], ['native_js_observation_count', 'JavaScript dispatch sample']];
+        const counts = streams.map(([key, name]) => [workspace?.[key] ?? 0, name]);
+        const native = counts.reduce((sum, [count]) => sum + count, 0);
+        const reported = workspace?.coverage?.omissions?.some(row => row?.reason === 'caller-samples-unverified');
+        if (native === 0 && !reported) counts.push([workspace?.sample_count ?? 0, 'dispatch sample']);
+        const taken = counts.filter(([count]) => count > 0);
+        return {guest: counts[0][0] > 0, total: taken.reduce((sum, [count]) => sum + count, 0),
+          text: taken.map(([count, name]) => `${count.toLocaleString('en-US')} ${name}${count === 1 ? '' : 's'}`).join(', ')};
+      }
+
+      // Other instances of the same bytes that did retain samples, best first.
+      function vmSampledSiblings(document, workspace) {
+        return (document?.workspaces ?? []).filter(other => other.source_artifact_sha256 === workspace?.source_artifact_sha256 &&
+          other.interpreter_artifact_id !== workspace.interpreter_artifact_id)
+          .map(other => ({artifactId: other.interpreter_artifact_id, samples: vmRuntimeSamples(other)}))
+          .filter(other => other.samples.total > 0)
+          .sort((left, right) => Number(right.samples.guest) - Number(left.samples.guest) || right.samples.total - left.samples.total);
+      }
+
+      // Findings with guest samples first, then those with any runtime sample,
+      // then the rest; each group keeps its score order. The first is the
+      // default selection, so an instance that never ran is not shown first
+      // while the same bytes have samples under another artifact.
+      function vmFindingsBySamples(findings, document) {
+        const sampled = new Set((document?.workspaces ?? []).filter(workspace => vmRuntimeSamples(workspace).total > 0)
+          .map(workspace => workspace.interpreter_artifact_id));
+        if (sampled.size === 0) return findings;
+        const rank = finding => {
+          if (!sampled.has(finding.sourceArtifactId)) return 2;
+          const samples = vmRuntimeSamples(vmOpcodeWorkspaceForFinding(document, finding));
+          return samples.guest ? 0 : samples.total > 0 ? 1 : 2;
+        };
+        return findings.map(finding => [rank(finding), finding]).sort((left, right) => left[0] - right[0]).map(([, finding]) => finding);
+      }
+
       function vmStaticSampleNoticeText(workspace) {
         if (!workspace || !Array.isArray(workspace.coverage?.omissions)) return null;
         if (workspace.coverage.omissions.some(row => row?.reason === 'caller-samples-unverified')) {
@@ -457,7 +497,7 @@
         const omission = workspace.coverage.omissions.find(row => row?.reason === 'sampler-unavailable');
         if (!omission) return null;
         if (omission.detail?.includes('complete recording')) return `Static only. ${omission.detail}`;
-        return 'Static only. sampler-unavailable. No dispatch samples were retained, so host links stay reason dispatch-samples-unavailable and guest_position null. Static handlers remain listed. This is the missing sampler, not an empty workspace. Real samples without rebuilding the browser come from reb-native-vm-fixture --emit-dispatch-events-v1.';
+        return 'Static only (sampler-unavailable). No runtime samples were retained for this artifact, so its handlers come from the code alone and no host call has a guest position.';
       }
 
       function vmSessionSourceGapText() {

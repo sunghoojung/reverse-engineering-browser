@@ -10,7 +10,7 @@ fn sha(content: &[u8]) -> String {
 fn line(id: u64, content: &[u8]) -> String {
     let digest = sha(content);
     format!(
-        "{{\"protocol_version\":1,\"artifact_id\":\"{id}\",\"session_id\":\"1\",\"byte_size\":{},\"sha256\":\"{digest}\",\"sensitive\":false,\"content_path\":\"blobs/{digest}.bin\"}}\n",
+        "{{\"protocol_version\":1,\"artifact_id\":\"{id}\",\"session_id\":\"1\",\"navigation_id\":\"0\",\"frame_id\":\"0\",\"parent_artifact_id\":\"0\",\"creator_event_id\":\"0\",\"kind\":\"javascript\",\"url\":\"https://page.invalid/a.js\",\"mime_type\":\"text/javascript\",\"byte_size\":{},\"sha256\":\"{digest}\",\"sensitive\":false,\"content_path\":\"blobs/{digest}.bin\"}}\n",
         content.len()
     )
 }
@@ -109,6 +109,29 @@ fn a_blob_with_the_right_size_and_other_bytes_is_found_only_by_reading_it() {
     assert_eq!(cheap.contents(), Contents::NotChecked);
     let deep = read(directory.path(), true, soon());
     assert_eq!(deep.contents(), Contents::Mismatch(1));
+}
+
+/// One such line makes every read of an artifact by its id fail, so what the
+/// check calls a record is what those reads take for one.
+#[test]
+fn a_line_the_reads_of_an_artifact_refuse_is_damage_and_so_is_an_id_listed_twice() {
+    let directory = store_of(&[b"refused one", b"refused two", b"refused three"]);
+    let path = directory.path().join(MANIFEST_FILE);
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    // As long as it was, and of a version nobody wrote.
+    let of_the_future = manifest.replacen("\"protocol_version\":1", "\"protocol_version\":9", 2);
+    let of_the_future =
+        of_the_future.replacen("\"protocol_version\":9", "\"protocol_version\":1", 1);
+    std::fs::write(&path, &of_the_future).unwrap();
+    let scan = read(directory.path(), true, soon()).scan;
+    assert_eq!((scan.entries, scan.damaged, scan.repeated), (2, 1, 0));
+    let damage = scan.first_damage.unwrap();
+    assert!(damage.starts_with("line 2: "), "{damage}");
+    std::fs::write(&path, format!("{manifest}{}", line(2, b"refused two"))).unwrap();
+    let scan = read(directory.path(), false, soon()).scan;
+    assert_eq!((scan.entries, scan.damaged, scan.repeated), (4, 0, 1));
+    let damage = scan.first_damage.unwrap();
+    assert_eq!(damage, "artifact 2 is listed more than once");
 }
 
 #[test]

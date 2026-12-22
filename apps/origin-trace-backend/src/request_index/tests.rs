@@ -125,6 +125,21 @@ fn request_index_ui_parity_golden() {
         &matched,
         json!({"parent_event_id": initiated}),
     );
+    // A request Shields refused; the fixture's row 910 is one it answered.
+    store.push(
+        41,
+        31,
+        "request_started",
+        b"GET ads.example.test",
+        json!({}),
+    );
+    store.push(
+        41,
+        31,
+        "request_failed",
+        b"blocked_by_shields",
+        json!({"error_code": -20}),
+    );
     write(&path, &store);
     let mut index = RequestIndex::new(&path);
     let mut document = page(&mut index, "limit=500");

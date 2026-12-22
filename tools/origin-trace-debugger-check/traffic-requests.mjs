@@ -69,6 +69,32 @@ assert.match(details.textContent, /host only; path and query not captured/);
     "", {status: "ready", complete: true, url: "https://api.hcaptcha.test", text: "/checksiteconfig?v=1&full"});
   assert.match(bodyDetails.textContent, /https:\/\/api\.hcaptcha\.test\/checksiteconfig\?v=1&full/);
   assert.doesNotMatch(bodyDetails.textContent, /Request URL truncated/);
+  // Why a request failed is in words with its net error, not a bare code, and
+  // a stored native row does not call itself live.
+  for (const [errorCode, reason] of [
+    [-122, "Failed: the connection negotiated no protocol this request can use, such as HTTP/2 · net::ERR_ALPN_NEGOTIATION_FAILED (-122)"],
+    [-126, "Failed: ssl bad record mac alert · net::ERR_SSL_BAD_RECORD_MAC_ALERT (-126)"],
+    [-99999, "Failed: net error -99999"], [0, "Failed · no error code was recorded"]]) {
+    const failed = live(null, {status: "failed", failed: true, errorCode});
+    trafficUI.renderTrafficDetails(bodyDetails, failed);
+    const values = bodyDetails.querySelectorAll(".traffic-general-value").map(node => node.textContent);
+    assert.equal(values[3], reason); assert.equal(values[4], "Native capture");
+    const row = new TrafficFixtureNode();
+    trafficUI.renderTrafficRows(row, [failed], {newIds: new Set(), onSelect() {}, onKey() {}});
+    assert.equal(row.children[0].children[1].title, reason);
+  }
+  // A cancelled request ends with zero lengths; its retained body says what arrived.
+  for (const [extra, size, title] of [
+    [{responseBodyIndex: {captured_length: "899"}}, /^\D899 B$/, "Transferred: not recorded, because the request ended early.\nResource: 899 bytes arrived before it did."],
+    [{responseBody: {capturedLength: "899"}}, /^\D899 B$/, /899 bytes arrived/], [{}, /^0 B0 B$/, /Transferred: 0 bytes\./],
+    [{responseBodyIndex: {captured_length: "899"}, failed: false}, /^0 B0 B$/, /Transferred: 0 bytes\./]]) {
+    const row = new TrafficFixtureNode();
+    trafficUI.renderTrafficRows(row, [live(null, {status: "failed", failed: true, errorCode: -3, transferSize: 0, resourceSize: 0, ...extra})],
+      {newIds: new Set(), onSelect() {}, onKey() {}});
+    const cell = row.querySelector(".request-size");
+    assert.match(cell.textContent, size);
+    if (typeof title === "string") assert.equal(cell.title, title); else assert.match(cell.title, title);
+  }
   // Spread copies the other realm's object so prototypes compare equal.
   assert.deepEqual({...trafficUI.trafficTargetParts(live(null, {urlTruncated: true}))},
     {name: "checksiteconfig?v=1…", host: "api.hcaptcha.test"});
@@ -224,6 +250,11 @@ for (const outcome of ['malformed', 'json', 'fetch', 'http']) {
   fixture.reply = () => signalProfileResponse(signalProfileBody(1)); await fixture.refresh();
   assert.equal(fixture.calls.at(-1).options.headers['If-None-Match'], undefined);
   assert.equal(fixture.state.signalProfileStatus, 'ready'); assert.equal(fixture.state.signalProfileError, null);
+}
+for (const status of [500, 503]) {
+  const error = 'The store of request signal profiles (request-signals.jsonl) is not in this session';
+  const fixture = signalProfileFixture(); fixture.reply = () => signalProfileResponse({error}, status); await fixture.refresh();
+  assert.equal(fixture.state.signalProfileStatus, 'error'); assert.equal(fixture.state.signalProfileError, error);
 }
 {
   const fixture = signalProfileFixture(); await fixture.refresh(); const previous = fixture.state.signalProfile;
@@ -598,7 +629,7 @@ const signalPivots = runInNewContext((await readFile(join(root, "apps/research-u
   textElement: (tag, className, text) => {const node = new TrafficFixtureNode(tag); node.className = className; node.textContent = text; return node;},
   fingerprintSignalLabels: new Map([["canvas", "Canvas"]]), signalCoverageLabel: () => "Bounded",
   decodePayload: () => "getImageData", signalTypeLabel: value => value, signalTabKey: () => "tab",
-  matchingSignalProfileFamily: () => pivotProfile.signals[0], signalEventKey: () => "event", integerText: () => "1",
+  matchingSignalProfileFamily: () => pivotProfile.signals[0], signalEventKey: () => "event", signalTabLabel: id => `Tab ${id}`, integerText: () => "1",
   showScreen: screen => {pivotScreen = screen;}, renderInspector: () => {pivotInspectorOpen = pivotState.trafficDetailOpen;},
   refreshRequestSignalProfile() {}, requestAnimationFrame: callback => callback(),
   fingerprintEventsFromEvents: events => (events ?? []).filter(event => event.category === 'canvas'),

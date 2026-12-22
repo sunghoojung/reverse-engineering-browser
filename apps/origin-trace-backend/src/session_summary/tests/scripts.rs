@@ -12,10 +12,9 @@ fn manifest_line(id: u64, kind: &str, digest: u8) -> String {
     .to_string()
 }
 
-fn state(store: &Path) -> CaptureState<'_> {
+fn state() -> CaptureState<'static> {
     CaptureState {
         instance_id: "1:2",
-        store,
         capture_mode: "stored",
         broker_connected: false,
         capture_stopped: false,
@@ -76,7 +75,7 @@ fn script_text_is_joined_by_digest_and_missing_text_names_its_cause() {
             + "\n",
     )
     .unwrap();
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     let scripts = &summary["script_sources"];
     assert_eq!(scripts["records"], "7");
     assert_eq!(scripts["by_outcome"]["compiled"], "6");
@@ -125,7 +124,7 @@ fn a_queued_text_that_was_never_stored_is_missing() {
     queued[7] = 2;
     queued[80..88].fill(0);
     std::fs::write(&store, event(1, &queued).to_string() + "\n").unwrap();
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     let join = &summary["script_sources"]["join"];
     assert_eq!(join["queued_text_missing"], "1");
     assert_eq!(join["stored_source"], "0");
@@ -153,7 +152,7 @@ fn a_duplicate_of_a_text_never_stored_is_missing() {
     duplicate[7] = 2;
     duplicate[80..88].fill(0);
     std::fs::write(&store, event(1, &duplicate).to_string() + "\n").unwrap();
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     let join = &summary["script_sources"]["join"];
     assert_eq!(join["claimed"], "1");
     assert_eq!(join["queued_text_missing"], "1");
@@ -180,7 +179,7 @@ fn a_text_never_claimed_is_not_missing() {
         lines += &(event(sequence, &p).to_string() + "\n");
     }
     std::fs::write(&store, lines).unwrap();
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     assert_eq!(summary["script_sources"]["records"], "3");
     let join = &summary["script_sources"]["join"];
     assert!(join.is_null() || join["claimed"] == "0");
@@ -202,7 +201,7 @@ fn a_session_with_no_compiled_script_has_nothing_to_join() {
     let artifacts = root.path().join("artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
     std::fs::write(&store, "").unwrap();
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     assert_eq!(summary["script_sources"]["records"], "0");
     assert!(summary["script_sources"]["join"].is_null());
     assert!(
@@ -240,7 +239,7 @@ fn every_reason_a_source_was_not_kept_is_a_named_loss_in_the_verdict() {
         super::event(sequence, "artifact", "artifact_capture_failed", 5, reason).to_string()
     }));
     std::fs::write(&store, lines.join("\n") + "\n").unwrap();
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     assert!(
         summary["completeness"]["losses"]
             .as_array()

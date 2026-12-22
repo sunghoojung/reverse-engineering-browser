@@ -3,6 +3,7 @@
 #[cfg(test)]
 use super::PARSER_ARENA;
 use super::trace::{Query, Trace};
+use super::walk::Loops;
 use super::{
     ANCHOR_SHARED, ANCHOR_UNOBSERVABLE, ANCHOR_UNRESOLVED, Classified, Facts, Key, Lines, Memory,
     Meter, Probe, Proofs, Refusal, Repeats, Role, Site, Source, member_bracket, unavailable,
@@ -131,6 +132,7 @@ pub(super) fn parsed(
         );
     }
     let mut sites = Vec::new();
+    let mut loops = Loops::new(meter);
     let mut roles = HashMap::new();
     let mut tables = HashMap::<Key<'_>, Vec<(NodeId, Role)>>::new();
     for index in &order {
@@ -248,11 +250,20 @@ pub(super) fn parsed(
             read_anchors,
             table: None,
             ladder_left_out: None,
+            arming_withheld: None,
         };
-        // Ordinary loops over data have this form too, so a ladder is kept
+        // Ordinary loops over data have these forms too, so one is trusted
         // only when its position moves like a program counter.
-        if candidate.instruction == "if ladder" && site.role() == Role::InterpreterCandidate {
-            site.ladder_left_out = facts.ladder_left_out(candidate, &trace).map(Into::into);
+        if site.role() == Role::InterpreterCandidate {
+            if candidate.instruction == "if ladder" {
+                site.ladder_left_out = facts
+                    .walk(candidate, &trace, &mut loops)
+                    .map(|walk| walk.ladder_reason().into());
+            } else if candidate.instruction == "switch" {
+                site.arming_withheld = facts
+                    .walk(candidate, &trace, &mut loops)
+                    .map(|walk| walk.switch_reason().into());
+            }
         }
         if !meter.retain(site.retained_bytes()) {
             meter.count_unclassified(1);

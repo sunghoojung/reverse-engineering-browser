@@ -130,11 +130,12 @@ computes a blob's SHA-256; the stream carries no digest of its own.
 ## JavaScript
 
 While recording, JavaScript runs in the Ignition interpreter only, and no
-bytecode comes from a code cache (the launcher starts the browser with
-`--v8-cache-options=none`; V8 itself does not refuse one), so every function that runs was generated with
-its `TraceEnter` bytecode at offset 0 and has one `js_function` record before
-its first entry, and the script it belongs to has one `js_script` record before
-that `js_function`.
+bytecode comes from a code cache: the launcher starts the browser with
+`--v8-cache-options=none`, and V8 itself writes no cache while it records and
+refuses one written without recording, whose flags differ. So every function
+that runs was generated with its `TraceEnter` bytecode at offset 0 and has one
+`js_function` record before its first entry, and the script it belongs to has
+one `js_script` record before that `js_function`.
 
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
@@ -1191,8 +1192,12 @@ The words of the short string `"a=1"` are `0x13` in bits 63..56 and `61 3d 31` i
 
 ## The light stream
 
-No browser has run this mode yet. Everything below was checked in V8's own tests
-and with made-up streams.
+Seven owned pages have been recorded in a real browser, and no stream of
+them lost a word. Six hold every input, one of them with a dedicated worker, whose
+stream followed these rules. The seventh compiles Wasm: its promises were settled
+with a `WebAssembly.Module` and an `Instance`, whose content this contract does
+not describe, so it reads as not holding every input. No replay has played one.
+The measurements below are from V8's own tests.
 
 A light stream is what V8 writes with `--js-flags=--reb-recording-inputs`, which
 a session gets from `light_recording`. It holds what came into the page's code
@@ -1207,6 +1212,9 @@ is exactly 4 (outside inputs, and neither JavaScript nor Wasm). A reader of
 version 1 refuses the first record, so it can never show such a stream as a
 thread in which nothing ran. `--reb-recording` together with
 `--reb-recording-inputs` writes a stream of version 1, unchanged.
+A fixed sample of a version 1 stream of an owned test program
+(`apps/origin-trace-backend/src/recording_stream/tests/vectors/v8-version1-stream.words`)
+is compared byte for byte with what V8 writes in CI, its clock readings set to 0.
 
 **What it holds.** The common records except `task_begin` and `task_end`, the
 records of [Outside inputs](#outside-inputs), `js_script`, and `host_place`. It
@@ -1336,9 +1344,14 @@ stream as they stand. Condition 3 becomes: version 2, coverage exactly 4, no
 own index. A light stream that meets them is never *whole*, because its steps are
 not in it. Its best verdict is `inputs_complete`, and only when it also has none
 of the marks; the step reads refuse it and name the replay.
-`reb-recording-verify`, which does not decode, says `INPUTS ONLY, STEPS NOT
-RECORDED`, writes `"inputs_only": true` beside `"complete": false`, and exits
-with 3.
+`reb-recording-verify` does not decode, but it does find the marks: it knows
+which words of an outside input record are raw, so every other word is a cell.
+With no mark in any light stream it says `INPUTS ONLY, STEPS NOT RECORDED`,
+writes `"inputs_only": true` beside `"complete": false`, and exits with 3. With
+one, it lists for that stream under `not_held` what is missing (the reason's
+name, `content_not_described`, `shared_memory` or `crossings_dropped`), the
+kind of record, the count and the first word, says `NOT COMPLETE` and exits with
+1. The report has `"inputs_checked": true`.
 
 ## Shared ring
 
@@ -1455,7 +1468,11 @@ recorder can say that the thread had no stream.
    non-blocking, so a release it cannot take now (a recorder that stopped
    reading) is counted and dropped, and every other send waits at most as long
    as a reply does. The recorder releases every owner of a connection that ends,
-   so a dropped release is not a lost one.
+   so a dropped release is not a lost one. A release says whether the browser put
+   a page in the process (`RenderProcessHost::IsUnused`), because Chromium keeps a
+   spare renderer ready for the next navigation and only the browser can tell it
+   from one that ran a page. When the session ends, every renderer that is still
+   running is released this way before the connection is closed.
 2. A thread claims a free ring with the compare-and-swap above as soon as its
    isolate exists (`V8Initializer::InitializeV8Common`). The main thread takes
    the largest free ring and a worker the smallest. A ring whose process ID is
@@ -1531,7 +1548,7 @@ progress as the last word, and the stream ends `producer_gone`.)
 | A thread that finds no free ring | `unserved_threads` (offset 200), summed over every ring of the process, an `incomplete` reason |
 | A second isolate on a thread that already has a stream | counted the same way; V8 counts the words it could not store |
 | A renderer that holds 256 rings and asks for more | `unserved_threads` and a `recording_ring_limit_reached` gap event |
-| A renderer that ended holding rings of which no thread claimed one | an `incomplete` reason naming the process |
+| A renderer that ended holding rings of which no thread claimed one | an `incomplete` reason naming the process, unless the browser said it never got a page: then `"unused": true` in its `processes` entry, and no reason |
 | A renderer that ended granted no ring | an `incomplete` reason that stays for good, also after the host is launched again under the same name |
 | A ring the recorder retired before a thread claimed it | never claimed (`0xFFFFFFFF`); the thread counts itself as above |
 | A ring the page cut short or whose counters are hostile | stream state `lost` and an `incomplete` reason |
@@ -1662,6 +1679,12 @@ its main thread takes the first ring of its process as soon as V8 exists, so
 rings that were all left unclaimed are rings it could not use, a descriptor it
 could not map or a V8 that was not recording, and whatever the process ran has no
 stream. The claim is read from the rings before the unclaimed ones are removed.
+One exception is not a loss: a spare renderer that ended, or was still starting
+when the session ended, before V8 existed in it. The browser says of it that it
+never put a page in the process, and the entry gets `"unused": true` instead of a
+reason. The key is written only then. A process that claimed a ring never has it,
+whatever the browser said, and a process nobody said this of keeps its reason: a
+connection that broke before the release arrived leaves the loss named.
 
 The browser process also says how it fared with the recorder in a file of its
 own, `<recorder socket>.browser-status` (`reb-recording-browser-status-v1`:

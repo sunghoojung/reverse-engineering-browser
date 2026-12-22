@@ -1,5 +1,12 @@
 # Repeater v1
 
+> **Retired.** Repeater and its disposable request lab were removed with authored
+> CDP execution in `2a52287`. Origin Trace has no Repeater screen, and no API
+> operation sends an edited request. [API Collection](./api-collection-v1.md)
+> still stores request templates without sending them, and an offline
+> [client project](./client-project-v1.md) can send one saved request outside the
+> app. This page is kept as a historical record.
+
 Repeater turns an observed request target into an editable, repeatable experiment
 without reusing the authorized baseline page's cookies or storage. It shares the
 disposable request-lab BrowserContext introduced by Request Interception, so an

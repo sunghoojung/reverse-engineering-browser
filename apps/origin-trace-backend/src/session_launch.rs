@@ -27,7 +27,7 @@ pub use options::{StartOptions, Switches};
 
 use backend::{live_instance, open_url};
 use kit::{home, kit};
-use launcher::{exited, failure, ready, stop, with_option_names};
+use launcher::{dispatch_sites_left_out, exited, failure, ready, stop, with_option_names};
 use session_files::{invocation_sites, private_directory, wasm_module_allowlist_file};
 
 const POLL: Duration = Duration::from_millis(200);
@@ -48,6 +48,9 @@ pub struct Started {
     pub capture_observed: Option<bool>,
     /// How many invocation sites this session armed, when it armed any.
     pub js_invocation_sites_armed: Option<usize>,
+    /// JavaScript dispatch sites the launcher left out because this Brave
+    /// cannot observe them. None when the launcher did not say.
+    pub js_dispatch_sites_left_out: Option<u32>,
 }
 
 impl Started {
@@ -60,6 +63,7 @@ impl Started {
             "options": options.effective(),
             "url_opened": self.url_opened,
             "capture_observed": self.capture_observed,
+            "js_dispatch_sites_left_out": self.js_dispatch_sites_left_out,
         });
         if let Some(error) = &self.url_error {
             value["url_error"] = json!(error);
@@ -93,10 +97,33 @@ pub fn agent_profile_root(home: &Path) -> PathBuf {
     home.join(".config/origin-trace/agent-sessions/research-profiles")
 }
 
+/// Where prepared folders of Shields' filter lists are, one per name. The
+/// app's start panel offers the one named `default`.
+pub fn shields_lists_root(home: &Path) -> PathBuf {
+    home.join(".config/origin-trace/shields-lists")
+}
+
+/// The prepared folder a start names. It must be a folder of its own under the
+/// root, not a link out of it; the launcher checks what it holds.
+fn shields_lists_folder(home: &Path, name: &str) -> Result<PathBuf, String> {
+    let folder = shields_lists_root(home).join(name);
+    if std::fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir()) {
+        return Ok(folder);
+    }
+    Err(format!(
+        "No filter lists are prepared as {name}: ~/.config/origin-trace/shields-lists/{name} is not a folder. Prepare it with tools/check-brave-parity.py components --out (docs/development/brave-filter-lists.md), or leave shields_lists unset."
+    ))
+}
+
 pub async fn launch(options: &StartOptions) -> Result<Started, String> {
     options.validate()?;
     let kit = kit()?;
     let home = home()?;
+    let shields_lists = options
+        .shields_lists
+        .as_deref()
+        .map(|name| shields_lists_folder(&home, name))
+        .transpose()?;
     let nonce = format!(
         "{}-{}",
         std::time::SystemTime::now()
@@ -182,8 +209,8 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         // switch would apply silently; only the named option turns it on.
         "REB_NATIVE_PROMISE_STACKS",
         "REB_BRAVE_BINARY",
-        // Filter lists change what a page loads, and no start option names
-        // them yet, so an inherited folder must not turn them on unseen.
+        // Filter lists change what a page loads, so only the named option
+        // turns them on, never an inherited folder.
         "REB_BRAVE_COMPONENTS",
         "REB_CAPTURE_DURATION_SECONDS",
     ] {
@@ -264,6 +291,9 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
     // Unset, the session runs until it is ended.
     if let Some(seconds) = options.duration_seconds {
         command.env("REB_CAPTURE_DURATION_SECONDS", seconds.to_string());
+    }
+    if let Some(folder) = &shields_lists {
+        command.env("REB_BRAVE_COMPONENTS", folder);
     }
     if let Some(path) = &options.guest_adapter {
         command.env("REB_NATIVE_WASM_GUEST_ADAPTER", path);
@@ -380,6 +410,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
                         url_error: None,
                         capture_observed: None,
                         js_invocation_sites_armed: armed_sites.as_ref().map(|(_, count, _)| *count),
+                        js_dispatch_sites_left_out: dispatch_sites_left_out(&text),
                     };
                 }
             }

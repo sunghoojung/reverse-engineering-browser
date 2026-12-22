@@ -705,3 +705,135 @@ fn rows_follow_the_traffic_model() {
     );
     assert_eq!(rows[7]["path"], "files.example.test/upload/1");
 }
+
+#[test]
+fn rows_name_what_shields_refused_or_answered() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.jsonl");
+    let mut store = Store {
+        events: Vec::new(),
+        sequence: 0,
+    };
+    let fail = |store: &mut Store, request, payload: &[u8], error: i64| {
+        let url = format!("GET r{request}.example.test");
+        store.push(7, request, "request_started", url.as_bytes(), json!({}));
+        store.push(
+            7,
+            request,
+            "request_failed",
+            payload,
+            json!({"error_code": error}),
+        );
+    };
+    fail(&mut store, 1, b"blocked_by_shields", -20);
+    // The same net error from another check, and what an older browser wrote.
+    fail(&mut store, 2, b"failed", -20);
+    // The word alone is not enough without the error it goes with.
+    fail(&mut store, 3, b"blocked_by_shields", -2);
+    store.push(7, 4, "request_started", b"GET r4.example.test", json!({}));
+    store.push(
+        7,
+        4,
+        "response_started",
+        b"synthetic_shields; text/javascript",
+        json!({"status_code": 200}),
+    );
+    write(&path, &store);
+    let document = page(&mut RequestIndex::new(&path), "limit=50&sort=start");
+    let shields: Vec<&Value> = document["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| &row["shields"])
+        .collect();
+    assert_eq!(
+        json!(shields),
+        json!(["blocked", null, null, "replaced"]),
+        "{document:#}"
+    );
+}
+
+#[test]
+fn a_tab_facet_names_its_newest_document() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.jsonl");
+    let mut store = Store {
+        events: Vec::new(),
+        sequence: 0,
+    };
+    let document =
+        |tab: u64| json!({"tab_id": tab, "loader_kind": 1, "resource_type": 0, "flags": 1});
+    store.push(2, 1, "request_started", b"GET one.test", document(7));
+    store.push(2, 2, "request_started", b"GET two.test", document(7));
+    store.push(2, 3, "request_started", b"GET three.test", document(8));
+    let image = json!({"tab_id": 7, "loader_kind": 1, "resource_type": 4, "flags": 1});
+    store.push(2, 4, "request_started", b"GET image.test", image.clone());
+    // A tab no document of which was recorded has no page to name.
+    store.push(
+        2,
+        5,
+        "request_started",
+        b"GET image.test",
+        merge(image, json!({"tab_id": 9})),
+    );
+    write(&path, &store);
+    let mut index = RequestIndex::new(&path);
+    let answer = page(&mut index, "sort=capture&order=asc");
+    let pages: Vec<_> = answer["facets"]["tabs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tab| (tab["tab_id"].as_str().unwrap(), tab["page"].as_str()))
+        .collect();
+    assert_eq!(
+        pages,
+        [
+            ("7", Some("two.test")),
+            ("8", Some("three.test")),
+            ("9", None)
+        ]
+    );
+}
+
+#[test]
+fn a_connection_without_alpn_names_no_protocol() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.jsonl");
+    let mut store = Store {
+        events: Vec::new(),
+        sequence: 0,
+    };
+    for (request, payload) in [
+        (1, &b"text/html; protocol=unknown"[..]),
+        (2, b"text/html; protocol=h2"),
+        (3, b"text/html"),
+    ] {
+        store.push(
+            2,
+            request,
+            "request_started",
+            b"GET a.test",
+            json!({"tab_id": 7}),
+        );
+        store.push(
+            2,
+            request,
+            "response_started",
+            payload,
+            json!({"tab_id": 7, "status_code": 200}),
+        );
+    }
+    write(&path, &store);
+    let mut index = RequestIndex::new(&path);
+    // Rows without one sort last in either direction, in capture order.
+    for order in ["asc", "desc"] {
+        let answer = page(&mut index, &format!("sort=protocol&order={order}"));
+        let protocols: Vec<_> = answer["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["ordinal"].as_i64().unwrap(), row["protocol"].as_str()))
+            .collect();
+        assert_eq!(protocols, [(1, Some("h2")), (0, None), (2, None)]);
+    }
+}

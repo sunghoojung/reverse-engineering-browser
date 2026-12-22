@@ -133,6 +133,30 @@ fn identity_time_and_category_filters_select_exact_records() {
 }
 
 #[test]
+fn a_sequence_number_with_its_stream_names_one_record() {
+    let mut events: Vec<_> = (1..=4).map(|n| event(n, "api_call", 1)).collect();
+    // Another process counts from 1 as well, and a gap repeats the last number.
+    events.push(event(3, "module_compiled", 1));
+    events[4]["process_id"] = json!(8);
+    events.push(event(4, "gap", 1));
+    let (_root, path, ends) = store(&events);
+    let read = |process: u64, sequence: u64| {
+        let filter = event_filter(&Query::new(&format!(
+            "session_id=1&process_id={process}&sequence_number={sequence}"
+        )))
+        .unwrap();
+        query(&path, &filter, Cursor::After(0), 1, SCAN_BYTES)
+    };
+    let third = read(8, 3);
+    assert_eq!(third.records[0]["type"], "module_compiled");
+    // The page ends with its record, so a caller can read the range around it.
+    assert_eq!(third.scan_end, ends[4]);
+    assert_eq!(read(7, 3).records[0]["type"], "api_call");
+    assert_eq!(read(7, 4).records[0]["type"], "api_call");
+    assert!(read(7, 5).records.is_empty());
+}
+
+#[test]
 fn budget_stops_at_a_boundary_and_the_next_page_continues() {
     let events: Vec<_> = (1..=6).map(|n| event(n, "api_call", 1)).collect();
     let (_root, path, ends) = store(&events);

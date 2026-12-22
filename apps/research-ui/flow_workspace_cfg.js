@@ -20,8 +20,8 @@ function flowRowAt(graph, starts, block, offset) {
 }
 
 function createFlowCfgPane(workspace) {
-  const {openSource, graph, cfgHost, cfgEmpty, cfgSamples, cfgMeta, cfgHead, timeline, setSelection, renderTrail, applyLayout, renderTabs,
-    paneVisible, focusButton, savePrefs} = workspace;
+  const {openSource, doc, graph, cfgHost, cfgEmpty, cfgSamples, cfgMeta, cfgHead, timeline, setSelection, renderTrail, applyLayout, renderTabs,
+    paneVisible, focusButton, savePrefs, openCallee} = workspace;
 
   // CFG pane: one Wasm function's basic blocks, read and drawn as Sources
   // does. Each function's read is idle (not in `reads`), loading, ready or
@@ -30,6 +30,7 @@ function createFlowCfgPane(workspace) {
   // so returning to a function needs no read. A pick from the graph waits a
   // moment first, so moving across cards reads only the card it stops on.
   const cfg = {fn: null, mark: null, reads: new Map(), shown: null, active: false, abort: null, timer: 0, view: null, runner: null, names: new Map()};
+  const cfgPane = cfgHost.closest('.flow-pane');
   const cfgKey = fn => `${fn.artifact_id}:${fn.function_index}`;
   function cfgView() {
     if (cfg.view) return cfg.view;
@@ -136,6 +137,8 @@ function createFlowCfgPane(workspace) {
       cfg.reads.delete(key); cfg.reads.set(key, read);
       view.setResult(read.result);
       markCfg();
+      // The pane held keyboard focus while there was no graph to give it to.
+      if (doc.activeElement === cfgPane) view.focus();
       return;
     }
     view.setTitle(cfg.fn.name || `func ${cfg.fn.function_index}`);
@@ -192,19 +195,32 @@ function createFlowCfgPane(workspace) {
     cfgEmpty.hidden = hasFn;
     cfgHost.hidden = !hasFn;
     cfgHead.dataset.hasView = String(hasFn && Boolean(cfg.view));
-    cfgMeta.textContent = hasFn ? `${cfg.fn.name || `func ${cfg.fn.function_index}`} · func ${cfg.fn.function_index}` : 'no function';
+    cfgMeta.textContent = hasFn ? [cfg.fn.name, `func ${cfg.fn.function_index}`].filter(Boolean).join(' · ') : 'no function';
+  }
+  /** A picked sample's call, value and sequence. The function a resolved
+   * call_indirect entered opens from its name. */
+  function sampleLine(chosen) {
+    const {sample} = chosen, parts = flowSampleParts(chosen);
+    if (sample.kind !== 'call_indirect' || sample.resolution !== 'resolved' || sample.callee === null) return flowElement('span', '', parts.join(' · '));
+    const line = flowElement('span', '', `${parts[0]} · callee `), callee = flowButton('flow-cfg-callee', `func ${sample.callee}`, `Open func ${sample.callee}, which this call entered`);
+    callee.title = `Open func ${sample.callee} here`;
+    callee.addEventListener('click', () => openCallee(sample));
+    line.append(callee, ` · ${parts[2]}`);
+    return line;
   }
   /** The sampled sites of the CFG's function, and a stepper for the chosen sample. */
   function renderCfgSamples() {
     const sites = cfg.fn ? timeline.samplesFor(cfg.fn.artifact_id, cfg.fn.function_index) : [];
     const chosen = timeline.selection();
     cfgSamples.hidden = !sites.length;
+    delete cfgSamples.dataset.picked;
     if (!sites.length) { cfgSamples.replaceChildren(); return; }
     const nodes = [];
     if (chosen?.type === 'sample' && chosen.sample.function_index === cfg.fn.function_index && chosen.sample.artifact_id === cfg.fn.artifact_id) {
       const sample = chosen.sample;
+      cfgSamples.dataset.picked = 'true';
       const text = flowElement('span', 'flow-cfg-sample-text');
-      text.append(flowElement('b', '', chosen.count), flowElement('span', '', flowSampleLine(chosen)));
+      text.append(flowElement('b', '', chosen.count), sampleLine(chosen));
       const keys = flowElement('span', 'flow-keys'); keys.append(flowElement('kbd', '', 'K'), flowElement('kbd', '', 'J'), flowElement('span', '', 'step samples'));
       const previous = flowButton('secondary-button', 'Previous', 'Previous sample at this site'); previous.disabled = sample.ordinal <= 1;
       const next = flowButton('secondary-button', 'Next', 'Next sample at this site'); next.disabled = sample.ordinal >= chosen.site.samples.length;

@@ -13,16 +13,28 @@ function trafficCopyHeaders(entry) {
     !TRAFFIC_COPY_SKIPPED.has(header.name.toLowerCase()) && header._reb_withheld !== true);
 }
 
-// What a copy cannot carry: withheld values and a body the capture did not keep whole.
+// What a copy cannot carry, from the hop's own account of what it misses
+// (_reb.missing): withheld values, a body the capture did not keep whole or
+// can no longer verify, and headers or a target it did not record.
+const TRAFFIC_COPY_BODY_GAPS = {
+  artifact_missing: 'its bytes are not in this session',
+  artifact_mismatch: 'its stored bytes fail their SHA-256 check',
+  artifact_unreadable: 'its stored bytes could not be read',
+  malformed: 'its record is malformed or from a newer version',
+  no_record: 'none was recorded',
+  metadata_only: 'a Metadata only session keeps none',
+  captured_truncated: 'only part of it was captured'
+};
 function trafficCopyGaps(entry) {
   const gaps = [];
-  if ((entry?.request?.headers ?? []).some(header => header?._reb_withheld === true)) gaps.push('credential values were withheld');
-  const data = entry?.request?.postData;
-  if (data && data.text === '' && data._reb_base64 === undefined && !['empty', 'no_body'].includes(data._reb_state)) {
-    gaps.push(data._reb_state === 'captured' ? 'the captured body could not be read, so the copy sends none'
-      : `the body was not retained whole (${String(data._reb_state ?? 'unknown').replaceAll('_', ' ')}), so the copy sends none`);
+  for (const {part, reason} of entry?._reb?.missing ?? []) {
+    if (reason === 'credential_values_withheld') { if (part === 'request_headers') gaps.push('credential values were withheld'); }
+    else if (part === 'request_body') gaps.push(`it sends no body (${TRAFFIC_COPY_BODY_GAPS[reason] ?? String(reason).replace(/^not_captured_/, 'not captured: ').replaceAll('_', ' ')})`);
+    else if (part === 'request_headers') gaps.push(String(reason).startsWith('network_block_')
+      ? 'its headers are the browser\'s, not the ones the network sent'
+      : `it lacks request headers (${String(reason).replaceAll('_', ' ')})`);
+    else if (part === 'url') gaps.push('its URL is not whole');
   }
-  if (entry?._reb?.url_complete === false) gaps.push('the URL is not the whole captured target');
   return gaps;
 }
 
@@ -30,32 +42,57 @@ function trafficShellQuote(text) {
   return `'${String(text).replaceAll("'", "'\\''")}'`;
 }
 
+// The captured body: text, or the base64 of bytes that are not text.
+function trafficCopyBody(entry) {
+  const data = entry?.request?.postData;
+  if (typeof data?._reb_base64 === 'string') return {base64: data._reb_base64};
+  return data && data.text !== '' ? {text: data.text} : null;
+}
+
+// A shell argument cannot hold a NUL, a pasted CR or other control character
+// may not arrive as itself, and Linux refuses an argument past 128 KiB.
+const TRAFFIC_COPY_ARGUMENT_BYTES = 96 * 1024;
+function trafficCopyShellText(text) {
+  return !/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(text) && new TextEncoder().encode(text).length <= TRAFFIC_COPY_ARGUMENT_BYTES;
+}
+function trafficCopyBase64(text) {
+  const bytes = new TextEncoder().encode(text);
+  let binary = '';
+  for (let at = 0; at < bytes.length; at += 16384) binary += String.fromCharCode(...bytes.subarray(at, at + 16384));
+  return btoa(binary);
+}
+const trafficCopyTyped = entry => trafficCopyHeaders(entry).some(header => header.name.toLowerCase() === 'content-type');
+
 function trafficCurl(entry) {
-  const request = entry.request, data = request.postData;
-  const parts = [`curl ${trafficShellQuote(request.url)}`];
-  const hasBody = Boolean(data && (data.text !== '' || data._reb_base64 !== undefined));
-  if (request.method !== (hasBody ? 'POST' : 'GET')) parts.push(`-X ${trafficShellQuote(request.method)}`);
-  for (const header of trafficCopyHeaders(entry)) parts.push(`-H ${trafficShellQuote(`${header.name}: ${header.value}`)}`);
+  const request = entry.request, body = trafficCopyBody(entry);
+  // curl reads [], {} in a URL as ranges and lists of URLs.
+  const parts = [`curl ${/[[\]{}]/.test(request.url) ? '--globoff ' : ''}${trafficShellQuote(request.url)}`];
+  if (request.method !== (body ? 'POST' : 'GET')) parts.push(`-X ${trafficShellQuote(request.method)}`);
+  // `Name;` sends an empty header; `Name:` would leave it out.
+  for (const {name, value} of trafficCopyHeaders(entry)) parts.push(`-H ${trafficShellQuote(value === '' ? `${name};` : `${name}: ${value}`)}`);
+  // Without this curl would call an untyped body a form.
+  if (body && !trafficCopyTyped(entry)) parts.push("-H 'Content-Type:'");
   let prefix = '';
-  if (data?._reb_base64 !== undefined) {
-    // Binary bytes cannot ride in an argument; the shell decodes them into stdin.
-    prefix = `printf %s ${trafficShellQuote(data._reb_base64)} | base64 --decode | `;
+  if (body && (body.base64 !== undefined || !trafficCopyShellText(body.text))) {
+    // These bytes cannot ride in an argument; the shell decodes them into stdin.
+    prefix = `printf %s ${trafficShellQuote(body.base64 ?? trafficCopyBase64(body.text))} | base64 --decode | `;
     parts.push('--data-binary @-');
-  } else if (hasBody) parts.push(`--data-raw ${trafficShellQuote(data.text)}`);
+  } else if (body) parts.push(`--data-raw ${trafficShellQuote(body.text)}`);
   return prefix + parts.join(' \\\n  ');
 }
 
 function trafficFetch(entry) {
-  const request = entry.request, data = request.postData;
+  const request = entry.request, body = trafficCopyBody(entry);
   const headers = {};
   for (const header of trafficCopyHeaders(entry)) headers[header.name] = header.value;
   const init = {method: request.method, headers};
   const lines = JSON.stringify(init, null, 2).split('\n');
-  if (data?._reb_base64 !== undefined) {
-    lines.splice(-1, 0, `  "body": Uint8Array.from(atob(${JSON.stringify(data._reb_base64)}), c => c.charCodeAt(0))`);
-    lines[lines.length - 3] += ',';
-  } else if (data && data.text !== '') {
-    lines.splice(-1, 0, `  "body": ${JSON.stringify(data.text)}`);
+  if (body) {
+    const text = body.text === undefined ? null : JSON.stringify(body.text);
+    // fetch would type a string body as text/plain; bytes stay untyped as captured.
+    const value = text === null ? `Uint8Array.from(atob(${JSON.stringify(body.base64)}), c => c.charCodeAt(0))`
+      : trafficCopyTyped(entry) ? text : `new TextEncoder().encode(${text})`;
+    lines.splice(-1, 0, `  "body": ${value}`);
     lines[lines.length - 3] += ',';
   }
   return `fetch(${JSON.stringify(request.url)}, ${lines.join('\n')});`;
@@ -85,7 +122,8 @@ async function trafficHarEntry(id, fetcher = (input, init) => fetch(input, init)
     throw new Error(failure?.error ?? `the backend returned ${response.status}`);
   }
   const archive = await response.json();
-  if (archive?.log?._reb?.complete !== true) throw new Error(archive?.log?._reb?.error ?? 'the archive is incomplete');
+  // `complete` is also false when the entry misses something, which it names itself.
+  if (!archive?.log?._reb || archive.log._reb.error) throw new Error(archive?.log?._reb?.error ?? 'the archive is incomplete');
   const entry = archive.log.entries.find(candidate => candidate?._reb?.hop === 0 || candidate?._reb?.outcome === 'unlinked');
   if (!entry) throw new Error('the request has no recorded hop');
   return entry;

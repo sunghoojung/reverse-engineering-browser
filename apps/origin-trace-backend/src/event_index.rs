@@ -23,6 +23,7 @@ use crate::{
     error::{Error, Result},
     index_db::{self, Indexed, Position, SqlResult, Unreadable, unreadable},
     origin_trace::{self, Reference},
+    session_completeness::files::Stores,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -283,6 +284,16 @@ pub struct Indexes {
 }
 
 impl Indexes {
+    /// The files these index, with the artifact store beside them.
+    pub fn stores<'a>(&'a self, artifacts: &'a Path) -> Stores<'a> {
+        Stores {
+            events: self.events.index.source(),
+            trace: self.edges.index.source(),
+            signals: self.profiles.index.source(),
+            artifacts,
+        }
+    }
+
     pub fn new(store: &Path, trace_store: &Path, signal_store: &Path) -> Self {
         Self {
             events: StoreIndex {
@@ -321,10 +332,21 @@ impl Indexes {
     /// store of any length; None when no profile has that root, and an error
     /// that names them when lines that could be it cannot be read. A
     /// root the index has not reached yet past `deadline` is refused with how
-    /// far it got, since its profile may sit in the unindexed bytes.
+    /// far it got, since its profile may sit in the unindexed bytes. So is
+    /// one of a session whose signal store is not there: nothing says then
+    /// that the request had no profile.
     pub fn signal_profile(&mut self, key: &ProfileKey, deadline: Instant) -> Result<Option<Value>> {
         let Some((mut file, position)) = self.profiles.refresh(deadline)? else {
-            return Ok(None);
+            if !self.events.index.source().exists() {
+                return Ok(None);
+            }
+            return Err(Error::new(
+                500,
+                format!(
+                    "The store of request signal profiles ({}) is not in this session, so whether this request has a profile is not known",
+                    self.profiles.index.source_name()
+                ),
+            ));
         };
         let range: Option<(i64, i64)> = self
             .profiles

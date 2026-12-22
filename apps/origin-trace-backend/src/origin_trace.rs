@@ -377,6 +377,11 @@ pub trait Evidence {
     /// The event with this identity. An identity names one record, so more
     /// than one is malformed evidence.
     fn event(&mut self, reference: &Reference) -> Result<Option<Value>>;
+    /// The file the observed relationships are read from, when it is not
+    /// there: no event has an edge then, whatever the session recorded.
+    fn missing_edge_store(&self) -> Option<String> {
+        None
+    }
     /// The edges whose source is this identity, each validated.
     fn edges_from(&mut self, reference: &Reference) -> Result<Vec<Value>>;
     /// The `js_invocation_settle` events of one stream.

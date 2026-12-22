@@ -586,11 +586,12 @@ ProcessRecord& Recorder::BeginProcessLocked(const std::uint64_t owner) {
     // judged by its own rings, not by those of the one that ended.
     process.rings = 0;
     process.process_id = 0;
+    process.unused = false;
   }
   return process;
 }
 
-void Recorder::Release(const std::uint64_t owner) {
+void Recorder::Release(const std::uint64_t owner, const bool unused) {
   if (owner == 0) {
     return;
   }
@@ -609,8 +610,11 @@ void Recorder::Release(const std::uint64_t owner) {
       first_release = ended_processes_.insert(owner).second;
       granted = process->second.rings;
       process_id = process->second.process_id;
+      if (first_release && unused && granted == 0) {
+        process->second.unused = true;
+      }
     }
-    if (first_release && granted == 0) {
+    if (first_release && granted == 0 && !unused) {
       reasons_.insert(ProcessName(owner, process_id) + kEndedWithoutRingReasonEnd);
     }
     manifest_dirty_.store(true, std::memory_order_relaxed);
@@ -635,7 +639,12 @@ void Recorder::Release(const std::uint64_t owner) {
         std::any_of(owned.begin(), owned.end(), [](const std::shared_ptr<Stream>& stream) {
           return stream->sealed.load() || RingWasClaimed(*stream);
         });
-    if (!any_claimed) {
+    if (!any_claimed && unused) {
+      // The browser's spare renderer: it never got a page, so nothing of a page
+      // ran in it, and its main thread had not reached V8 yet.
+      const std::lock_guard<std::mutex> lock(mutex_);
+      processes_[owner].unused = true;
+    } else if (!any_claimed) {
       AddReason(ProcessName(owner, process_id) + kNoThreadClaimedReasonEnd);
     }
   }
@@ -844,7 +853,7 @@ std::vector<ProcessRecord> Recorder::ProcessRecords(const bool running_only) con
 std::vector<std::string> Recorder::ProcessReasons(const std::vector<ProcessRecord>& processes) {
   std::vector<std::string> reasons;
   for (const ProcessRecord& process : processes) {
-    if (process.rings == 0) {
+    if (process.rings == 0 && !process.unused) {
       reasons.push_back(ProcessName(process.owner, process.process_id) + kNoRingReasonEnd);
     }
   }

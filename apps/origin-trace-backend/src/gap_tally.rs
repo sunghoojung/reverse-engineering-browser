@@ -4,7 +4,7 @@
 //! call reads the whole store, so a drop early in a long session still counts;
 //! later calls read only the bytes appended since, and none while the store is
 //! unchanged. A store that shrank, was replaced (another file), was edited in
-//! place (modified under the same length) or was cleared and written again (the
+//! place (as long as it was, and written since) or was cleared and written again (the
 //! bytes before the last boundary changed) is read again, as the request index
 //! checks it.
 use std::io::{Read, Seek, SeekFrom};
@@ -15,7 +15,8 @@ use crate::app::Query;
 use crate::error::Result;
 use crate::event_query::{self, RecordRange};
 use crate::event_window;
-use crate::index_db::{self, Stamp};
+use crate::file_stamp::Stamp;
+use crate::index_db;
 use crate::request_headers::Drops;
 
 /// Bytes before the last boundary that must be unchanged for it to stand.
@@ -60,20 +61,20 @@ impl GapTally {
             }
             None => Default::default(),
         };
-        let length = stamp.size;
+        let length = stamp.bytes;
         let still = match (&state.seen, file.as_mut()) {
             (Some(seen), Some(file)) => {
                 seen.identity == identity
-                    && length >= seen.stamp.size
-                    && !index_db::edited(file, Some(seen.stamp), stamp)?
+                    && length >= seen.stamp.bytes
+                    && !seen.stamp.changed_in_place(file, stamp)?
                     && anchor(file, seen.boundary)? == seen.anchor
             }
-            (Some(seen), None) => seen.stamp.size == 0,
+            (Some(seen), None) => seen.stamp.bytes == 0,
             (None, _) => false,
         };
         let filter = event_query::event_filter(&Query::new("type=gap"))?;
         let boundary = match (&state.seen, still) {
-            (Some(seen), true) if seen.stamp.size == length => seen.boundary,
+            (Some(seen), true) if seen.stamp.bytes == length => seen.boundary,
             // Appended bytes only, from the boundary the last scan stopped at;
             // on first use, or for a store that is no longer the one read, all
             // of it. Only gap records are kept, so no budget is needed.

@@ -41,7 +41,7 @@ function page(parameters, rows, omissions = []) {
 
 // `pairs` maps a compare_artifact_id to {rows, omissions, failing, hold}. A
 // held read waits until released or aborted, like a slow comparison.
-function mount({modules, pairs = {}, rows = ROWS} = {}) {
+function mount({modules, pairs = {}, rows = ROWS, names = null, researcherOf} = {}) {
   const {window, document} = parseHTML(`<!doctype html><html><body><section id="screen-sources">
     <button id="graph" aria-pressed="false">Graph</button><details><summary>More</summary><button id="compare" aria-pressed="false" hidden>Compare with…</button></details>
     <div id="split"></div><section id="diff" hidden></section></section></body></html>`);
@@ -61,7 +61,8 @@ function mount({modules, pairs = {}, rows = ROWS} = {}) {
     if (answer.failing) return {ok: false, status: 422, json: async () => ({error: 'WASM decoding failed: unexpected end'})};
     return {ok: true, status: 200, json: async () => structuredClone(page(parameters, answer.rows ?? rows, answer.omissions ?? []))};
   }
-  const context = {window, document, fetch, setTimeout, clearTimeout, AbortController, DOMException, URL, URLSearchParams, structuredClone, console, BigInt, module: undefined};
+  const context = {window, document, fetch, setTimeout, clearTimeout, AbortController, DOMException, URL, URLSearchParams, structuredClone, console, BigInt, module: undefined,
+    RebWasmFunctionNames: names};
   runInNewContext(script, context, {filename: 'wasm_diff_view.js'});
   const sources = {
     430: {artifact_id: '430', sha256: 'aa'.repeat(32), kind: 'wasm', source_type: 'artifact', url: 'https://cdn.test/app/v1/module.wasm', name: 'module.wasm'},
@@ -73,7 +74,7 @@ function mount({modules, pairs = {}, rows = ROWS} = {}) {
   const panel = context.createWasmDiffPanel({
     button: document.querySelector('#compare'), root: document.querySelector('#diff'), split: document.querySelector('#split'),
     exclusive: [document.querySelector('#graph')], closeOn: [document.querySelector('#graph')],
-    getSource: () => source, nameOf: value => value.url,
+    getSource: () => source, nameOf: value => value.url, researcherOf,
     listModules: () => modules ?? [
       {artifact_id: '12', sha256: 'cc'.repeat(32), url: 'https://other.test/x.wasm', name: 'x.wasm'},
       sources[430], sources[431]
@@ -132,6 +133,34 @@ const header = ui => [...ui.root.querySelectorAll('th')].map(cell => cell.textCo
   click(ui, ui.document.querySelector('#graph'));
   assert.equal(ui.root.hidden, true);
   assert.equal(ui.document.querySelector('#split').hidden, false);
+}
+{
+  // The researcher's names for modules and functions stand beside the captured
+  // ones, a rename repaints the rows in place, and a name is only ever text.
+  const analyst = {modules: {430: 'crypto core', 431: HOSTILE}, functions: {[`${'aa'.repeat(32)}:3`]: 'derive_key'}}, listeners = [], marked = [];
+  const ui = mount({researcherOf: module => analyst.modules[module.artifact_id] ?? null, names: {
+    nameOf: (sha256, index) => analyst.functions[`${sha256}:${index}`] ?? null,
+    subscribe: listener => { listeners.push(listener); return () => {}; },
+    mark: (element, sha256, index) => { marked.push([sha256.slice(0, 2), index]); element.dataset.wasmFn = String(index); }
+  }});
+  click(ui, ui.document.querySelector('#compare'));
+  await until(() => rows(ui).length === 8, 'rows render');
+  assert.equal(ui.root.querySelector('.wasm-diff-current').textContent, '#430 crypto core https://cdn.test/app/v1/module.wasm');
+  const options = () => [...ui.root.querySelectorAll('.wasm-diff-picker option')].map(option => option.textContent);
+  assert(options().includes(`#431 ${HOSTILE} · module.wasm · bbbbbbbb`), options().join());
+  assert(options().includes('#12 x.wasm · cccccccc'), 'a module without a researcher name keeps its captured one');
+  const buttons = () => [...rows(ui)[0].querySelectorAll('.wasm-diff-fn')], [first, second] = buttons();
+  assert.equal(first.textContent, `derive_key${HOSTILE} · func 3`, 'both names of the function'); assert.match(first.title, /^derive_key \(researcher name\) · /);
+  assert.equal(second.querySelector('.researcher-name').hidden, true);
+  assert(marked.some(([hash, index]) => hash === 'aa' && index === 3) && marked.some(([hash, index]) => hash === 'bb' && index === 4), 'F2 can rename either side');
+  delete analyst.functions[`${'aa'.repeat(32)}:3`]; analyst.functions[`${'bb'.repeat(32)}:4`] = 'derive_key';
+  for (const listener of listeners) listener();
+  assert.deepEqual(buttons(), [first, second], 'a rename keeps the rows');
+  assert.equal(first.querySelector('.researcher-name').hidden, true); assert.equal(second.querySelector('.researcher-name').textContent, 'derive_key');
+  analyst.modules[12] = 'helper'; analyst.modules[430] = 'core v1'; ui.select(430);
+  assert(options().includes('#12 helper · x.wasm · cccccccc'), 'a module renamed meanwhile'); assert.equal(chosen(ui), '431', 'keeps the choice');
+  assert.match(ui.root.querySelector('.wasm-diff-current').textContent, /core v1/);
+  assert.equal(ui.root.querySelectorAll('img').length, 0);
 }
 {
   // A slow read for another module never lands over the cached pair chosen

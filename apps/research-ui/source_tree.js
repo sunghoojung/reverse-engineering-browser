@@ -5,11 +5,20 @@
 // of 20,000 scripts can therefore never lose a row to it; past it, the omission is shown.
 const SOURCE_TREE_LIMITS = Object.freeze({nodes: 400000, depth: 16, url: 4096, identity: 8192, filter: 512, label: 512,
   row: 24, overscan: 64, frameDocuments: 64});
+// Why a retained source has no row, as the notice words it. The notice names
+// the first few artifacts of each kind; every one stays in the catalog.
+const SOURCE_TREE_UNLISTED = Object.freeze({
+  url: `with a URL over ${SOURCE_TREE_LIMITS.url.toLocaleString('en-US')} characters`,
+  identity: `with an identity over ${SOURCE_TREE_LIMITS.identity.toLocaleString('en-US')} characters`,
+  nodes: `past the ${SOURCE_TREE_LIMITS.nodes.toLocaleString('en-US')} node limit`
+});
+const SOURCE_TREE_NAMED_UNLISTED = 3;
 
 const SOURCE_TREE_GROUPS = Object.freeze([
   ['workers', 'Workers', 'worker', 'Loaded outside a frame: workers, worklets and requests no frame made'],
   ['dynamic', 'Dynamic (eval / new Function)', 'dynamic', 'Code compiled from strings at run time'],
   ['wasm', 'WebAssembly', 'wasm-group', 'Modules compiled from bytes, and guest artifacts read from them'],
+  ['shields', 'Added by Shields', 'shields', 'Code Brave Shields ran in the page. The page did not send it.'],
   ['extensions', 'Extensions', 'extension', 'Extension pages and scripts, by extension ID'],
   ['internal', 'Browser internals', 'internal', 'Browser pages recorded by older sessions']
 ]);
@@ -18,7 +27,7 @@ const SOURCE_TREE_INTERNAL_SCHEMES = new Set(['chrome:', 'chrome-untrusted:', 'c
 const SOURCE_TREE_DOCUMENT_ORIGINS = new Set([
   'dynamic_javascript', 'webassembly_compile', 'webassembly_module', 'webassembly_instantiate',
   'webassembly_streaming', 'webassembly_embedder_compile', 'webassembly_imported',
-  'webassembly_deserialized', 'webassembly_validate'
+  'webassembly_deserialized', 'webassembly_validate', 'shields_injected'
 ]);
 // Content sessions retain the HTML of a navigation as a response body with the frame's ID.
 function sourceTreeDocumentArtifact(source) {
@@ -52,6 +61,7 @@ function sourceTreeOriginLabel(origin) {
 }
 
 function sourceTreePlace(source, url) {
+  if (source.capture_origin === 'shields_injected') return 'shields';
   if (url.scheme === 'chrome-extension:') return 'extensions';
   if (SOURCE_TREE_INTERNAL_SCHEMES.has(url.scheme)) return 'internal';
   if (source.capture_origin === 'dynamic_javascript') return 'dynamic';
@@ -77,7 +87,8 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
   const rootKey = keyOf('root');
   const root = {key: rootKey, kind: 'root', icon: 'top', label: 'top', title: 'Every retained source', parent: null, depth: 0, children: [], count: 0};
   nodes.set(rootKey, root);
-  const limits = {catalog: catalogLimit, omitted: 0, deep: 0, ambiguous: 0, internal: 0};
+  const limits = {catalog: catalogLimit, omitted: 0, unlisted: {url: [], identity: [], nodes: []}, deep: 0, ambiguous: 0, internal: 0};
+  const omit = (reason, raw) => { limits.omitted++; limits.unlisted[reason].push(String(raw.artifact_id)); };
   const branch = (key, fields, parent) => {
     let node = nodes.get(key);
     if (!node) {
@@ -90,10 +101,10 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
     const raw = catalog[index];
     if (!helpers.isSource(raw)) continue;
     // Refuse an overlong path before URL parsing or identity serialization.
-    if (typeof raw.url !== 'string' || raw.url.length > SOURCE_TREE_LIMITS.url) {limits.omitted++; continue;}
+    if (typeof raw.url !== 'string' || raw.url.length > SOURCE_TREE_LIMITS.url) {omit('url', raw); continue;}
     const source = {...helpers.reference(raw), source_type: 'artifact'};
     const identity = helpers.identity(source);
-    if (!identity || identity.length > SOURCE_TREE_LIMITS.identity) {limits.omitted++; continue;}
+    if (!identity || identity.length > SOURCE_TREE_LIMITS.identity) {omit('identity', raw); continue;}
     const key = keyOf('source', identity);
     // Duplicate exact identities must never become two apparent choices.
     if (files.has(key)) {files.get(key).ambiguous = true; limits.ambiguous++; continue;}
@@ -119,7 +130,7 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
     const originKey = keyOf('origin', container, url.identity);
     const folderKeys = bounded.map((_, depth) => keyOf('folder', container, url.identity, bounded.slice(0, depth + 1)));
     const fresh = [containerKey, originKey, ...folderKeys].filter(value => !nodes.has(value)).length;
-    if (nodes.size + fresh + 1 > SOURCE_TREE_LIMITS.nodes) {limits.omitted++; continue;}
+    if (nodes.size + fresh + 1 > SOURCE_TREE_LIMITS.nodes) {omit('nodes', raw); continue;}
     if (directories.length > SOURCE_TREE_LIMITS.depth) limits.deep++;
     const groupIndex = SOURCE_TREE_GROUPS.findIndex(([name]) => name === group);
     const top = group
@@ -276,7 +287,7 @@ function createSourceTree(options) {
   const {tree, filter, expand, collapse, helpers} = options;
   const ROW = SOURCE_TREE_LIMITS.row;
   const nav = {scopes: new Map(), rows: new Map(), model: null, list: [], index: new Map(), counts: null, stale: true, generation: 0,
-    refs: null, filter: '', filterCollapsed: new Set(), typeahead: {text: '', time: 0}, selected: null, notice: null, scopeKey: null};
+    refs: null, filter: '', filterCollapsed: new Set(), typeahead: {text: '', time: 0}, selected: null, notice: null, noticeText: null, scopeKey: null};
   const canvas = document.createElement('div');
   canvas.className = 'source-tree-canvas';
   tree.append(canvas);
@@ -362,15 +373,33 @@ function createSourceTree(options) {
     }
   }
 
+  // A source the tree cannot place is still named, and opens from its name.
+  function unlistedNotice({ids, before, after}) {
+    const buttons = ids.map(id => {
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'source-tree-unlisted'; button.dataset.artifactId = id;
+      button.textContent = `artifact ${id}`; button.title = `Open artifact ${id}`;
+      button.addEventListener('click', () => options.open(id));
+      return button;
+    });
+    return [before, ...buttons.flatMap((button, index) => index ? [', ', button] : [button]), after];
+  }
+
   function renderNotice(model, narrowed) {
     const notices = narrowed ? [narrowed.label] : [];
     if (model.limits.catalog) notices.push(`More than ${model.limits.catalog.toLocaleString()} sources are retained; later ones are not loaded. Selection markers are withheld until the whole catalog loads.`);
-    if (model.limits.omitted) notices.push(`${model.limits.omitted} sources exceed the navigator URL, identity or node limit and are not listed.`);
-    if (model.limits.ambiguous) notices.push(`${model.limits.ambiguous} duplicate source identities are not shown twice; ambiguous sources cannot be opened.`);
-    if (model.limits.deep) notices.push(`${model.limits.deep} paths are shortened after ${SOURCE_TREE_LIMITS.depth} folders; file tooltips keep their full URLs.`);
+    for (const [reason, ids] of Object.entries(model.limits.unlisted)) {
+      if (!ids.length) continue;
+      const one = ids.length === 1, rest = ids.length - SOURCE_TREE_NAMED_UNLISTED;
+      notices.push({ids: ids.slice(0, SOURCE_TREE_NAMED_UNLISTED), before: `${ids.length.toLocaleString()} source${one ? '' : 's'} ${SOURCE_TREE_UNLISTED[reason]} ${one ? 'is' : 'are'} not listed: `,
+        after: `${rest > 0 ? ` and ${rest.toLocaleString()} more` : ''}. Open file and Search still reach ${one ? 'it' : 'them'}.`});
+    }
+    if (model.limits.ambiguous) notices.push(`${model.limits.ambiguous} duplicate source ${model.limits.ambiguous === 1 ? 'identity is' : 'identities are'} not shown twice; ambiguous sources cannot be opened.`);
+    if (model.limits.deep) notices.push(`${model.limits.deep} ${model.limits.deep === 1 ? 'path is' : 'paths are'} shortened after ${SOURCE_TREE_LIMITS.depth} folders; file tooltips keep their full URLs.`);
     const hidden = model.limits.internal && options.hideInternal?.();
     if (hidden) notices.push(`${model.limits.internal} browser-internal ${model.limits.internal === 1 ? 'source is' : 'sources are'} hidden.`);
-    if (!nav.list.length && nav.filter && model.files.size) notices.push(`No files match “${nav.filter}”.`);
+    // The answer to what was just typed comes before what the list always leaves out.
+    if (!nav.list.length && nav.filter && model.files.size) notices.unshift(`No files match “${nav.filter}”.`);
     else if (!nav.list.length && narrowed && model.files.size) notices.push(narrowed.empty);
     else if (!nav.list.length && !hidden) notices.push('No source artifacts captured. Canvas images are shown in Fingerprinting.');
     const toggle = model.limits.internal ? options.internalToggle?.(model.limits.internal) : null;
@@ -379,7 +408,14 @@ function createSourceTree(options) {
       nav.notice = document.createElement('div'); nav.notice.className = 'source-tree-empty'; nav.notice.setAttribute('role', 'status');
     }
     const toggleFocused = Boolean(toggle) && document.activeElement === toggle;
-    nav.notice.textContent = notices.join(' ');
+    // Rebuilt only when it says something else, so its buttons keep focus.
+    const said = JSON.stringify(notices);
+    if (nav.noticeText !== said) {
+      nav.noticeText = said;
+      const focused = nav.notice.contains(document.activeElement) ? document.activeElement.dataset.artifactId : null;
+      nav.notice.replaceChildren(...notices.flatMap((notice, index) => [...(index ? [' '] : []), ...(typeof notice === 'string' ? [notice] : unlistedNotice(notice))]));
+      if (focused) [...nav.notice.querySelectorAll('.source-tree-unlisted')].find(button => button.dataset.artifactId === focused)?.focus({preventScroll: true});
+    }
     // Above listed rows it is a disclosure, not the empty state, so it takes no empty-state padding.
     nav.notice.className = nav.list.length ? 'source-tree-empty source-tree-disclosure' : 'source-tree-empty';
     if (toggle) nav.notice.append(toggle);
@@ -422,6 +458,8 @@ function createSourceTree(options) {
     if (raw.textContent !== label) raw.textContent = label;
     if (suffix.textContent !== (node.suffix ?? '')) suffix.textContent = node.suffix ?? '';
     suffix.hidden = !node.suffix;
+    // An ID keeps its width, and a longer number its last digits: neighbors differ there.
+    suffix.dataset.differs = /^#\d+$/.test(node.suffix) ? 'id' : /^(?:frame|session) \d+$/.test(node.suffix) ? 'end' : '';
     const name = file ? options.researcherName(node.source) : null;
     if (researcher.textContent !== (name ?? '')) researcher.textContent = name ?? '';
     researcher.hidden = !name;

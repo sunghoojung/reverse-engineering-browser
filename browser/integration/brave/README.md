@@ -194,6 +194,17 @@ edits keep their upstream header. `make lint` runs
 `tools/check-project-headers.py`, which refuses a missing or upstream header;
 `--fix` rewrites one and rebases the later patches in its stack.
 
+The V8 tests in CI run with debug checks on, and the release browser is built
+without them. The `standalone-runtime-arm64` job therefore also compiles the
+object of every `.cc` and `.tq` file the V8 patches touch with debug checks off
+and ICU and Temporal on, without linking or running anything
+(`tools/check-native-v8-runtime.py`). It takes the list from the patches and
+fails on a file that no object is compiled from. It leaves out `test/` and
+`src/wasm/interpreter/`, which the browser does not compile. Temporal is
+compiled against the C++ headers of its Rust library, which itself is not
+built. The Chromium and Brave patches are not covered; CI does not compile
+them.
+
 Keep V8 edits in `patches/v8/`, relative to the independent V8 checkout.
 The synchronization script rejects destinations belonging to a nested Git
 checkout before changing any stack. Each checkout must hold an ordered prefix
@@ -340,7 +351,8 @@ A broker connection that is lost, or a quit that cannot send everything, no
 longer ends with one log line. The browser counts what it did not deliver, by
 where it was held (the ring, the spill, the batch the writer was sending, and
 what arrived after the writer ended), and writes one `REB_TRANSPORT_LOSS` line
-to its log with those counts; the launcher reads it into the live session's end
+to its log with those counts, and with the drops the broker had already been
+told of and the gap records that told it, so the line adds up; the launcher reads it into the live session's end
 cause. A clean quit writes `REB_TRANSPORT_FLUSH` with what it sent. Patch
 `0025-flush-native-capture-at-quit` calls
 `NativeProbeSocketClient::FlushAtQuit()` as the last statement of
@@ -411,6 +423,13 @@ and of every set of bytes it refuses or finds invalid, whether they came from
 `WebAssembly.validate`, streaming, an embedder compile, structured clone or a
 code cache. Each load is a record; the renderer sends the bytes once and
 names later loads of the same bytes `duplicate`.
+
+Brave's Shields run code of their own in pages and refuse requests. Brave patch
+`0029` holds a `NativeShieldsScope` while the cosmetic filter handler runs
+script, so those compiles and their sources say `shields_injected`, and writes
+`blocked_by_shields` on a request the ad-block check refused
+([compiled scripts](../../../protocol/native-compiled-scripts-v3.md#code-shields-ran-version-4),
+[network](../../../protocol/native-network-v3.md#what-shields-did)).
 Renderer hooks perform one inactive atomic check, charge each module to the
 renderer's 256 MiB artifact credit, and send bytes one way to the browser
 process. The browser copies shared
@@ -421,10 +440,8 @@ The VM category separately enables runtime-buffer snapshots for `ArrayBuffer`,
 `Uint8Array`, `Uint16Array`, and `Uint32Array` constructor results. V8 invokes
 an embedder callback after initialization; no JavaScript constructor or host
 builtin is wrapped. Buffers of 32 bytes or more, of any size, are copied into
-`bytecode_buffer` artifacts, with at most 64 snapshots per renderer process and
-1024 per session; a buffer past either names
-`runtime_typed_array_session_limit`. A buffer and its allocating script's source
-are charged to the renderer's 256 MiB artifact credit until the browser has
+`bytecode_buffer` artifacts, with no limit on their number. A buffer and its
+allocating script's source are charged to the renderer's 256 MiB artifact credit until the browser has
 copied them out; one that the credit cannot take records
 `runtime_typed_array_backlog`.
 
@@ -502,23 +519,22 @@ after a literal or function expression from a regex after an operator, control
 condition or statement block. It is still a bounded heuristic, not a JavaScript
 parser; template interpolation is not classified independently.
 
-The 64-entry observation cache pins positive signals and rotates negative entries,
-so the first 64 ordinary allocating scripts do not starve a later VM. A retained
-entry is never rescanned. Evicted negatives may be reconsidered, but all source
-conversion/scan attempts, including failed conversions and allocation failures,
-share a 256-attempt budget per configuration generation and renderer thread.
+Each allocating script is converted and scanned once per configuration and
+renderer thread, a failed conversion or scan included, and its answer is kept.
+There is no scan budget: the work is at most the first 256 KiB of each script the
+page itself compiled. The table holds 512 Ki scripts, about 32 MiB.
 Each prefix is at most 256 KiB. Prefix conversion uses the constant-time UTF-16
 length and V8's processed-character count rather than a full-source UTF-8 length
-walk; truncation stays explicit even at a multibyte boundary. Cache and budget
+walk; truncation stays explicit even at a multibyte boundary. The table is
 reset on configuration replacement, even for the same
-session ID. A full positive table or exhausted budget reports
+session ID. A script past a full table reports
 `runtime_script_classification_limit`; unavailable classification reports
 `runtime_script_classification_unavailable`, never a false no-VM conclusion.
 These omissions are separately coalesced and retried after ring rejection.
 Rejected creator metadata produces no runtime
-artifact and consumes neither snapshot quota nor an allocating-source cache slot.
-Snapshot reservations are owned by monotonically increasing generations, so a
-stale capture cannot consume or release a replacement configuration's quota.
+artifact and is not remembered as sent, nor is its script's source.
+What a thread remembers belongs to one configuration generation and is dropped
+with it, so a stale capture cannot speak for a replacement configuration.
 Generation checks reject stale work at admission boundaries, including after
 emitter callbacks; they do not wait for already-admitted in-flight transfers.
 
@@ -534,18 +550,31 @@ it, and no arbitrary write/guest tracing or page API wrappers are installed.
 The allocator identity is captured at allocation and survives writes by another
 script. The currently executing mutator never becomes the source parent.
 
-Pending storage is separately capped at 64 objects, of any size: each keeps its
-buffer and source alive for the rest of one task, and its bytes are read once,
-at the checkpoint, into the artifact transfer. Rejected pending entries name
+Waiting entries have no count limit (Chromium `0076`). They are bounded by what
+they keep alive: the whole buffer behind each view and each allocating script's
+text, each once however many entries share it, plus 1 KiB an entry so a flood of
+tiny buffers is bounded too. The bound is 256 MiB, the renderer's artifact
+credit, because what the checkpoint copies out is charged there. As with the
+credit, an empty queue takes one buffer of any size. A refused entry names
 `runtime_buffer_checkpoint_limit`. Typed views one script makes of the same
 bytes of one buffer are one entry: they are read at the same checkpoint with no
 script in between, so a second copy could only repeat the first.
 
+Neither a page process nor a session limits how many snapshots it sends. A
+script's repeats of one content are one snapshot: each renderer thread remembers
+a digest of what it sent in one configuration, up to 256 Ki of them, and past
+that sends a repeat again. The browser remembers each allocating script whose
+source it stored until the configuration ends. A burst larger than the browser's
+in-flight pool waits there, charged to the renderer's artifact credit, until the
+writer makes room.
+
 Growing a Wasm memory moves its bytes to a new buffer and empties every view of
 the old one. A QuickJS debug build grows nine times in its first task and makes
 three captured views each time, so 24 of those 27 views are dead before the
-checkpoint. When all places are taken, entries whose buffer was emptied give
-theirs back, so dead views cannot keep out a view of the final memory. An
+checkpoint. When an entry does not fit, entries whose buffer was emptied give
+their charge back, so dead views cannot keep out a view of the final memory.
+That walk runs at the first refusal and then once for as many refusals as there
+are entries, so a full queue costs each refusal a constant amount. An
 emptied entry names `runtime_buffer_wasm_memory_grown`, or
 `runtime_buffer_detached` when page code transferred or detached the buffer.
 
@@ -961,6 +990,12 @@ repository (`src/v8` under Chromium):
 ```sh
 git apply --include='src/*' <repository>/browser/integration/brave/patches/v8/0042-name-wrappers-as-host-objects.patch
 ```
+
+V8 patch `0043` adds a test only. A recording's function numbers are operands of
+the bytecode, so bytecode from a code cache would name functions by another
+stream's numbers. V8 already writes no code cache while `--reb-recording` is set,
+and refuses one written without it because the flags differ; the test holds both,
+for a browser that is started without the launcher's `--v8-cache-options=none`.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

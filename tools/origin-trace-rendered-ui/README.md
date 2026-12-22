@@ -107,8 +107,9 @@ the heading's title, stack count and state are whole and clear of the tools,
 that an empty timeline keeps only its head, that a card selected from the
 keyboard reads its stacks and the footer keeps their count whole, that V
 draws the lineage and V again returns, that Details counts nothing it does not
-list, and that Fit shows the whole session (screenshots `flow-graph-*`, Fit in
-both themes). With `REB_RENDERED_UI_FLOW_STORES` naming a session folder
+list, that the Key opens inside the pane with its first line shown, takes the
+keyboard, scrolls to its end and closes with Escape, and that Fit shows the
+whole session (screenshots `flow-graph-*`, Fit in both themes). With `REB_RENDERED_UI_FLOW_STORES` naming a session folder
 (`events.jsonl`, `origin-trace.jsonl`, `request-signals.jsonl`, `artifacts`),
 the driver serves it from a second packaged backend and the test opens that
 session too, printing how long the pane took to draw and the longest gap
@@ -152,7 +153,9 @@ control, and leave arming disabled. Nothing connects, arms or runs.
 sidebar must not overflow at the minimum window with Backend added. The map
 must load without an error notice, and the Stack and Hosts tabs must lay out
 without clipping and keep captured hosts inert. Right Arrow on the Stack tab
-must move to Hosts, and Down Arrow on the first host must select the next.
+must move to Hosts, and Down Arrow on the first host must select the next. A
+citation must open its Traffic row in view with the keyboard on it
+(`backend-citation-*`).
 Screenshots are `backend-stack-*`, `backend-hosts-*` and the light theme's
 `backend-hosts-light-*`.
 
@@ -352,7 +355,9 @@ load, the loop's `br_if` and the quoted, markup-shaped import name must show as
 text with one counted raw line, nothing clipped or overlapping and no captured
 markup in the DOM. Clicking a line and then the down arrow and Enter must each
 reveal the line's bytes in the linear view with visible focus, and opening
-Graph must close Readable.
+Graph must close Readable. Opened again over Inspect, Readable must be as tall
+as over Hex, with the notice, the identification summary and Trace value out of
+its way.
 
 `test38WasmLibraryIdentification` opens the synthetic Rust and wasm-bindgen
 module (artifact 410, built from
@@ -510,12 +515,19 @@ it saves are what the launch pass reads. **Settings…** must follow About with
 Command-comma. Command-comma, routed through the main menu as AppKit does once
 the key window declines it, must open Settings as the key window with its
 first control focused and drawing its focus ring, and the note that a running
-session keeps its choices. Tab must reach every control in order and wrap, and
-Shift-Tab must go back. Space on Extension traffic must save it in the capture
-defaults, and the start panel must then start from it. Promise stacks must
+session keeps its choices. Command-1 to Command-4 choose the panes. In each
+pane Tab must reach every control in order and wrap, and Shift-Tab must go
+back. Space on Extension traffic must save it in the capture
+defaults, and the start panel must then start from it. Agents: the level and
+client choose the connection text, which names the bundled `OriginTraceAPI`,
+and Copy puts it on the pasteboard. Browser: both permissions read granted or
+not, with the scope note; their buttons are not pressed. Appearance: Light in
+Settings and the sidebar's button change one setting, and System follows a
+window appearance standing in for macOS. Promise stacks must
 turn request stacks on. The menu item must bring Settings forward again, and
-Escape and Command-W must close it. Screenshots: `settings-open` and
-`settings-option-focused`.
+Escape and Command-W must close it. Screenshots: `settings-open`,
+`settings-option-focused`, `settings-agents-connect`, `settings-browser` and
+`settings-appearance-light`.
 
 `testLaunchThenSettingsShowSavedChoices` runs in the launch pass after
 `testLaunchStartsWithoutStartPanel`, in the freshly launched app. The driver

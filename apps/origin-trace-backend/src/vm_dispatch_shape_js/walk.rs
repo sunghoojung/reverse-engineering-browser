@@ -1,26 +1,81 @@
-//! Which if ladders may be called interpreter candidates. Ordinary code that
-//! walks an array and tests each value has the same form as an interpreter,
-//! and an armed ladder records the value it tests on every pass, so a ladder
-//! is left out unless something in its loop moves the read position the way a
-//! program counter moves.
+//! Which if ladders and switches over a buffer look like interpreters.
+//! Ordinary code that walks an array and tests each value has the same form,
+//! and an armed site records the value it selects on every pass, so one is
+//! trusted only when something in its loop moves the read position the way a
+//! program counter moves. A ladder that fails is not a candidate. A switch
+//! stays one, because older rules already called it one and a fixed-width
+//! interpreter has this form too, but nothing arms it by itself.
 use super::trace::{Query, Trace};
-use super::{Candidate, Facts, Key};
+use super::{Candidate, Facts, Key, Memory, Meter};
 use oxc_ast::{AstKind, ast::*};
 use oxc_span::{GetSpan, Span};
 use oxc_syntax::node::NodeId;
+use std::collections::HashMap;
 
-/// Only the loop's own steps move the position.
-const WALKS_IN_ORDER: &str = "js-dispatch-ladder-walks-in-order";
-/// The loop also tests other elements of the buffer, as a scanner of text or
-/// records does.
-const SCANS_AHEAD: &str = "js-dispatch-ladder-scans-ahead";
-/// The value is not an indexed read this analysis can follow, or checking it
-/// reached the per-site step bound.
-const POSITION_UNKNOWN: &str = "js-dispatch-ladder-position-unknown";
+/// Why a site's read position does not look like a program counter.
+#[derive(Clone, Copy)]
+pub(super) enum Walk {
+    /// Only the loop's own steps move the position.
+    InOrder,
+    /// The loop also tests other elements of the buffer, as a scanner of text
+    /// or records does.
+    ScansAhead,
+    /// The value is not an indexed read this analysis can follow, or checking
+    /// it reached the per-site step bound.
+    Unknown,
+}
+
+impl Walk {
+    pub(super) fn ladder_reason(self) -> &'static str {
+        match self {
+            Self::InOrder => "js-dispatch-ladder-walks-in-order",
+            Self::ScansAhead => "js-dispatch-ladder-scans-ahead",
+            Self::Unknown => "js-dispatch-ladder-position-unknown",
+        }
+    }
+    pub(super) fn switch_reason(self) -> &'static str {
+        match self {
+            Self::InOrder => "js-dispatch-switch-walks-in-order",
+            Self::ScansAhead => "js-dispatch-switch-scans-ahead",
+            Self::Unknown => "js-dispatch-switch-position-unknown",
+        }
+    }
+}
+
 /// Helper calls followed out of the arms of one ladder.
 const MAX_ARM_HELPERS: usize = 64;
 
-/// Sorted, disjoint spans, so membership is one search.
+type LoopKey<'a> = (Option<Key<'a>>, Key<'a>, NodeId, Vec<NodeId>);
+
+#[derive(Default)]
+struct LoopFacts {
+    /// The loop tests an element of the buffer.
+    scans: bool,
+    /// The loop writes the position by something other than a fixed step.
+    jumps: bool,
+    /// Every read of the buffer and write of the position, by start, each
+    /// write with whether it runs in the loop, and how many of those do.
+    reads: Vec<Span>,
+    writes: Vec<(Span, bool)>,
+    looped: usize,
+}
+
+/// What the sites of one artifact share about their loops.
+pub(super) struct Loops<'a> {
+    seen: HashMap<LoopKey<'a>, Option<LoopFacts>>,
+    memory: Memory,
+}
+
+impl Loops<'_> {
+    pub(super) fn new(meter: &Meter) -> Self {
+        Self {
+            seen: HashMap::new(),
+            memory: Memory::new(meter),
+        }
+    }
+}
+
+/// Sorted, disjoint spans.
 fn merged(mut spans: Vec<Span>) -> Vec<Span> {
     spans.sort_unstable_by_key(|span| (span.start, span.end));
     let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
@@ -33,46 +88,57 @@ fn merged(mut spans: Vec<Span>) -> Vec<Span> {
     merged
 }
 
-fn within(spans: &[Span], inner: Span) -> bool {
-    let after = spans.partition_point(|span| span.start <= inner.start);
-    after > 0 && inner.end <= spans[after - 1].end
-}
-
 impl<'s, 'a> Facts<'s, 'a> {
-    /// Why this ladder is not an interpreter candidate, or None when a jump
-    /// or an operand read moves its position.
-    pub(super) fn ladder_left_out(
+    /// Why this site does not look like an interpreter's, or None when a jump
+    /// or an operand read moves its position. A switch whose value is not an
+    /// indexed read is not an array walk, so only a ladder is unknown then.
+    pub(super) fn walk(
         &self,
         candidate: &Candidate<'a>,
         trace: &Trace<'a>,
-    ) -> Option<&'static str> {
+        loops: &mut Loops<'a>,
+    ) -> Option<Walk> {
         let (Some(position), Some(loop_id)) = (trace.position, self.loop_id(candidate.node)) else {
-            return Some(POSITION_UNKNOWN);
+            return (candidate.instruction == "if ladder").then_some(Walk::Unknown);
         };
         let mut query = Query {
             left: 4096,
             limited: false,
         };
-        let reason = self.moves(candidate, trace.buffer, position, loop_id, &mut query);
+        let (arms, mut followed) = self.arms(candidate, &mut query);
+        // A method the arms call names the same object's members through its
+        // own `this`. Nothing else is spelled differently there.
+        let this = |key| matches!(key, Key::This(..));
+        if !(this(position) || trace.buffer.is_some_and(this)) {
+            followed.clear();
+        }
+        let key = (trace.buffer, position, loop_id, followed);
+        if !loops.seen.contains_key(&key) {
+            let shared = self.loop_facts(candidate, &key, &mut loops.memory);
+            loops.seen.insert(key.clone(), shared);
+        }
+        let reason = loops.seen[&key]
+            .as_ref()
+            .map_or(Some(Walk::Unknown), |shared| {
+                self.moves(shared, &arms, &mut query)
+            });
         if query.limited {
             self.meter.count_limited(true);
-            return Some(POSITION_UNKNOWN);
+            return Some(Walk::Unknown);
         }
         reason
     }
 
-    fn moves(
+    /// Reads every read of the buffer and every write of the position once,
+    /// however many sites of the loop share them. None when the artifact's
+    /// work or memory admission ran out.
+    fn loop_facts(
         &self,
         candidate: &Candidate<'a>,
-        buffer: Option<Key<'a>>,
-        position: Key<'a>,
-        loop_id: NodeId,
-        query: &mut Query,
-    ) -> Option<&'static str> {
+        (buffer, position, loop_id, followed): &LoopKey<'a>,
+        memory: &mut Memory,
+    ) -> Option<LoopFacts> {
         let nodes = self.semantic.nodes();
-        let (arms, followed) = self.arms(candidate, query);
-        // A method the arms call names the same object's members through its
-        // own `this`.
         let spellings = |key: Key<'a>| {
             let own = match key {
                 Key::This(_, name) => Some(name),
@@ -83,15 +149,9 @@ impl<'s, 'a> Facts<'s, 'a> {
                     .filter(|spelled| *spelled != key)
             }))
         };
-        let reads = || {
-            buffer
-                .into_iter()
-                .flat_map(spellings)
-                .flat_map(|key| self.reads.get(&key).into_iter().flatten().copied())
-        };
         // The dispatch loop's own clauses: its test may look for a sentinel,
         // and its counter is its step, not a jump.
-        let [init, test, update] = match nodes.kind(loop_id) {
+        let [init, test, update] = match nodes.kind(*loop_id) {
             AstKind::ForStatement(node) => [
                 node.init.as_ref().map(GetSpan::span),
                 node.test.as_ref().map(GetSpan::span),
@@ -104,55 +164,69 @@ impl<'s, 'a> Facts<'s, 'a> {
         let part = |clause: Option<Span>, span| {
             clause.is_some_and(|clause| clause.contains_inclusive(span))
         };
-        // A scanner looks at its buffer before it consumes it.
-        for read in reads() {
-            if !query.step(self.meter, 0) {
-                return None;
-            }
+        let mut shared = LoopFacts::default();
+        for read in (*buffer)
+            .into_iter()
+            .flat_map(spellings)
+            .flat_map(|key| self.reads.get(&key).into_iter().flatten().copied())
+        {
             let span = nodes.kind(read).span();
-            if !part(test, span)
+            if !self.meter.charge(1) || !memory.push(&mut shared.reads, span) {
+                return None;
+            }
+            // A scanner looks at its buffer before it consumes it.
+            shared.scans |= !part(test, span)
                 && self.executes_in_loop(self.context(read).function, span, candidate)
-                && self.tested(read, loop_id)
-            {
-                return Some(SCANS_AHEAD);
-            }
+                && self.tested(read, *loop_id);
         }
-        let writes =
-            || spellings(position).flat_map(|key| self.writes.get(&key).into_iter().flatten());
-        for write in writes() {
-            if !query.step(self.meter, 0) {
+        for write in
+            spellings(*position).flat_map(|key| self.writes.get(&key).into_iter().flatten())
+        {
+            let in_loop = self.executes_in_loop(write.function, write.span, candidate)
+                && !part(init, write.span);
+            if !self.meter.charge(1) || !memory.push(&mut shared.writes, (write.span, in_loop)) {
                 return None;
             }
-            if !write.step
-                && self.executes_in_loop(write.function, write.span, candidate)
-                && !part(init, write.span)
-                && !part(update, write.span)
-            {
-                return None;
-            }
+            shared.looped += usize::from(in_loop);
+            shared.jumps |= in_loop && !write.step && !part(update, write.span);
+        }
+        shared.reads.sort_unstable_by_key(|span| span.start);
+        shared.writes.sort_unstable_by_key(|(span, _)| span.start);
+        Some(shared)
+    }
+
+    fn moves(&self, shared: &LoopFacts, arms: &[Span], query: &mut Query) -> Option<Walk> {
+        if shared.scans {
+            return Some(Walk::ScansAhead);
+        }
+        if shared.jumps {
+            return None;
         }
         // A branch that moves the position: beyond the step made outside the
         // branches, as when it passes over an operand, or to take a value from
         // the buffer. Branches that only repeat the loop's one step do not.
-        let (mut inside, mut outside) = (false, false);
-        for write in writes() {
-            if !query.step(self.meter, 0) {
-                return None;
+        let (mut inside, mut looped_inside, mut read) = (false, 0, false);
+        for arm in arms {
+            let first = shared
+                .writes
+                .partition_point(|(span, _)| span.start < arm.start);
+            for &(span, in_loop) in &shared.writes[first..] {
+                if span.start >= arm.end || !query.step(self.meter, 0) {
+                    break;
+                }
+                if span.end <= arm.end {
+                    inside = true;
+                    looped_inside += usize::from(in_loop);
+                }
             }
-            if within(&arms, write.span) {
-                inside = true;
-            } else if self.executes_in_loop(write.function, write.span, candidate)
-                && !part(init, write.span)
-            {
-                outside = true;
-            }
+            let first = shared.reads.partition_point(|span| span.start < arm.start);
+            read |= shared
+                .reads
+                .get(first)
+                .is_some_and(|span| span.end <= arm.end);
         }
-        let moved = inside
-            && (outside
-                || reads().any(|read| {
-                    query.step(self.meter, 0) && within(&arms, nodes.kind(read).span())
-                }));
-        (!moved).then_some(WALKS_IN_ORDER)
+        let moved = inside && (shared.looped > looped_inside || read);
+        (!moved).then_some(Walk::InOrder)
     }
 
     /// Whether a read is compared with a literal, or decides an `if`, a
@@ -209,11 +283,14 @@ impl<'s, 'a> Facts<'s, 'a> {
         }
     }
 
-    /// The branches the ladder's tests choose, and the bodies of the helpers
+    /// The branches the ladder's tests or the switch's cases choose, and the bodies of the helpers
     /// they call, with those helpers in the order found.
     fn arms(&self, candidate: &Candidate<'a>, query: &mut Query) -> (Vec<Span>, Vec<NodeId>) {
         let nodes = self.semantic.nodes();
         let mut arms = Vec::new();
+        if let AstKind::SwitchStatement(switch) = nodes.kind(candidate.node) {
+            arms.extend(switch.cases.iter().map(GetSpan::span));
+        }
         for &test in &candidate.tests {
             let mut child = test;
             loop {

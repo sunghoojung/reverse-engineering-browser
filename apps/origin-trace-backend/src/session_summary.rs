@@ -23,6 +23,7 @@ use std::{
 };
 
 mod completeness;
+mod dispatch_sites;
 mod event_counts;
 mod exclusions;
 mod header_coverage;
@@ -37,6 +38,7 @@ pub use completeness::{completeness, read_files as completeness_files};
 use event_counts::EventCounts;
 use exclusions::{Exclusions, exclusion_class};
 use header_coverage::{HeaderCoverage, missing_check};
+pub(crate) use meanings::counts_windows;
 use meanings::{
     body_case_meaning, content_meaning, exclusion_meaning, failure_meaning, gap_meaning,
     refusal_meaning,
@@ -60,9 +62,6 @@ pub const FOLD: Duration = Duration::from_secs(1);
 /// Live state the backend knows outside the stores.
 pub struct CaptureState<'a> {
     pub instance_id: &'a str,
-    /// The event store, which the completeness verdict reads the stop records
-    /// beside, and the artifact store's own records.
-    pub store: &'a Path,
     pub capture_mode: &'a str,
     pub broker_connected: bool,
     pub capture_stopped: bool,
@@ -161,6 +160,7 @@ pub(crate) struct Fold {
     refusals: Refusals,
     header_coverage: HeaderCoverage,
     script_sources: ScriptSources,
+    dispatch_sites: dispatch_sites::Folded,
 }
 impl Fold {
     pub(crate) fn record(&mut self, event: &Value) {
@@ -170,6 +170,7 @@ impl Fold {
         self.refusals.record(event);
         self.header_coverage.record(event);
         self.script_sources.record(event);
+        self.dispatch_sites.record(event);
     }
 
     pub(crate) fn write(&mut self, transaction: &Transaction<'_>) -> Result<()> {
@@ -178,7 +179,8 @@ impl Fold {
         self.request_tabs.write(transaction)?;
         self.refusals.write(transaction)?;
         self.header_coverage.write(transaction)?;
-        self.script_sources.write(transaction)
+        self.script_sources.write(transaction)?;
+        self.dispatch_sites.write(transaction)
     }
 }
 
@@ -198,13 +200,17 @@ pub fn build(
 ) -> Result<Value> {
     let manifest = artifact_lookup::summary(artifacts, ARTIFACTS, deadline)?;
     // Read before the event index is, as the verdict's own read does.
-    let files = completeness::read_files(state.store, artifacts, false);
-    let (position, stopped, stored, scripts, script_checks, ends, names, indexed) =
+    let stores = indexes.stores(artifacts);
+    let files = completeness::read_files(&stores, false);
+    let store = stores.events.to_path_buf();
+    let (position, stopped, stored, scripts, script_checks, dispatch, ends, names, indexed) =
         match indexes.summary_index(deadline)? {
             Some(index) => {
                 let stored = Stored::read(index.connection, &index.position)?;
                 let (scripts, script_checks) =
                     script_sources::document(index.connection, artifacts, deadline)?;
+                let dispatch =
+                    dispatch_sites::document(index.connection, &store, artifacts, deadline)?;
                 let ends = event_index::ends(index.connection)?;
                 let names = completeness::names(
                     index.connection,
@@ -218,6 +224,7 @@ pub fn build(
                     stored,
                     scripts,
                     script_checks,
+                    dispatch,
                     ends,
                     names,
                     true,
@@ -236,6 +243,7 @@ pub fn build(
                 Stored::empty(),
                 script_sources::empty_document(),
                 Vec::new(),
+                (None, Vec::new()),
                 event_index::Ends::default(),
                 None,
                 false,
@@ -247,6 +255,20 @@ pub fn build(
         "store"
     } else {
         "indexing"
+    };
+    // The same position the counts below describe, so the two never disagree.
+    let verdict = if indexed {
+        completeness::assess(
+            &stored,
+            &ends,
+            &position,
+            stopped.as_ref().map(|error| error.message.as_str()),
+            names.as_ref(),
+            &files,
+            state.broker_connected,
+        )
+    } else {
+        completeness::without_store(&files, state.broker_connected)
     };
     let has_kind = |kind: &str| manifest.by_kind.iter().any(|(name, _)| name == kind);
     let mut checks = Vec::new();
@@ -280,11 +302,21 @@ pub fn build(
             "The artifact receiver is not connected; new scripts and Wasm modules are not being stored.",
         ));
     }
-    if stored.total == 0 {
+    // Without its file the store reads as empty, which its own check explains.
+    let missing_files = completeness::file_checks(&verdict);
+    let store_gone = missing_files
+        .iter()
+        .any(|check| check["code"] == "store_missing");
+    checks.extend(missing_files);
+    if stored.total == 0 && !store_gone {
         checks.push(check(
             "no_events",
             "warning",
-            "No events are stored yet. Open a page in the capture browser, then wait for events.",
+            if live {
+                "No events are stored yet. Open a page in the capture browser, then wait for events."
+            } else {
+                "This session holds no events."
+            },
         ));
     }
     let compiled = stored.count("module_compiled");
@@ -374,6 +406,8 @@ pub fn build(
         checks.push(missing_check(reason, *count));
     }
     checks.extend(script_checks);
+    let (dispatch_sites, dispatch_checks) = dispatch;
+    checks.extend(dispatch_checks);
     let totals = &stored.totals;
     let drops = totals.queue_drops;
     if drops > 0 {
@@ -642,24 +676,10 @@ pub fn build(
             item
         })
         .collect::<Vec<_>>();
-    // The same position the counts above describe, so the two never disagree.
-    let completeness = session_completeness::digest(&if indexed {
-        completeness::assess(
-            &stored,
-            &ends,
-            &position,
-            stopped.as_ref().map(|error| error.message.as_str()),
-            names.as_ref(),
-            &files,
-            state.broker_connected,
-        )
-    } else {
-        session_completeness::no_store()
-    });
-    Ok(json!({
+    let mut summary = json!({
         "protocol_version": 2,
         "instance_id": state.instance_id,
-        "completeness": completeness,
+        "completeness": session_completeness::digest(&verdict),
         "capture_mode": state.capture_mode,
         "live_admission": session_context::live_admission(state.capture_mode, state.broker_connected),
         "broker_connected": state.broker_connected,
@@ -683,7 +703,11 @@ pub fn build(
             "items": items,
         },
         "checks": checks,
-    }))
+    });
+    if let Some(section) = dispatch_sites {
+        summary["js_dispatch_sites"] = section;
+    }
+    Ok(summary)
 }
 
 /// Says that the launch left out dispatch sites this Brave cannot observe. The

@@ -29,6 +29,8 @@
           if (!response.ok) throw new Error(result.error || `Capture action failed (${response.status})`);
           state.captureStopped = result.capture_stopped === true;
           if (action === 'clear') {
+            state.signalStore = null;
+            state.signalPage = 0;
             state.signalKnownKeys = null;
             state.signalNewKeys.clear();
             state.selectedSignalEventKey = null;
@@ -55,6 +57,7 @@
     function bindFingerprintingControls() {
       elements.signalFilters.forEach(button => button.addEventListener('click', () => {
         state.signalCategoryFilter = button.dataset.signalFilter;
+        state.signalPage = 0;
         renderFingerprintActivity();
         elements.signalRows.querySelector('.signal-event-row')?.focus({preventScroll: true});
       }));
@@ -62,10 +65,13 @@
         const visible = fingerprintEventsFromEvents(state.events).filter(event =>
           state.signalTabId === 'all' || signalTabKey(event) === state.signalTabId);
         visible.forEach(event => state.signalNewKeys.delete(signalEventKey(event)));
+        state.signalPage = 0;
         renderFingerprintActivity();
         elements.signalRows.scrollTop = 0;
         elements.signalRows.querySelector('.signal-event-row')?.focus({preventScroll: true});
       });
+      elements.signalNewer.addEventListener('click', () => showSignalPage(-1));
+      elements.signalOlder.addEventListener('click', () => showSignalPage(1));
       elements.signalDetailToggle.addEventListener('click', () => {
         state.signalDetailOpen = !state.signalDetailOpen;
         renderFingerprintActivity();
@@ -119,7 +125,6 @@
     function bindTrafficControls() {
       document.querySelectorAll('.type-filter').forEach(button => button.addEventListener('click', () => {
         state.requestType = button.dataset.filter;
-        state.requestDomain = 'all';
         document.querySelectorAll('.type-filter').forEach(candidate => candidate.setAttribute('aria-pressed', String(candidate === button)));
         renderRequests();
       }));
@@ -178,8 +183,10 @@
         event.preventDefault(); event.stopPropagation();
       });
       document.querySelectorAll('[data-request-sort]').forEach(button => button.addEventListener('click', () => {
-        state.trafficSortDirection = state.trafficSort === button.dataset.requestSort ? -state.trafficSortDirection : 1;
-        state.trafficSort = button.dataset.requestSort;
+        // Ascending, descending, then back to capture order.
+        const active = state.trafficSort === button.dataset.requestSort;
+        state.trafficSort = active && state.trafficSortDirection < 0 ? 'capture' : button.dataset.requestSort;
+        state.trafficSortDirection = active ? -1 : 1;
         renderRequests();
       }));
       document.querySelector('#request-order').addEventListener('click', () => {
@@ -281,9 +288,6 @@
     function bindRequestPivots() {
       elements.requestDomain.addEventListener('change', () => {
         state.requestDomain = elements.requestDomain.value;
-        state.requestType = 'all';
-        document.querySelectorAll('.type-filter').forEach(candidate =>
-          candidate.setAttribute('aria-pressed', String(candidate.dataset.filter === 'all')));
         renderRequests();
       });
       elements.traceButton.addEventListener('click', () => {
@@ -465,6 +469,8 @@
         sourceFactsPanel.cancel();
         const source = selectedSource();
         state.sourceFormatted = !state.sourceFormatted;
+        // Show original means the captured text, not the cleaned text without its layout.
+        if (!state.sourceFormatted) state.sourceDeobfuscated = false;
         if (source) state.sourceFormatChoices.set(sourceIdentity(source), state.sourceFormatted);
         if (state.sourceFormatted) sourceFormatClient.forget(source);
         renderSources();
@@ -487,8 +493,8 @@
         const sources = capturedSources(artifactId);
         if (sources.length !== 1) return null;
         const [source] = sources;
-        return {identity: sourceIdentity(source), name: `${sourceDisplayName(source)} · artifact ${source.artifact_id}`,
-          url: source.url ?? '', icon: sourceIcon(source)};
+        return {identity: sourceIdentity(source), name: `${sourceDisplayName(source)} · artifact ${source.artifact_id}`, label: sourceDisplayName(source),
+          url: source.url ?? '', icon: sourceIcon(source), fileIcon: sourceTreeFileIcon(source), origin: source.capture_origin ?? ''};
       }
       function sourceSearchKinds() {
         return [...new Set(capturedSources().filter(source => !sourceHexArtifact(source)).map(source => source.kind))].sort();
@@ -526,16 +532,7 @@
         document.querySelector('#source-search-all-input').focus();
       });
 
-      document.querySelector('#source-quick-open').addEventListener('click', openQuickOpen);
-      elements.quickOpenInput.addEventListener('input', renderQuickOpen);
-      elements.quickOpenInput.addEventListener('keydown', event => {
-        if (event.key === 'Escape') {
-          elements.quickOpen.hidden = true;
-          document.querySelector('#source-quick-open').focus();
-        }
-        if (event.key === 'Enter') elements.quickOpenResults.querySelector('button')?.click();
-      });
-
+      bindQuickOpen();
 
       elements.sourceSidebarToggle.addEventListener('click', () => {
         state.sourceSidebarOpen = elements.sourceSidebar.hidden;
@@ -557,20 +554,17 @@
         setCollectionNotice(state.apiCollectionNeedsReload ? 'conflict' : 'ready', state.apiCollectionNeedsReload
           ? 'Folder edits discarded. Retry load to inspect the current collection.' : 'Folder edits discarded. Saved variables are unchanged.'); renderApiCollection();
       });
-      for (const response of [false, true]) {
-        const attribute = response ? 'collection-response-tab' : 'collection-tab';
-        const tabs = [...document.querySelectorAll(`[data-${attribute}]`)];
-        tabs.forEach((tab, index) => {
-          tab.addEventListener('click', () => selectCollectionContent(tab.getAttribute(`data-${attribute}`), response));
-          tab.addEventListener('keydown', event => {
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-            event.preventDefault();
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-              : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-            selectCollectionContent(tabs[next].getAttribute(`data-${attribute}`), response, true);
-          });
+      const tabs = [...document.querySelectorAll('[data-collection-tab]')];
+      tabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => selectCollectionContent(tab.dataset.collectionTab));
+        tab.addEventListener('keydown', event => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+            : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+          selectCollectionContent(tabs[next].dataset.collectionTab, true);
         });
-      }
+      });
       elements.collectionNewFolder.addEventListener('click', () => {
         if (!collectionMayLeaveDraft()) return;
         elements.collectionNewFolderForm.hidden = false;
@@ -587,10 +581,9 @@
         if (event.key === 'Enter') { event.preventDefault(); createCollectionFolder(); }
         if (event.key === 'Escape') elements.collectionCancelFolder.click();
       });
-      elements.collectionNewRequest.addEventListener('click', () => createCollectionRequest());
-      elements.collectionEditorEmpty.querySelector('#collection-empty-new-request')?.addEventListener('click', () => {
-        elements.collectionNewRequest.click();
-      });
+      for (const button of [elements.collectionNewRequest, elements.collectionEmptyNewRequest]) {
+        button.addEventListener('click', () => createCollectionRequest());
+      }
       elements.collectionFolderForm.addEventListener('submit', event => {
         event.preventDefault(); saveCollectionFolder();
       });
@@ -652,6 +645,7 @@
         event.preventDefault();
         runLocalAnalystScript();
       });
+      analystElements.runForm.addEventListener('input', () => showAnalystRunRefusal(null));
       [analystElements.includeEvents, analystElements.includeArtifacts, analystElements.includeTrace,
         analystElements.includeSignals, analystElements.includeVm, analystElements.includeSelected,
         analystElements.confirm, analystElements.confirmSensitive].forEach(field => field.addEventListener('change', () => {
@@ -675,7 +669,7 @@
         if (decoderInputRenderFrame) return;
         decoderInputRenderFrame = requestAnimationFrame(() => {
           decoderInputRenderFrame = 0;
-          if (state.decoderSteps.length) setToolsNotice('ready', 'Input changed. Reset the chain to use the new bytes.');
+          renewToolsNotice();
           renderTools();
         });
       };
@@ -692,7 +686,14 @@
       toolsElements.jwtCreateCancel.addEventListener('click', () => state.jwtController?.abort());
       toolsElements.input.addEventListener('input', scheduleDecoderInputRender);
       toolsElements.inputEncoding.addEventListener('change', scheduleDecoderInputRender);
-      toolsElements.operation.addEventListener('change', renderTools);
+      const clearToolsError = () => {
+        if (state.decoderStatus !== 'error') return;
+        renewToolsNotice();
+        renderTools();
+      };
+      toolsElements.operation.addEventListener('change', () => { clearToolsError(); renderTools(); });
+      for (const field of [toolsElements.jwtToken, toolsElements.jwtSecret, toolsElements.jwtPayload,
+        toolsElements.jwtExpiry, toolsElements.jwtCreateSecret]) field.addEventListener('input', clearToolsError);
       toolsElements.useField.addEventListener('click', useSelectedFieldInDecoder);
       toolsElements.removeAfter.addEventListener('click', () => {
         const index = state.decoderSteps.findIndex(step => step.id === state.decoderSelectedStepId);

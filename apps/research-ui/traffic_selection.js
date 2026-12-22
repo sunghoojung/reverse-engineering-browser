@@ -46,10 +46,14 @@
               return result.text;
             })());
             button.textContent = 'Copied';
-            if (gaps.length) investigationNotice(`Copied the ${label}, but ${gaps.join(' and ')}.`);
+            // A status other than ready opens the notice: a copy that lacks a body must not read as a whole one.
+            if (gaps.length) investigationNotice(`Copied the ${label}, but ${gaps.join(', and ')}.`, 'unavailable');
+            else if (state.trafficCopyNotice) investigationNotice(`Copied the ${label}.`);
+            state.trafficCopyNotice = gaps.length > 0;
           } catch (error) {
             button.textContent = 'Copy failed';
             investigationNotice(`The ${label} was not copied: ${error?.message ?? error}.`, 'ambiguous');
+            state.trafficCopyNotice = true;
           }
           clearTimeout(state.trafficCopyTimer);
           state.trafficCopyTimer = setTimeout(() => { button.textContent = 'Copy'; }, 1800);
@@ -116,6 +120,8 @@
         renderRequests(true);
         renderInspector();
         renderEvidence();
+        // Chosen on another screen: the list scrolls to it once Traffic shows.
+        if (document.querySelector('#screen-traffic')?.hidden) state.trafficRevealId = id;
         refreshRequestSignalProfile();
       }
 
@@ -170,7 +176,13 @@
         const ticket = ++backendMapRowTicket;
         showScreen('traffic');
         if (typeof setConsoleTrafficView === 'function') setConsoleTrafficView(false);
-        if (state.trafficIndex?.row?.(id) || state.requests.some(request => request.id === id)) { selectTrafficRow(id); return; }
+        // The keyboard goes with the citation.
+        holdRequestRowFocus(id);
+        if (state.trafficIndex?.row?.(id) || state.requests.some(request => request.id === id)) {
+          await selectTrafficRow(id);
+          if (state.selectedRequestId === id) revealTrafficRow(id);
+          return;
+        }
         const ask = async parameters => {
           const response = await fetch(`/api/requests?${new URLSearchParams({sort: 'capture', order: 'asc', limit: '1', ...parameters})}`,
             {cache: 'no-store', signal: AbortSignal.timeout(10000)});
@@ -202,8 +214,9 @@
         if (retained && (!indexed || trafficRecordCount(retained) >= indexed.indexRow.records)) {
           copyTrafficIndexFacts(retained, indexed);
           selectRequest(id);
-          focusRequestRow(id);
-        } else if (indexed) loadTrafficRequest(indexed, true);
+          // A row chosen in the list is mounted, so its layout is not read.
+          if (trafficRowOf(id)) focusRequestRow(id); else revealTrafficRow(id);
+        } else if (indexed) return loadTrafficRequest(indexed, true);
       }
 
       async function loadTrafficRequest(indexed, select) {
@@ -212,7 +225,7 @@
         const controller = new AbortController();
         state.trafficLoadController = controller;
         state.trafficLoadingId = id;
-        const row = [...elements.requestRows.querySelectorAll('.request-row')].find(node => node.dataset.requestId === id);
+        const row = trafficRowOf(id);
         row?.setAttribute('aria-busy', 'true');
         try {
           const {events, partial} = await state.trafficIndex.events(indexed.indexRow, controller.signal);
@@ -221,7 +234,8 @@
           if (!request) throw new Error('its stored records no longer form this request');
           // Tab sets and links have no request ID, so the store read lacks them;
           // the index row has them, now and in each later answer.
-          Object.assign(request, {tabsFromIndex: true, recordsPartial: partial});
+          // Where its records start in the store, for a read of the ones Traffic does not keep.
+          Object.assign(request, {tabsFromIndex: true, recordsPartial: partial, firstOffset: indexed.indexRow.first_offset});
           copyTrafficIndexFacts(request, indexed);
           retainTrafficRequest(request);
           rebuildTrafficRequests();
@@ -230,7 +244,7 @@
             // The read can finish after the researcher moved on; never take focus from another control.
             if (trafficListHoldsFocus()) focusRequestRow(id);
             // Selecting opens the inspector, which can cover the row.
-            [...elements.requestRows.querySelectorAll('.request-row')].find(node => node.dataset.requestId === id)?.scrollIntoView({block: 'nearest'});
+            revealTrafficRow(id);
           } else if (state.selectedRequestId === id) {
             renderInspector();
           }
@@ -290,9 +304,7 @@
         state.trafficFocusPosition = position;
         container.focus({preventScroll: true});
         if (slot) return;
-        const height = trafficRowHeight(container);
-        container.scrollTop = Math.max(0, (position + 1) * height - (container.clientHeight || 0) / 2);
-        renderRequests();
+        scrollTrafficTo(position);
       }
 
       function finishTrafficFocus() {
@@ -302,14 +314,53 @@
         else if (trafficRowAt(position)?.dataset.requestId) focusTrafficPosition(position);
       }
 
+      // A selected row chosen outside the list (a citation, Flow, a link) can be
+      // anywhere in it, and only the rows near the view are mounted. The list
+      // scrolls to it once: now, when the request index says where it is, or
+      // when Traffic is next on screen.
+      function revealTrafficRow(id) {
+        state.trafficRevealId = id;
+        finishTrafficReveal();
+      }
+
+      function finishTrafficReveal() {
+        const id = state.trafficRevealId, container = elements.requestRows, view = state.trafficRenderedView;
+        if (!id) return;
+        if (state.selectedRequestId !== id) { state.trafficRevealId = null; return; }
+        if (!view || !container.clientHeight) return;
+        const row = trafficRowOf(id), position = row ? Number(row.dataset.position) : view.positionOf(id);
+        if (position === undefined) return;
+        state.trafficRevealId = null;
+        if (row) { row.scrollIntoView({block: 'nearest'}); return; }
+        // Outside the filter, as the status line says.
+        if (position === null) return;
+        scrollTrafficTo(position);
+      }
+
+      function scrollTrafficTo(position) {
+        const container = elements.requestRows, height = trafficRowHeight(container);
+        container.scrollTop = Math.max(0, (position + 1) * height - (container.clientHeight || 0) / 2);
+        renderRequests();
+      }
+
       function trafficListHoldsFocus() {
         const active = document.activeElement;
         return !active || active === document.body || elements.requestRows.contains(active);
       }
 
+      function trafficRowOf(id) {
+        return [...elements.requestRows.querySelectorAll('.request-row')].find(row => row.dataset.requestId === id) ?? null;
+      }
+
+      /** Focuses a row, or the list until that row mounts. */
+      function holdRequestRowFocus(id) {
+        if (trafficRowOf(id)) { focusRequestRow(id); return; }
+        elements.requestRows.dataset.focusId = id;
+        elements.requestRows.focus({preventScroll: true});
+      }
+
       function focusRequestRow(id) {
-        [...elements.requestRows.querySelectorAll('.request-row')]
-          .find(row => row.dataset.requestId === id)?.focus({ preventScroll: true });
+        trafficRowOf(id)?.focus({ preventScroll: true });
       }
 
       function requestTraceRoot(request) {
@@ -407,8 +458,8 @@
             state.signalProfileEtag = response.headers.get('ETag');
           } else {
             if (!response.ok) {
-              // A 503 says how far the profile index has got; the next refresh asks again.
-              const failure = response.status === 503 ? await response.json().catch(() => null) : null;
+              // The answer says why: how far the profile index has got, a store that is missing or damaged.
+              const failure = await response.json().catch(() => null);
               throw new Error(typeof failure?.error === 'string' ? failure.error.slice(0, 1024)
                 : `Request signal profile store returned ${response.status}`);
             }
@@ -453,7 +504,7 @@
           const empty = document.createElement('div');
           empty.className = 'field-empty';
           empty.textContent = request?.origin === 'live'
-            ? 'Structured fields were not captured. Request-level origin evidence is still available.'
+            ? 'Tracing starts from the whole request, not from one of its fields. The Payload tab shows its captured query and body.'
             : request?.origin === 'demo'
               ? 'Demo request fields are not traceable. Select a live request for broker-backed origin evidence.'
               : request
@@ -465,7 +516,8 @@
             ? `${request.method} ${request.path} · request ${integerText(root, 'request_id')}`
             : 'No broker-backed trace target selected';
           elements.traceButton.disabled = !root;
-          elements.requestDecoderPivot.disabled = true;
+          // It decodes a selected field, and this request has none to select.
+          elements.requestDecoderPivot.hidden = true;
           return;
         }
 
@@ -487,5 +539,6 @@
           ? `request-${state.selectedRequestId} · ${selected.label} · ${selected.path}`
           : 'Select a traceable field';
         elements.traceButton.disabled = !selected;
+        elements.requestDecoderPivot.hidden = false;
         elements.requestDecoderPivot.disabled = !selected;
       }

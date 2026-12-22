@@ -4,7 +4,7 @@
  * runner (block_graph.js). */
 
 /* Sources view mode for one captured WASM artifact. */
-function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, findQuery = null, onFind = null}) {
+function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, findQuery = null, onFind = null, onClosed = null}) {
   const runner = createBlockGraphRunner();
   const view = createBlockGraphView(host, {
     runner, onFind,
@@ -55,9 +55,54 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     view.setAnalystName?.(current ? analystName(functionIndex) : null);
     if (current) researcher()?.mark(host, source.sha256, functionIndex, displayName(functionIndex)); else researcher()?.unmark(host);
     if (renameButton) renameButton.disabled = !current || !researcher();
+    if (current) researcher()?.setCommentSource?.(host, commentTarget);
+    showComments();
   }
   researcher()?.subscribe(() => { showAnalystName(); repaintMenu?.(); });
-  let toolsBuilt = false, linearChoice = false;
+  // Researcher comments (wasm_comments.js): the function's and each
+  // instruction's, under the heading, and a mark on commented rows.
+  const remarks = () => globalThis.RebWasmComments;
+  const notes = document.createElement('div'); notes.className = 'wasm-graph-comments'; notes.hidden = true;
+  notes.setAttribute('role', 'group'); notes.setAttribute('aria-label', 'Researcher comments');
+  view.tools.parentElement?.append(notes);
+  let drawn = null, commentButton = null, watchingComments = false, shownNotes = '';
+  function commentTarget() {
+    return source && functionIndex !== null ? {sha256: source.sha256, function: functionIndex, offset: view.selectedOffset?.() ?? null} : null;
+  }
+  function showComments() {
+    if (!watchingComments && remarks()) { watchingComments = true; remarks().subscribe(showComments); }
+    const current = isOpen && source && drawn && drawn.functionIndex === functionIndex;
+    if (commentButton) commentButton.disabled = !current || !remarks();
+    const value = current ? remarks()?.commentsFor(source.sha256, functionIndex, drawn.comments) : null;
+    const entries = value ? [...value.instructions].sort((a, b) => a[0] - b[0]) : [];
+    view.setCommentOffsets?.(entries.length ? new Set(entries.map(([offset]) => offset)) : null);
+    const signature = value ? JSON.stringify([source.sha256, functionIndex, value.comment, entries]) : '';
+    if (signature === shownNotes) return;
+    shownNotes = signature;
+    // A refresh keeps the place and the focused entry.
+    const focused = notes.contains(document.activeElement) ? document.activeElement.dataset.at : null, top = notes.scrollTop;
+    notes.replaceChildren();
+    const add = (at, label, text, onOpen) => {
+      const item = document.createElement('div'); item.className = 'wasm-graph-comment';
+      const where = document.createElement('button'); where.type = 'button'; where.className = 'wasm-graph-comment-at'; where.textContent = label; where.dataset.at = at;
+      const said = document.createElement('span'); said.className = 'wasm-graph-comment-text'; said.textContent = text.replace(/\s+/g, ' '); said.title = text;
+      const edit = document.createElement('button'); edit.type = 'button'; edit.className = 'wasm-graph-comment-edit'; edit.textContent = 'Edit'; edit.dataset.at = `edit ${at}`;
+      edit.setAttribute('aria-label', `Edit the comment on ${label}`);
+      const open = () => remarks().open({sha256: source.sha256, function: functionIndex, offset: at === 'func' ? null : Number(at),
+        // The entry may have been drawn again while the editor was open.
+        restore: () => [...notes.querySelectorAll('button')].find(node => node.dataset.at === `edit ${at}`) ?? commentButton});
+      where.addEventListener('click', onOpen ?? open); edit.addEventListener('click', open);
+      item.append(where, said, edit); notes.append(item);
+    };
+    if (value?.comment) add('func', 'function', value.comment);
+    for (const [offset, text] of entries) add(String(offset), `0x${offset.toString(16)}`, text, () => view.selectOffset?.(offset));
+    notes.hidden = !notes.children.length;
+    notes.scrollTop = top;
+    if (focused) [...notes.querySelectorAll('button')].find(node => node.dataset.at === focused)?.focus({preventScroll: true});
+  }
+  let toolsBuilt = false, linearChoice = false, linear = null;
+  // The button says whether the linear pane is on screen, also when a short window left it out.
+  const showLinear = shown => { editor.toggleAttribute('data-graph-linear-hidden', !shown); linear?.setAttribute('aria-pressed', String(shown)); };
   function renderTools() {
     if (toolsBuilt) return;
     toolsBuilt = true;
@@ -70,16 +115,22 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     wrap.prepend(previous); wrap.append(next);
     view.tools.prepend(wrap);
     opener.addEventListener('click', () => toggleMenu(opener, wrap));
-    const linear = document.createElement('button'); linear.type = 'button'; linear.className = 'source-tool block-graph-tool'; linear.textContent = 'Linear';
+    linear = document.createElement('button'); linear.type = 'button'; linear.className = 'source-tool block-graph-tool'; linear.textContent = 'Linear';
     linear.setAttribute('aria-pressed', String(!editor.hasAttribute('data-graph-linear-hidden')));
     linear.title = 'Show or hide the linear disassembly and hex';
-    linear.addEventListener('click', () => { linearChoice = true; const hidden = !editor.hasAttribute('data-graph-linear-hidden'); editor.toggleAttribute('data-graph-linear-hidden', hidden); linear.setAttribute('aria-pressed', String(!hidden)); dispatchEvent(new Event('resize')); });
+    linear.addEventListener('click', () => { linearChoice = true; showLinear(editor.hasAttribute('data-graph-linear-hidden')); dispatchEvent(new Event('resize')); });
     view.tools.append(linear);
     if (researcher()) {
       renameButton = document.createElement('button'); renameButton.type = 'button'; renameButton.className = 'source-tool block-graph-tool block-graph-rename';
       renameButton.textContent = 'Rename'; renameButton.setAttribute('aria-label', 'Rename this function'); renameButton.title = 'Rename this function (F2)';
       renameButton.addEventListener('click', () => researcher()?.beginFrom(host));
       wrap.append(renameButton);
+    }
+    if (remarks()) {
+      commentButton = document.createElement('button'); commentButton.type = 'button'; commentButton.className = 'source-tool block-graph-tool block-graph-comment';
+      commentButton.textContent = 'Comment'; commentButton.title = 'Comment on the selected instruction or this function (;)';
+      commentButton.addEventListener('click', () => { const target = commentTarget(); if (target) remarks().open(target); });
+      wrap.append(commentButton);
     }
     showAnalystName();
   }
@@ -200,7 +251,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     if (!source || !isOpen) return;
     if (index === null) { loadIndex(); return; }
     if (retry && indexStatus !== 'ready') { loadIndex(); return; }
-    functionIndex = index; renderTools(); showAnalystName();
+    functionIndex = index; drawn = null; renderTools(); showAnalystName();
     // A cached function also replaces a read still in flight.
     const current = claim(), cacheKey = `${key()}:${index}`;
     const hit = cache.get(cacheKey);
@@ -208,25 +259,33 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     view.setTitle(displayName(index));
     view.setState('loading', 'Decoding basic blocks…');
     try {
+      const at = remarks()?.stamp();
       const result = await loadWasmFunctionGraph({artifactId: source.artifact_id, functionIndex: index, view, runner, signal: abort.signal});
       if (!current()) return;
+      remarks()?.adopt(source.sha256, index, result.graph.comments ?? null, at);
       remember(cacheKey, result); applyResult(result);
     } catch (error) {
       if (current() && error.name !== 'AbortError') { const failure = blockGraphFailure(error); view.setState('error', failure.message, failure.retry); }
     }
   }
-  function applyResult(result) { view.setResult(result); renderTools(); showAnalystName(); }
+  function applyResult(result) {
+    drawn = result.graph; remarks()?.watch(source.sha256);
+    view.setResult(result); renderTools(); showAnalystName();
+  }
   function open() {
-    isOpen = true; host.hidden = false; editor.setAttribute('data-graph', 'true'); button.setAttribute('aria-pressed', 'true'); if (!linearChoice && innerHeight < 600) { editor.setAttribute('data-graph-linear-hidden', ''); }
+    isOpen = true; host.hidden = false; editor.setAttribute('data-graph', 'true'); button.setAttribute('aria-pressed', 'true');
+    if (!linearChoice) showLinear(innerHeight >= 600);
     view.activate();
     const query = findQuery?.();
     if (query) view.search(query);
     if (functions) { if (functionIndex !== null) loadFunction(functionIndex); else view.setState('empty', 'Select a function.'); } else loadIndex();
   }
   function close() { isOpen = false; showAnalystName(); host.hidden = true; editor.removeAttribute('data-graph'); button.setAttribute('aria-pressed', 'false'); closeMenu(); view.release(); release(); }
-  const toggle = () => { if (isOpen) close(); else if (isWasmSource(source)) open(); };
+  // Find answered for the drawing; the view that returns answers for itself.
+  const leave = () => { close(); onClosed?.(); };
+  const toggle = () => { if (isOpen) leave(); else if (isWasmSource(source)) open(); };
   button.addEventListener('click', toggle);
-  for (const other of [closeOn].flat()) other?.addEventListener('click', () => { if (isOpen) close(); });
+  for (const other of [closeOn].flat()) other?.addEventListener('click', () => { if (isOpen) leave(); });
   return {
     /** Called when the selected source may have changed. */
     sync(next) {
@@ -246,6 +305,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
       return true;
     },
     isOpen: () => isOpen,
+    focus: () => view.focus(),
     /** Find in the drawn function's rows (see the view's search); its status line. */
     find: (query, direction = 0) => (isOpen ? view.search(query, direction) : ''),
     /** The function the graph last showed, for a view that follows it. */

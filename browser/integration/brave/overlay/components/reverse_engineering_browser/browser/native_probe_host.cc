@@ -1011,7 +1011,9 @@ void NativeProbeHost::CaptureGeneratedArtifact(const std::uint16_t kind,
        (capture_origin ==
             static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kCompiledScript) ||
         capture_origin ==
-            static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kDynamicJavaScript))) ||
+            static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kDynamicJavaScript) ||
+        capture_origin ==
+            static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kShieldsInjected))) ||
       kind == static_cast<std::uint16_t>(NativeArtifactKind::kWasm);
   std::function<void()> on_refused;
   std::function<void()> on_stored;
@@ -1258,7 +1260,13 @@ void NativeProbeHost::ReleaseRecordingRings() {
   }
   recording_rings_held_ = false;
   recording_announced_ = false;
-  NativeRecordingRelay::Get().ReleaseRings(static_cast<std::uint64_t>(renderer_process_id_));
+  // Chromium keeps a spare renderer ready for the next navigation. One that ends
+  // before V8 exists in it has claimed no ring, which is how a renderer that ran
+  // a page and could not use its rings looks too. Only the browser can tell them
+  // apart. A process it no longer knows is not called unused.
+  auto* const process = content::RenderProcessHost::FromID(renderer_process_id_);
+  NativeRecordingRelay::Get().ReleaseRings(static_cast<std::uint64_t>(renderer_process_id_),
+                                           process && process->IsUnused());
 }
 
 void NativeProbeHost::CloseStream() {

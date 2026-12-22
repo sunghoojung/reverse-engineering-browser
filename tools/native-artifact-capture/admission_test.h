@@ -173,37 +173,141 @@ void InFlightPool(NativeArtifactCaptureSink& sink,
                "20 MiB generated script kept whole through backpressure, stale abort\n";
 }
 
-// One page process sends at most kRuntimeTypedArrayMaxSnapshots; the session
-// holds that many of sixteen of them, and names what comes after.
-void RuntimeSnapshotSessionLimit(NativeArtifactCaptureSink& sink,
-                                 NativeArtifactSocketClient& client) {
+// The browser keeps as many runtime snapshots and allocating scripts as pages
+// send, far past the counts earlier builds refused at, and forgets the scripts
+// with the configuration.
+void RuntimeSnapshotsWithoutCountLimit(NativeArtifactCaptureSink& sink,
+                                       NativeArtifactSocketClient& client) {
+  constexpr std::size_t kScripts = 2000;
   Configure(kSession + 1);
   client.transfers.clear();
   const std::vector<std::uint8_t> buffer(32, 1);
-  const auto capture = [&](const std::size_t index) {
-    const int process = static_cast<int>(index / reb::kRuntimeTypedArrayMaxSnapshots) + 1;
-    sink.CaptureRuntimeTypedArray(process, kSession + 1, index + 1, false, 0, 71, kFrame,
-                                  "https://fixture.test/stack.js", mojo_base::BigBuffer(source), {},
-                                  mojo_base::BigBuffer(buffer), {});
+  const auto capture = [&](const std::uint64_t session, const std::size_t script,
+                           const bool with_source) {
+    sink.CaptureRuntimeTypedArray(
+        1, session, script, false, 0, 71, kFrame, "https://fixture.test/stack.js",
+        with_source ? mojo_base::BigBuffer(source) : mojo_base::BigBuffer({}), {},
+        mojo_base::BigBuffer(buffer), {});
   };
-  const auto refused = [&] {
-    return std::ranges::count_if(events, [](const NativeProbeEvent& event) {
-      return event.header.session_id == kSession + 1 &&
+  const auto refused = [&](const std::uint64_t session) {
+    return std::ranges::count_if(events, [&](const NativeProbeEvent& event) {
+      return event.header.session_id == session &&
              event.header.type == NativeProbeType::kArtifactCaptureFailed;
     });
   };
-  for (std::size_t index = 0; index < reb::kRuntimeTypedArraySessionSnapshots; ++index) {
-    capture(index);
+  for (std::size_t script = 1; script <= kScripts; ++script) {
+    capture(kSession + 1, script, true);
   }
   // Each snapshot goes with the source of the script that made it.
-  Check(client.transfers.size() == 2 * reb::kRuntimeTypedArraySessionSnapshots && refused() == 0,
-        "Sixteen page processes send every snapshot they may");
-  // A script the session knows, with one snapshot more.
-  capture(0);
-  Check(refused() == 1 && Payload(events.back()) == "runtime_typed_array_session_limit",
-        "A snapshot past the session limit is named");
+  Check(client.transfers.size() == 2 * kScripts && refused(kSession + 1) == 0,
+        "Two thousand scripts and snapshots are all sent");
+  // A known script needs no source again.
+  capture(kSession + 1, 1, false);
+  Check(client.transfers.size() == 2 * kScripts + 1 && refused(kSession + 1) == 0,
+        "A known script keeps its stored source");
+  client.transfers.clear();
+  Configure(kSession + 2);
+  capture(kSession + 2, 1, false);
+  Check(client.transfers.empty() && refused(kSession + 2) == 1 &&
+            Payload(events.back()) == "allocating_script_unavailable",
+        "A new configuration remembers no allocating script");
   client.transfers.clear();
   Configure();
+}
+
+// One task of a page can hand over more small buffers than the pool holds. Each
+// waits, charged to its renderer's credit, and none is refused for memory.
+void SmallArtifactBurstWaits(NativeArtifactCaptureSink& sink, NativeArtifactSocketClient& client) {
+  constexpr std::size_t kBuffers = 2000;
+  constexpr std::size_t kBufferBytes = 60U * 1024U;
+  auto& pool = sink.memory_pool();
+  std::size_t held_by_credit = 0;
+  const auto content = [](const std::size_t index) {
+    std::vector<std::uint8_t> bytes(kBufferBytes, static_cast<std::uint8_t>(index * 7U));
+    bytes[0] = static_cast<std::uint8_t>(index);
+    bytes[1] = static_cast<std::uint8_t>(index >> 8U);
+    return bytes;
+  };
+  const auto capture = [&](const std::size_t index) {
+    ++held_by_credit;
+    return sink.CaptureGeneratedArtifact(
+        reb::NativeArtifactKind::kJavaScript, reb::NativeArtifactCaptureOrigin::kDynamicJavaScript,
+        9, 71, kFrame, "fixture://burst", mojo_base::BigBuffer(content(index)), 0, {},
+        base::ScopedClosureRunner([&held_by_credit] { --held_by_credit; }));
+  };
+  const auto failures = [&](const std::string_view reason) {
+    return std::ranges::count_if(events, [&](const NativeProbeEvent& event) {
+      return event.header.type == NativeProbeType::kArtifactCaptureFailed &&
+             (reason.empty() || Payload(event) == reason);
+    });
+  };
+  Configure();
+  client.transfers.clear();
+  events.clear();
+  std::vector<std::uint64_t> ids;
+  for (std::size_t index = 0; index < kBuffers; ++index) {
+    ids.push_back(capture(index));
+  }
+  const std::size_t sent = client.transfers.size();
+  Check(std::ranges::is_sorted(ids) && ids.front() != 0 && failures({}) == 0,
+        "A burst far larger than the pool is admitted whole");
+  Check(sent > 300 && sent < kBuffers && held_by_credit == kBuffers - sent &&
+            sink.in_flight_bytes() <= pool.stream_mark(),
+        "What the pool cannot take waits with its credit, and the headroom stays free");
+  // Content that no credit bounds still has that headroom, ahead of the queue.
+  const auto header_block = sink.CaptureGeneratedArtifact(
+      reb::NativeArtifactKind::kJavaScript, reb::NativeArtifactCaptureOrigin::kDynamicJavaScript, 9,
+      71, kFrame, "fixture://no-credit", mojo_base::BigBuffer(content(1)));
+  Check(header_block != 0 && client.transfers.contains(header_block),
+        "Content without a credit does not wait behind the burst");
+  std::size_t refills = 0;
+  while (client.transfers.size() <= kBuffers && refills < 100) {
+    DrainQueued();
+    Check(sink.in_flight_bytes() <= pool.stream_mark(),
+          "Every refill stays within the stream mark");
+    ++refills;
+  }
+  Check(client.transfers.size() == kBuffers + 1 && held_by_credit == 0 && failures({}) == 0,
+        "The writer's progress sends every waiting artifact and returns its credit");
+  for (std::size_t index = 0; index < kBuffers; ++index) {
+    Check(client.transfers.at(ids[index])->content == content(index),
+          "A waiting artifact keeps its bytes");
+  }
+
+  // The session can end first: each one that waits is named then, as one the
+  // receiver has not answered, and its credit returns.
+  client.transfers.clear();
+  for (std::size_t index = 0; index < kBuffers; ++index) {
+    static_cast<void>(capture(index));
+  }
+  Check(held_by_credit > 0, "The second burst waits too");
+  events.clear();
+  // The first burst was never acknowledged either.
+  Configure();
+  Check(held_by_credit == 0 && failures("capture_ended_before_acknowledgment") ==
+                                   static_cast<std::ptrdiff_t>(2 * kBuffers + 1),
+        "A waiting artifact is named when its session ends");
+  client.transfers.clear();
+  base::SequencedTaskRunner::RunPosted();
+  Check(client.transfers.empty() && sink.in_flight_bytes() == 0,
+        "Nothing of an ended session is sent later");
+
+  // A writer that goes away while they wait: each is named, none is silent.
+  for (std::size_t index = 0; index < kBuffers; ++index) {
+    static_cast<void>(capture(index));
+  }
+  const auto waiting = static_cast<std::ptrdiff_t>(held_by_credit);
+  events.clear();
+  client.connected = false;
+  DrainQueued();
+  client.connected = true;
+  Check(waiting > 0 && held_by_credit == 0 && failures("transfer_disconnected") == waiting,
+        "Every artifact that waited for a lost writer is named");
+  client.transfers.clear();
+  Configure();
+  events.clear();
+  std::cout << "PASS small artifact burst: " << kBuffers << " buffers of 60 KiB in one task, "
+            << sent << " sent at once, the rest after " << refills << " refills, none refused\n";
 }
 
 void Admission(const std::filesystem::path& output) {
@@ -298,7 +402,8 @@ void Admission(const std::filesystem::path& output) {
                                       kFrame, "fixture://source", mojo_base::BigBuffer(too_short),
                                       1) == 0,
         "Runtime snapshot minimum enforced");
-  RuntimeSnapshotSessionLimit(sink, client);
+  RuntimeSnapshotsWithoutCountLimit(sink, client);
+  SmallArtifactBurstWaits(sink, client);
 
   // A real receiver refuses this otherwise admitted body to keep its disk
   // reserve free.

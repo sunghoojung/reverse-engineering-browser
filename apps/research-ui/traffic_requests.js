@@ -39,7 +39,8 @@
         state.trafficSearchMatches = filtered.matches;
         const visible = trafficSortedRequests(scoped.filter(request => filtered.matches.has(request.id)), state.trafficSort, state.trafficSortDirection);
         const totals = {sizes: filtered.sizes, hiddenInternal: filtered.hiddenInternal};
-        state.trafficOverview?.render(filtered.timeline, state.trafficRange);
+        state.trafficOverview?.render(filtered.timeline, state.trafficRange,
+          unread ? 'No request timeline yet' : trafficEmptyTimeline(state.requests.length));
         const filterKey = trafficRequestFilterKey();
         const filterChanged = filterKey !== state.trafficFilterKey;
         if (filterChanged) {
@@ -65,17 +66,18 @@
         state.trafficWindowStart = window.start;
         state.trafficWindowAnchor = window.rows[0]?.id ?? null;
         const outside = id => id !== null && !state.trafficSearchMatches.has(id);
+        const positionOf = id => { const at = visible.findIndex(request => request.id === id); return at < 0 ? null : at; };
         const indexError = state.trafficIndex?.error();
         const note = unread ? `nothing read yet${indexError ? ` · request index unavailable (${indexError})` : ''}`
           : indexError ? 'request index unavailable; newest window shown' : 'newest window';
         const counted = unread ? {visible: null, total: null, totals: null} : {visible: visible.length, total: state.requests.length, totals};
         renderTrafficWindowStatus(counted.visible, counted.total, outside(state.selectedRequestId), note, counted.totals);
         const renderedView = {requests: state.requests, retainedCount: state.requests.length, filterKey, start: window.start, anchor: state.trafficWindowAnchor,
-          answer: undefined, visibleCount: counted.visible, totalCount: counted.total, outside, note, totals: counted.totals, mounted: null};
+          answer: undefined, visibleCount: counted.visible, totalCount: counted.total, outside, positionOf, note, totals: counted.totals, mounted: null};
         renderTrafficSortButtons();
         elements.requestRows.setAttribute('role', 'listbox');
         if (visible.length === 0) {
-          renderTrafficEmpty(unread ? `Nothing has been read yet: ${unread}.` : trafficEmptyText(state.requests.length));
+          renderTrafficEmpty(unread ? `Nothing has been read yet: ${unread}.` : trafficEmptyText(state.requests.length), state.requests.length > 0);
           state.trafficPendingCount = 0;
           elements.requestLatest.hidden = true;
           renderRequestCount(counted.visible, counted.total);
@@ -97,6 +99,7 @@
         renderRequestCount(visible.length, state.requests.length);
         state.trafficRenderedView = renderedView;
         finishTrafficFocus();
+        finishTrafficReveal();
         if (selectionCleared) {
           updateSelectionSummary(null);
           renderInspector();
@@ -217,23 +220,26 @@
         const mounted = new Set(rows.filter(Boolean).map(row => row.id));
         const located = page.located ?? {};
         const outside = id => id !== null && !mounted.has(id) && Object.hasOwn(located, id) && located[id] === null;
+        // Undefined until an answer was asked for this row.
+        const positionOf = id => mounted.has(id) ? start + rows.findIndex(row => row?.id === id) : located[id];
         const note = trafficIndexNote(page, index.error());
         const totals = {sizes: page.sizes, hiddenInternal: page.hidden_internal,
           unresolved: page.facets.tabs.find(tab => tab.tab_id === '0')?.count ?? 0};
         const timeline = {first: page.timeline.first_time_ns === null ? null : BigInt(page.timeline.first_time_ns),
           last: page.timeline.last_time_ns === null ? null : BigInt(page.timeline.last_time_ns), buckets: page.timeline.buckets};
-        state.trafficOverview?.render(timeline, state.trafficRange);
+        state.trafficOverview?.render(timeline, state.trafficRange, trafficEmptyTimeline(page.total));
         renderTrafficWindowStatus(matching, page.total, outside(state.selectedRequestId), note, totals);
         renderTrafficLatest();
         renderRequestCount(matching, page.total, 'session');
-        if (matching === 0) renderTrafficEmpty(trafficEmptyText(page.total));
+        if (matching === 0) renderTrafficEmpty(trafficEmptyText(page.total), page.total > 0);
         else renderTrafficRows(container, rows, {start, total: matching, selectedId: state.selectedRequestId, newIds,
           onSelect: selectTrafficRow, onKey: moveRequestSelection, nameOf: trafficNameOf(names),
           pending: index.error() ? 'Not loaded: the request index is unavailable' : 'Loading…', scale: trafficScale(timeline)});
         state.trafficWindowAnchor = rows.find(Boolean)?.id ?? null;
         state.trafficRenderedView = {requests: state.requests, retainedCount: state.requests.length, filterKey, start,
-          anchor: state.trafficWindowAnchor, answer: current, visibleCount: matching, totalCount: page.total, outside, note, totals, mounted};
+          anchor: state.trafficWindowAnchor, answer: current, visibleCount: matching, totalCount: page.total, outside, positionOf, note, totals, mounted};
         finishTrafficFocus();
+        finishTrafficReveal();
         // A loaded selection that gained records is read again, once per count.
         const selected = state.selectedRequestId !== null ? current.rows.find(row => row.id === state.selectedRequestId) : null;
         const loaded = selected && state.trafficLoaded.get(selected.id);
@@ -273,7 +279,7 @@
         }
         elements.selectedMethod.textContent = request.method;
         if (elements.selectedMethod.dataset) elements.selectedMethod.dataset.method = typeof trafficMethodClass === 'function' ? trafficMethodClass(request.method) : 'safe';
-        elements.selectedStatus.textContent = request.endLost ? 'end lost' : request.status;
+        elements.selectedStatus.textContent = request.shields ?? (request.endLost ? 'end lost' : request.status);
         // Until an index answer holds the row, its Pending is the window's alone.
         elements.selectedStatus.title = request.status === 'pending' && !request.endLost &&
           typeof trafficIndexUnchecked === 'function' && trafficIndexUnchecked(request)

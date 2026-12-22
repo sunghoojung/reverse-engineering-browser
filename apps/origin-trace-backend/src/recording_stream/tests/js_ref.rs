@@ -116,6 +116,9 @@ pub enum JI {
     CallVia(u32),
     CallHost(u32),
     CallWasm(u32, u32),
+    /// Calls the Wasm function of an instance whose index the accumulator
+    /// holds.
+    CallWasmAcc(u32),
 }
 
 #[derive(Clone, Debug)]
@@ -187,7 +190,7 @@ fn id_of(op: &JI) -> u8 {
         JI::CallFn(_) => 18,
         JI::CallVia(_) => 19,
         JI::CallHost(_) => 20,
-        JI::CallWasm(..) => 21,
+        JI::CallWasm(..) | JI::CallWasmAcc(_) => 21,
         JI::Inc => 22,
         JI::Suspend => 23,
         JI::CallAcc => 24,
@@ -261,6 +264,7 @@ pub fn encode(f: &JsFn) -> Encoded {
             }
             JI::CallFn(g) | JI::CallVia(g) | JI::CallHost(g) => vec![*g as i64],
             JI::CallWasm(a, b) => vec![*a as i64, *b as i64],
+            JI::CallWasmAcc(a) => vec![*a as i64, 0],
             _ => vec![],
         };
         for v in values {
@@ -508,6 +512,11 @@ impl World {
             JI::Store => {}
             JI::CallWasm(inst, func) => {
                 if let Err(e) = self.enter(*inst, *func, enc.starts[pc]) {
+                    return After::Fail(e);
+                }
+            }
+            JI::CallWasmAcc(inst) => {
+                if let Err(e) = self.enter(*inst, *acc as u32, enc.starts[pc]) {
                     return After::Fail(e);
                 }
             }

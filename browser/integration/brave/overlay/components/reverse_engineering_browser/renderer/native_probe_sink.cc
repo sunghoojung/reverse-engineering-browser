@@ -30,6 +30,8 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -103,16 +105,24 @@ bool IsFingerprintSurfaceCategory(const NativeProbeCategory category) noexcept {
 
 constexpr std::size_t kRuntimeTypedArrayMinBytes = 32;
 
-struct RuntimeScriptCache final {
-  std::uint64_t generation = 0;
-  std::array<std::pair<std::uint64_t, std::uint64_t>, kRuntimeTypedArrayMaxSnapshots> keys{};
-  std::size_t count = 0;
+// One script of one execution context.
+struct RuntimeScriptKey final {
+  std::uint64_t execution_context_id = 0;
+  std::uint64_t script_id = 0;
+  bool operator==(const RuntimeScriptKey&) const = default;
+};
+struct RuntimeScriptKeyHash final {
+  std::size_t operator()(const RuntimeScriptKey& key) const noexcept {
+    return static_cast<std::size_t>(key.execution_context_id ^
+                                    (key.script_id * 0x9E3779B97F4A7C15ULL));
+  }
 };
 
-// Content this thread's repeat checks hash in one configuration, so a page that
-// refills a large buffer every frame pays for them only so long. Past it a
-// repeat spends a snapshot like any other.
-constexpr std::uint64_t kRuntimeRepeatCheckBytes = 256ULL * 1024ULL * 1024ULL;
+// The scripts whose source this thread sent in one configuration.
+struct RuntimeScriptCache final {
+  std::uint64_t generation = 0;
+  std::unordered_set<RuntimeScriptKey, RuntimeScriptKeyHash> keys;
+};
 
 // The snapshots this thread sent: one copy of each content of each script.
 struct RuntimeSentSnapshots final {
@@ -123,15 +133,18 @@ struct RuntimeSentSnapshots final {
     std::array<std::uint8_t, 32> sha256{};
     bool operator==(const Snapshot&) const = default;
   };
+  // The digest is already uniform, so part of it is the hash.
+  struct Hash final {
+    std::size_t operator()(const Snapshot& snapshot) const noexcept {
+      return static_cast<std::size_t>(
+          std::bit_cast<std::array<std::uint64_t, 4>>(snapshot.sha256)[0] ^ snapshot.script_id);
+    }
+  };
   std::uint64_t generation = 0;
-  std::uint64_t hashed_bytes = 0;
-  std::array<Snapshot, kRuntimeTypedArrayMaxSnapshots> snapshots{};
-  std::size_t count = 0;
+  std::unordered_set<Snapshot, Hash> snapshots;
 };
 
 struct RuntimeObservation final {
-  std::uint64_t context = 0;
-  std::uint64_t script = 0;
   bool candidate = false;
   bool dispatch = false;
   bool examined = false;
@@ -139,14 +152,10 @@ struct RuntimeObservation final {
 };
 struct RuntimeObservationCache final {
   std::uint64_t generation = 0;
-  std::array<RuntimeObservation, 64> observations{};
-  std::size_t count = 0;
-  std::size_t next_negative = 0;
-  std::size_t scans = 0;
+  std::unordered_map<RuntimeScriptKey, RuntimeObservation, RuntimeScriptKeyHash> observations;
   bool no_signal_reported = false;
   bool classification_limit_reported = false;
   bool classification_unavailable_reported = false;
-  bool snapshot_limit_reported = false;
 };
 
 struct RuntimeThreadState final {
@@ -503,72 +512,32 @@ std::size_t CompiledScriptSlot(const CompiledScriptKey& key) noexcept {
                                   kCompiledScriptTableSlots);
 }
 
-// Negative results may rotate so ordinary allocations cannot occupy every
-// observation slot forever. Pin positive evidence, and bound all conversions
-// (including retries after allocation failure) per generation and thread.
-constexpr std::size_t kRuntimeScriptScanLimit = 256;
-
-// The index of the observation of (context, script), or count without one.
-std::size_t RuntimeObservationIndex(const RuntimeObservationCache& runtime_observations,
-                                    const std::uint64_t context,
-                                    const std::uint64_t script) noexcept {
-  for (std::size_t index = 0; index < runtime_observations.count; ++index) {
-    const auto& entry = runtime_observations.observations[index];
-    if (entry.context == context && entry.script == script) {
-      return index;
-    }
-  }
-  return runtime_observations.count;
-}
-
 const RuntimeObservation* FindRuntimeObservation(
     const RuntimeObservationCache& runtime_observations,
     const std::uint64_t context,
     const std::uint64_t script) noexcept {
-  const std::size_t index = RuntimeObservationIndex(runtime_observations, context, script);
-  return index < runtime_observations.count ? &runtime_observations.observations[index] : nullptr;
+  const auto found = runtime_observations.observations.find({context, script});
+  return found == runtime_observations.observations.end() ? nullptr : &found->second;
 }
 
 bool RuntimeObservationHasCapacity(const RuntimeObservationCache& runtime_observations) noexcept {
-  if (runtime_observations.count < runtime_observations.observations.size()) {
-    return true;
-  }
-  for (const auto& entry : runtime_observations.observations) {
-    if (!entry.candidate && !entry.dispatch) {
-      return true;
-    }
-  }
-  return false;
+  return runtime_observations.observations.size() < kRuntimeObservedScripts;
 }
 
+// The script's observation, added when the table has room for it. A script is
+// examined once, so its source is converted and scanned once.
 RuntimeObservation* ClaimRuntimeObservation(RuntimeObservationCache& runtime_observations,
                                             const std::uint64_t context,
                                             const std::uint64_t script) noexcept {
-  if (const std::size_t index = RuntimeObservationIndex(runtime_observations, context, script);
-      index < runtime_observations.count) {
-    return &runtime_observations.observations[index];
+  const RuntimeScriptKey key{context, script};
+  if (const auto found = runtime_observations.observations.find(key);
+      found != runtime_observations.observations.end()) {
+    return &found->second;
   }
-  auto* entry = static_cast<RuntimeObservation*>(nullptr);
-  if (runtime_observations.count < runtime_observations.observations.size()) {
-    entry = &runtime_observations.observations[runtime_observations.count++];
-  } else {
-    const std::size_t capacity = runtime_observations.observations.size();
-    for (std::size_t offset = 0; offset < capacity; ++offset) {
-      const std::size_t index = (runtime_observations.next_negative + offset) % capacity;
-      auto& candidate = runtime_observations.observations[index];
-      if (!candidate.candidate && !candidate.dispatch) {
-        entry = &candidate;
-        runtime_observations.next_negative = (index + 1U) % capacity;
-        break;
-      }
-    }
+  if (!RuntimeObservationHasCapacity(runtime_observations)) {
+    return nullptr;
   }
-  if (entry) {
-    *entry = {};
-    entry->context = context;
-    entry->script = script;
-  }
-  return entry;
+  return &runtime_observations.observations[key];
 }
 
 constexpr char AsciiLower(unsigned char c) noexcept;
@@ -1634,6 +1603,36 @@ NativeCompiledScriptOriginInfo NativeCompiledScriptScope::Current() noexcept {
   return g_compiled_script_origin;
 }
 
+namespace {
+// Set while a Shields scope is held; constant-initialized like the above.
+constinit thread_local NativeShieldsScope::RunningMicrotasks g_shields_scope = nullptr;
+}  // namespace
+
+NativeShieldsScope::NativeShieldsScope(const RunningMicrotasks running_microtasks) noexcept
+    : active_(running_microtasks != nullptr && NativeProbeSink::Get().IsArtifactCaptureEnabled()) {
+  if (active_) {
+    previous_ = g_shields_scope;
+    g_shields_scope = running_microtasks;
+  }
+}
+
+NativeShieldsScope::~NativeShieldsScope() {
+  if (active_) {
+    g_shields_scope = previous_;
+  }
+}
+
+bool NativeShieldsScope::Injected(const NativeCompiledScript& script) noexcept {
+  const RunningMicrotasks running_microtasks = g_shields_scope;
+  if (running_microtasks == nullptr || script.kind == NativeCompiledScriptKind::kWasmModule ||
+      script.world_id == kNativeCompiledScriptUnknownWorld) {
+    return false;
+  }
+  // World 0 is the page's own.
+  return (script.world_id != 0 || script.origin == NativeCompiledScriptOrigin::kInline) &&
+         !running_microtasks();
+}
+
 // Constant-initialized, so no constructor runs before a hook can reach it,
 // and trivially destructible, so hooks still running during process exit
 // find it intact.
@@ -1681,6 +1680,12 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
     return;
   }
   config_generation_.fetch_add(1, std::memory_order_seq_cst);
+  // What this thread remembered about runtime buffers belongs to the ending
+  // configuration. Another thread's is emptied at its next use of the new one,
+  // or freed when it exits. Never allocates.
+  if (SinkThreadState* const state = FindSinkThreadState()) {
+    state->runtime.reset();
+  }
   // An execution may have opened them again before the generation turned odd.
   CloseNativeWasmSkips();
   // If a reader sees any replacement policy field, its acquire fence also
@@ -1826,10 +1831,7 @@ bool NativeProbeSink::RuntimeScriptSourceNeeded(const std::uint64_t execution_co
   if (!state || state->scripts.generation != config_generation_.load(std::memory_order_acquire)) {
     return true;
   }
-  const RuntimeScriptCache& cache = state->scripts;
-  const auto key = std::pair{execution_context_id, script_id};
-  const auto end = cache.keys.begin() + static_cast<std::ptrdiff_t>(cache.count);
-  return std::find(cache.keys.begin(), end, key) == end;
+  return !state->scripts.keys.contains({execution_context_id, script_id});
 }
 
 std::uint64_t NativeProbeSink::RuntimeCaptureGenerationSlow() const noexcept {
@@ -1889,8 +1891,7 @@ bool NativeProbeSink::RuntimeScriptNoteAccepts(const std::uint64_t generation,
   }
   const auto* entry =
       FindRuntimeObservation(*runtime_observations, execution_context_id, script_id);
-  return (!entry || !entry->examined) && runtime_observations->scans < kRuntimeScriptScanLimit &&
-         (entry || RuntimeObservationHasCapacity(*runtime_observations));
+  return entry ? !entry->examined : RuntimeObservationHasCapacity(*runtime_observations);
 }
 
 bool NativeProbeSink::RememberRuntimeScriptMiss(const std::uint64_t generation,
@@ -1904,7 +1905,6 @@ bool NativeProbeSink::RememberRuntimeScriptMiss(const std::uint64_t generation,
   if (!RuntimeScriptNoteAccepts(generation, execution_context_id, script_id)) {
     return false;
   }
-  ++runtime_observations.scans;
   auto* entry = ClaimRuntimeObservation(runtime_observations, execution_context_id, script_id);
   if (entry) {
     entry->examined = true;
@@ -1929,10 +1929,10 @@ bool NativeProbeSink::NoteRuntimeScriptSource(const std::uint64_t generation,
   if (!RuntimeScriptNoteAccepts(generation, execution_context_id, script_id)) {
     return false;
   }
-  ++runtime_observations.scans;
   const RuntimeSourceTier tier = ClassifyRuntimeSource(source, source_truncated);
   if (!tier.scanned) {
-    return false;
+    // The scan could not run. Do not convert this script again.
+    return RememberRuntimeScriptMiss(generation, execution_context_id, script_id);
   }
   auto* entry = ClaimRuntimeObservation(runtime_observations, execution_context_id, script_id);
   if (!entry) {
@@ -1960,36 +1960,24 @@ bool NativeProbeSink::RuntimeBufferHasSignal(const std::uint64_t generation,
       FindRuntimeObservation(runtime_observations, execution_context_id, script_id);
   const bool candidate = observation && observation->candidate;
   const bool dispatch = observation && observation->dispatch;
-  if (!candidate && !is_eval && !(bytes >= 256 && dispatch)) {
-    if (!observation || !observation->examined || observation->unavailable) {
-      const bool limited = !observation && (runtime_observations.scans >= kRuntimeScriptScanLimit ||
-                                            !RuntimeObservationHasCapacity(runtime_observations));
-      auto& reported = limited ? runtime_observations.classification_limit_reported
-                               : runtime_observations.classification_unavailable_reported;
-      if (!reported) {
-        reported = RecordRuntimeBufferEvent(NativeProbeType::kArtifactCaptureFailed, frame_id,
-                                            limited ? "runtime_script_classification_limit"
-                                                    : "runtime_script_classification_unavailable",
-                                            generation) != 0;
-      }
-      return false;
-    }
-    if (!runtime_observations.no_signal_reported) {
-      runtime_observations.no_signal_reported =
-          RecordRuntimeBufferEvent(NativeProbeType::kArtifactCaptureFailed, frame_id,
-                                   "runtime_buffer_no_vm_signal", generation) != 0;
-    }
-    return false;
+  if (candidate || is_eval || (bytes >= 256 && dispatch))
+    return true;
+  // Each omission is reported once. The emit can end this configuration, so no
+  // reference into the table is held across it.
+  bool RuntimeObservationCache::*reported = &RuntimeObservationCache::no_signal_reported;
+  std::string_view reason = "runtime_buffer_no_vm_signal";
+  if (!observation || !observation->examined || observation->unavailable) {
+    const bool limited = !observation && !RuntimeObservationHasCapacity(runtime_observations);
+    reported = limited ? &RuntimeObservationCache::classification_limit_reported
+                       : &RuntimeObservationCache::classification_unavailable_reported;
+    reason = limited ? "runtime_script_classification_limit"
+                     : "runtime_script_classification_unavailable";
   }
-  for (const auto& slot : runtime_snapshot_generations_) {
-    if (slot.load(std::memory_order_relaxed) < generation) {
-      return true;
-    }
-  }
-  if (!runtime_observations.snapshot_limit_reported) {
-    runtime_observations.snapshot_limit_reported =
-        RecordRuntimeBufferEvent(NativeProbeType::kArtifactCaptureFailed, frame_id,
-                                 "runtime_typed_array_session_limit", generation) != 0;
+  if (!(runtime_observations.*reported) &&
+      RecordRuntimeBufferEvent(NativeProbeType::kArtifactCaptureFailed, frame_id, reason,
+                               generation) != 0 &&
+      generation == RuntimeCaptureGeneration()) {
+    RuntimeObservationsFor(generation).*reported = true;
   }
   return false;
 }
@@ -2065,46 +2053,17 @@ void NativeProbeSink::CaptureRuntimeTypedArray(const std::uint64_t execution_con
     return;
   }
   // A script that fills a buffer with what this thread already sent for it is
-  // represented by that copy and does not spend another snapshot.
-  RuntimeSentSnapshots& sent = RuntimeSentSnapshotsFor(generation);
-  std::optional<RuntimeSentSnapshots::Snapshot> snapshot;
-  if (content.size() <= kRuntimeRepeatCheckBytes - sent.hashed_bytes) {
-    sent.hashed_bytes += content.size();
-    snapshot = {execution_context_id, script.script_id, content.size(), NativeGuestDigest(content)};
-    const auto earlier = std::span(sent.snapshots).first(sent.count);
-    if (std::ranges::find(earlier, *snapshot) != earlier.end()) {
-      return;
-    }
-  }
-  std::atomic<std::uint64_t>* claim = nullptr;
-  for (auto& slot : runtime_snapshot_generations_) {
-    auto previous = slot.load(std::memory_order_relaxed);
-    // One CAS per slot bounds contention. A newer generation can reclaim an
-    // old slot, but a delayed old capture can never reclaim a newer slot.
-    if (previous < generation &&
-        slot.compare_exchange_strong(previous, generation, std::memory_order_relaxed)) {
-      claim = &slot;
-      break;
-    }
-  }
-  if (!claim) {
-    if (RuntimeBufferHasSignal(generation, execution_context_id, frame_id, content.size(),
-                               script.script_id, script.is_eval)) {
-      RecordRuntimeBufferOmission(generation, frame_id, "runtime_buffer_snapshot_contention");
-    }
+  // represented by that copy. Hashing the bytes costs less than the copy and
+  // the second hash that sending them again would.
+  const RuntimeSentSnapshots::Snapshot snapshot{execution_context_id, script.script_id,
+                                                content.size(), NativeGuestDigest(content)};
+  if (RuntimeSentSnapshotsFor(generation).snapshots.contains(snapshot)) {
     return;
   }
-  // Release only our generation's reservation, never a slot reclaimed by a
-  // replacement session.
-  const auto release_claim = [&] {
-    auto expected = generation;
-    claim->compare_exchange_strong(expected, generation - 1U, std::memory_order_relaxed);
-  };
   // The buffer and the allocating script source it carries, of any size, are
   // kept against the renderer's credit.
   const std::uint64_t credit_bytes = content.size() + script.source.size();
   if (!TryChargeArtifactCredit(credit_bytes)) {
-    release_claim();
     RecordRuntimeBufferOmission(generation, frame_id, "runtime_typed_array_backlog");
     return;
   }
@@ -2114,7 +2073,6 @@ void NativeProbeSink::CaptureRuntimeTypedArray(const std::uint64_t execution_con
   // Rejected creator metadata cannot produce an artifact.
   if (creator_event_id == 0 || RuntimeCaptureGeneration() != generation) {
     ReleaseArtifactCredit(credit_bytes);
-    release_claim();
     return;
   }
   scoped_script.capture_generation = generation;
@@ -2125,8 +2083,9 @@ void NativeProbeSink::CaptureRuntimeTypedArray(const std::uint64_t execution_con
   if (RuntimeCaptureGeneration() != generation) {
     return;
   }
-  if (snapshot && sent.count < sent.snapshots.size()) {
-    sent.snapshots[sent.count++] = *snapshot;
+  if (RuntimeSentSnapshots& sent = RuntimeSentSnapshotsFor(generation);
+      sent.snapshots.size() < kRuntimeRememberedSnapshots) {
+    sent.snapshots.insert(snapshot);
   }
   if (!script.source.empty() && RuntimeScriptSourceNeeded(execution_context_id, script.script_id)) {
     RuntimeScriptCache& cache = EnsureRuntimeThreadState().scripts;
@@ -2136,8 +2095,8 @@ void NativeProbeSink::CaptureRuntimeTypedArray(const std::uint64_t execution_con
       cache = {};
       cache.generation = current;
     }
-    if (cache.count < cache.keys.size()) {
-      cache.keys[cache.count++] = {execution_context_id, script.script_id};
+    if (cache.keys.size() < kRuntimeObservedScripts) {
+      cache.keys.insert({execution_context_id, script.script_id});
     }
   }
 }
@@ -2402,6 +2361,14 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
   payload.source_length = source_length;
   payload.source_sha256 = digest;
   payload.world_id = script.world_id;
+  const bool shields = NativeShieldsScope::Injected(script);
+  // A text Shields injected and the same text from the page are kept apart, so
+  // neither artifact carries the other's origin.
+  std::array<std::uint8_t, 32> stored_key = digest;
+  if (shields) {
+    payload.flags |= kNativeCompiledScriptFlagShieldsInjected;
+    stored_key[0] ^= 0xA5U;
+  }
   if (wasm) {
     // A module's origin is how V8 came by its bytes, which the caller always
     // names; the catch-all is the one a caller without a name would be.
@@ -2455,7 +2422,7 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
     payload.retention = Retention::kNetworkFetched;
   } else if (!wasm && !capture_request_content_.load(std::memory_order_relaxed)) {
     payload.retention = Retention::kNotPermitted;
-  } else if (stored_sources_.IsStored(generation, digest)) {
+  } else if (stored_sources_.IsStored(generation, stored_key)) {
     // The browser said it stored these bytes, in this session. A text sent and
     // not yet answered is sent again: it may yet be refused, and `duplicate`
     // must never name bytes the store does not hold.
@@ -2551,10 +2518,11 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
     return;
   }
   // Named before the text leaves: the browser's answer can arrive first.
-  stored_sources_.Sent(generation, event.header.sequence_number, digest);
+  stored_sources_.Sent(generation, event.header.sequence_number, stored_key);
   const bool delivered =
       artifact_emitter(wasm ? NativeArtifactKind::kWasm : NativeArtifactKind::kJavaScript,
                        wasm        ? wasm_origin
+                       : shields   ? NativeArtifactCaptureOrigin::kShieldsInjected
                        : generated ? NativeArtifactCaptureOrigin::kDynamicJavaScript
                                    : NativeArtifactCaptureOrigin::kCompiledScript,
                        event.header.sequence_number, script.execution_context_id, script.frame_id,

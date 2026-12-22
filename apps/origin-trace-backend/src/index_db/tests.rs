@@ -433,7 +433,7 @@ fn a_row_that_is_not_a_line_of_the_store_builds_the_index_again() {
 }
 
 /// An edit that keeps the length and both ends of the store is known by its
-/// modification time, also after a restart. An append is not an edit.
+/// times, also after a restart. An append is not an edit.
 #[test]
 fn a_store_edited_in_place_is_indexed_again() {
     let root = tempfile::tempdir().unwrap();
@@ -450,13 +450,28 @@ fn a_store_edited_in_place_is_indexed_again() {
             sidecar = open(&path);
             assert_eq!(fold_all(&mut sidecar, &path).epoch, first.epoch);
         }
-        let mut file = File::options().write(true).open(&path).unwrap();
-        file.seek(SeekFrom::Start(9_000)).unwrap();
-        file.write_all(b"xxxx").unwrap();
-        drop(file);
-        let after = fold_all(&mut sidecar, &path);
-        assert_ne!(after.epoch, first.epoch, "{reopen}");
-        assert_eq!(after.indexed_to, after.file_end);
+        // The second edit puts the store's modification time back.
+        let mut epoch = first.epoch;
+        for put_back in [false, true] {
+            let mut file = File::options().write(true).open(&path).unwrap();
+            let modified = file.metadata().unwrap().modified().unwrap();
+            file.seek(SeekFrom::Start(9_000)).unwrap();
+            file.write_all(if put_back { b"yyyy" } else { b"xxxx" })
+                .unwrap();
+            if put_back {
+                file.set_modified(modified).unwrap();
+            }
+            drop(file);
+            if reopen {
+                drop(sidecar);
+                sidecar = open(&path);
+            }
+            let after = fold_all(&mut sidecar, &path);
+            assert_ne!(after.epoch, epoch, "{reopen} {put_back}");
+            assert_eq!(after.indexed_to, after.file_end);
+            assert_eq!(fold_all(&mut sidecar, &path).epoch, after.epoch);
+            epoch = after.epoch;
+        }
         std::fs::write(&path, &text).unwrap();
         remove(&path, ".test-v1").unwrap();
     }

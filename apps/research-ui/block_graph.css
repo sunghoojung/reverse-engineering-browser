@@ -58,14 +58,15 @@
 .block-graph-evidence { flex: 0 0 auto; color: var(--accent); font: 11px var(--mono); }
 .block-graph-engine-run { flex: 0 0 auto; color: var(--muted); font: 11px var(--sans); white-space: nowrap; }
 .block-graph-engine-run[hidden], .block-graph-triskel[hidden] { display: none; }
-.block-graph-tools { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.block-graph-tools { flex: 0 1 auto; min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; margin-left: auto; }
 .block-graph-tool[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: var(--accent-soft); color: var(--text); }
 .block-graph-zoom-bar { display: flex; align-items: center; gap: 2px; }
 .block-graph-zoom-bar[hidden], .block-graph-key-toggle[hidden] { display: none !important; }
 .block-graph-zoom { min-width: 38px; color: var(--muted); font: 11px var(--mono); text-align: center; }
 .block-graph-layers { display: flex; gap: 2px; margin-right: 6px; }
 .block-graph-fn-wrap { position: relative; display: flex; align-items: center; gap: 2px; margin-right: 6px; }
-.block-graph-fn-menu { position: absolute; z-index: 5; top: 28px; left: 0; width: min(320px, 80vw); display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); box-shadow: 0 8px 22px var(--shadow); }
+/* Over the pane divider (z-index 5), which would take a press meant for a row. */
+.block-graph-fn-menu { position: absolute; z-index: 6; top: 28px; left: 0; width: min(320px, 80vw); display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); box-shadow: 0 8px 22px var(--shadow); }
 .block-graph-fn-menu input { width: 100%; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--panel-2); color: var(--text); font: 11px var(--mono); }
 /* As tall as its rows, up to ten: a short module leaves no empty rows. */
 .block-graph-fn-list { position: relative; max-height: 240px; overflow: auto; }

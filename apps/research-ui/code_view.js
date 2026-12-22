@@ -159,12 +159,15 @@ function codeViewRowAt(rows, offset) {
 // Find marks of rows [first, last) from a search of the whole document
 // (startSourceFind), whose offset `base` is the text's first unit. Only the
 // chunks under those rows are rescanned, so marks cost what is mounted, not
-// the number of matches. A match continues on the next rows of a long line;
-// each mark names its match by document offset.
+// the number of matches. A match continues on the next rows of a long line, and
+// a byte string on the cells of the next hex row; each mark names its match by
+// document offset.
 function codeViewFindMarks(search, rows, first, last, base = 0) {
   const marks = new Map();
   if (!search?.total || first >= last) return marks;
   const start = rows[first].offset + rows[first].columnStart, end = rows[last - 1].offset + rows[last - 1].columnEnd;
+  // The byte cells of a hex row, without its address and printable column.
+  const cells = search.tail ? {from: search.document.rowUnits - 68, to: search.document.rowUnits - 21} : null;
   let row = first;
   for (const match of sourceFindBetween(search, Math.max(0, base + start - search.margin), base + end)) {
     const from = match.offset - base, to = from + match.length;
@@ -173,7 +176,9 @@ function codeViewFindMarks(search, rows, first, last, base = 0) {
     for (let at = row; at < last; at += 1) {
       const rowStart = rows[at].offset + rows[at].columnStart;
       if (rowStart >= to) break;
-      const column = Math.max(from, rowStart) - rowStart, length = Math.min(to, rows[at].offset + rows[at].columnEnd) - rowStart - column;
+      const rowEnd = rows[at].offset + rows[at].columnEnd;
+      const column = cells && from < rowStart ? cells.from : Math.max(from, rowStart) - rowStart;
+      const length = (cells && to > rowEnd ? cells.to : Math.min(to, rowEnd) - rowStart) - column;
       if (length <= 0) continue;
       if (!marks.has(at)) marks.set(at, []);
       marks.get(at).push({column, length, match: match.offset});

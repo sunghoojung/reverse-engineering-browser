@@ -1,0 +1,96 @@
+diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
+index 1dd9c05..ae7c976 100644
+--- a/test/cctest/test-reb-js-recording.cc
++++ b/test/cctest/test-reb-js-recording.cc
+@@ -3095,6 +3095,44 @@ class RebJsRun final {
+     return result;
+   }
+ 
++  // The code cache an embedder would keep of the latest classic script. Empty
++  // when V8 writes none.
++  std::vector<uint8_t> CodeCacheOfLastScript() {
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handles(isolate_);
++    std::unique_ptr<v8::ScriptCompiler::CachedData> cache(
++        v8::ScriptCompiler::CreateCodeCache(scripts_.back().Get(isolate_)));
++    if (!cache) return {};
++    return std::vector<uint8_t>(cache->data, cache->data + cache->length);
++  }
++
++  // Runs |source| as a classic script that was offered |cache|, and says
++  // whether V8 refused it.
++  RunResult ScriptFromCache(const std::string& source,
++                            const std::vector<uint8_t>& cache,
++                            bool* rejected) {
++    RunResult result;
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handles(isolate_);
++    v8::Local<v8::Context> context = contexts_[0].Get(isolate_);
++    v8::Context::Scope context_scope(context);
++    v8::ScriptCompiler::Source compiler_source(
++        ToV8String(isolate_, source),
++        new v8::ScriptCompiler::CachedData(cache.data(),
++                                           static_cast<int>(cache.size())));
++    v8::Local<v8::Script> script;
++    if (!v8::ScriptCompiler::Compile(context, &compiler_source,
++                                     v8::ScriptCompiler::kConsumeCodeCache)
++             .ToLocal(&script)) {
++      result.error = "the script did not compile";
++      return result;
++    }
++    *rejected = compiler_source.GetCachedData()->rejected;
++    scripts_.emplace_back(isolate_, script->GetUnboundScript());
++    result.ok = !script->Run(context).IsEmpty();
++    return result;
++  }
++
+   // Stores a copy of every script's source and the block counters V8 kept,
+   // ends the stream and returns it.
+   Capture Finish() {
+@@ -5767,6 +5805,46 @@ UNINITIALIZED_TEST(RebJsSnapshotCodeIsCompiledAgain) {
+   i::FreeCurrentEmbeddedBlob();
+ }
+ 
++// The number a recording gives a function is an operand of its bytecode, so
++// bytecode from a code cache would name functions by another stream's numbers,
++// or by none. V8 writes no cache while it records, and one written without
++// recording has other flags: it is refused and the text is compiled.
++UNINITIALIZED_TEST(RebJsNoCodeCacheEntersOrLeavesARecording) {
++  const std::string source =
++      "function pick(a) { if (a) { mark(1); return; } mark(2); }\n"
++      "function twice(n) { pick(n); pick(0); }\n"
++      "twice(1); twice(0);";
++  std::vector<uint8_t> cache;
++  {
++    RunOptions options;
++    options.recording = false;
++    RebJsRun run(options);
++    const RunResult outcome = run.Script(source);
++    CHECK_WITH_MSG(outcome.ok, outcome.error.c_str());
++    // After the run, so the lazy functions are in it.
++    cache = run.CodeCacheOfLastScript();
++    CHECK(!cache.empty());
++    // The cache itself is a good one: a second run that does not record takes
++    // it.
++    RebJsRun again(options);
++    bool rejected = true;
++    CHECK(again.ScriptFromCache(source, cache, &rejected).ok);
++    CHECK(!rejected);
++  }
++  RebJsRun run;
++  bool rejected = false;
++  const RunResult outcome = run.ScriptFromCache(source, cache, &rejected);
++  CHECK_WITH_MSG(outcome.ok, outcome.error.c_str());
++  CHECK(rejected);
++  CHECK(run.CodeCacheOfLastScript().empty());
++  const Capture capture = run.Finish();
++  const Verdict verdict = Verify(run, capture);
++  CHECK_WITH_MSG(verdict.problems.empty(), verdict.problems.c_str());
++  // The script, pick and twice.
++  CHECK_EQ(3u, verdict.stream.functions.size());
++  CHECK(run.marks == (std::vector<int32_t>{1, 2, 2, 2}));
++}
++
+ // Realms the inspector gave no ID are named by the stream, each one apart.
+ UNINITIALIZED_TEST(RebJsRealmsWithoutAnIdAreToldApart) {
+   RebJsRun run;

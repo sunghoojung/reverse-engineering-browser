@@ -5,21 +5,24 @@
 //! after a restart without a rescan, and is answered from the database's
 //! bounded page cache instead of every row held in memory. It is derived
 //! data, never an authority: each use checks the file's device and inode, the
-//! digests of its first and last indexed bytes, and that a file of the same
-//! length was not modified since, and a file that was rewritten, truncated or
-//! replaced is indexed again from byte 0 under a new epoch. The anchors a fold
-//! commits are those of the bytes it read, and only while the file still holds
-//! them, so a store rewritten in place during a fold is never described by the
-//! rows of the file it replaced. Rows and the indexed position commit in one
-//! transaction, so a crash leaves the position the rows describe. A damaged or
-//! foreign database is deleted and built again (`health`). A directory that
-//! cannot be written, such as a read-only bundle, gets one in a private
-//! temporary directory that lives as long as the index.
+//! digests of its first and last indexed bytes, and the times of a file of the
+//! same length (`file_stamp`), and a file that was rewritten, truncated,
+//! replaced or changed in place is indexed again from byte 0 under a new
+//! epoch. The anchors a fold commits are those of the bytes it read, and only
+//! while the file still holds them, so a store rewritten in place during a
+//! fold is never described by the rows of the file it replaced. Rows and the
+//! indexed position commit in one transaction, so a crash leaves the position
+//! the rows describe. A damaged or foreign database is deleted and built again
+//! (`health`). A directory that cannot be written, such as a read-only bundle,
+//! gets one in a private temporary directory that lives as long as the index.
 //!
 //! A line longer than any record, or one an index cannot read, hides only
 //! itself: the lines before and after it are folded, and its byte range is
 //! kept (`unreadable`) so that an answer can name it.
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    file_stamp::Stamp,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 use sha2::{Digest, Sha256};
 use std::{
@@ -45,9 +48,6 @@ pub use unreadable::{Unreadable, leave_out};
 const CHUNK: usize = 8 * 1024 * 1024;
 /// Database page cache per index, in KiB (SQLite's negative `cache_size`).
 const CACHE_KIB: i64 = 16 * 1024;
-/// How long a file whose modification time moved while its length stood may
-/// take to show the append that moved it: some file systems set the time first.
-const APPEND_SETTLE: Duration = Duration::from_millis(50);
 
 /// Where the index stands against its file, as of the last check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,26 +114,6 @@ impl LongLine {
         Ok(size >= self.read_to
             && read_range(file, self.start, self.start + self.prefix.len() as u64)? == self.prefix
             && self.folded.ends_at(file, self.read_to)?)
-    }
-}
-
-/// A file's length and modification time. A store only grows, so a new time
-/// under the same length is an edit in place.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Stamp {
-    pub size: u64,
-    modified_ns: i64,
-}
-impl Stamp {
-    pub fn of(metadata: &std::fs::Metadata) -> Self {
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
-        Self {
-            size: metadata.len(),
-            modified_ns: modified.map_or(0, |time| time.as_nanos() as i64),
-        }
     }
 }
 
@@ -229,8 +209,10 @@ CREATE TABLE IF NOT EXISTS meta(
     tail TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS stamp(
     id INTEGER PRIMARY KEY CHECK (id = 0),
-    size INTEGER NOT NULL,
-    modified_ns INTEGER NOT NULL)";
+    bytes INTEGER NOT NULL,
+    inode INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    changed INTEGER NOT NULL)";
 
 fn new_epoch(seed: &str) -> String {
     let seed = format!(
@@ -490,21 +472,27 @@ impl Sidecar {
     fn meta(&self) -> Result<Meta> {
         self.connection
             .prepare_cached(
-                "SELECT m.epoch, m.identity, m.indexed_to, m.head, m.tail, s.size, s.modified_ns
+                "SELECT m.epoch, m.identity, m.indexed_to, m.head, m.tail,
+                        s.bytes, s.inode, s.modified, s.changed
                  FROM meta m LEFT JOIN stamp s ON s.id = m.id WHERE m.id = 0",
             )
             .sql()?
             .query_row([], |row| {
-                let stamp = row.get::<_, Option<i64>>(5)?.zip(row.get(6)?);
+                let stamp = match row.get::<_, Option<i64>>(5)? {
+                    None => None,
+                    Some(bytes) => Some(Stamp {
+                        bytes: bytes as u64,
+                        inode: row.get::<_, i64>(6)? as u64,
+                        modified: row.get(7)?,
+                        changed: row.get(8)?,
+                    }),
+                };
                 Ok(Meta {
                     epoch: row.get(0)?,
                     identity: row.get(1)?,
                     indexed_to: row.get::<_, i64>(2)? as u64,
                     anchors: (row.get(3)?, row.get(4)?),
-                    stamp: stamp.map(|(size, modified_ns)| Stamp {
-                        size: size as u64,
-                        modified_ns,
-                    }),
+                    stamp,
                 })
             })
             .sql()
@@ -533,7 +521,7 @@ impl Sidecar {
 
     /// Checks the index against `file`, rebuilding it when the file is not
     /// the one it describes, and returns where it stands. An edit in place is
-    /// known by a new modification time under the length the last fold saw.
+    /// known by other times under the length the last fold saw (`Stamp`).
     /// One followed by an append before the next check is noticed only by a
     /// read of a line it moved (`record`).
     pub fn check(&mut self, file: &mut File) -> Result<Position> {
@@ -542,10 +530,13 @@ impl Sidecar {
         self.checked = Stamp::of(&metadata);
         let mut meta = self.meta()?;
         let same = meta.identity == identity
-            && meta.indexed_to <= self.checked.size
+            && meta.indexed_to <= self.checked.bytes
             && (meta.indexed_to == 0
                 || ends(file, meta.indexed_to)?.as_ref().map(anchors) == Some(meta.anchors))
-            && !edited(file, meta.stamp, self.checked)?;
+            && !match meta.stamp {
+                Some(stamp) => stamp.changed_in_place(file, self.checked)?,
+                None => false,
+            };
         if !same {
             self.reset(&identity)?;
             meta = self.meta()?;
@@ -554,7 +545,7 @@ impl Sidecar {
         if let Some(line) = &self.long_line
             && (line.epoch != meta.epoch
                 || line.start != meta.indexed_to
-                || !line.stands_in(file, self.checked.size)?)
+                || !line.stands_in(file, self.checked.bytes)?)
         {
             self.long_line = None;
         }
@@ -563,7 +554,7 @@ impl Sidecar {
             epoch: meta.epoch,
             indexed_to: meta.indexed_to,
             scanned_to: long_line.map_or(meta.indexed_to, |line| line.read_to),
-            file_end: self.checked.size,
+            file_end: self.checked.bytes,
             long_line: long_line.is_some(),
             reopened: self.reopened,
         })
@@ -708,23 +699,19 @@ impl Sidecar {
 
 fn write_stamp(connection: &Connection, stamp: Stamp) -> Result<()> {
     connection
-        .prepare_cached("INSERT OR REPLACE INTO stamp(id, size, modified_ns) VALUES (0, ?1, ?2)")
+        .prepare_cached(
+            "INSERT OR REPLACE INTO stamp(id, bytes, inode, modified, changed)
+             VALUES (0, ?1, ?2, ?3, ?4)",
+        )
         .sql()?
-        .execute(params![stamp.size as i64, stamp.modified_ns])
+        .execute(params![
+            stamp.bytes as i64,
+            stamp.inode as i64,
+            stamp.modified,
+            stamp.changed
+        ])
         .sql()?;
     Ok(())
-}
-
-/// Whether the file was modified since `stored` without growing.
-pub(crate) fn edited(file: &File, stored: Option<Stamp>, now: Stamp) -> Result<bool> {
-    let Some(stored) = stored else {
-        return Ok(false);
-    };
-    if now.size != stored.size || now.modified_ns == stored.modified_ns {
-        return Ok(false);
-    }
-    std::thread::sleep(APPEND_SETTLE);
-    Ok(file.metadata()?.len() == stored.size)
 }
 
 /// What a fold does with each terminated line, and before its transaction
@@ -789,6 +776,20 @@ impl Indexed {
             sidecar: None,
             trusted_at: 0,
         }
+    }
+
+    /// The file this indexes.
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
+    /// Its name in the session folder.
+    pub fn source_name(&self) -> String {
+        self.source
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
     }
 
     pub fn with_setup(mut self, setup: Setup) -> Self {

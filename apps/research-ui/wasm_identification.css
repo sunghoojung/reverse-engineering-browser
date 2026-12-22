@@ -3,8 +3,10 @@
  * its details scroll inside a bounded region instead of pushing the code away. */
 .wasm-identification { flex: 1 0 100%; box-sizing: border-box; display: grid; gap: 2px; padding: 4px 8px; border-left: 2px solid var(--accent); background: var(--panel); color: var(--text); font: 11px/1.45 var(--sans); min-width: 0; }
 .wasm-identification[hidden] { display: none; }
-/* The block graph needs the height; its Functions menu carries the badges. */
-.sources-editor[data-graph] .wasm-identification { display: none; }
+/* Graph, Readable, Compare and Map need the height; Inspect shows the summary
+ * again. The graph's Functions menu carries the badges. */
+.sources-editor:is([data-graph], [data-readable]) .wasm-identification,
+.sources-editor:has(:is(#source-diff-view, #source-map-view):not([hidden])) .wasm-identification { display: none; }
 .wasm-id-row { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
 .wasm-id-key { flex: 0 0 64px; color: var(--muted); }
 .wasm-id-values { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1 1 0; }

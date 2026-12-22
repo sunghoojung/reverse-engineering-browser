@@ -242,7 +242,16 @@ fn a_cut_off_last_line_hides_only_itself() {
         compare(root.path(), "1");
         // A last record without only its newline is still a record.
         compare(root.path(), "2");
-        assert_eq!(lookup(root.path(), "2").is_ok(), kept == last.len() - 1);
+        let (whole, end) = (kept == last.len() - 1, path.metadata().unwrap().len());
+        let torn = format!("bytes {} to {end} (the last line, cut off", record(1).len());
+        let named = |lines: String| assert!(lines.contains(&torn), "{lines}");
+        assert_eq!(lookup(root.path(), "2").is_ok(), whole);
+        let counted = summary(root.path(), 10, Instant::now() + LOOKUP_DEADLINE).unwrap();
+        assert_eq!(counted.unreadable.lines, u64::from(!whole));
+        if !whole {
+            named(counted.unreadable.places());
+            named(lookup(root.path(), "2").unwrap_err().message);
+        }
         assert_eq!(
             evidence::manifest_from(root.path(), 0).unwrap().1,
             record(1).len() as u64

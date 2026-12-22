@@ -199,7 +199,8 @@
       }
 
       // response_started carries "mime; protocol=alpn", or "synthetic_shields; mime"
-      // for a Shields-synthesized response (the browser network sink).
+      // for a Shields-synthesized response (the browser network sink). Chromium names
+      // a connection that negotiated no protocol, such as plain HTTP, "unknown".
       function responseMetadata(payload) {
         const synthetic = payload.startsWith('synthetic_shields; ');
         const text = synthetic ? payload.slice(19) : payload;
@@ -207,7 +208,7 @@
         const essence = (at < 0 ? text : text.slice(0, at)).split(';')[0].trim();
         const protocol = at < 0 ? '' : text.slice(at + 11).trim();
         return {mimeType: /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i.test(essence) ? essence.toLowerCase() : null,
-          protocol: /^[\x21-\x7e]{1,32}$/.test(protocol) ? protocol : null};
+          protocol: protocol !== 'unknown' && /^[\x21-\x7e]{1,32}$/.test(protocol) ? protocol : null};
       }
 
       function nonNegativeLength(event, field) {
@@ -309,8 +310,13 @@
             (event.flags & 4) !== 0 && event.initiator_process_id === 0 && !browserContextToken(event)
             ? {failed: event.type === 'request_failed', code: numericStatus, errorCode: event.error_code}
             : previous?.workerAnswer ?? null;
+          const shields = versioned && event.type === 'response_started' && payload.startsWith('synthetic_shields; ')
+            ? 'replaced'
+            : event.protocol_version >= 3 && event.type === 'request_failed' && event.error_code === -20 &&
+              payload === 'blocked_by_shields' ? 'blocked' : previous?.shields ?? null;
           requests.set(id, {
             id,
+            shields,
             path: updatesTarget ? target.value : previous?.path ?? 'Unidentified network event',
             method: updatesTarget && target.method ? target.method : previous?.method ?? 'EVENT',
             status,

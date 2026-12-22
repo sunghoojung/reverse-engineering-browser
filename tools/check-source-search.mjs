@@ -148,6 +148,10 @@ async function checkController(root) {
   const failing = model.createSourceSearch({kinds: () => ['javascript'], describe, onChange() {}, request: async () => { throw new Error('artifact store returned 500.'); }});
   result = await failing.run('fetch');
   assert.equal(result.status, 'error'); assert.equal(model.sourceSearchStatus(result), 'Search failed: artifact store returned 500. Search again to retry.');
+  // A pattern the backend refuses is named in the researcher's terms, not the API's.
+  result = await model.createSourceSearch({kinds: () => ['javascript'], describe, onChange() {}, request: async () => {
+    throw new Error('q is not a valid regular expression: regex parse error:\n    (\n    ^\nerror: unclosed group'); }}).run('(', {regex: true});
+  assert.equal(model.sourceSearchStatus(result), 'Not a valid regular expression: unclosed group.');
   result = await model.createSourceSearch({kinds: () => ['javascript'], describe, onChange() {}, request: async () => ({format: 'reb-artifact-search-v1'})}).run('fetch');
   assert.match(result.error, /does not read/);
   const silent = model.createSourceSearch({kinds: () => { throw new Error('a refused query reads nothing'); }, describe, onChange() {},
@@ -260,7 +264,18 @@ async function checkPanel(root) {
   input.value = ''; fire(input, 'keydown', {key: 'Enter'}); await until(() => panel.model.status === 'idle');
   assert.equal(results.children.length, 0); assert.equal(notes.hidden, true);
   assert.match(status.textContent, /Nothing is read until you search/);
-  console.log('PASS source search panel: exact counts per file, marked text-node snippets, the next page on request with focus on its first match, one tab stop with arrow keys, elapsed time with Cancel and Escape, Regex and Match case reruns, typing debounce, opening at the match (production module, not rendered QA)');
+  // Files at one URL differ only in their artifact ID, which has its own cell
+  // and leads the tooltip; the icon is the one the Captured tree draws.
+  const twins = model.createSourceSearchPanel({input, matchCase, regex, status, cancel, notes, results, request: route.request, kinds: () => ['javascript'],
+    describe: id => ({identity: id, name: `page/ · artifact ${id}`, label: 'page/', url: 'https://fixture.invalid/page/', icon: 'JS', fileIcon: 'js', origin: 'compiled_script'}), every: () => 0, stop() {}, open() {}});
+  matchCase.checked = false;
+  await twins.search('fetch');
+  const headings = results.all.filter(node => node.className === 'source-search-all-heading');
+  assert.deepEqual(headings.map(heading => heading.children.slice(1).map(node => node.textContent)),
+    [['page/', 'artifact 1', '2'], ['page/', 'artifact 8', '1'], ['page/', 'artifact 9', '240']]);
+  assert.deepEqual(headings.slice(0, 2).map(heading => heading.title), ['page/ · artifact 1\n2 matches in this file', 'page/ · artifact 8\n1 match in this file']);
+  assert.deepEqual({...headings[0].children[0].dataset}, {icon: 'js', origin: 'compiled_script'});
+  console.log('PASS source search panel: exact counts per file, marked text-node snippets, the next page on request with focus on its first match, one tab stop with arrow keys, elapsed time with Cancel and Escape, Regex and Match case reruns, typing debounce, opening at the match, files at one URL told apart by artifact ID with the tree icon (production module, not rendered QA)');
 }
 
 // The catalog wiring (screen_controls.js, with the panel app.js mounts), open
@@ -285,6 +300,7 @@ async function checkAppWiring(root) {
     capturedSources: (id = null) => sandbox.state.artifacts.filter(value => value.kind !== 'canvas_data_url' && (id === null || value.artifact_id === id)).map(value => ({...value, source_type: 'artifact'})),
     sourceIdentity: source => source ? `${source.artifact_id}:${source.sha256}` : null,
     sourceDisplayName: source => `${source.artifact_id}.js`, sourceIcon: source => source.kind === 'wasm' ? 'W' : 'JS',
+    sourceTreeFileIcon: source => source.kind === 'wasm' ? 'wasm' : 'js',
     selectArtifact: (id, line, options) => { calls.push(['select', id, line, plain(options)]); return true; },
     showScreen: name => { calls.push(['screen', name]); screen = name; },
     investigationScreen: () => screen, renderSourceHealth: () => calls.push(['health', sandbox.state.sourceNotice])
@@ -300,7 +316,8 @@ async function checkAppWiring(root) {
     artifact('304', 'bytecode_buffer'), artifact('305')];
   assert.deepEqual(plain(sourceSearchKinds()), ['javascript', 'source_map'], 'The text kinds Sources lists, each once; hex kinds are not text');
   assert.equal(sourceSearchBinaryFiles(), 2);
-  assert.deepEqual(plain(sourceSearchDescribe('300')), {identity: `300:${'300'.repeat(22).slice(0, 64)}`, name: '300.js · artifact 300', url: 'https://fixture.invalid/300', icon: 'JS'});
+  assert.deepEqual(plain(sourceSearchDescribe('300')), {identity: `300:${'300'.repeat(22).slice(0, 64)}`, name: '300.js · artifact 300', label: '300.js',
+    url: 'https://fixture.invalid/300', icon: 'JS', fileIcon: 'js', origin: ''});
   assert.equal(sourceSearchDescribe('999'), null, 'A file outside the catalog has no Sources name');
 
   // Opening a result selects its file at the match; inside Sources the

@@ -11,9 +11,10 @@
 /// capture exclusions by the stream that carries them, the thirteenth the
 /// digests the compiled script records claim a text for. The fourteenth
 /// leaves named gaps out of the queue drops, the fifteenth keeps the bodies
-/// recorded as kept that the receiver refused afterwards. The seventeenth keeps
-/// the byte range of every line it leaves out, as the second layouts of the
-/// other two do.
+/// recorded as kept that the receiver refused afterwards. The sixteenth keeps
+/// what says whether an armed JavaScript dispatch site stayed quiet, and the
+/// seventeenth the byte range of every line it leaves out, as the second
+/// layouts of the other two do.
 pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/17";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
@@ -104,6 +105,19 @@ pub(crate) const EVENT_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS summary_scripts(session INTEGER NOT NULL, sha256 BLOB NOT NULL,
         claims INTEGER NOT NULL, records INTEGER NOT NULL,
         PRIMARY KEY(session, sha256)) WITHOUT ROWID;
+    -- Where each JavaScript text was compiled, the sites that recorded in
+    -- each context and the threads that said a site was compiled before it
+    -- was armed (js_dispatch_quiet). One row for each, however many records.
+    CREATE TABLE IF NOT EXISTS dispatch_compiles(sha256 BLOB NOT NULL, session INTEGER NOT NULL,
+        context INTEGER NOT NULL, process INTEGER NOT NULL, thread INTEGER NOT NULL,
+        document INTEGER NOT NULL,
+        PRIMARY KEY(sha256, session, context, process, thread)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS dispatch_seen(session INTEGER NOT NULL, context INTEGER NOT NULL,
+        sha256 BLOB NOT NULL, anchor INTEGER NOT NULL,
+        PRIMARY KEY(session, context, sha256, anchor)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS dispatch_unarmed(session INTEGER NOT NULL, process INTEGER NOT NULL,
+        thread INTEGER NOT NULL, slot INTEGER NOT NULL,
+        PRIMARY KEY(session, process, thread, slot)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS summary_drops(session INTEGER NOT NULL, time INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS summary_drops_time ON summary_drops(session, time);
     -- Each browser request's header hops and lifecycle, and why its final

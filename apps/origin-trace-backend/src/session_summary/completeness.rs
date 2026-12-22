@@ -5,13 +5,15 @@ use crate::{
     error::Result,
     event_index::{self, Ends, Indexes},
     index_db::{Position, SqlResult},
-    session_completeness::{self, ArtifactNames, Files, IndexState, Inputs, files},
+    session_completeness::{
+        self, ArtifactNames, Files, IndexState, Inputs, LeftOut, Unattributed,
+        files::{self, Record, Stores},
+    },
 };
 use rusqlite::Connection;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
-    path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -32,23 +34,27 @@ const SCAN: Duration = Duration::from_millis(300);
 const VERIFY: Duration = Duration::from_secs(8);
 
 /// What a capture exclusion class left out, in words.
-fn label(class: u8) -> &'static str {
-    match exclusion_class(class).map(|(name, _)| name) {
+fn label(class: u8) -> LeftOut {
+    let (one, many) = match exclusion_class(class).map(|(name, _)| name) {
         Some(
             "extension_worker" | "devtools_load" | "service_worker_no_page" | "browser_prefetch",
-        ) => "requests no tab caused",
-        Some("memory_cache_reuse" | "non_ordinary_page_reuse") => "memory-cache reuses",
-        Some("webui_renderer" | "webui_request") => "browser-internal pages",
-        _ => "browser-internal requests",
-    }
+        ) => ("request no tab caused", "requests no tab caused"),
+        Some("memory_cache_reuse" | "non_ordinary_page_reuse") => {
+            ("memory-cache reuse", "memory-cache reuses")
+        }
+        Some("webui_renderer" | "webui_request") => {
+            ("browser-internal page", "browser-internal pages")
+        }
+        _ => ("browser-internal request", "browser-internal requests"),
+    };
+    LeftOut { one, many }
 }
 
 /// The session folder as the verdict reads it. Read before the event index is
 /// locked, so a long read of the blobs holds nothing else up.
-pub fn read_files(store: &Path, artifacts: &Path, verify: bool) -> Files {
+pub fn read_files(stores: &Stores<'_>, verify: bool) -> Files {
     files::read(
-        store,
-        artifacts,
+        stores,
         verify,
         Instant::now() + if verify { VERIFY } else { SCAN },
     )
@@ -131,7 +137,7 @@ pub(super) fn assess(
     files: &Files,
     broker_connected: bool,
 ) -> Value {
-    let mut kinds: BTreeMap<&'static str, u64> = BTreeMap::new();
+    let mut kinds: BTreeMap<LeftOut, u64> = BTreeMap::new();
     for (class, count) in &stored.exclusions {
         let total = kinds.entry(label(*class)).or_default();
         *total = total.saturating_add(*count);
@@ -148,6 +154,7 @@ pub(super) fn assess(
         indexed_to: position.indexed_to,
         scanned_to: position.scanned_to,
         file_end: position.file_end,
+        long_line: position.long_line,
         stopped: stopped.map(str::to_owned),
     };
     session_completeness::assess(&Inputs {
@@ -160,13 +167,70 @@ pub(super) fn assess(
         left_out: &left_out,
         failures: &failures,
         content: &stored.content,
+        unattributed: Unattributed {
+            blocks: stored.unattributed_blocks,
+            lists: stored.unattributed_lists,
+        },
         index: &index,
         broker_connected,
     })
 }
 
+/// The verdict of a session whose event store is not there. A broker that
+/// left a stop record wrote one, so it is gone and what was in it is lost.
+/// With no such record nothing says there ever was one.
+pub(super) fn without_store(files: &Files, broker_connected: bool) -> Value {
+    if !matches!(files.broker_stop, Record::Present(_)) {
+        return session_completeness::no_store();
+    }
+    session_completeness::assess(&Inputs {
+        files,
+        totals: &Stored::empty().totals,
+        ends: &Ends::default(),
+        exclusions: &[],
+        exclusion_records: &session_completeness::ExclusionRecords::new(),
+        names: None,
+        left_out: &[],
+        failures: &[],
+        content: &[],
+        unattributed: Unattributed::default(),
+        index: &IndexState::default(),
+        broker_connected,
+    })
+}
+
+/// Causes that name a file of the session that is gone or is not what was
+/// written. Each is a check of the summary too, since what it holds is then
+/// missing from every other answer without a word.
+const FILE_CAUSES: [&str; 5] = [
+    "store_missing",
+    "derived_store_missing",
+    "derived_store_damaged",
+    "recording_files_missing",
+    "recording_files_damaged",
+];
+
+pub(super) fn file_checks(verdict: &Value) -> Vec<Value> {
+    verdict["causes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|cause| {
+            let code = cause["code"].as_str()?;
+            FILE_CAUSES.contains(&code).then(|| {
+                let severity = if cause["certainty"] == "loss" {
+                    "error"
+                } else {
+                    "warning"
+                };
+                super::check(code, severity, cause["message"].as_str().unwrap_or(""))
+            })
+        })
+        .collect()
+}
+
 /// The whole verdict, from the event index brought up to the store until
-/// `deadline`, over the `files` read for it. A session with no event store is `unproven` with that cause.
+/// `deadline`, over the `files` read for it.
 pub fn completeness(
     indexes: &mut Indexes,
     files: &Files,
@@ -174,7 +238,7 @@ pub fn completeness(
     deadline: Instant,
 ) -> Result<Value> {
     let Some(index) = indexes.summary_index(deadline)? else {
-        return Ok(session_completeness::no_store());
+        return Ok(without_store(files, broker_connected));
     };
     let stored = Stored::read(index.connection, &index.position)?;
     let ends = event_index::ends(index.connection)?;

@@ -6,7 +6,7 @@
 // The case modules beside it run one at a time in the order imported below; a
 // later module may import fixtures that an earlier one built.
 import {checkSourceWindowModel} from './check-source-window.mjs';
-import {checkConsoleDOM} from './check-console-workspace.mjs';
+import {checkConsoleDOM, checkTrafficBesideConsole} from './check-console-workspace.mjs';
 import {checkNativeConsoleLiveDocuments} from './check-native-console-live-documents.mjs';
 import {checkFloat32Model} from './check-float32-ui.mjs';
 import {checkCollectionController} from "./check-origin-trace-collection.mjs";
@@ -20,6 +20,7 @@ import {root} from './origin-trace-debugger-check/harness.mjs';
 await checkSourceWindowModel(root);
 await checkSourceTreeModel(root);
 await checkConsoleDOM(root);
+await checkTrafficBesideConsole(root);
 await checkNativeConsoleLiveDocuments(root);
 await checkCollectionController(root);
 await checkInvestigationCore(root);
@@ -39,6 +40,7 @@ await import('./origin-trace-debugger-check/sources-derived-history.mjs');
 await import('./origin-trace-debugger-check/canvas-ownership.mjs');
 await import('./origin-trace-debugger-check/sources-browser-fixture.mjs');
 await import('./origin-trace-debugger-check/evidence-workspace.mjs');
+await import('./origin-trace-debugger-check/evidence-links.mjs');
 await import('./origin-trace-debugger-check/browser-fixtures.mjs');
 
 console.log('PASS retained native/offline UI models; no rendered browser QA performed');

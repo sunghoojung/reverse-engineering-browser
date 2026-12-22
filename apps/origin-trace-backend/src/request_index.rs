@@ -58,6 +58,9 @@ const HELD_ROWS: usize = 4096;
 const HELD_KEYS: usize = 65_536;
 const DEFAULT_PAGE: usize = 100;
 const MAX_PAGE: usize = 500;
+/// What Chromium names a connection that negotiated no protocol, as plain HTTP
+/// does. The record keeps it; a row answers null, as it does for no protocol.
+const NO_ALPN: &str = "unknown";
 /// Domains a tab facet previews; the domain facet of that tab lists them all.
 const TAB_DOMAINS: usize = 8;
 const MAX_NAMED: usize = 64;
@@ -195,6 +198,9 @@ struct Row {
     decoded: Option<i64>,
     cache: bool,
     worker_served: bool,
+    /// Shields refused the request (`blocked`) or answered it themselves
+    /// (`replaced`); protocol/native-network-v3.md.
+    shields: Option<String>,
     /// A `memory_cache_reuse` row (protocol/native-network-v3.md) and its
     /// static-data flag.
     memory_cache: bool,
@@ -636,6 +642,12 @@ impl RequestIndex {
         }))
     }
 
+    /// The records of the store that no row can be made of. A last line that
+    /// is already too long is not folded, yet no record.
+    fn malformed_records(&self, position: &Position) -> String {
+        (self.malformed + u64::from(position.long_line)).to_string()
+    }
+
     pub fn respond(&mut self, query: &RequestQuery, etag: Option<&str>) -> Result<Answer> {
         self.read()?;
         let position = self.position.clone().expect("a refreshed index");
@@ -661,8 +673,7 @@ impl RequestIndex {
         let index = json!({
             "epoch": position.epoch, "indexed_end": position.indexed_to.to_string(),
             "store_end": position.file_end.to_string(), "complete": self.is_caught_up(),
-            // A last line that is already too long is not folded, yet no record.
-            "malformed_records": (self.malformed + u64::from(position.long_line)).to_string(),
+            "malformed_records": self.malformed_records(&position),
             "reopened": position.reopened,
             "persisted": self.index.temporary_reason().is_none(),
             "persist_error": self.index.temporary_reason(),

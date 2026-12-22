@@ -287,7 +287,7 @@ async fn request_har_exports_redirect_and_failed_hops_with_their_headers() {
     assert_eq!(har["log"]["_reb"]["index"]["complete"], true);
     let log = &har["log"];
     assert_eq!(log["version"], "1.2");
-    assert_eq!(log["_reb"]["complete"], true, "{log}");
+    assert_eq!(log["_reb"]["error"], Value::Null, "{log}");
     assert_eq!(log["_reb"]["rows"], 2);
     assert_eq!(log["_reb"]["entries"], 3);
     assert_eq!(

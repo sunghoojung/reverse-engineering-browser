@@ -3,6 +3,7 @@
 //! complete. The probes of the independent review of the first version are
 //! here as permanent cases: each builds a session that lost something and
 //! requires the verdict to say so by the cause that names it.
+use crate::support::vm::vm_artifact;
 use crate::support::{Server, assert_contract_response, jsonl, window_event};
 use serde_json::{Value, json};
 use std::os::fd::AsRawFd;
@@ -10,7 +11,14 @@ use std::os::fd::AsRawFd;
 /// A capture_stream_end record (protocol/capture-completeness-v1.md) as the
 /// broker stores it. `counts` are the drops, burned, refused and unpublished
 /// numbers; `reason` is the wire value (1 clean_stop, 5 stalled, 6 reconfigured).
-fn end(sequence: u64, process: u32, reason: u16, first: u64, last: u64, counts: [u64; 4]) -> Value {
+pub(crate) fn end(
+    sequence: u64,
+    process: u32,
+    reason: u16,
+    first: u64,
+    last: u64,
+    counts: [u64; 4],
+) -> Value {
     let mut payload = [0u8; 64];
     payload[0..2].copy_from_slice(&1u16.to_le_bytes());
     payload[2..4].copy_from_slice(&64u16.to_le_bytes());
@@ -35,7 +43,7 @@ fn api(sequence: u64) -> Value {
 }
 
 /// Stream 100's events `first..=last` except the numbers in `lost`.
-fn events_except(first: u64, last: u64, lost: &[u64]) -> Vec<Value> {
+pub(crate) fn events_except(first: u64, last: u64, lost: &[u64]) -> Vec<Value> {
     (first..=last)
         .filter(|sequence| !lost.contains(sequence))
         .map(api)
@@ -111,7 +119,7 @@ fn configuration() -> Value {
 
 /// A session on disk: the store, the broker's and the receiver's stop records
 /// and the launcher's configuration.
-struct Session {
+pub(crate) struct Session {
     events: Vec<Value>,
     /// The broker's record; its byte count is the store's unless it is set.
     broker: Option<Value>,
@@ -121,13 +129,13 @@ struct Session {
 
 impl Session {
     /// Stream 100 issued 1 to 10, all of them stored, and the end record is 11.
-    fn honest() -> Self {
+    pub(crate) fn honest() -> Self {
         let mut events = events_except(1, 10, &[]);
         events.push(end(11, 100, 1, 1, 10, [0; 4]));
         Self::of(events)
     }
 
-    fn of(events: Vec<Value>) -> Self {
+    pub(crate) fn of(events: Vec<Value>) -> Self {
         Self {
             events,
             broker: None,
@@ -143,7 +151,7 @@ impl Session {
             .count() as u64
     }
 
-    fn write(&self, server: &Server) {
+    pub(crate) fn write(&self, server: &Server) {
         let bytes = jsonl(&self.events);
         server.file("events.jsonl", &bytes);
         let broker = self.broker.clone().unwrap_or_else(|| {
@@ -164,7 +172,7 @@ impl Session {
     }
 
     /// The same session with the broker's record changed by `change`.
-    fn with_broker(mut self, change: impl FnOnce(&mut Value)) -> Self {
+    pub(crate) fn with_broker(mut self, change: impl FnOnce(&mut Value)) -> Self {
         let bytes = jsonl(&self.events).len() as u64;
         let mut broker = lines_written(
             broker_record(bytes, self.end_records()),
@@ -176,7 +184,7 @@ impl Session {
     }
 }
 
-async fn completeness(server: &Server) -> Value {
+pub(crate) async fn completeness(server: &Server) -> Value {
     server
         .wait_until("/api/session/completeness", |verdict| {
             !codes(verdict).contains(&"index_behind")
@@ -187,7 +195,7 @@ async fn completeness(server: &Server) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
-fn codes(verdict: &Value) -> Vec<&str> {
+pub(crate) fn codes(verdict: &Value) -> Vec<&str> {
     verdict["causes"]
         .as_array()
         .unwrap()
@@ -196,7 +204,7 @@ fn codes(verdict: &Value) -> Vec<&str> {
         .collect()
 }
 
-fn cause<'a>(verdict: &'a Value, code: &str) -> &'a Value {
+pub(crate) fn cause<'a>(verdict: &'a Value, code: &str) -> &'a Value {
     verdict["causes"]
         .as_array()
         .unwrap()
@@ -594,6 +602,16 @@ async fn the_index_must_reach_the_bytes_the_broker_wrote() {
             || codes(&verdict).contains(&"store_extended"),
         "{verdict:#}"
     );
+    // One too long to be a record is a line that is no event, and is counted
+    // as that alone.
+    torn.resize(torn.len() + 9_000, b'x');
+    server.file("events.jsonl", &torn);
+    let verdict = completeness(&server).await;
+    assert_eq!(cause(&verdict, "malformed_records")["count"], "1");
+    assert!(
+        !codes(&verdict).contains(&"torn_last_record"),
+        "{verdict:#}"
+    );
 }
 
 // Probe 10: what the launcher narrowed is named, never plain complete.
@@ -774,12 +792,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn stored_artifacts(server: &Server, blobs: &[&[u8]]) -> Vec<Vec<u8>> {
     let mut lines = Vec::new();
     for (index, bytes) in blobs.iter().enumerate() {
-        let digest = sha256_hex(bytes);
-        server.file(&format!("artifacts/blobs/{digest}.bin"), bytes);
-        let mut line = serde_json::to_vec(&json!({
-            "artifact_id": format!("{}", index + 1), "byte_size": bytes.len(),
-            "sha256": digest, "content_path": format!("blobs/{digest}.bin")}))
-        .unwrap();
+        let mut entry = vm_artifact(&server.root.path().join("artifacts"), bytes, "0");
+        entry["artifact_id"] = json!((index + 1).to_string());
+        let mut line = serde_json::to_vec(&entry).unwrap();
         line.push(b'\n');
         lines.push(line);
     }

@@ -4,7 +4,35 @@
 // script defines.
 
       function collectionFolder(folderId) {
-        return state.apiCollection.folders.find(folder => folder.id === folderId) ?? null;
+        return collectionIndex().folders.get(folderId) ?? null;
+      }
+
+      // A collection has no count or depth limit, so its folders and requests
+      // are indexed once per loaded document rather than searched per row.
+      let collectionIndexFolders = null, collectionIndexRequests = null, collectionIndexValue = null;
+      function collectionIndex() {
+        const {folders: allFolders, requests: allRequests} = state.apiCollection;
+        if (collectionIndexFolders === allFolders && collectionIndexRequests === allRequests) return collectionIndexValue;
+        const folders = new Map(), children = new Map(), requests = new Map(), paths = new Map();
+        const listed = (map, key) => map.get(key) ?? map.set(key, []).get(key);
+        for (const folder of allFolders) folders.set(folder.id, folder);
+        for (const folder of allFolders) if (folder.parent_id !== null) listed(children, folder.parent_id).push(folder);
+        for (const request of allRequests) listed(requests, request.folder_id).push(request);
+        const byName = (left, right) => left.name.localeCompare(right.name);
+        children.forEach(list => list.sort(byName)); requests.forEach(list => list.sort(byName));
+        const pending = allFolders.filter(folder => folder.parent_id === null);
+        pending.forEach(folder => paths.set(folder.id, folder.name));
+        while (pending.length) {
+          const folder = pending.pop();
+          for (const child of children.get(folder.id) ?? []) {
+            paths.set(child.id, `${paths.get(folder.id)} / ${child.name}`);
+            pending.push(child);
+          }
+        }
+        collectionIndexFolders = allFolders; collectionIndexRequests = allRequests;
+        collectionIndexValue = {folders, children, requests, paths,
+          byPath: [...paths].sort((left, right) => left[1].localeCompare(right[1]))};
+        return collectionIndexValue;
       }
 
       function collectionRequest(requestId = state.collectionSelectedRequestId) {
@@ -23,17 +51,16 @@
         return lineage;
       }
 
-      function collectionFolderDepth(folderId) {
-        return Math.max(0, collectionFolderLineage(folderId).length - 1);
+      function collectionDescendantIds(folderId) {
+        const {children} = collectionIndex(), descendants = new Set(), pending = [folderId];
+        while (pending.length) {
+          for (const folder of children.get(pending.pop()) ?? []) { descendants.add(folder.id); pending.push(folder.id); }
+        }
+        return descendants;
       }
 
-      function collectionDescendantIds(folderId) {
-        const descendants = new Set();
-        const visit = parentId => state.apiCollection.folders
-          .filter(folder => folder.parent_id === parentId)
-          .forEach(folder => { descendants.add(folder.id); visit(folder.id); });
-        visit(folderId);
-        return descendants;
+      function collectionCountText(count) {
+        return `${count.toLocaleString()} saved ${count === 1 ? 'request' : 'requests'}`;
       }
 
       function collectionNextId(values) {
@@ -168,7 +195,7 @@
           if (!collectionRequest()) state.collectionSelectedRequestId = null;
           else state.collectionSelectedFolderId = collectionRequest().folder_id;
           setCollectionNotice(body.requests.length ? 'ready' : 'empty', body.requests.length
-            ? `${body.requests.length} saved ${body.requests.length === 1 ? 'request' : 'requests'} · local collection loaded.`
+            ? `${collectionCountText(body.requests.length)} · local collection loaded.`
             : 'Create a saved request, or import a method and query-free URL from Requests.');
           return true;
         } catch (error) {
@@ -206,6 +233,12 @@
             if (refreshed || noticeRevision === state.apiCollectionNoticeRevision) setCollectionNotice('conflict', `${body.error || 'The collection changed in another window.'} Your edits are retained; retry load and review them before saving again.`);
             return false;
           }
+          // Any other 4xx is a refusal of this document, decided before it was
+          // written: the loaded collection is still the saved one.
+          if (response.status >= 400 && response.status < 500 && typeof body?.error === 'string') {
+            setCollectionNotice('error', `Not saved: ${body.error.replace(/\.$/u, '')}. The saved collection is unchanged and your edits are kept.`);
+            return false;
+          }
           if (!response.ok) throw new Error(body.error || `API Collection store returned ${response.status}`);
           if (!isApiCollection(body)) throw new TypeError('Malformed API Collection response');
           state.apiCollection = body;
@@ -224,15 +257,12 @@
       }
 
       function collectionFolderOptions(selectedId, excludedIds = new Set()) {
-        const options = state.apiCollection.folders
-          .filter(folder => !excludedIds.has(folder.id))
-          .sort((left, right) => collectionFolderLineage(left.id).map(item => item.name).join('/').localeCompare(
-            collectionFolderLineage(right.id).map(item => item.name).join('/')
-          ))
-          .map(folder => {
-            const option = document.createElement('option'); option.value = String(folder.id);
-            option.textContent = collectionFolderLineage(folder.id).map(item => item.name).join(' / ');
-            option.selected = folder.id === selectedId;
+        const options = collectionIndex().byPath
+          .filter(([folderId]) => !excludedIds.has(folderId))
+          .map(([folderId, path]) => {
+            const option = document.createElement('option'); option.value = String(folderId);
+            option.textContent = path;
+            option.selected = folderId === selectedId;
             return option;
           });
         if (selectedId && !options.some(option => option.value === String(selectedId))) {
@@ -278,7 +308,6 @@
         collectionFolderLineage(request.folder_id).forEach(folder => state.collectionExpandedFolderIds.add(folder.id));
         state.collectionRequestDraftId = null;
         state.collectionDeleteRequestId = null;
-        state.collectionSelectedHistoryId = null;
         state.collectionSelectionVersion += 1;
         renderApiCollection();
         if (focus) elements.collectionTree.querySelector(`[data-request-id="${requestId}"]`)?.focus({preventScroll: true});
@@ -315,36 +344,30 @@
         else selectCollectionFolder(Number(target.dataset.folderId), true);
       }
 
-      function selectCollectionContent(tab, response = false, focus = false) {
-        const allowed = response ? ['body', 'headers'] : ['headers', 'body', 'variables'];
-        if (!allowed.includes(tab)) return;
-        state[response ? 'collectionResponseTab' : 'collectionRequestTab'] = tab;
-        const attribute = response ? 'collection-response-tab' : 'collection-tab';
-        document.querySelectorAll(`[data-${attribute}]`).forEach(button => {
-          const selected = button.getAttribute(`data-${attribute}`) === tab;
+      function selectCollectionContent(tab, focus = false) {
+        if (!['headers', 'body', 'variables'].includes(tab)) return;
+        state.collectionRequestTab = tab;
+        document.querySelectorAll('[data-collection-tab]').forEach(button => {
+          const selected = button.dataset.collectionTab === tab;
           button.setAttribute('aria-selected', String(selected)); button.tabIndex = selected ? 0 : -1;
-          if (!response) document.getElementById(button.getAttribute('aria-controls')).hidden = !selected;
+          document.getElementById(button.getAttribute('aria-controls')).hidden = !selected;
           if (selected && focus) button.focus({preventScroll: true});
         });
-        if (response) {
-
-        }
       }
 
       function renderCollectionTree() {
         const focused = elements.collectionTree.contains(document.activeElement) ? document.activeElement?.dataset : null;
         const scrollTop = elements.collectionTree.scrollTop;
         const rows = [];
+        const index = collectionIndex();
         const appendFolder = (folder, level) => {
-          const children = state.apiCollection.folders.filter(candidate => candidate.parent_id === folder.id)
-            .sort((left, right) => left.name.localeCompare(right.name));
-          const requests = state.apiCollection.requests.filter(request => request.folder_id === folder.id)
-            .sort((left, right) => left.name.localeCompare(right.name));
+          const children = index.children.get(folder.id) ?? [];
+          const requests = index.requests.get(folder.id) ?? [];
           const hasChildren = children.length > 0 || requests.length > 0;
           const expanded = folder.id === 1 || state.collectionExpandedFolderIds.has(folder.id);
           const row = document.createElement('button'); row.type = 'button'; row.className = 'collection-tree-row';
           row.disabled = state.apiCollectionSaving;
-          row.title = collectionFolderLineage(folder.id).map(item => item.name).join(' / ');
+          row.title = index.paths.get(folder.id);
           row.dataset.folderId = String(folder.id); row.style.setProperty('--collection-depth', String(level - 1));
           row.setAttribute('role', 'treeitem'); row.setAttribute('aria-level', String(level));
           row.setAttribute('aria-selected', String(!state.collectionSelectedRequestId && state.collectionSelectedFolderId === folder.id));
@@ -448,7 +471,7 @@
         elements.collectionRequestBadge.textContent = request ? `#${request.id}` : 'No request';
         elements.collectionEditorTitle.textContent = request?.name ?? 'Request';
         elements.collectionDraftStatus.textContent = !request ? 'Select a saved request to edit.' : state.collectionDraftDirty
-          ? 'Unsaved edits · Save or discard before switching.' : `${collectionFolderLineage(request.folder_id).map(folder => folder.name).join(' / ')} · Saved`;
+          ? 'Unsaved edits · Save or discard before switching.' : `${collectionIndex().paths.get(request.folder_id)} · Saved`;
         if (!request) return;
         const keepDraft = state.collectionRequestDraftId === request.id &&
           state.collectionRequestDraftCreatedAt === request.created_at_ms && state.collectionDraftDirty;
@@ -473,7 +496,7 @@
         });
         elements.collectionSaveRequest.disabled = state.apiCollectionSaving || state.apiCollectionNeedsReload;
         elements.collectionDiscardRequest.disabled = state.apiCollectionSaving || !state.collectionDraftDirty;
-        elements.collectionDuplicateRequest.disabled = state.apiCollectionSaving || state.apiCollection.requests.length >= 128;
+        elements.collectionDuplicateRequest.disabled = state.apiCollectionSaving;
         elements.collectionDeleteRequest.disabled = state.apiCollectionSaving;
         elements.collectionDeleteRequest.textContent = state.collectionDeleteRequestId === request.id ? 'Confirm delete' : 'Delete request';
         elements.collectionDeleteRequest.dataset.confirm = String(state.collectionDeleteRequestId === request.id);
@@ -487,17 +510,20 @@
         if (state.apiCollectionLoaded && state.apiCollectionStatus === 'loading') {
           state.apiCollectionStatus = state.apiCollection.requests.length ? 'ready' : 'empty';
           state.apiCollectionMessage = state.apiCollection.requests.length
-            ? `${state.apiCollection.requests.length} saved ${state.apiCollection.requests.length === 1 ? 'request' : 'requests'} loaded from the permission-restricted local store.`
+            ? `${collectionCountText(state.apiCollection.requests.length)} loaded from the permission-restricted local store.`
             : 'Start by creating a saved request or importing one from Traffic.';
         }
 
-        elements.collectionCount.textContent = `${state.apiCollection.requests.length} / 128`;
-        elements.collectionNewFolder.disabled = !state.apiCollectionLoaded || state.apiCollectionNeedsReload || state.apiCollectionSaving || state.apiCollection.folders.length >= 32 ||
-          collectionFolderDepth(state.collectionSelectedFolderId) >= 4;
-        elements.collectionNewRequest.disabled = !state.apiCollectionLoaded || state.apiCollectionNeedsReload || state.apiCollectionSaving || state.apiCollection.requests.length >= 128;
+        elements.collectionCount.textContent = state.apiCollection.requests.length.toLocaleString();
+        for (const button of [elements.collectionNewFolder, elements.collectionNewRequest, elements.collectionEmptyNewRequest]) {
+          button.disabled = !state.apiCollectionLoaded || state.apiCollectionNeedsReload || state.apiCollectionSaving;
+        }
         elements.collectionNotice.dataset.kind = state.apiCollectionStatus;
         elements.collectionNotice.textContent = state.apiCollectionMessage;
-        elements.collectionRetry.hidden = !['error', 'conflict'].includes(state.apiCollectionStatus);
+        // A refused save or edit left the loaded collection known, so there
+        // is nothing to load again; a failed load or save forgets its ETag.
+        elements.collectionRetry.hidden = state.apiCollectionStatus !== 'conflict' &&
+          (state.apiCollectionStatus !== 'error' || state.apiCollectionEtag !== null);
         elements.collectionRetry.disabled = state.apiCollectionRefreshing || state.apiCollectionSaving;
         renderCollectionTree();
         renderCollectionFolderForm();

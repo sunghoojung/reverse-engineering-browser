@@ -255,6 +255,8 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
         json!({"action":"switch_tab"}),
         json!({"action":"switch_tab","index":200}),
         json!({"action":"close_tab","index":-1}),
+        json!({"action":"answer_dialog"}),
+        json!({"action":"answer_dialog","accept":false,"text":"Ada"}),
         json!({"action":"wait","until":"idle"}),
         json!({"action":"wait","timeout_ms":60000}),
     ] {
@@ -364,6 +366,7 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
         json!({"action":"reload"}),
         json!({"action":"switch_tab","index":0}),
         json!({"action":"close_tab"}),
+        json!({"action":"answer_dialog","accept":true}),
         json!({"action":"wait","until":"load","timeout_ms":500}),
     ] {
         let response = call(body.clone()).await;

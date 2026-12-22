@@ -108,7 +108,7 @@ pub(crate) struct Tables {
 }
 
 #[derive(Clone, Copy)]
-enum Evaluated {
+pub(crate) enum Evaluated {
     Value(i64),
     Imported(u32),
 }
@@ -240,50 +240,15 @@ impl Tables {
                             ElementItems::Functions(r) => r.count(),
                             ElementItems::Expressions(_, r) => r.count(),
                         } as usize;
-                        let (table, placement) = match element.kind {
-                            ElementKind::Active {
-                                table_index,
-                                offset_expr,
-                            } => {
-                                let table = table_index.unwrap_or(0);
-                                let placement = match evaluate(
-                                    &offset_expr,
-                                    imported_globals,
-                                    &constant_globals,
-                                    meter,
-                                ) {
-                                    Some(Evaluated::Value(value)) => match u32::try_from(value) {
-                                        Ok(offset) => match tables.minimums.get(table as usize) {
-                                            Some(minimum)
-                                                if u64::from(offset) + entry_count as u64
-                                                    <= *minimum =>
-                                            {
-                                                Placement::Placed(offset)
-                                            }
-                                            Some(_) => Placement::OutOfRange(offset),
-                                            None => Placement::Unresolved,
-                                        },
-                                        Err(_) => Placement::Unresolved,
-                                    },
-                                    Some(Evaluated::Imported(global)) => {
-                                        Placement::Relative(global)
-                                    }
-                                    None => Placement::Unresolved,
-                                };
-                                let placement = match placement {
-                                    Placement::Placed(offset) | Placement::OutOfRange(offset)
-                                        if trapped =>
-                                    {
-                                        Placement::Unreached(offset)
-                                    }
-                                    other => other,
-                                };
-                                trapped |= matches!(placement, Placement::OutOfRange(_));
-                                (Some(table), placement)
-                            }
-                            ElementKind::Passive => (None, Placement::Passive),
-                            ElementKind::Declared => (None, Placement::Declared),
-                        };
+                        let (table, placement) = place(
+                            &element.kind,
+                            entry_count,
+                            imported_globals,
+                            &constant_globals,
+                            &tables.minimums,
+                            &mut trapped,
+                            meter,
+                        );
                         if !trapped
                             && entry_count > 0
                             && matches!(placement, Placement::Relative(_) | Placement::Unresolved)
@@ -361,34 +326,7 @@ impl Tables {
                             }
                             ElementItems::Expressions(_, expressions) => {
                                 for (position, expression) in expressions.into_iter().enumerate() {
-                                    let mut reader = expression.ok()?.get_operators_reader();
-                                    let mut entry = Entry::Unknown;
-                                    let mut operators = 0;
-                                    while !reader.eof() {
-                                        if !meter.charge(1) {
-                                            return None;
-                                        }
-                                        match reader.read().ok()? {
-                                            Operator::End => (),
-                                            Operator::RefFunc { function_index } => {
-                                                entry = Entry::Function(function_index);
-                                                operators += 1;
-                                            }
-                                            Operator::RefNull { .. } => {
-                                                entry = Entry::Null;
-                                                operators += 1;
-                                            }
-                                            _ => operators += 2,
-                                        }
-                                    }
-                                    add(
-                                        position,
-                                        if operators == 1 {
-                                            entry
-                                        } else {
-                                            Entry::Unknown
-                                        },
-                                    )?;
+                                    add(position, expression_entry(&expression.ok()?, meter)?)?;
                                 }
                             }
                         }
@@ -560,9 +498,84 @@ fn sort_slots(slots: &mut Vec<(u32, Entry)>, meter: &Meter) -> Option<()> {
     Some(())
 }
 
+/// The table and placement of one element segment, applied in module order:
+/// `trapped` carries the first out-of-range segment on to the later ones.
+/// `minimums` are the declared table minimums, imports first.
+pub(crate) fn place(
+    kind: &ElementKind<'_>,
+    entry_count: usize,
+    imported_globals: u32,
+    constants: &[Option<Evaluated>],
+    minimums: &[u64],
+    trapped: &mut bool,
+    meter: &Meter,
+) -> (Option<u32>, Placement) {
+    let (table, offset_expr) = match kind {
+        ElementKind::Active {
+            table_index,
+            offset_expr,
+        } => (table_index.unwrap_or(0), offset_expr),
+        ElementKind::Passive => return (None, Placement::Passive),
+        ElementKind::Declared => return (None, Placement::Declared),
+    };
+    let placement = match evaluate(offset_expr, imported_globals, constants, meter) {
+        Some(Evaluated::Value(value)) => match u32::try_from(value) {
+            Ok(offset) => match minimums.get(table as usize) {
+                Some(minimum) if u64::from(offset) + entry_count as u64 <= *minimum => {
+                    Placement::Placed(offset)
+                }
+                Some(_) => Placement::OutOfRange(offset),
+                None => Placement::Unresolved,
+            },
+            Err(_) => Placement::Unresolved,
+        },
+        Some(Evaluated::Imported(global)) => Placement::Relative(global),
+        None => Placement::Unresolved,
+    };
+    let placement = match placement {
+        Placement::Placed(offset) | Placement::OutOfRange(offset) if *trapped => {
+            Placement::Unreached(offset)
+        }
+        other => other,
+    };
+    *trapped |= matches!(placement, Placement::OutOfRange(_));
+    (Some(table), placement)
+}
+
+/// What one element expression puts in its slot: `ref.func` and `ref.null`
+/// alone are known, anything else (such as `global.get`) is not. None when the
+/// meter is exhausted or the expression does not decode.
+pub(crate) fn expression_entry(expression: &ConstExpr<'_>, meter: &Meter) -> Option<Entry> {
+    let mut reader = expression.get_operators_reader();
+    let mut entry = Entry::Unknown;
+    let mut operators = 0;
+    while !reader.eof() {
+        if !meter.charge(1) {
+            return None;
+        }
+        match reader.read().ok()? {
+            Operator::End => (),
+            Operator::RefFunc { function_index } => {
+                entry = Entry::Function(function_index);
+                operators += 1;
+            }
+            Operator::RefNull { .. } => {
+                entry = Entry::Null;
+                operators += 1;
+            }
+            _ => operators += 2,
+        }
+    }
+    Some(if operators == 1 {
+        entry
+    } else {
+        Entry::Unknown
+    })
+}
+
 /// Evaluate the constant-expression subset used for offsets: integer
 /// constants, global.get, and extended-const add, sub and mul.
-fn evaluate(
+pub(crate) fn evaluate(
     expr: &ConstExpr<'_>,
     imported_globals: u32,
     constants: &[Option<Evaluated>],

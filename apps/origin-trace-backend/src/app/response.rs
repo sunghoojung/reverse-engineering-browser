@@ -29,6 +29,26 @@ pub(super) fn etag_json(
     }
     Ok(response)
 }
+/// `tagged_json` with the backend's clock added as `read_at_ms`, so a reader
+/// can tell how old the times in the answer are. The tag does not cover it:
+/// an unchanged answer is still unchanged.
+pub(super) fn tagged_json_read_at(mut value: Value, headers: &HeaderMap) -> Response {
+    let etag = format!(
+        "\"{}\"",
+        hex::encode(sha2::Sha256::digest(
+            serde_json::to_vec(&value).expect("a JSON value serializes")
+        ))
+    );
+    if matches_etag(headers, Some(&etag)) {
+        return not_modified(&etag);
+    }
+    value["read_at_ms"] = serde_json::json!(crate::validation::now_ms());
+    let mut response = axum::Json(value).into_response();
+    response
+        .headers_mut()
+        .insert("etag", HeaderValue::from_str(&etag).unwrap());
+    response
+}
 /// A JSON answer tagged by the digest of its own bytes and of `sources`,
 /// whatever else the answer depends on. Two reads share a tag exactly when
 /// they would send the same bytes, so a store rewritten in place cannot be

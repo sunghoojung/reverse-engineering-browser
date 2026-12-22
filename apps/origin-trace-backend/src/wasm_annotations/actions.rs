@@ -103,6 +103,7 @@ pub fn set_function_name(store: &Store, request: &Value) -> Result<Value> {
         field: Field::Name,
         text: name.clone(),
         expected: expected(object.get("expected_name"), Field::Name)?,
+        origin: super::Origin::Write,
     };
     let Applied { revision, outcomes } = store.apply(&sha, vec![edit])?;
     let (previous, changed) = match outcomes.into_iter().next() {
@@ -168,6 +169,7 @@ fn edits(entries: &[Value]) -> Result<Vec<Edit>> {
                     field,
                     text: text(value, field)?,
                     expected: expected(object.get(expectation), field)?,
+                    origin: super::Origin::Write,
                 });
             }
             if out.is_empty() {

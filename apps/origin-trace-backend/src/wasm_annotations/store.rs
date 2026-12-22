@@ -480,6 +480,7 @@ impl Store {
                             field: super::Field::Name,
                             text: name.clone(),
                             expected: Some(String::new()),
+                            origin: super::Origin::Moved,
                         };
                         if matches!(
                             module.apply(&edit),

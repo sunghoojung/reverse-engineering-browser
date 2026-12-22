@@ -172,6 +172,7 @@ fn concurrent_writers_lose_nothing_across_stores() {
                         field: Field::Name,
                         text: format!("w{writer}_{step}"),
                         expected: Some(String::new()),
+                        origin: Default::default(),
                     };
                     let applied = store.apply(SHA, vec![edit]).unwrap();
                     assert!(matches!(applied.outcomes[0], Outcome::Saved { .. }));
@@ -229,7 +230,15 @@ fn a_file_that_is_not_exactly_the_contract_joins_nothing_and_stays() {
         good.replace("\"name\":\"one\"", "\"comment\":\"\""),
         good.replace(",\"name\":\"one\"", ""),
         good.replace(SHA, OTHER),
-        good.replace("\"contract_version\":1", "\"contract_version\":2"),
+        good.replace("\"contract_version\":2", "\"contract_version\":3"),
+        // Version 1 had no marks, and a mark belongs to a text.
+        good.replace("\"contract_version\":2", "\"contract_version\":1"),
+        good.replace("\"name_at_ms\"", "\"comment_at_ms\""),
+        good.replace(
+            "\"name_at_ms\"",
+            "\"name_carried_from\":\"x\",\"name_at_ms\"",
+        ),
+        good.replace("\"name_at_ms\"", "\"comment_carried_from\""),
         good[..good.len() / 2].to_owned(),
     ] {
         assert_ne!(bad, good);
@@ -275,11 +284,13 @@ fn bounds_refuse_one_entry_and_keep_the_others() {
         page
     };
     let first = page(None, 1000);
-    assert_eq!(first["rows"].as_array().unwrap().len(), 2);
-    assert_eq!(first["next_after"], 2);
-    let second = page(Some(2), 1000);
-    assert_eq!(second["rows"][0]["function"], 3);
-    assert_eq!(second["next_after"], Value::Null);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(first["next_after"], 1);
+    let second = page(Some(1), 1000);
+    assert_eq!(second["rows"][0]["function"], 2);
+    let third = page(Some(2), 1000);
+    assert_eq!(third["rows"][0]["function"], 3);
+    assert_eq!(third["next_after"], Value::Null);
     // The stored weight really bounds the file.
     let module = names.module(SHA).unwrap();
     assert!(std::fs::metadata(f.file(SHA)).unwrap().len() as usize <= module.weight + 4096);
@@ -293,6 +304,7 @@ fn bounds_refuse_one_entry_and_keep_the_others() {
         field: Field::Name,
         text: "x".into(),
         expected: None,
+        origin: Default::default(),
     };
     assert_eq!(full.apply(&edit), Outcome::Limit("module_bytes"));
     assert!(full.functions.is_empty());
@@ -326,6 +338,12 @@ fn names_an_older_version_saved_show_at_once_and_move_with_the_first_write() {
     assert_eq!(names.function(SHA, 1), Some("uno"));
     assert_eq!(names.function(SHA, 2), Some("two"));
     assert_eq!(names.function(OTHER, 5), Some("five"));
+    // Moving a name is no write of it, so only the one written now has a time.
+    assert!(
+        names.module(OTHER).unwrap().functions[&5].marks.is_empty(),
+        "a moved name has no known age"
+    );
+    assert_eq!(names.module(SHA).unwrap().functions[&1].marks.len(), 1);
     // A cleared name does not come back from the old document.
     f.name(2, "", json!("two")).unwrap();
     assert_eq!(Store::new(f.analyst.clone()).names().function(SHA, 2), None);
@@ -371,4 +389,90 @@ fn a_crash_between_the_two_files_finishes_later_and_a_clash_keeps_both() {
     assert_eq!(names.summary(0)["names_document"], "malformed");
     assert_eq!(names.function(SHA, 7), Some("seven"));
     assert_eq!(f.name(5, "five", Value::Null).unwrap()["changed"], true);
+}
+
+/// The marks of 256 long instruction comments would push one row past what an
+/// MCP result holds, so that row keeps its text and says what it left out.
+#[test]
+fn a_row_too_large_with_its_marks_drops_the_instruction_marks() {
+    let f = fixture();
+    let text = "\"".repeat(MAX_INSTRUCTION_COMMENT_BYTES / MAX_INSTRUCTION_COMMENTS);
+    let long = "\"".repeat(MAX_COMMENT_BYTES);
+    let edits = (0..MAX_INSTRUCTION_COMMENTS)
+        .map(|at| (Some(at as u64), text.clone()))
+        .chain([(None, long)])
+        .map(|(offset, text)| Edit {
+            function: 1,
+            offset,
+            field: Field::Comment,
+            text,
+            expected: None,
+            origin: Origin::Carried(OTHER.into()),
+        })
+        .collect();
+    f.store.apply(SHA, edits).unwrap();
+    let query = Query::new(None, None, 1, true).unwrap();
+    let page = list(&f.store.names(), &Source::Digest(SHA), &query).unwrap();
+    let pretty = serde_json::to_string_pretty(&page).unwrap().len();
+    assert!(pretty < 131_072, "{pretty}");
+    let row = &page["rows"][0];
+    assert_eq!(row["instruction_marks_omitted"], true);
+    assert_eq!(row["instructions"][0]["analyst_comment"], text.as_str());
+    assert!(row["instructions"][0].get("updated_at_ms").is_none());
+}
+
+#[test]
+fn each_entry_says_when_it_was_written_and_where_a_carry_took_it_from() {
+    let f = fixture();
+    let row = |f: &Fixture| {
+        let query = Query::new(None, None, 10, true).unwrap();
+        list(&f.store.names(), &Source::Digest(SHA), &query).unwrap()["rows"][0].clone()
+    };
+    let write = |text: &str, origin| {
+        let edits = vec![Edit {
+            function: 1,
+            offset: None,
+            field: Field::Comment,
+            text: text.into(),
+            expected: None,
+            origin,
+        }];
+        f.store.apply(SHA, edits).unwrap();
+    };
+    // A file of version 1, as the store wrote it before it kept marks.
+    f.name(1, "one", Value::Null).unwrap();
+    let old = format!(
+        "{{\"document_kind\":\"reb-wasm-annotations\",\"contract_version\":1,\"module_sha256\":\"{SHA}\",\"revision\":4,\"updated_at_ms\":5,\"functions\":[{{\"function\":1,\"name\":\"one\",\"instructions\":[{{\"offset\":9,\"comment\":\"nine\"}}]}}]}}\n"
+    );
+    std::fs::write(f.file(SHA), old).unwrap();
+    let loaded = row(&f);
+    assert_eq!(loaded["analyst_name"], "one");
+    assert!(loaded.get("name_updated_at_ms").is_none());
+    assert!(loaded["instructions"][0].get("updated_at_ms").is_none());
+
+    let before = crate::validation::now_ms();
+    write("copied", Origin::Carried(OTHER.into()));
+    let carried = row(&f);
+    assert_eq!(carried["comment_carried_from"], OTHER);
+    assert!(carried["comment_updated_at_ms"].as_u64().unwrap() >= before);
+    // The entries the write did not name keep having no mark.
+    assert!(carried.get("name_updated_at_ms").is_none());
+    let stored = std::fs::read_to_string(f.file(SHA)).unwrap();
+    assert!(stored.contains("\"contract_version\":2"), "{stored}");
+
+    // The same text again is no write: neither younger nor less carried.
+    std::thread::sleep(std::time::Duration::from_millis(3));
+    write("copied", Origin::Write);
+    assert_eq!(row(&f), carried);
+    write("mine", Origin::Write);
+    let written = row(&f);
+    assert!(written.get("comment_carried_from").is_none());
+    assert!(written["comment_updated_at_ms"].as_u64() > carried["comment_updated_at_ms"].as_u64());
+    write("", Origin::Write);
+    assert!(row(&f).get("comment_updated_at_ms").is_none());
+    assert!(
+        !std::fs::read_to_string(f.file(SHA))
+            .unwrap()
+            .contains("comment_at_ms")
+    );
 }

@@ -101,7 +101,6 @@ Every option is off unless the start names it, and none is inherited.
 | Related VM candidates | `get_vm_analysis` | A | Covered |
 | Save to Collection | `get_api_collection`, `replace_api_collection` | F to read, A to write | Covered; the dock reads the Collection only at Full access, because it holds the researcher's drafts |
 | Rename request (evidence names) | `get_analyst_workspace`, `analyst_action` `replace_local_analyst_workspace` | F to read, A to write | Covered; names live in one Analyst file |
-| Export… (Go, JavaScript or Python client project) | none | none | Not exposed: the generator runs in the page and writes a ZIP through the macOS Save dialog the researcher controls. An agent reads the same inputs (`get_requests`, `get_request_headers`, `get_request_cookies`, `get_artifact_text`) and writes a client itself |
 | Copy URL | none | none | Not exposed: clipboard only; the URL is in `get_requests` |
 | Column choice, widths, pane layout | none | none | Not exposed: per-viewer layout stored in the page |
 

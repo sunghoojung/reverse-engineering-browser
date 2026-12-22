@@ -33,8 +33,8 @@ bounded evidence architecture. Matching a panel name is not sufficient.
 | --- | --- | --- |
 | Request inspection and filtering | Implemented | Traffic provides normalized request lifecycle, headers, payload metadata, timing, initiator, response, and signal inspection. |
 | Request interception | Implemented | [Request Interception v1](./request-interception-v1.md) provides continue, block, drop, bounded request rewrite, and bounded synthetic-response rules only inside a disposable credential-free BrowserContext, with a metadata-only mutation audit. |
-| Repeater | Implemented | [Repeater v1](./repeater-v1.md) adds editable credential-free requests, immediate cancellation, bounded session history, scoped variables, resolved-request copying, and response comparison inside the disposable request-lab BrowserContext. |
-| API Collection | Implemented | [API Collection v1](./api-collection-v1.md) adds atomic local persistence, a bounded folder tree, inherited root/folder/request variables, safe Traffic import, editable saved requests, and execution history scoped through the isolated Repeater context. |
+| Repeater | Removed | [Repeater v1](./repeater-v1.md) was removed with authored CDP execution in `2a52287`. It had editable credential-free requests, immediate cancellation, bounded session history, scoped variables, resolved-request copying, and response comparison inside the disposable request-lab BrowserContext. |
+| API Collection | Templates only | [API Collection v1](./api-collection-v1.md) adds atomic local persistence, a folder tree of any size, root/folder/request variables, editable saved requests, and **Save to Collection** on a Traffic request. Running a saved request and its history were removed with Repeater. |
 
 ## Automation and tools
 

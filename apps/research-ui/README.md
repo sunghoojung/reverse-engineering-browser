@@ -724,6 +724,7 @@ partial/error schemas and unsafe SDL literals are refused. Export never queries
 an introspection endpoint or sends a request. SDL is a raw schema export:
 descriptions and identifiers can be sensitive.
 
+The dialog offers these two exports only; client projects are not an app export.
 Saved `reb-network-request-v1` documents remain usable through offline
 commands: `tools/export-captured-client.mjs` (client projects, see
 [Client project v1](../../docs/product/client-project-v1.md)),
@@ -731,8 +732,14 @@ commands: `tools/export-captured-client.mjs` (client projects, see
 local files only and never send captured requests.
 `node tools/check-captured-export-ui.mjs` exercises the dialog handlers with an
 in-memory DOM, and `node tools/check-traffic-copy.mjs` runs each generated cURL
-command and fetch call against a loopback server. The packaged native Save-panel
-test saves a Traffic HAR from the bundled backend.
+command and fetch call against a loopback server.
+
+The app build checks the native save requests (`tools/check-har-save.swift`), and
+`tools/check-origin-trace-package.mjs` saves a Traffic HAR from the bundled
+backend through Apple's real Save panel (`tools/har-save-ui`): exact bytes,
+Cancel, a refused second request, a folder that cannot be written, and a reload
+while the panel is open. It opens app windows and needs a Mac that supports Xcode
+UI testing. Overwriting a file is not exercised.
 
 ## Saved investigation notebook
 
@@ -1995,7 +2002,10 @@ their own line, so they never collide. At the 760 by 560 minimum window this
 keeps four rows in view beside an open request, and five at 1180 by 677 with
 the Agent dock open. The divider between the ledger and the inspector stops
 where the ledger's controls, its column headings, two rows and its footer
-still fit. A narrower list beside the inspector, as DevTools shows, would
+still fit. A list the open Console leaves under 300 px tall takes the same
+compact chrome, with or without an inspector; a taller one keeps the timing
+strip above its column headings.
+A narrower list beside the inspector, as DevTools shows, would
 leave the inspector about 400 px for headers and bodies at those sizes, so the
 split stacks instead. With the split folded, the tab and domain filters sit on
 the first line but follow the type chips, flags and notice in Tab order. Native capture records the
@@ -2202,9 +2212,12 @@ and the row menu's Copy URL, and host-only metadata never implies a captured pat
 
 Collection uses a saved-request library and a template editor; it never sends
 a request. Headers, Body, and Variables are keyboard-accessible request
-sections, and folder settings are expandable. Unsaved edits stay with the
+sections, and folder settings are expandable. There is no limit on the number of
+requests or folders, or on folder depth. Unsaved edits stay with the
 selected item until explicitly saved or discarded, including across refresh
-failures. See [API Collection v1](../../docs/product/api-collection-v1.md) for
+failures. A save the store refused reads **Not saved** with its reason; only an
+answer that never arrived reads as unconfirmed.
+See [API Collection v1](../../docs/product/api-collection-v1.md) for
 the stored template contract.
 
 The dark theme uses [Rosé Pine Moon](https://rosepinetheme.com/palette/), with
@@ -2227,8 +2240,12 @@ not open a source using only a possibly reused script ID or URL, because the
 trace contract lacks the execution-context/source-hash identity needed for that
 link. Analyst prioritizes the editor and evidence permissions; folder settings,
 storage, variables, execution limits, and history can be expanded as needed.
+A script that cannot start says why beside **Run**, with focus on the field that
+answers it. A run reads every stored event and artifact record, not only those
+the page holds, and says how many it got.
 Tools keeps input and output visible with transformation history available on
-demand.
+demand. An operation run after the input changed starts a new chain from it;
+until then the result says it is from the earlier input.
 
 Analyst keeps unsaved file and folder changes with their selected owners. Clicking
 the same file, refreshing, or visiting another workspace preserves the draft.
@@ -2367,7 +2384,8 @@ selects or moves a bucket, Shift+Arrow grows or shrinks the range, and Escape
 or **Clear range** removes it. Beside a short stacked inspector the strip
 waits behind the footer's **Time range** button, which shows it and hides it
 again (Return or Space, or a click) and keeps focus; a set range keeps the strip
-shown. Clearing a range hides a strip the button had not opened and moves
+shown. A list the open Console leaves under 300 px tall does the same.
+Clearing a range hides a strip the button had not opened and moves
 focus to the button; a strip the button opened stays shown with focus on it.
 The footer reads `N / M requests · X transferred
 · Y resources` for the matching requests of the whole session. Each item
@@ -2507,8 +2525,8 @@ capture, fetch anything or change a row.
 | `traffic_copy.js` | The row menu (right-click, Shift+F10 and the strip's Copy): Copy URL, Copy as cURL and Copy as fetch from the row's HAR entry, and Export HAR… |
 | `evidence_names.js` | Researcher names: exact identities, the closed names document, its Analyst-library store, the inline rename editor and the command palette provider |
 | `wasm_function_names.js` | Wasm function names in Inspect, the Graph and its function list, Flow cards, Initiator frames and cross-references: inert name spans, the F2 and Rename entry points, and in-place refresh after a rename |
-| `captured_client.js`, `captured_client_templates.js`, `captured_export_formats.js` | Saved-capture identity and the client-project/HAR/SDL generators shared with offline commands; the templates file holds the project's fixed Go sources and README |
-| `captured_export_dialog.js` | The local Export dialog over those generators and the backend's HAR of Traffic rows |
+| `captured_client.js`, `captured_client_templates.js`, `captured_export_formats.js` | Saved-capture identity and the client-project/HAR/SDL generators of the offline commands, of which the app uses the JSON reader and the SDL conversion; the templates file holds the project's fixed Go sources and README |
+| `captured_export_dialog.js` | The local Export dialog: the backend's HAR of Traffic rows, and a local introspection file as SDL |
 | `source_tree.js` | The Sources navigator: frame, group, origin and folder model, hand-parsed non-special URLs, mounted-window rows, keyboard, type-ahead and filter; `app.js` supplies the catalog and the open path |
 | `debugger_sidebar.js`, `debugger_sidebar.css` | The Sources debugger sidebar: its section registry, the controller and its reads of `get_native_debugger`, and the Pausing section; its parts load after it in this order |
 | `debugger_sidebar_records.js` | What a record or answer says, without DOM: counts, sizes and times as text, a record's identity and words, and the checks that keep a malformed record or answer out |

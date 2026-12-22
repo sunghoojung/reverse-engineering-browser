@@ -136,24 +136,29 @@
       async function runLocalAnalystScript() {
         const file = analystFile();
         if (!file || file.kind !== 'analyst-script' || state.analystRunPending) return;
+        const refusal = analystRunRefusal();
+        showAnalystRunRefusal(refusal && {...refusal, fileId: file.id});
+        if (refusal) return;
         try {
-          if (state.analystDraftDirty || state.localAnalystNeedsReload || state.localAnalystPendingSave) throw new TypeError('Resolve the draft and reload any uncertain save before running this script.');
-          if (!analystElements.confirm.checked) throw new TypeError('Confirm access to the selected evidence snapshot before running.');
           const run = {
             action: 'run_local_analyst_script', protocol_version: 2,
             run_id: state.analystNextRunId++, script_id: file.id,
             library_generation: state.localAnalyst.generation, source: file.content,
-            variables: analystVariables(), evidence: buildAnalystEvidence(), confirmed: true,
+            variables: analystVariables(), evidence: null, confirmed: true,
             confirmed_sensitive: Boolean(selectedAnalystArtifact()?.sensitive && analystElements.includeSelected.checked &&
               analystElements.confirmSensitive.checked)
           };
+          const reader = new AbortController();
+          const reading = buildAnalystEvidence(reader.signal, (kind, share) => { state.analystReading = `${kind}, ${share}% read`; });
+          state.analystReader = reader;
+          state.analystReading = '';
           state.analystRunPending = true;
           state.analystActiveRunId = run.run_id;
           const pending = {
             run_id: run.run_id,
             script_id: run.script_id,
             library_generation: run.library_generation,
-            evidence_summary: run.evidence.summary,
+            evidence_summary: null,
             file_name: file.name,
             pending: true
           };
@@ -162,6 +167,18 @@
           state.analystLogsShown = ANALYST_LIST_PAGE;
           state.analystRunStartedAt = performance.now();
           analystRunTick(run.run_id);
+          renderLocalAnalyst();
+          try {
+            run.evidence = await reading;
+            reader.signal.throwIfAborted();
+          } catch (error) {
+            if (reader.signal.aborted) throw error;
+            throw new Error(`The stored evidence could not be read: ${error.message}. The script did not start.`);
+          }
+          state.analystReader = null;
+          state.analystReading = null;
+          pending.evidence_summary = run.evidence.summary;
+          showAnalystRunProgress(run.run_id);
           renderLocalAnalyst();
           const response = await fetch('/api/local-analyst/actions', {
             method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(run)
@@ -175,13 +192,17 @@
             : `Run ${body.run_id} ${body.outcome.replaceAll('_', ' ')}: ${body.error}`);
         } catch (error) {
           const pending = state.analystRuns.find(run => run.run_id === state.analystActiveRunId);
+          const cancelled = state.analystReader?.signal.aborted === true;
+          const message = cancelled ? 'Cancelled while its evidence was read. The script did not start.' : error.message;
           if (pending) Object.assign(pending, {
-            pending: false, ok: false, outcome: 'failed', result_type: 'error', result_text: '',
+            pending: false, ok: false, outcome: cancelled ? 'cancelled' : 'failed', result_type: 'error', result_text: '',
             result_truncated: false, logs: [], logs_truncated: false, duration_ms: 0,
-            error: error.message, completed_at_ms: Date.now()
+            error: message, completed_at_ms: Date.now()
           });
-          setAnalystNotice('error', `Analyst run failed: ${error.message}`);
+          setAnalystNotice(cancelled ? 'ready' : 'error', cancelled ? `Run ${state.analystActiveRunId}: ${message}` : `Analyst run failed: ${message}`);
         } finally {
+          state.analystReader = null;
+          state.analystReading = null;
           state.analystRunPending = false;
           state.analystRunStartedAt = null;
           state.analystActiveRunId = null;
@@ -197,11 +218,16 @@
       // settles or is cancelled.
       function analystRunTick(runId) {
         if (state.analystActiveRunId !== runId || state.analystRunStartedAt === null) return;
-        if (state.analystCancelRunId !== runId) {
-          const seconds = Math.floor((performance.now() - state.analystRunStartedAt) / 1000);
-          setAnalystNotice('running', `Run ${runId} is running in a fresh isolated helper process · ${seconds} s. Cancel stops it.`);
-        }
+        showAnalystRunProgress(runId);
         setTimeout(() => analystRunTick(runId), 1000);
+      }
+
+      function showAnalystRunProgress(runId) {
+        if (state.analystCancelRunId === runId) return;
+        const seconds = Math.floor((performance.now() - state.analystRunStartedAt) / 1000);
+        setAnalystNotice('running', state.analystReading === null
+          ? `Run ${runId} is running in a fresh isolated helper process · ${seconds} s. Cancel stops it.`
+          : `Run ${runId} is reading the stored evidence${state.analystReading && ` · ${state.analystReading}`} · ${seconds} s. Cancel stops it.`);
       }
 
       // A requested cancellation is state, so a render while the run is
@@ -212,6 +238,8 @@
         state.analystCancelRunId = runId;
         setAnalystNotice('running', `Cancelling analyst run ${runId}…`);
         renderAnalystExecution();
+        // Nothing reached the runner yet, so there is only this read to stop.
+        if (state.analystReader) { state.analystReader.abort(); return; }
         try {
           const response = await fetch('/api/local-analyst/actions', {
             method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'},

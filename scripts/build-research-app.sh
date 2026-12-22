@@ -77,8 +77,8 @@ analyst_runner_source="${repo_root}/apps/research-ui/macos/AnalystRunner.swift"
 analyst_runner_entitlements="${repo_root}/apps/research-ui/macos/OriginTraceAnalystRunner.entitlements"
 close_smoke_source="${repo_root}/apps/research-ui/macos/NativeCloseGuardSmoke.swift"
 close_guard_source="${repo_root}/apps/research-ui/macos/NativeCloseGuard.swift"
-client_project_export_source="${repo_root}/apps/research-ui/macos/ClientProjectExport.swift"
-client_project_smoke_source="${repo_root}/apps/research-ui/macos/ClientProjectExportSmoke.swift"
+har_save_source="${repo_root}/apps/research-ui/macos/HarSave.swift"
+har_save_smoke_source="${repo_root}/apps/research-ui/macos/HarSaveSmoke.swift"
 live_session_source="${repo_root}/apps/research-ui/macos/LiveSessionCoordinator.swift"
 live_session_options_source="${repo_root}/apps/research-ui/macos/LiveSessionOptions.swift"
 preferences_source="${repo_root}/apps/research-ui/macos/Preferences.swift"
@@ -275,12 +275,10 @@ smoke "${repo_root}/build/check-session-storage"
   -o "${repo_root}/build/check-agent-core"
 smoke "${repo_root}/build/check-agent-core" "${repo_root}/apps/origin-trace-backend/target/release/reb-api"
 
-smoke node "${repo_root}/tools/check-captured-client-project.mjs"
 smoke "${swiftc[@]}" -parse-as-library -framework Cocoa -framework WebKit \
-  "${client_project_export_source}" "${repo_root}/tools/check-client-project-export.swift" \
-  -o "${repo_root}/build/check-client-project-export"
-smoke "${repo_root}/build/check-client-project-export" \
-  "${repo_root}/build/client-project-qa/authored-example.zip"
+  "${har_save_source}" "${repo_root}/tools/check-har-save.swift" \
+  -o "${repo_root}/build/check-har-save"
+smoke "${repo_root}/build/check-har-save"
 
 smoke "${swiftc[@]}" -parse-as-library \
   "${stored_evidence_backend_source}" "${repo_root}/tools/check-stored-evidence-backend.swift" \
@@ -292,7 +290,7 @@ smoke "${repo_root}/build/check-stored-evidence-backend" "${macos_path}/OriginTr
   -framework Cocoa \
   -framework WebKit \
   -framework Security \
-  "${swift_source}" "${stored_evidence_backend_source}" "${workspace_lease_source}" "${decoder_service_source}" "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${agent_bridge_source}" "${session_panel_source}" "${page_outbox_source}" "${live_session_source}" "${live_session_options_source}" "${preferences_source}" "${settings_window_source}" "${recorded_session_source}" "${close_guard_source}" "${close_smoke_source}" "${client_project_export_source}" "${client_project_smoke_source}" \
+  "${swift_source}" "${stored_evidence_backend_source}" "${workspace_lease_source}" "${decoder_service_source}" "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${agent_bridge_source}" "${session_panel_source}" "${page_outbox_source}" "${live_session_source}" "${live_session_options_source}" "${preferences_source}" "${settings_window_source}" "${recorded_session_source}" "${close_guard_source}" "${close_smoke_source}" "${har_save_source}" "${har_save_smoke_source}" \
   "${app_sources[@]}" \
   "${agent_sources[@]}" \
   -o "${macos_path}/OriginTrace"

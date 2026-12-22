@@ -675,6 +675,10 @@ function trafficCaptureDocument(request, mode = 'raw') {
   };
 }
 
+// A list with no inspector below it needs this much for its filters, notices,
+// timing strip, footer and two rows. The Console can leave it less, down to
+// 244 px, and it then takes the compact list too.
+const TRAFFIC_SHORT_LIST_HEIGHT = 300;
 // A split shorter than this, with the inspector stacked below the list, leaves
 // the list's filters, notices and footer most of its half. traffic_ledger.css
 // keys the compact list, and a larger share for it, to data-short-split, whatever
@@ -698,7 +702,7 @@ function watchTrafficSplit(grid) {
     const height = grid.getBoundingClientRect().height;
     if (!height) return;
     const stacked = !detail.hidden && detail.getBoundingClientRect().top >= list.getBoundingClientRect().bottom - 1;
-    const short = stacked && height < TRAFFIC_SHORT_SPLIT_HEIGHT;
+    const short = height < (stacked ? TRAFFIC_SHORT_SPLIT_HEIGHT : TRAFFIC_SHORT_LIST_HEIGHT);
     // Widths only, none of which the fold changes, so folding cannot change
     // the answer. A strip not yet fitted has no need and stays on its line.
     const need = tabs.dataset.need ? Number(tabs.dataset.need) : NaN;

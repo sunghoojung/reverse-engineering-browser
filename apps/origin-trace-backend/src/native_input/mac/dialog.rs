@@ -36,19 +36,21 @@ pub(super) fn name_dialog(error: Error, app: &Ax, window: &Ax) -> Error {
     let Some((dialog, _)) = open_dialog(app, window) else {
         return error;
     };
-    let owner = if dialog.kind.is_from_page() {
-        "The page"
-    } else {
-        "The browser itself"
-    };
     let title = if dialog.title.is_empty() {
         String::new()
     } else {
         format!(": {}", dialog.title)
     };
+    let kind = dialog.kind.name();
+    if dialog.kind.is_from_page() {
+        return error
+            .with_note(&format!(
+                " The page has a dialog open ({kind}{title}), which holds it until browser_action answer_dialog answers it."
+            ))
+            .with_code(Code::DialogOpen);
+    }
     error.with_note(&format!(
-        " {owner} has a dialog open ({}{title}).",
-        dialog.kind.name()
+        " The browser itself has a dialog open ({kind}{title})."
     ))
 }
 

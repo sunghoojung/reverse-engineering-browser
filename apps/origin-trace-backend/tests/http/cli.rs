@@ -406,6 +406,21 @@ fn cli_read_only_rejects_mutation_unknowns_and_effectful_gets_before_dispatch() 
         String::from_utf8_lossy(&missing_endpoint.stderr)
             .contains("--read-only rejects operation capture_action")
     );
+    // Without a session the answer says so, and how to get to one.
+    let no_session = Command::new(env!("CARGO_BIN_EXE_reb-api"))
+        .args(["call", "get_health", "--endpoint-file"])
+        .arg(root.path().join("missing-endpoint"))
+        .output()
+        .unwrap();
+    assert!(!no_session.status.success());
+    let error = String::from_utf8_lossy(&no_session.stderr);
+    for part in [
+        "has ended or never started",
+        "reb-api session start",
+        "No request was sent",
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
 }
 
 #[tokio::test]

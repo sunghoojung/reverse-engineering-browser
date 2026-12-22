@@ -97,8 +97,10 @@ pub(super) async fn start_session(
     let options = StartOptions::from_json(&arguments);
     match launch(&options).await {
         Ok(started) => {
-            // Local paths stay out of agent context, as with the health body.
-            let document = started.document(&options, false);
+            // Of the local paths an agent gets only the evidence folder, which
+            // the offline tools read, without the user's name in it.
+            let mut document = started.document(&options, false);
+            document["session_dir"] = json!(shown(&started.session_dir.display().to_string()));
             let mut result = tool_message(
                 serde_json::to_string_pretty(&document).unwrap_or_default(),
                 false,
@@ -107,13 +109,103 @@ pub(super) async fn start_session(
             (result, Some(started))
         }
         // Launcher diagnostics can name local files; show the home folder as ~.
-        Err(error) => {
-            let error = match std::env::var("HOME") {
-                Ok(home) if home.len() > 1 => error.replace(&home, "~"),
-                _ => error,
-            };
-            (tool_message(error, true), None)
+        Err(error) => (tool_message(shown(&error), true), None),
+    }
+}
+
+/// A local path as an agent is shown it: the home folder names the user.
+fn shown(text: &str) -> String {
+    match std::env::var("HOME") {
+        Ok(home) if home.len() > 1 => text.replace(&home, "~"),
+        _ => text.to_owned(),
+    }
+}
+
+/// The session this connection started, for saying what became of it: its
+/// backend can no longer answer that once it is over.
+pub(super) struct Session {
+    id: String,
+    folder: String,
+    log: std::path::PathBuf,
+}
+
+/// Why a session is over.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Over {
+    /// This connection ended it with session_action.
+    Ended,
+    /// Its backend is gone and nothing here asked for that.
+    Stopped,
+}
+
+impl Session {
+    #[cfg(unix)]
+    pub(super) fn of(started: &origin_trace_backend::session_launch::Started) -> Self {
+        Self {
+            id: started.session_id.clone(),
+            folder: shown(&started.session_dir.display().to_string()),
+            log: started.log_file.clone(),
         }
+    }
+
+    /// What ended it, from the launcher's log: it names a failure, and lists
+    /// no browser to stop when the browser had closed by itself.
+    fn cause(&self) -> String {
+        const CLEANUP: &str = "Live session cleanup started: ";
+        let bytes = std::fs::read(&self.log).unwrap_or_default();
+        let log = String::from_utf8_lossy(&bytes);
+        let last = |marker: &str| {
+            log.lines()
+                .rev()
+                .find_map(|line| Some(line.split_once(marker)?.1.to_owned()))
+        };
+        if let Some(cause) = last("REB_LIVE_SESSION_FAILURE: ") {
+            let cause: String = shown(&cause).chars().take(500).collect();
+            return format!("it stopped: {}", cause.trim_end_matches('.'));
+        }
+        match last(CLEANUP) {
+            Some(stopped) if stopped.starts_with("browser=none ") => {
+                "its capture browser was closed".to_owned()
+            }
+            _ => "its capture browser was closed, or the session was stopped from outside this connection".to_owned(),
+        }
+    }
+
+    /// The answer to a call that has no session any more. `home` says the
+    /// connection went back to the session it was opened on.
+    pub(super) fn over(&self, over: Over, home: bool) -> String {
+        let cause = match over {
+            Over::Ended => "session_action end stopped it".to_owned(),
+            Over::Stopped => self.cause(),
+        };
+        let next = if home {
+            "This connection is back on the session it was opened with, so read get_session_context before you go on, or call start_live_session for a new session."
+        } else {
+            "This connection has no session now: call start_live_session to start a new one."
+        };
+        format!(
+            "The live session this connection started (session_id {}) is over: {cause}. What it recorded is kept in {}. {next}",
+            self.id, self.folder
+        )
+    }
+}
+
+/// Whether the backend at `base` is gone within `patience`: the launcher takes
+/// a moment to stop it after the browser closed.
+pub(super) async fn is_gone(
+    guard: &mut super::super::McpEndpointGuard,
+    base: &str,
+    patience: std::time::Duration,
+) -> bool {
+    let deadline = std::time::Instant::now() + patience;
+    loop {
+        if guard.verify_endpoint(base).is_err() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
 

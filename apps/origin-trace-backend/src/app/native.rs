@@ -2,12 +2,74 @@
 
 use super::{App, Query};
 use crate::{
-    error::{Error, Result},
+    browser_page, capture,
+    error::{Code, Error, Result},
     validation,
 };
 use serde_json::{Value, json};
 
+/// Why the Console is held up, when a dialog is what holds it.
+fn held_by(dialog: &Value) -> String {
+    let kind = dialog["kind"].as_str().unwrap_or("browser");
+    if kind == "browser" {
+        return " A dialog of the browser itself is open, which only the researcher can answer."
+            .to_owned();
+    }
+    format!(
+        " The page has a dialog open ({kind}): answer it with browser_action answer_dialog, and the Console answers again."
+    )
+}
+
 impl App {
+    /// The Console's state, with the open dialog named when the browser does
+    /// not answer it. Only then is one looked for: the search reads the
+    /// browser's accessibility tree.
+    pub(super) async fn native_console_route(&self) -> Value {
+        let mut state = self.native_console.state().await;
+        if state["busy"] == true
+            && let Some(dialog) = self.live_browser.dialog().await
+        {
+            let message = state["message"].as_str().unwrap_or_default();
+            state["message"] = json!(format!("{message}{}", held_by(&dialog)));
+            state["dialog"] = dialog;
+        }
+        state
+    }
+    pub(super) async fn native_console_action(&self, request: &Value) -> Result<Value> {
+        let error = match self.native_console.action(request).await {
+            Err(error) if error.status == 408 => error,
+            result => return result,
+        };
+        Err(match self.live_browser.dialog().await {
+            Some(dialog) => {
+                let from_page = dialog["kind"] != "browser";
+                let error = error.with_note(&held_by(&dialog));
+                // A command whose outcome is unknown stays that.
+                if from_page && error.reason.code == Code::Timeout {
+                    error.with_code(Code::DialogOpen)
+                } else {
+                    error
+                }
+            }
+            None => error,
+        })
+    }
+    /// One browser action, which says when the page is paused in the debugger:
+    /// it runs nothing then, so an input waits for the page to go on.
+    pub(super) async fn browser_action_route(&self, request: &Value) -> Result<Value> {
+        validation::schema("BrowserAction", request, 400)?;
+        self.live_only("No browser was changed.")?;
+        let recording = self.lifecycle.state() == capture::State::Running;
+        let mut result = self.live_browser.browser_action(request, recording).await?;
+        if self.native_debugger_pause.is_on() {
+            let pause = self.native_debugger_pause.clone();
+            let state = tokio::task::spawn_blocking(move || pause.state()).await;
+            if state.is_ok_and(|state| state["paused"] == true) {
+                browser_page::note_paused(&mut result);
+            }
+        }
+        Ok(result)
+    }
     pub(super) async fn native_debugger_route(&self, q: Query) -> Result<Value> {
         let query = native_debugger_query(&q)?;
         let console = self.native_console.state().await;

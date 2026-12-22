@@ -418,7 +418,10 @@ pub fn act(
     let input = parse_on(request, surface)?;
     #[cfg(target_os = "macos")]
     {
-        mac::act(pid, input, until)
+        match surface {
+            Surface::Session => mac::act(pid, input, until),
+            Surface::Browser => mac::act_watching_tabs(pid, input, until),
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -486,7 +489,7 @@ pub fn answer_dialog(
     }
 }
 
-/// The tab strip, and the active tab's address and load state.
+/// Every tab and popup window, and what the one in front shows.
 pub fn tabs(pid: i32) -> Result<Value> {
     #[cfg(target_os = "macos")]
     {
@@ -499,7 +502,7 @@ pub fn tabs(pid: i32) -> Result<Value> {
     }
 }
 
-/// Selects a tab, giving up at `until`.
+/// Brings a tab or a popup window to the front, giving up at `until`.
 pub fn switch_tab(pid: i32, index: usize, until: std::time::Instant) -> Result<Value> {
     #[cfg(target_os = "macos")]
     {
@@ -512,7 +515,8 @@ pub fn switch_tab(pid: i32, index: usize, until: std::time::Instant) -> Result<V
     }
 }
 
-/// Closes a tab with its own close button, giving up at `until`.
+/// Closes a tab or a popup window with its own close button, giving up at
+/// `until`.
 pub fn close_tab(pid: i32, index: Option<usize>, until: std::time::Instant) -> Result<Value> {
     #[cfg(target_os = "macos")]
     {
@@ -542,12 +546,11 @@ pub fn history(
     }
 }
 
-/// Whether the active tab's web page reports it has loaded; `None` when the
-/// tab shows no HTTP(S) page. The page search stops at `until`.
-pub fn page_loaded(pid: i32, until: std::time::Instant) -> Result<Option<bool>> {
+/// What the tab in front shows. The search stops at `until`.
+pub fn sight(pid: i32, until: std::time::Instant) -> Result<crate::browser_page::Sight> {
     #[cfg(target_os = "macos")]
     {
-        mac::page_loaded(pid, until)
+        mac::sight(pid, until)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -556,44 +559,67 @@ pub fn page_loaded(pid: i32, until: std::time::Instant) -> Result<Option<bool>> 
     }
 }
 
-/// The tab a `navigate` replaces, held across the relay that opens the new
-/// one.
-pub struct Replaced {
+/// The tabs before a URL is handed to the browser, held until its new tab is
+/// there: which are not new then, and the one in front with its close button.
+pub struct Opening {
     #[cfg(target_os = "macos")]
-    tab: mac::Handle,
-    pub count: usize,
+    active: mac::Handle,
+    #[cfg(target_os = "macos")]
+    close: Option<mac::Handle>,
+    #[cfg(target_os = "macos")]
+    before: Vec<mac::Handle>,
+    #[cfg(target_os = "macos")]
+    patience: std::time::Duration,
 }
 
-/// Checks Accessibility and the tab strip before a `navigate` opens
-/// anything, giving up at `until`.
-pub fn navigation_start(pid: i32, until: std::time::Instant) -> Result<Replaced> {
-    #[cfg(target_os = "macos")]
-    {
-        mac::navigation_start(pid, until)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (pid, until);
-        Err(unsupported())
-    }
+/// What came of a URL handed to the browser.
+pub struct Opened {
+    /// Why the tab it was to replace is still open, or why the new one was
+    /// not seen.
+    pub kept: Option<&'static str>,
+    pub state: Option<crate::browser_page::PageState>,
+    /// The new page's address, after any redirect.
+    pub url: Option<String>,
+    /// Which tab is in front, or null when that could not be read.
+    pub place: Value,
 }
 
-/// After the new tab opened: closes the tab it replaces with that tab's own
-/// close button, giving up on each step at `until`. Returns whether it
-/// closed, why not, and the tab count.
-pub fn navigation_finish(
+/// Checks Accessibility and the tabs before a URL opens anything, giving up at
+/// `until`. `patience` is for a browser that has just started: how long it may
+/// take to show its first window, and how much longer to show the page.
+pub fn opening(
     pid: i32,
-    replaced: Replaced,
+    patience: std::time::Duration,
     until: std::time::Instant,
-) -> (bool, Option<&'static str>, usize) {
+) -> Result<Opening> {
     #[cfg(target_os = "macos")]
     {
-        mac::navigation_finish(pid, replaced, until)
+        mac::opening(pid, patience, until)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (pid, until);
-        (false, Some("unsupported"), replaced.count)
+        let _ = (pid, patience, until);
+        Err(unsupported())
+    }
+}
+
+/// After the browser took the URL: waits for its tab, closes the one it
+/// replaces with that tab's own close button if `close`, and looks at what
+/// the new one shows. Each step gives up at `until`.
+pub fn opened(pid: i32, opening: Opening, close: bool, until: std::time::Instant) -> Opened {
+    #[cfg(target_os = "macos")]
+    {
+        mac::opened(pid, opening, close, until)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, opening, close, until);
+        Opened {
+            kept: Some("unsupported"),
+            state: None,
+            url: None,
+            place: Value::Null,
+        }
     }
 }
 

@@ -2,6 +2,8 @@ use super::*;
 
 mod controls;
 mod dialogs;
+mod tabs;
+mod titles;
 
 #[derive(Clone, Default)]
 struct Fake {
@@ -14,6 +16,7 @@ struct Fake {
     frame: Option<Rect>,
     level: Option<u32>,
     checked: Option<bool>,
+    loaded: Option<bool>,
     key: Option<(&'static str, i64)>,
     identifier: Option<&'static str>,
     selected: Option<bool>,
@@ -42,6 +45,9 @@ impl Node for Fake {
     }
     fn url(&self) -> Option<String> {
         self.url.map(str::to_owned)
+    }
+    fn loaded(&self) -> Option<bool> {
+        self.loaded
     }
     fn children(&self) -> Vec<Self> {
         self.children.clone()
@@ -435,86 +441,6 @@ fn refs_stay_with_the_same_element_across_snapshots() {
     ] {
         assert!(native_input::parse_ref(&bad).is_err(), "{bad}");
     }
-}
-
-fn window() -> Fake {
-    let tab = |name: &'static str, selected: bool| Fake {
-        subrole: Some("AXTabButton"),
-        number: Some(if selected { 1.0 } else { 0.0 }),
-        children: vec![node("AXButton", "Close", (0.0, 0.0, 10.0, 10.0))],
-        ..node("AXRadioButton", name, (0.0, 0.0, 200.0, 30.0))
-    };
-    let mut strip = node("AXTabGroup", "", (0.0, 0.0, 800.0, 30.0));
-    let mut group = node("AXGroup", "Research", (0.0, 0.0, 400.0, 30.0));
-    group.children = vec![tab("Second", true)];
-    strip.children = vec![
-        tab("First", false),
-        group,
-        tab("Third", false),
-        node("AXButton", "New Tab", (0.0, 0.0, 30.0, 30.0)),
-    ];
-    // A page's own tab list is never the browser's.
-    let mut page_tabs = node("AXTabGroup", "", (0.0, 100.0, 800.0, 30.0));
-    page_tabs.children = (0..5).map(|_| tab("Page tab", false)).collect();
-    let mut page = node("AXWebArea", "Demo", (0.0, 100.0, 800.0, 600.0));
-    page.url = Some("https://demo.example/");
-    page.children = vec![page_tabs];
-    let mut root = node("AXWindow", "Demo", (0.0, 0.0, 800.0, 700.0));
-    root.children = vec![strip, page];
-    root
-}
-
-#[test]
-fn the_tab_strip_is_the_browsers_never_the_pages() {
-    let tabs = tab_strip(window(), None);
-    let titles = tabs
-        .iter()
-        .map(|(tab, _)| tab.title.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(titles, ["First", "Second", "Third"]);
-    assert_eq!(tabs.iter().position(|(tab, _)| tab.active), Some(1));
-    assert_eq!(close_button(&tabs[0].1).unwrap().name, "Close");
-    // The audio indicator is a button in the tab too, and is never
-    // pressed for the close button, wherever it sits.
-    let button = |name: &'static str| node("AXButton", name, (0.0, 0.0, 10.0, 10.0));
-    let tab_with = |children: Vec<Fake>| Fake {
-        subrole: Some("AXTabButton"),
-        children,
-        ..node("AXRadioButton", "Playing", (0.0, 0.0, 200.0, 30.0))
-    };
-    assert!(close_button(&tab_with(vec![button("Mute tab")])).is_none());
-    assert!(close_button(&tab_with(vec![button("Closed captions")])).is_none());
-    for (children, name) in [
-        (vec![button("Schließen"), button("Mute tab")], "Schließen"),
-        (vec![button("Close tab"), button("Mute tab")], "Close tab"),
-        (
-            vec![
-                Fake {
-                    subrole: Some("AXCloseButton"),
-                    ..button("x")
-                },
-                button("Mute tab"),
-            ],
-            "x",
-        ),
-        (
-            vec![
-                Fake {
-                    identifier: Some("TabCloseButton"),
-                    ..button("")
-                },
-                button("Mute tab"),
-            ],
-            "",
-        ),
-    ] {
-        assert_eq!(close_button(&tab_with(children)).unwrap().name, name);
-    }
-    let document = tabs_document(&tabs, Some("https://demo.example/".into()), Some(true));
-    assert_eq!(document["active_index"], 1);
-    assert_eq!(document["tabs"][1]["url"], "https://demo.example/");
-    assert!(document["tabs"][0].get("url").is_none());
-    assert_eq!(document["tab_count"], 3);
 }
 
 #[test]

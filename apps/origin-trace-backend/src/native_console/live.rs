@@ -155,7 +155,11 @@ impl Inner {
         *self.live.lock().await = LiveBridge::Connecting;
         let inner = self.clone();
         let task = tokio::spawn(async move {
-            let listed = session.list_live().await;
+            let mut listed = session.list_live().await;
+            // A page that opens with a dialog holds up the first answer too.
+            while listed.is_err() && session.late.is_some() && session.ended().is_none() {
+                listed = session.list_live().await;
+            }
             let mut live = inner.live.lock().await;
             if !matches!(*live, LiveBridge::Connecting) {
                 session.stop().await;

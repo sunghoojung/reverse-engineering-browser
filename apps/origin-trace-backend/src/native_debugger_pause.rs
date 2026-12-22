@@ -84,6 +84,12 @@ impl NativeDebuggerPause {
         Self { socket }
     }
 
+    /// Whether this session turned on the experiment. Without it nothing can
+    /// pause a page.
+    pub fn is_on(&self) -> bool {
+        self.socket.is_some()
+    }
+
     /// The pausing fields of the debugger state. One `state` command, which
     /// never pauses, steps, resumes or renews a lease.
     pub fn state(&self) -> Value {

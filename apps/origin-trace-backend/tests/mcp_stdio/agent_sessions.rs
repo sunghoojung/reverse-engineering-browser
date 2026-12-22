@@ -1,7 +1,7 @@
 //! Agent sessions: driving the capture browser, starting and ending a
 //! live session, and the connection an ended session returns to.
 use crate::support::agent::AgentFixture;
-use crate::support::{tool_names, tool_text};
+use crate::support::{repo_path, tool_names, tool_text};
 use serde_json::{Value, json};
 use std::{
     process::Command,
@@ -220,7 +220,11 @@ fn an_agent_starts_drives_and_ends_its_own_live_session() {
         session["options"].get("duration_seconds").is_none(),
         "the session runs until it is ended"
     );
-    assert!(session.get("session_dir").is_none());
+    // The evidence folder is named, without the user's home folder.
+    assert_eq!(session["session_dir"], "~/sessions/4242");
+    for local in ["endpoint_file", "log_file"] {
+        assert!(session.get(local).is_none(), "{local}");
+    }
     assert!(!tool_text(&started).contains(fixture.root.path().to_str().unwrap()));
     let profile = fixture.session("4242").join("profile");
     let arguments = std::fs::read_to_string(&fixture.record).unwrap();
@@ -326,7 +330,137 @@ fn an_agent_starts_drives_and_ends_its_own_live_session() {
     fixture.wait_ended("4243");
     let after = mcp.request("tools/call", json!({"name": "get_events"}));
     assert_eq!(after["result"]["isError"], true);
-    assert!(tool_text(&after).contains("No live session is bound"));
+    let text = tool_text(&after);
+    for part in [
+        "session_id 4243",
+        "session_action end stopped it",
+        "~/sessions/4243",
+        "start_live_session",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+/// A capture browser closed by hand ends the session and never the
+/// connection: the next call says what happened and where the evidence is,
+/// and the same connection starts another session.
+#[cfg(unix)]
+#[test]
+fn a_browser_closed_by_hand_leaves_a_connection_that_can_start_again() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp_with(&["--permission", "full"]);
+    let start = json!({"name": "start_live_session", "arguments": {"timeout_seconds": 30}});
+    let events = json!({"name": "get_events"});
+    let says_closed = |answer: &Value, id: &str| {
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        let text = tool_text(answer);
+        for part in [
+            &format!("session_id {id}"),
+            "its capture browser was closed",
+            &format!("kept in ~/sessions/{id}"),
+            "call start_live_session",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(!text.contains("Reconnect"), "{text}");
+    };
+    let started = mcp.request("tools/call", start.clone());
+    assert_eq!(started["result"]["isError"], false, "{started}");
+    fixture.close_browser("4242");
+    fixture.wait_ended("4242");
+    for _ in 0..2 {
+        says_closed(&mcp.request("tools/call", events.clone()), "4242");
+    }
+    // The tools are still listed, and so is the next step.
+    let listed = mcp.request("tools/list", json!({}));
+    assert!(tool_names(&listed).contains(&"start_live_session".to_owned()));
+    let again = mcp.request("tools/call", start.clone());
+    assert_eq!(again["result"]["isError"], false, "{again}");
+    let context = mcp.request("tools/call", json!({"name": "get_session_context"}));
+    assert_eq!(
+        context["result"]["structuredContent"]["instance_id"],
+        again["result"]["structuredContent"]["instance_id"]
+    );
+    // A session that breaks off while a call is under way: that call says it.
+    let cut = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            fixture.kill_backend("4243");
+        });
+        mcp.request(
+            "tools/call",
+            json!({"name": "wait_for_events", "arguments": {
+                "category": "vm", "timeout_ms": 10000
+            }}),
+        )
+    });
+    for answer in [cut, mcp.request("tools/call", events)] {
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        let text = tool_text(&answer);
+        assert!(
+            text.contains("session_id 4243")
+                && text.contains("stopped from outside this connection")
+                && text.contains("kept in ~/sessions/4243"),
+            "{text}"
+        );
+    }
+    assert_eq!(mcp.request("tools/call", start)["result"]["isError"], false);
+    let end = json!({"name": "session_action", "arguments": {"body": {"action": "end", "confirm": true}}});
+    assert_eq!(mcp.request("tools/call", end)["result"]["isError"], false);
+    fixture.wait_ended("4244");
+    // The words the cause is read from are the real launcher's.
+    let cleanup = std::fs::read_to_string(repo_path("scripts/live-session/cleanup.sh")).unwrap();
+    assert!(
+        cleanup.contains("Live session cleanup started: browser=${brave_pid:-none} "),
+        "the launcher names the browser it stops first"
+    );
+}
+
+/// A session that ends under a connection which only looks at it still ends
+/// that connection, and one that has its own to go back to goes back.
+#[cfg(unix)]
+#[test]
+fn only_a_session_started_here_can_end_without_its_connection() {
+    let fixture = AgentFixture::new();
+    let mut researcher = fixture.mcp_with(&["--permission", "full"]);
+    let start = json!({"name": "start_live_session", "arguments": {}});
+    let first = researcher.request("tools/call", start.clone());
+    let home = first["result"]["structuredContent"]["endpoint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let file = fixture.session("4242").join("research-ui.endpoint");
+    let mut agent = fixture.mcp_with(&[
+        "--endpoint-file",
+        file.to_str().unwrap(),
+        "--permission",
+        "full",
+    ]);
+    assert_eq!(
+        agent.request("tools/call", start)["result"]["isError"],
+        false
+    );
+    fixture.close_browser("4243");
+    fixture.wait_ended("4243");
+    let context = json!({"name": "get_session_context"});
+    let lost = agent.request("tools/call", context.clone());
+    assert_eq!(lost["result"]["isError"], true);
+    let text = tool_text(&lost);
+    assert!(
+        text.contains("its capture browser was closed")
+            && text.contains("back on the session it was opened with"),
+        "{text}"
+    );
+    assert_eq!(
+        agent.request("tools/call", context.clone())["result"]["structuredContent"]["endpoint"],
+        home.trim_end_matches('/')
+    );
+    // The session it was opened on is not this connection's to replace.
+    fixture.close_browser("4242");
+    fixture.wait_ended("4242");
+    let gone = agent.request("tools/call", context);
+    assert_eq!(gone["result"]["isError"], true, "{gone}");
+    assert_eq!(agent.exit_code(), Some(3));
 }
 
 /// A connection opened on a session that starts and ends its own session goes
@@ -370,4 +504,40 @@ fn ending_its_own_session_returns_a_connection_to_where_it_started() {
         researcher.request("tools/call", end)["result"]["isError"],
         false
     );
+}
+
+/// Ending twice is no error, and the second answer says the first is still
+/// at work rather than that it ended something.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_second_end_says_the_session_is_already_ending() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp();
+    let started = mcp.request(
+        "tools/call",
+        json!({"name": "start_live_session", "arguments": {}}),
+    );
+    let endpoint = started["result"]["structuredContent"]["endpoint"]
+        .as_str()
+        .unwrap();
+    let url = format!("{}/api/session/actions", endpoint.trim_end_matches('/'));
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let response = client
+            .post(&url)
+            .json(&json!({"action": "end", "confirm": true}))
+            .send()
+            .await
+            .unwrap();
+        answers.push(response.json::<Value>().await.unwrap());
+    }
+    assert_eq!(
+        answers,
+        [
+            json!({"ok": true, "action": "end", "ending": true}),
+            json!({"ok": true, "action": "end", "ending": true, "already_ending": true}),
+        ]
+    );
+    fixture.wait_ended("4242");
 }

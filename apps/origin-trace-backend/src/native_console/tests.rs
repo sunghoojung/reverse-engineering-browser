@@ -8,6 +8,7 @@ use tempfile::TempDir;
 
 mod document_start;
 mod frames;
+mod late_answers;
 mod live_binding;
 mod live_commands;
 mod live_document_start;
@@ -56,6 +57,9 @@ while True:
         time.sleep(float(delay.read_text() or '1'))
     except FileNotFoundError:
         pass
+    # A page with a dialog open: nothing is answered until the file is gone.
+    while (root / 'held').exists():
+        time.sleep(0.02)
     # A command that runs until the owner's Stop names it, as the bridge
     # forwards one while the command is in flight.
     stopped = operation in (2, 3) and (root / 'endless-command').exists()
@@ -132,6 +136,7 @@ while True:
         directory: ConsoleDir::Live(tempfile::tempdir().unwrap()),
         next_request: 1,
         poisoned: false,
+        late: None,
         live: true,
         live_target: None,
         stale_target: None,

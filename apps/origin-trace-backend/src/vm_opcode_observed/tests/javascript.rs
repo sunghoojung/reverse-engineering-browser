@@ -513,7 +513,7 @@ fn read_row(
 /// The three interpreters whose handler is picked before the call: a
 /// temporary called later, a self call whose handlers return the next one, and
 /// an if ladder. Each record becomes a claim at its own static site.
-const PICKED_FIRST: &str = "function run(code,s){var pc=0;var ops=[function(t){t.acc+=1},function(t){t.acc*=2},function(t){t.halt=true}];while(pc<code.length){const h=ops[code[pc++]];h(s);}return s;}\nfunction chain(code,s){let ip=0;const steps=[function(t){t.acc+=1;return steps[code[ip++]];},function(t){t.acc-=1;return steps[code[ip++]];},function(t){return null;}];let h=steps[code[ip++]];while(h){h=h(s);}return s;}\nfunction ladder(code,s){var at=0,op;while(at<code.length){op=code[at++];if(op===20){s.acc+=1}else if(op===21){s.acc-=1}else if(op===22){return s}}}";
+const PICKED_FIRST: &str = "function run(code,s){var pc=0;var ops=[function(t){t.acc+=1},function(t){t.acc*=2},function(t){t.halt=true}];while(pc<code.length){const h=ops[code[pc++]];h(s);}return s;}\nfunction chain(code,s){let ip=0;const steps=[function(t){t.acc+=1;return steps[code[ip++]];},function(t){t.acc-=1;return steps[code[ip++]];},function(t){return null;}];let h=steps[code[ip++]];while(h){h=h(s);}return s;}\nfunction ladder(code,s){var at=0,op;while(at<code.length){op=code[at++];if(op===20){s.acc+=1}else if(op===21){s.acc-=1}else if(op===22){return s}else{at=code[at]}}}";
 
 #[test]
 fn handlers_picked_by_a_read_and_if_ladders_become_claims_at_their_sites() {

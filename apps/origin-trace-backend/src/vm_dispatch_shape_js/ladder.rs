@@ -131,13 +131,28 @@ impl<'s, 'a> Facts<'s, 'a> {
                 return None;
             }
         }
-        // An operand read: an arm both moves the position and takes a value
-        // from the buffer.
-        let moved = writes().any(|write| query.step(self.meter, 0) && within(&arms, write.span));
-        let taken = moved
-            && reads()
-                .any(|read| query.step(self.meter, 0) && within(&arms, nodes.kind(read).span()));
-        (!taken).then_some(WALKS_IN_ORDER)
+        // A branch that moves the position: beyond the step made outside the
+        // branches, as when it passes over an operand, or to take a value from
+        // the buffer. Branches that only repeat the loop's one step do not.
+        let (mut inside, mut outside) = (false, false);
+        for write in writes() {
+            if !query.step(self.meter, 0) {
+                return None;
+            }
+            if within(&arms, write.span) {
+                inside = true;
+            } else if self.executes_in_loop(write.function, write.span, candidate)
+                && !part(init, write.span)
+            {
+                outside = true;
+            }
+        }
+        let moved = inside
+            && (outside
+                || reads().any(|read| {
+                    query.step(self.meter, 0) && within(&arms, nodes.kind(read).span())
+                }));
+        (!moved).then_some(WALKS_IN_ORDER)
     }
 
     /// Whether a read is compared with a literal, or decides an `if`, a

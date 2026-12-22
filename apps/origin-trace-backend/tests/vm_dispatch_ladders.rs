@@ -29,6 +29,8 @@ fn ordinary() -> Vec<(String, Option<&'static str>)> {
         (walk("let i = 0; const next = () => d[i++]; while (i < d.length) { const o = next();", "}"), WALKS),
         // A position that never advances in the step was never a candidate.
         ("function f(d, out) { let i = 0; function step() { const o = d[i]; if (o === 1) out.a++; else if (o === 2) out.b++; else if (o === 3) out.c++; } for (; i < d.length; i++) step(); }".into(), None),
+        // Each branch repeats the loop's only step.
+        ("function f(d, out) { let i = 0; while (i < d.length) { const o = d[i]; if (o === 1) { out.a++; i++; } else if (o === 2) { out.b++; i++; } else if (o === 3) { out.c++; i++; } else i++; } }".into(), WALKS),
         // A CSV reader skips the second quote of a pair by looking ahead.
         ("function f(d) { let t = ''; for (let i = 0; i < d.length; i++) { const c = d[i]; if (c === 34) { if (d[i + 1] === 34) { t += '\"'; i++; } } else if (c === 44) t += ';'; else if (c === 10) t += '|'; } return t; }".into(), SCANS),
         // A tokenizer that reads a number in an inner loop.
@@ -41,12 +43,14 @@ fn ordinary() -> Vec<(String, Option<&'static str>)> {
 }
 
 /// Ladders that interpret, one for each way the position can move.
-fn interpreters() -> [&'static str; 9] {
+fn interpreters() -> [&'static str; 10] {
     [
         // Operand read in an arm.
         "function f(c) { let a = 0; for (let p = 0; p < c.length;) { const o = c[p++]; if (o === 1) a += c[p++]; else if (o === 2) a--; else if (o === 3) a++; } return a; }",
         // Offset operand, then a fixed step in the same arm.
         "function f(c) { let p = 0, a = 0; while (p < c.length) { const o = c[p]; if (o === 1) { a += c[p + 1]; p += 2; } else if (o === 2) a--; else if (o === 3) a++; p++; } return a; }",
+        // An arm passes over an operand it does not use.
+        "function f(c) { let p = 0, a = 0; while (p < c.length) { const o = c[p++]; if (o === 1) p += 1; else if (o === 2) a--; else if (o === 3) a++; } return a; }",
         // A jump in an arm of a counting loop.
         "function f(c) { let a = 0; for (let p = 0; p < c.length; p++) { const o = c[p]; if (o === 1) a++; else if (o === 2) a--; else if (o === 3) p = 0; } return a; }",
         // Minified, with a sentinel in the loop's own test.
@@ -115,7 +119,7 @@ fn ladders(analysis: &Value, count: usize) -> Vec<Value> {
             let classification = results
                 .iter()
                 .map(|result| &result["frontend"]["dispatch_classification"])
-                .find(|c| c["sites"][0]["artifact_id"] == artifact.to_string())
+                .find(|c| c["sites"][0]["artifact_id"].as_str() == Some(&artifact.to_string()))
                 .unwrap_or_else(|| panic!("artifact {artifact} has no classification"));
             assert!(validator.is_valid(classification), "{classification}");
             let found = classification["sites"]

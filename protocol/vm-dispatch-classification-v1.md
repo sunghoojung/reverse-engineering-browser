@@ -238,9 +238,12 @@ a plain step moves the read position. In order:
 2. **Jump.** Some write of the position in the loop is not `++`, `--`,
    `+= n`, `-= n` or `p = p ± n` with a literal `n`, and is not in the loop's
    own `for` initializer or update: `pc = code[pc]`, `pc = 0`, `pc += length`.
-3. **Operand read.** A branch chosen by the ladder's tests, or a statically
-   bound helper it calls, writes the position and also reads the buffer:
-   `code[pc++]`, or `code[pc + 1]` then `pc += 2`.
+3. **A branch moves it.** A branch chosen by the ladder's tests, or a
+   statically bound helper it calls, writes the position, and either the
+   position is also stepped outside the branches (`o = code[pc++]` or a `for`
+   update, then `pc += 1` in a branch) or a branch also reads the buffer
+   (`code[pc + 1]` then `pc += 2`). Branches that only repeat the loop's one
+   step, as in `if (o === 1) { a++; i++; } else { i++; }`, do not count.
 
 In all three, a `this` member read or written by a method that a branch calls
 counts as the same member, so a class VM whose jump lives in `jump()` is

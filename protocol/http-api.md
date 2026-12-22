@@ -184,8 +184,9 @@ authorization.
 
 `x-reb-mcp.content_reads` names the operations whose purpose is captured
 content, `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`,
-`get_recording_function_source` and `export_requests_har`, the offline Wasm runs `run_wasm_function`,
-`get_wasm_runs` and `get_wasm_run_memory`, since running captured code
+`get_recording_function_source` and `export_requests_har`, the offline Wasm runs
+`run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, since running
+captured code
 discloses what it computes, and `get_browser_screenshot`, whose pixels are
 the page. They are listed only
 with `--allow-content` (which `full` sets, and which conflicts with
@@ -905,8 +906,10 @@ as the configuration says it (true, false or null), and, when true, its `state`
 (`judged`, `not_judged_yet`, `report_missing`, `report_unreadable`,
 `of_another_session`, `report_stale`), `complete` as the verifier's report says
 it, the report's `streams`, `whole_streams` and `words`, the `conditions_checked`
-(`1 to 4`: the verifier does not run the decoder) with `verdict_rests_on`, which says so in words and names `list_recording_streams` as the read of condition 5, the `gap_events` the browser wrote
-about renderers it could not record, and the `excluded_renderers` it counted. The
+(`1 to 4`: the verifier does not run the decoder) with `verdict_rests_on`, which
+says so in words and names `list_recording_streams` as the read of condition 5,
+the `gap_events` the browser wrote about renderers it could not record, and the
+`excluded_renderers` it counted. The
 verifier's report (`recording-verification.json`, beside `recording/`) is read, never
 the recording's streams; the rules are in
 [the complete recording](capture-completeness-v1.md#the-complete-recording).
@@ -1892,8 +1895,13 @@ The message names a replay of the recording as the way to get them.
   stream ran with entry and step counts, paged by `next_cursor`, filtered by
   `kind` and `id`; with `kind=wasm&id=&function=` or `kind=js&id=`, one function's
   summary: every branch site with the count of each outcome (a loop's back edge
-  count is its iterations), callers and callees with counts. A JavaScript
-  function also has `text_location` from the `js_script` record of its script:
+  count is its iterations), callers and callees with counts. An outcome is 0 or
+  1, the index of a `br_table` or a `switch`, or `none` for a `switch` whose
+  value has no case, here and in every other recording read. The bit a
+  JavaScript return leaves in the stream is no decision, so a return is no
+  branch site. A JavaScript function has `source_range` (below) with the name
+  its source gives it, or `source_unavailable`, and also `text_location` from
+  the `js_script` record of its script:
   the blob number and SHA-256 of the whole source and of its name or URL, the
   length in UTF-16 units and the lone surrogate flag (both checked against the
   bytes of the blob), and `missing` for a script with flag 8, V8 had no source
@@ -1916,7 +1924,16 @@ The message names a replay of the recording as the way to get them.
 - `GET /api/recording/steps` (`get_recording_steps`): the executed steps from
   `from_step` or `from_word` (default step 0), at `detail` `call`, `branch` or
   `instruction`, with `next` (a step and how many of its items were returned)
-  to continue, or backward from `before_step` and `before_skip` with `previous`.
+  to continue, or backward from `before_step` and `before_skip`; every page says
+  in `previous` where the one before it ends, null at the start of the stream.
+  `call` pages hold calls and the ways a frame left (`call`, `return`, `unwind`,
+  `tail_call`), `branch` pages those and every decision, `instruction` pages
+  every instruction with its decision and no call items. A call, return, unwind
+  or tail call has the step of the instruction that runs next, and `offset` is
+  the instruction that called or left: for a direct call or a return that one
+  ran at `step` - 1, which is what the executions of a site say.
+  `function_names` gives the JavaScript functions of the page their names, by
+  `js:<function number>`.
   A start deep in a multi-gigabyte stream opens from the nearest checkpoint.
   `limit` is 1 to 1000 and `budget_ms` 1 to 10000 (default 2000); a page the
   budget cut short says `budget_exhausted` and `next` continues it.
@@ -1984,16 +2001,18 @@ The message names a replay of the recording as the way to get them.
   A sequence says `total_choices`, the choices of the whole stream that reached
   a handler as the index counts them (a call that entered no recorded function
   is a null choice and is not counted), and `returned`; a page that does not
-  reach the end also says `more`. `format=compact` gives the same page as
+  reach the end also says `more`, and `budget_exhausted` when `budget_ms` ended
+  it rather than `limit`. `format=compact` gives the same page as
   columns (`handlers`, `choices` as indexes into it with -1 for null,
   `step_deltas` with the first step first, and one `depth` or one per choice),
   with `limit` 1 to 10000 (default 1000).
 
   While the index does not cover the stream, a ranking or a page starts with
-  `_partial`, which says how far it is. `timeout_ms` (1 to 60000), here and on
-  `list_recording_streams`, waits on the server for the index to cover every
-  word the stream holds, and `wait.timed_out` says whether it did; at most
-  eight such waits and event waits run at once (503 beyond).
+  `_partial`, which says how far it is. `wait_ms` (0 to 60000, default 0), here
+  and on `list_recording_streams`, waits on the server for the index to cover
+  every word the stream holds, and `index.wait` says whether it did
+  (`timed_out`) and how long that took; at most eight waiting reads run at once,
+  the event waits included (503 beyond).
   `list_recording_streams` has `index` with the percentage over all streams, a
   verdict that is pending on the decoder says how many words it has read, and
   `recording.verdict_rests_on` names the checks behind the verdict: conditions
@@ -2007,7 +2026,8 @@ The message names a replay of the recording as the way to get them.
   inside it. A page holds at most `limit` bytes of text as JSON writes them
   (1024 to 98304, default 65536); a function longer than that goes on, and
   `next_cursor` is null at the end. The ranges are in the dispatcher answers at
-  every level. A Wasm function has no source text (400).
+  every level. A Wasm function has no source text (400), and `not_javascript`
+  says how many handlers of a dispatcher are such functions.
 - `GET /api/recording/locate` (`locate_recording_event`): the step, word and
   frames at which the stream holds a copy of the event with `process_id` and
   `sequence`. A Wasm frame whose function has returned to the embedder is not

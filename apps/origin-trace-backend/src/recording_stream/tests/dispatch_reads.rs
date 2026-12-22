@@ -14,9 +14,9 @@ use crate::recording_stream::{
     dispatch::{Choice, Dispatcher, From, PageCursor},
     error::{Reason, Result},
     index::Index,
-    query::Item,
     reader::StreamReader,
     source::{MemorySource, WordSource},
+    steps::Item,
     walk::FuncKey,
 };
 use std::{

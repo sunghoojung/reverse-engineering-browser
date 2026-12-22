@@ -28,7 +28,7 @@ use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::ScopeFlags;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::{Arc, OnceLock},
 };
 
@@ -37,8 +37,8 @@ const MARK_EVERY: u64 = 1024;
 /// A script longer than this is not parsed: its ranges are given, its names
 /// are not.
 const PARSE_BYTES: usize = 32 * 1024 * 1024;
-/// Scripts whose text one reader keeps.
-const KEPT_SCRIPTS: usize = 4;
+/// Bytes of script text one reader keeps, and always the last script.
+const KEPT_BYTES: usize = 64 * 1024 * 1024;
 /// A name longer than this is not an identifier worth listing.
 const NAME_CHARS: usize = 128;
 
@@ -363,6 +363,26 @@ impl<'a> Visit<'a> for Names {
 pub type Found = std::result::Result<(Arc<ScriptText>, SourceRange), &'static str>;
 
 impl StreamReader {
+    /// Where the text of each of these JavaScript functions stands, or why
+    /// that is not known. One script is read once, however its functions are
+    /// mixed with those of others.
+    pub fn source_ranges(
+        &self,
+        numbers: impl Iterator<Item = u32>,
+    ) -> Result<BTreeMap<u32, std::result::Result<SourceRange, &'static str>>> {
+        let reg = self.registry()?;
+        let by_script: BTreeSet<(Option<u32>, u32)> = numbers
+            .map(|number| (reg.function(number).map(|f| f.script_id), number))
+            .collect();
+        by_script
+            .into_iter()
+            .map(|(_, number)| {
+                let found = self.function_text(&reg, number)?;
+                Ok((number, found.map(|(_, range)| range)))
+            })
+            .collect()
+    }
+
     /// The text of the script of JavaScript function `number`, kept for the
     /// next function of the same script.
     pub fn function_text(&self, reg: &Registry, number: u32) -> Result<Found> {
@@ -384,10 +404,11 @@ impl StreamReader {
             None => {
                 let bytes = blob_bytes(&self.files, blob, u64::MAX)?;
                 let text = Arc::new(ScriptText::new(bytes, super::query::hex(&blob.sha256)));
-                if kept.len() == KEPT_SCRIPTS {
-                    kept.remove(0);
-                }
                 kept.push((blob.number, text.clone()));
+                let mut held: usize = kept.iter().map(|(_, t)| t.bytes.len()).sum();
+                while held > KEPT_BYTES && kept.len() > 1 {
+                    held -= kept.remove(0).1.bytes.len();
+                }
                 text
             }
         };

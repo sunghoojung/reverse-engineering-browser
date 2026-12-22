@@ -204,6 +204,10 @@ pub struct Sequence {
     /// Where the next page goes on.
     pub next_cursor: Option<String>,
     pub exhausted: bool,
+    /// The page ended before its limit and before the end, because one call
+    /// reads no more than its time budget.
+    #[serde(skip)]
+    pub budget_exhausted: bool,
     pub index_complete: bool,
     #[serde(skip)]
     pub progress: Progress,
@@ -617,14 +621,15 @@ impl StreamReader {
         offsets
     }
 
-    /// The functions the dispatcher at `offset` chose, by number, and the
-    /// dispatcher itself when some handlers are places inside it.
+    /// The JavaScript functions the dispatcher at `offset` chose, by number,
+    /// and the dispatcher itself when some handlers are places inside it, with
+    /// how many handlers are Wasm functions.
     pub(super) fn dispatcher_functions(
         &self,
         indexed: &Indexed,
         key: FuncKey,
         offset: u32,
-    ) -> Result<Vec<(u32, &'static str)>> {
+    ) -> Result<(Vec<(u32, &'static str)>, usize)> {
         let places = self.places(indexed, key)?;
         let plan = places
             .plans
@@ -632,14 +637,18 @@ impl StreamReader {
             .find(|p| places.offsets[p.root as usize] == offset)
             .ok_or_else(|| Self::no_dispatcher(&places, offset))?;
         let mut wanted = BTreeMap::new();
+        let mut wasm = 0;
         for target in places.counts(plan).into_keys() {
             match target {
                 Target::Function(f) if !f.wasm => wanted.insert(f.id, "handler"),
-                Target::Function(_) => None,
+                Target::Function(_) => {
+                    wasm += 1;
+                    None
+                }
                 Target::Place(_) | Target::Through(_) => wanted.insert(key.id, "dispatcher"),
             };
         }
-        Ok(wanted.into_iter().collect())
+        Ok((wanted.into_iter().collect(), wasm))
     }
 
     fn no_dispatcher(places: &Places, offset: u32) -> StreamError {
@@ -715,6 +724,7 @@ impl StreamReader {
         budget: Duration,
     ) -> Result<Sequence> {
         let indexed = self.indexed()?;
+        self.expect_function(&indexed, key)?;
         let places = self.places(&indexed, key)?;
         // A branch and a call never stand at one offset.
         let plan = places
@@ -754,7 +764,8 @@ impl StreamReader {
             // While words can still come, the next one may name its handler.
             sink.settle(None);
         }
-        let next = if sink.full { sink.last_step() } else { next };
+        let full = sink.full;
+        let next = if full { sink.last_step() } else { next };
         Ok(Sequence {
             function: describe(&indexed.reg, key),
             offset,
@@ -770,6 +781,7 @@ impl StreamReader {
                 })
                 .collect(),
             exhausted: next.is_none(),
+            budget_exhausted: next.is_some() && !full,
             next_cursor: next.map(|step| {
                 let reading = plan.reading();
                 PageCursor { step, reading }.to_string()

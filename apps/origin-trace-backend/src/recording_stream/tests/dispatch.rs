@@ -18,10 +18,10 @@ use super::{
 use crate::recording_stream::{
     code_cache::CodeCache,
     dispatch::{Choice, Dispatcher, From, PageCursor},
-    query::Detail,
     reader::StreamReader,
     registry::blob_bytes,
     source::Recording,
+    steps::Detail,
 };
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Duration};
 

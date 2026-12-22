@@ -4,12 +4,13 @@
 //! stands in the flow.
 //!
 //! The recording is read where the session keeps it, beside the event store.
-//! A result never carries source, bytecode, module bytes or values: functions
-//! are named by module hash and function index, or by function number and
-//! source range, so they join with `get_artifacts` (`sha256`), the Wasm tools
-//! and the source tools, which keep those behind the content permission. A
-//! request never waits for an index: it answers from what is indexed and
-//! says how much that is, while one background worker goes on.
+//! Only `recording_source_route` returns source text, and no result carries
+//! bytecode, module bytes or values: functions are named by module hash and
+//! function index, or by function number and source range, so they join with
+//! `get_artifacts` (`sha256`), the Wasm tools and the source tools, which keep
+//! those behind the content permission. A request answers from what is indexed
+//! and says how much that is, while one background worker goes on; one with
+//! `wait_ms` waits for that worker first.
 
 use super::{App, Query};
 use crate::{
@@ -19,30 +20,29 @@ use crate::{
     recording_stream::{
         dispatch::{Dispatcher, From, MAX_CHOICES, PageCursor, Sequence},
         error::{Reason, StreamError},
-        query::{Cursor, Detail, MAX_PAGE},
+        query::MAX_PAGE,
         reader::{Place, Progress, StreamReader},
         script_text::SourceRange,
         service::{Listing, Service},
         source_read,
+        steps::{Cursor, Detail, Item},
         walk::FuncKey,
     },
 };
 use hex::FromHex;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-/// The longest a request waits for an index, as `/api/events/wait` does.
-const MAX_WAIT_MS: u64 = 60_000;
 const WAIT_POLL: Duration = Duration::from_millis(100);
 
 /// How long a walk may take when the request does not say.
 const DEFAULT_BUDGET_MS: u64 = 2_000;
-const MAX_BUDGET_MS: u64 = 10_000;
+pub(super) const MAX_BUDGET_MS: u64 = 10_000;
 const EDGE_LIMIT: usize = 64;
 /// Candidates one answer lists: each holds up to 128 handlers.
 const MAX_DISPATCHERS: usize = 20;
@@ -170,7 +170,7 @@ impl App {
     }
 
     pub(super) async fn recording_streams_route(&self, q: Query) -> Result<Value> {
-        q.only(&["timeout_ms"], &[])?;
+        q.only(&["wait_ms"], &[])?;
         let wait = wait_of(&q)?;
         let began = Instant::now();
         let _waiter = self.recording_waiter(wait)?;
@@ -192,13 +192,12 @@ impl App {
         let Some(listing) = listed else {
             return Ok(json!({"schema": "recording-streams-v1", "recorded": false, "streams": []}));
         };
-        let index = index_summary(&listing);
         let mut answer = json!({
             "schema": "recording-streams-v1", "recorded": true,
             "recording": listing.recording, "streams": listing.streams,
-            "index": index,
+            "index": index_summary(&listing),
         });
-        note_wait(&mut answer, wait, began, index["complete"] == true);
+        note_wait(&mut answer, wait, began);
         Ok(answer)
     }
 
@@ -247,7 +246,8 @@ impl App {
         let (stream, reader) = self.recording_reader(&q).await?;
         let kind = optional_kind(&q)?;
         let id = optional_u32(&q, "id")?;
-        let function = optional_u32(&q, "function")?;
+        // A JavaScript function has none, and 0 says nothing more.
+        let function = optional_u32(&q, "function")?.filter(|f| *f != 0 || kind != Some(false));
         let limit = q.limit(100, MAX_PAGE)?;
         if function.is_some() && (kind != Some(true) || id.is_none()) {
             return Err(Error::bad(
@@ -269,6 +269,7 @@ impl App {
             }),
             _ => None,
         };
+        let artifacts = self.stored_artifacts()?;
         if let Some(key) = one {
             if q.one("cursor")?.is_some() {
                 return Err(Error::bad("A function summary takes no cursor"));
@@ -282,12 +283,19 @@ impl App {
                             "The stream does not show that function running",
                         ));
                     };
-                    Ok(json!({
+                    let mut summaries = [json!(summary)];
+                    let lookup = add_source_ranges(&reader, &artifacts, &mut summaries)?;
+                    let [summary] = summaries;
+                    let mut answer = json!({
                         "schema": "recording-function-summary-v1",
                         "stream": stream,
                         "summary": summary,
                         "index": reader.progress().map_err(failure)?,
-                    }))
+                    });
+                    if let Some(error) = lookup {
+                        answer["artifact_lookup_error"] = json!(error);
+                    }
+                    Ok(answer)
                 })
                 .await;
         }
@@ -309,19 +317,24 @@ impl App {
                         function.function.unwrap_or(0)
                     )
                 });
-            let functions: Vec<Value> = found
+            let mut functions: Vec<Value> = found
                 .into_iter()
                 .map(|(function, entered, steps)| {
                     json!({"function": function, "entered": entered, "steps": steps})
                 })
                 .collect();
-            Ok(json!({
+            let lookup = add_source_ranges(&reader, &artifacts, &mut functions)?;
+            let mut answer = json!({
                 "schema": "recording-functions-v1",
                 "stream": stream,
                 "functions": functions,
                 "next_cursor": next,
                 "index": reader.progress().map_err(failure)?,
-            }))
+            });
+            if let Some(error) = lookup {
+                answer["artifact_lookup_error"] = json!(error);
+            }
+            Ok(answer)
         })
         .await
     }
@@ -378,6 +391,7 @@ impl App {
                 reader.steps(place, skip, detail, limit, budget)
             }
             .map_err(failure)?;
+            let names = function_names(&reader, &page.items)?;
             Ok(json!({
                 "schema": "recording-steps-v1",
                 "stream": stream,
@@ -387,6 +401,7 @@ impl App {
                     Detail::Instruction => "instruction",
                 },
                 "items": page.items,
+                "function_names": names,
                 "next": page.next,
                 "previous": page.previous,
                 "at_end": page.at_end,
@@ -446,7 +461,7 @@ impl App {
                 "limit",
                 "budget_ms",
                 "format",
-                "timeout_ms",
+                "wait_ms",
             ],
             &[],
         )?;
@@ -503,8 +518,7 @@ impl App {
                     Ok(answer)
                 })
                 .await?;
-            let finished = answer["index"]["complete"] == true;
-            note_wait(&mut answer, wait, began, finished);
+            note_wait(&mut answer, wait, began);
             return Ok(answer);
         }
         let key = required_function(&q)?;
@@ -537,21 +551,18 @@ impl App {
                     "stream": stream,
                     "returned": returned,
                     "total_choices": sequence.total_choices,
+                    "budget_exhausted": sequence.budget_exhausted,
                     "sequence": if compact { compact_sequence(&sequence) } else { json!(sequence) },
                     "index": sequence.progress,
                 });
                 if !sequence.exhausted {
-                    answer["more"] = json!(format!(
-                        "{returned} of {} choices on this page: pass cursor=sequence.next_cursor, or format=compact with limit up to {MAX_CHOICES}",
-                        sequence.total_choices
-                    ));
+                    answer["more"] = json!(rest_of_sequence(&sequence, compact, limit, budget));
                 }
                 note_partial(&mut answer, &sequence.progress);
                 Ok(answer)
             })
             .await?;
-        let finished = answer["index"]["complete"] == true;
-        note_wait(&mut answer, wait, began, finished);
+        note_wait(&mut answer, wait, began);
         Ok(answer)
     }
 
@@ -594,6 +605,12 @@ impl App {
                 "next_cursor": page.next_cursor,
                 "index": page.progress,
             });
+            if page.wasm_handlers > 0 {
+                answer["not_javascript"] = json!(format!(
+                    "{} handlers are Wasm functions and have no source text: read them with get_wasm_pseudocode",
+                    page.wasm_handlers
+                ));
+            }
             if let Some(error) = lookup {
                 answer["artifact_lookup_error"] = json!(error);
             }
@@ -627,6 +644,60 @@ impl App {
     }
 }
 
+/// Gives each row about a JavaScript function its `source_range`, or
+/// `source_unavailable`, and returns why the artifact manifest could not be
+/// asked, if it could not.
+fn add_source_ranges(
+    reader: &StreamReader,
+    artifacts: &Artifacts,
+    rows: &mut [Value],
+) -> Result<Option<String>> {
+    let number = |row: &Value| {
+        (row["function"]["kind"] == "js")
+            .then(|| row["function"]["id"].as_u64())
+            .flatten()
+            .and_then(|id| u32::try_from(id).ok())
+    };
+    let found = reader
+        .source_ranges(rows.iter().filter_map(number))
+        .map_err(failure)?;
+    let mut ranges: HashMap<u32, Option<SourceRange>> = HashMap::new();
+    let mut unavailable: HashMap<u32, &'static str> = HashMap::new();
+    for (id, range) in found {
+        match range {
+            Ok(range) => drop(ranges.insert(id, Some(range))),
+            Err(why) => drop(unavailable.insert(id, why)),
+        }
+    }
+    let lookup = artifacts.name(ranges.values_mut().collect());
+    for row in rows {
+        let Some(id) = number(row) else { continue };
+        if let Some(range) = ranges.get(&id) {
+            row["source_range"] = json!(range);
+        } else if let Some(why) = unavailable.get(&id) {
+            row["source_unavailable"] = json!(why);
+        }
+    }
+    Ok(lookup)
+}
+
+/// The name of each JavaScript function of a page of steps that the source
+/// gives one, by `js:<function number>`: a step names a function by number,
+/// and a page repeats few of them many times.
+fn function_names(reader: &StreamReader, items: &[Item]) -> Result<BTreeMap<String, String>> {
+    let numbers = items
+        .iter()
+        .flat_map(|item| std::iter::once(&item.function).chain(&item.callee))
+        .filter(|function| function.kind == "js")
+        .map(|function| function.id);
+    Ok(reader
+        .source_ranges(numbers)
+        .map_err(failure)?
+        .into_iter()
+        .filter_map(|(id, range)| Some((format!("js:{id}"), range.ok()?.name?)))
+        .collect())
+}
+
 /// A ranked dispatcher with the parameters of the calls that read it.
 fn dispatcher_row(stream: u64, dispatcher: &Dispatcher) -> Result<Value> {
     let function = &dispatcher.function;
@@ -644,6 +715,36 @@ fn dispatcher_row(stream: u64, dispatcher: &Dispatcher) -> Result<Value> {
     }
     row["sequence_call"] = json!({"tool": "get_recording_dispatchers", "arguments": call});
     Ok(row)
+}
+
+/// How to get the rest of a sequence, by what ended the page: a larger limit
+/// does nothing for a page that ran out of time.
+pub(super) fn rest_of_sequence(
+    sequence: &Sequence,
+    compact: bool,
+    limit: usize,
+    budget: Duration,
+) -> String {
+    let larger = if sequence.budget_exhausted {
+        let ms = budget.as_millis() as u64;
+        let or = if ms < MAX_BUDGET_MS {
+            format!(", or budget_ms up to {MAX_BUDGET_MS}")
+        } else {
+            String::new()
+        };
+        format!("{or} (the page ended at budget_ms={ms}, not at its limit)")
+    } else if !compact {
+        format!(", or format=compact with limit up to {MAX_CHOICES}")
+    } else if limit < MAX_CHOICES {
+        format!(", or limit up to {MAX_CHOICES}")
+    } else {
+        String::new()
+    };
+    format!(
+        "{} of {} choices on this page: pass cursor=sequence.next_cursor{larger}",
+        sequence.choices.len(),
+        sequence.total_choices
+    )
 }
 
 /// A page of choices as columns, so that thousands fit in one answer.
@@ -721,32 +822,33 @@ fn index_summary(listing: &Listing) -> Value {
 fn note_partial(answer: &mut Value, progress: &Progress) {
     if !progress.complete {
         answer["_partial"] = json!(format!(
-            "PARTIAL: {}% of the stream is indexed; counts and rankings will change. Pass timeout_ms to wait.",
+            "PARTIAL: {}% of the stream is indexed; counts and rankings will change. Pass wait_ms to wait.",
             percent(progress.indexed_words, progress.words)
         ));
     }
 }
 
-fn note_wait(answer: &mut Value, wait: Option<Duration>, began: Instant, finished: bool) {
-    if wait.is_some() {
-        answer["wait"] = json!({
+/// Adds to the answer's `index` what waiting for it came to.
+fn note_wait(answer: &mut Value, wait: Option<Duration>, began: Instant) {
+    if let Some(wait) = wait {
+        answer["index"]["wait"] = json!({
+            "timed_out": answer["index"]["complete"] != true,
+            "timeout_ms": wait.as_millis() as u64,
             "waited_ms": began.elapsed().as_millis() as u64,
-            "timed_out": !finished,
         });
     }
 }
 
+/// How long the request waits for the index, none when it does not.
 fn wait_of(q: &Query) -> Result<Option<Duration>> {
-    if q.one("timeout_ms")?.is_none() {
-        return Ok(None);
-    }
-    let ms = q.number("timeout_ms", None, 64, true)?;
-    if ms > MAX_WAIT_MS {
+    let ms = q.number("wait_ms", Some("0"), 64, false)?;
+    if ms > event_query::MAX_WAIT_MS {
         return Err(Error::bad(format!(
-            "timeout_ms must be between 1 and {MAX_WAIT_MS}"
+            "wait_ms must be between 0 and {}",
+            event_query::MAX_WAIT_MS
         )));
     }
-    Ok(Some(Duration::from_millis(ms)))
+    Ok((ms > 0).then(|| Duration::from_millis(ms)))
 }
 
 /// `kind=wasm` is true, `kind=js` is false, absent is none.

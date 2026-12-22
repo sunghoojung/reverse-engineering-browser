@@ -11,8 +11,8 @@ use super::{
 };
 use crate::recording_stream::{
     dispatch::{Dispatcher, From, PageCursor, Sequence},
-    query::Detail,
     reader::StreamReader,
+    steps::Detail,
     walk::FuncKey,
 };
 use std::time::Duration;
@@ -54,6 +54,12 @@ fn choices(reader: &StreamReader, d: &Dispatcher) -> Vec<Option<String>> {
         let (mut from, mut steps) = (From::Start, Vec::new());
         loop {
             let page = read(reader, d, from, limit, budget);
+            // A page says whether its limit or its time ended it.
+            assert_eq!(
+                page.budget_exhausted,
+                !page.exhausted && page.choices.len() < limit,
+                "{page:?}"
+            );
             steps.extend(page.choices.iter().map(|c| c.step));
             let Some(next) = &page.next_cursor else {
                 break;
@@ -76,6 +82,10 @@ fn choices(reader: &StreamReader, d: &Dispatcher) -> Vec<Option<String>> {
 /// A loop that counts register 0 down from `n`, with `body` once per turn. The
 /// body ends at label 9 and register 2 holds -1.
 pub fn countdown(body: Vec<Ins>, n: i64) -> World {
+    countdown_in(World::new(), body, n)
+}
+
+fn countdown_in(mut w: World, body: Vec<Ins>, n: i64) -> World {
     let mut code = vec![i(Smi(-1)), i(Star(2)), i(Label(0))];
     code.extend(body);
     code.extend([
@@ -88,7 +98,6 @@ pub fn countdown(body: Vec<Ins>, n: i64) -> World {
         i(Label(10)),
         i(JumpLoop(0)),
     ]);
-    let mut w = World::new();
     let f = w.define_js(vec![func(code)])[0];
     w.js_call(f, 2, NO_CALLER, n).unwrap();
     w
@@ -117,6 +126,16 @@ fn cases(mut body: Vec<Ins>) -> Vec<Ins> {
 
 pub fn switch() -> Vec<Ins> {
     cases(vec![i(Ldar(0)), i(Switch(vec![1, 2, 3], 1)), i(Jump(4))])
+}
+
+/// A stream of one JavaScript call that entered three Wasm functions.
+pub fn wasm_from_one_call() -> Vec<u64> {
+    let mut w = World::new();
+    let handler = || Asm::new().const_(1).drop_();
+    let m = w.module(0, &[handler(), handler(), handler(), handler()], 0);
+    let inst = w.instance(m, Vec::new());
+    let body = vec![i(Ldar(0)), i(CallWasmAcc(inst))];
+    countdown_in(w, body, 3).finish().0
 }
 
 /// A stream of a switch that chose 6 times: none of its cases three times,

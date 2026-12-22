@@ -32,6 +32,7 @@ pub mod service;
 pub mod source;
 pub mod source_read;
 pub mod stats;
+pub mod steps;
 pub mod verify;
 pub mod walk;
 mod walk_call;

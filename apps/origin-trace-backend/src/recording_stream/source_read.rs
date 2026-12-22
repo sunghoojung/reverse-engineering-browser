@@ -2,7 +2,7 @@
 //! every function a dispatcher chose. This is captured content, so only the
 //! route that the MCP projection lists with `--allow-content` returns it.
 use super::{
-    error::{Reason, Result, StreamError},
+    error::Result,
     reader::{Progress, StreamReader},
     script_text::SourceRange,
     walk::FuncKey,
@@ -42,6 +42,8 @@ pub struct SourcePage {
     pub functions: Vec<FunctionSource>,
     /// Functions the request names, on this page or not.
     pub total_functions: usize,
+    /// Handlers that are Wasm functions, which have no source text.
+    pub wasm_handlers: usize,
     pub next_cursor: Option<String>,
     #[serde(skip)]
     pub progress: Progress,
@@ -74,19 +76,11 @@ impl StreamReader {
         budget: usize,
     ) -> Result<SourcePage> {
         let indexed = self.indexed()?;
-        let wanted: Vec<(u32, &'static str)> = match offset {
-            None => vec![(key.id, "function")],
+        self.expect_function(&indexed, key)?;
+        let (wanted, wasm_handlers) = match offset {
+            None => (vec![(key.id, "function")], 0),
             Some(offset) => self.dispatcher_functions(&indexed, key, offset)?,
         };
-        if wanted
-            .iter()
-            .any(|(id, _)| indexed.reg.function(*id).is_none())
-        {
-            return Err(StreamError::new(
-                Reason::Undefined,
-                "the stream defines no function of that number, or the index has not reached it",
-            ));
-        }
         let total_functions = wanted.len();
         let mut left = budget.clamp(MIN_TEXT, MAX_TEXT);
         let mut functions = Vec::new();
@@ -141,6 +135,7 @@ impl StreamReader {
         Ok(SourcePage {
             functions,
             total_functions,
+            wasm_handlers,
             next_cursor,
             progress: indexed.progress,
         })

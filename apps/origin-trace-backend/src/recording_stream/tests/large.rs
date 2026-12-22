@@ -9,9 +9,9 @@
 use super::{asm::Asm, files::Disk, reference::World, writer::header};
 use crate::recording_stream::{
     code_cache::CodeCache,
-    query::{Cursor, Detail},
     reader::{Place, StreamReader},
     source::{CHUNK_WORDS, Recording},
+    steps::{Cursor, Detail},
     walk::FuncKey,
 };
 use std::{

@@ -3,9 +3,11 @@
 //! instructions the independent writer recorded, errors say what is missing,
 //! and no answer carries a key that names content.
 
+use super::recording::{MAX_BUDGET_MS, rest_of_sequence};
 use super::*;
+use crate::recording_stream::dispatch::From;
 use crate::recording_stream::tests::{
-    dispatch_small::switched,
+    dispatch_small::{LONG, built, read, switched, wasm_from_one_call},
     files::{Disk, StreamSpec},
     reader::{looped, scripted, scripted_at},
 };
@@ -360,13 +362,15 @@ async fn the_routes_walk_the_recorded_execution_and_refuse_what_is_not_asked_wel
     let branches = ask(&app, "steps", "stream=1&detail=branch&limit=1000")
         .await
         .unwrap();
-    assert!(
-        branches["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|i| i["kind"] == "branch")
-    );
+    // Branch detail is the calls and returns with the decisions between them.
+    let (decisions, others): (Vec<Value>, Vec<Value>) = branches["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .cloned()
+        .partition(|i| i["kind"] == "branch");
+    assert_eq!(decisions.len(), 6, "{branches:#}");
+    assert_eq!(json!(others), calls["items"]);
 
     // Every execution of one site, and the place of an event.
     let hits = ask(
@@ -402,7 +406,7 @@ async fn the_routes_walk_the_recorded_execution_and_refuse_what_is_not_asked_wel
         ("steps", "stream=1&limit=nope"),
         ("steps", ""),
         ("functions", "stream=1&function=1"),
-        ("functions", "stream=1&kind=js&id=1&function=0"),
+        ("functions", "stream=1&kind=js&id=1&function=1"),
         ("functions", "stream=1&cursor=bogus"),
         ("functions", "stream=1&kind=x"),
         ("site", "stream=1&id=1&function=0&offset=0"),
@@ -430,6 +434,34 @@ async fn the_routes_walk_the_recorded_execution_and_refuse_what_is_not_asked_wel
         let answer = app_route(&app, route, query).await;
         assert_eq!(status(answer), 404, "{route}?{query}");
     }
+    // A function the stream does not define is a wrong question and no damage
+    // of the recording, however it is asked.
+    for function in [
+        format!("kind=wasm&id={module}&function=99"),
+        "kind=wasm&id=77&function=0".to_owned(),
+        "kind=js&id=999".to_owned(),
+    ] {
+        for route in ["functions", "site", "dispatchers"] {
+            let place = if route == "functions" {
+                ""
+            } else {
+                "&offset=0"
+            };
+            let error = app_route(&app, route, &format!("stream=1&{function}{place}"))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                (error.status, error.message.as_str()),
+                (404, "The stream does not show that function running"),
+                "{route} {function}"
+            );
+        }
+    }
+    let nowhere = format!("stream=1&kind=wasm&id={module}&function=1&offset=999999");
+    assert_eq!(
+        app_route(&app, "site", &nowhere).await.unwrap_err().message,
+        "offset 999999 is no instruction of that function"
+    );
     app.stop().await;
 }
 
@@ -521,6 +553,105 @@ async fn the_dispatcher_and_the_order_of_its_handlers_are_answers_without_conten
     app.stop().await;
 }
 
+/// A handler without source text is counted, not passed over.
+#[tokio::test]
+async fn a_source_read_says_how_many_handlers_are_wasm() {
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, wasm_from_one_call(), "ended")], true);
+    let app = app_in(disk.session()).await;
+    let ranked = ask(&app, "dispatchers", "stream=1&wait_ms=60000")
+        .await
+        .unwrap();
+    let best = &ranked["dispatchers"][0];
+    assert_eq!(
+        (&best["function"]["kind"], &best["handler_count"]),
+        (&json!("js"), &json!(3))
+    );
+    let place = format!("stream=1&kind=js&id=0&offset={}", best["offset"]);
+    let source = ask(&app, "source", &place).await.unwrap();
+    assert_eq!(source["functions"], json!([]));
+    let said = source["not_javascript"].as_str().unwrap();
+    assert!(said.starts_with("3 handlers are Wasm functions"), "{said}");
+    app.stop().await;
+}
+
+/// V8 writes "no case of this switch" as the largest number, and a return as a
+/// bit like a branch's. Neither may be read as a decision the program took.
+#[tokio::test]
+async fn a_switch_without_a_case_and_a_return_are_shown_as_such() {
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, switched(), "ended")], true);
+    let app = app_in(disk.session()).await;
+    let reader = app.recordings.reader(disk.session(), 1).unwrap();
+    reader.build(None).unwrap();
+
+    let steps = ask(&app, "steps", "stream=1&detail=branch&limit=1000")
+        .await
+        .unwrap();
+    let items = steps["items"].as_array().unwrap();
+    let missed: Vec<&Value> = items.iter().filter(|i| i["outcome"] == "none").collect();
+    assert_eq!(missed.len(), 3, "6, 5 and 4 have no case: {steps:#}");
+    let last = items.last().unwrap();
+    assert_eq!(
+        (&last["kind"], &last["outcome"]),
+        (&json!("return"), &Value::Null)
+    );
+    let every = ask(&app, "steps", "stream=1&detail=instruction&limit=1000")
+        .await
+        .unwrap();
+    let decided = |items: &[Value]| -> Vec<Value> {
+        items
+            .iter()
+            .filter(|i| !i["outcome"].is_null())
+            .map(|i| json!([i["step"], i["offset"], i["outcome"]]))
+            .collect()
+    };
+    let end = every["items"].as_array().unwrap().last().unwrap();
+    assert_eq!(end["offset"], last["offset"]);
+    assert_eq!(end["outcome"], Value::Null, "a return decides nothing");
+    assert_eq!(decided(every["items"].as_array().unwrap()), decided(items));
+
+    // The counts and the runs of the site say the same.
+    let summary = ask(&app, "functions", "stream=1&kind=js&id=0&function=0")
+        .await
+        .unwrap();
+    let branches = summary["summary"]["branches"].as_array().unwrap();
+    assert!(
+        branches.iter().all(|b| b["offset"] != end["offset"]),
+        "{summary:#}"
+    );
+    let switch = branches
+        .iter()
+        .find(|b| b["offset"] == missed[0]["offset"])
+        .unwrap();
+    assert_eq!(
+        switch["outcomes"],
+        json!([[0, 1], [1, 1], [2, 1], ["none", 3]])
+    );
+    let runs = ask(
+        &app,
+        "site",
+        &format!("stream=1&kind=js&id=0&offset={}", missed[0]["offset"]),
+    )
+    .await
+    .unwrap();
+    let outcomes: Vec<&Value> = runs["site"]["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hit| &hit["outcome"])
+        .collect();
+    assert_eq!(json!(outcomes), json!(["none", "none", "none", 2, 1, 0]));
+
+    // A function has the name its source gives it wherever a read lists it.
+    assert_eq!(steps["function_names"], json!({"js:0": "f0"}));
+    let range = &summary["summary"]["source_range"];
+    assert_eq!(range["name"], "f0", "{summary:#}");
+    let listed = ask(&app, "functions", "stream=1").await.unwrap();
+    assert_eq!(listed["functions"][0]["source_range"], *range);
+    app.stop().await;
+}
+
 #[tokio::test]
 async fn a_dispatcher_names_the_next_calls_its_keys_and_its_text() {
     let disk = Disk::new();
@@ -528,15 +659,20 @@ async fn a_dispatcher_names_the_next_calls_its_keys_and_its_text() {
     let app = app_in(disk.session()).await;
 
     // A waited read has the whole index, with no mark of a partial one.
-    let ranked = ask(&app, "dispatchers", "stream=1&timeout_ms=60000")
+    let ranked = ask(&app, "dispatchers", "stream=1&wait_ms=60000")
         .await
         .unwrap();
     assert_eq!(ranked["complete"], true, "{ranked:#}");
-    assert_eq!(ranked["wait"]["timed_out"], false);
+    assert_eq!(ranked["index"]["wait"]["timed_out"], false);
+    assert_eq!(ranked["index"]["wait"]["timeout_ms"], 60000);
     assert!(ranked.get("_partial").is_none(), "{ranked:#}");
-    let streams = ask(&app, "streams", "timeout_ms=60000").await.unwrap();
+    let streams = ask(&app, "streams", "wait_ms=60000").await.unwrap();
     assert_eq!(streams["index"]["percent"], 100, "{streams:#}");
     assert_eq!(streams["index"]["complete"], true);
+    assert_eq!(streams["index"]["wait"]["timed_out"], false);
+    // No wait is the default.
+    let at_once = ask(&app, "streams", "wait_ms=0").await.unwrap();
+    assert!(at_once["index"].get("wait").is_none(), "{at_once:#}");
     let rests = streams["recording"]["verdict_rests_on"].as_str().unwrap();
     assert!(rests.contains("conditions 1 to 5"), "{rests}");
 
@@ -563,7 +699,21 @@ async fn a_dispatcher_names_the_next_calls_its_keys_and_its_text() {
         .await
         .unwrap();
     assert_eq!(page["total_choices"], 6);
-    assert!(page["more"].as_str().unwrap().starts_with("4 of 6 choices"));
+    assert_eq!(page["budget_exhausted"], false);
+    let more = page["more"].as_str().unwrap();
+    assert!(more.starts_with("4 of 6 choices"), "{more}");
+    assert!(more.contains("format=compact"), "{more}");
+    // The advice is never what the caller already did.
+    let page = ask(
+        &app,
+        "dispatchers",
+        &format!("{place}&format=compact&limit=4"),
+    )
+    .await
+    .unwrap();
+    let more = page["more"].as_str().unwrap();
+    assert!(!more.contains("format=compact"), "{more}");
+    assert!(more.ends_with("or limit up to 10000"), "{more}");
 
     // The compact form is the same order as columns.
     let compact = ask(&app, "dispatchers", &format!("{place}&format=compact"))
@@ -653,8 +803,7 @@ async fn a_dispatcher_names_the_next_calls_its_keys_and_its_text() {
         assert_eq!(status(answer), expected, "{query}");
     }
     for query in [
-        "stream=1&timeout_ms=0",
-        "stream=1&timeout_ms=60001",
+        "stream=1&wait_ms=60001",
         "stream=1&format=compact",
         "stream=1&format=short",
     ] {
@@ -662,4 +811,22 @@ async fn a_dispatcher_names_the_next_calls_its_keys_and_its_text() {
         assert_eq!(status(answer), 400, "{query}");
     }
     app.stop().await;
+}
+
+#[test]
+fn a_page_that_ran_out_of_time_does_not_ask_for_a_larger_limit() {
+    let (_disk, reader) = built(switched());
+    let best = reader.dispatchers(1, LONG).unwrap().dispatchers.remove(0);
+    let mut page = read(&reader, &best, From::Start, 4, LONG);
+    assert!(!page.exhausted && !page.budget_exhausted);
+    page.budget_exhausted = true;
+    let two = Duration::from_secs(2);
+    let more = rest_of_sequence(&page, true, 1000, two);
+    assert_eq!(
+        more,
+        "4 of 6 choices on this page: pass cursor=sequence.next_cursor, or budget_ms up to 10000 (the page ended at budget_ms=2000, not at its limit)"
+    );
+    let most = Duration::from_millis(MAX_BUDGET_MS);
+    let more = rest_of_sequence(&page, false, 1000, most);
+    assert!(!more.contains("up to"), "{more}");
 }

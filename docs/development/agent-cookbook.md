@@ -1082,15 +1082,15 @@ like: a `switch`, a table of functions, handlers that return the next one, or a
 ladder of `if`s.
 
 ```text
-list_recording_streams {"timeout_ms": 60000}
-get_recording_dispatchers {"stream": "1", "timeout_ms": 60000}
+list_recording_streams {"wait_ms": 60000}
+get_recording_dispatchers {"stream": "1", "wait_ms": 60000}
 get_recording_dispatchers {"stream": "1", "kind": "js", "id": "<function.id>", "offset": "<offset>", "format": "compact", "limit": "5000"}
 get_recording_function_source {"stream": "1", "kind": "js", "id": "<function.id>", "offset": "<offset>"}
 ```
 
-`timeout_ms` waits for the index; without it a large recording answers from
+`wait_ms` waits for the index; without it a large recording answers from
 part of itself and the answer starts with `_partial`. Ask again while
-`wait.timed_out` is true. Each ranked row has `sequence_call` and, for
+`index.wait.timed_out` is true. Each ranked row has `sequence_call` and, for
 JavaScript, `source_call`: pass their `arguments` as they stand.
 
 The first `get_recording_dispatchers` ranks the places that chose between many
@@ -1106,7 +1106,8 @@ indexed and the place now chooses between other handlers: read it again from
 the start. Each `handler` is an identifier from the
 ranking: a function (join by module hash or source range) or `at:<offset>`, a
 place in the dispatcher's own function. A step joins with
-`get_recording_steps`.
+`get_recording_steps`, whose `branch` pages show the calls, returns and
+decisions around it in order.
 
 `handler_keys` says what is known of the key that selected a handler. Only a
 `br_table` or `switch` records it (`selected_by`). For a table of functions it

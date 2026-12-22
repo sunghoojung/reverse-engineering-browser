@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 from agent_swarm import owned_vm
-from vm_benchmark import arrays, corpus, kit, node, score, sealed, words
+from vm_benchmark import arrays, capture, corpus, kit, node, score, sealed, words
 from vm_benchmark.open_session import open_session
 from vm_benchmark.serve import Server
 
@@ -290,7 +290,7 @@ class Scorer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             records = Path(folder)
             (records / "c1.json").write_text(json.dumps({"recorder": True, "verdict": "complete"}))
-            (records / "c2.json").write_text(json.dumps({"recorder": True, "verdict": "loss"}))
+            (records / "c2.json").write_text(json.dumps({"recorder": True, "verdict": "incomplete"}))
             (records / "c3.json").write_text(json.dumps({"recorder": False, "verdict": None}))
             trusted = {"capture": "trustworthy"}
             rows = self.result({name: trusted for name in ("c1", "c2", "c3", "c4")}, records)["cases"]
@@ -301,6 +301,22 @@ class Scorer(unittest.TestCase):
 
 
 class Stored(unittest.TestCase):
+    def test_a_session_is_copied_after_its_recording_was_checked(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stored = Path(temporary)
+            # A launcher that checks a large recording for a moment after everything else has ended.
+            command = "sleep 0.5; echo '{\"complete\": true}' > recording-verification.json"
+            with subprocess.Popen(["sh", "-c", command], cwd=stored) as launcher:
+                threading.Thread(target=launcher.wait, daemon=True).start()
+                self.assertFalse(capture.ended(launcher.pid, 0))
+                self.assertTrue(capture.ended(launcher.pid, 20))
+            self.assertEqual(capture.recording_verdict(stored), "complete")
+            (stored / "recording-verification.json").write_text('{"complete": false}')
+            self.assertEqual(capture.recording_verdict(stored), "incomplete")
+            (stored / "recording-verification.json").unlink()
+            with self.assertRaisesRegex(RuntimeError, "without a check"):
+                capture.recording_verdict(stored)
+
     def test_a_session_with_a_recording_is_opened_with_what_the_backend_asks_for(self):
         with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
             root = Path(temporary).resolve()

@@ -539,10 +539,10 @@ index 00000000..b45504ed
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..cb838f6b
+index 00000000..f28fc647
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
-@@ -0,0 +1,911 @@
+@@ -0,0 +1,933 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -710,12 +710,27 @@ index 00000000..cb838f6b
 +  return true;
 +}
 +
++std::string CachedGetter(const std::string& description) {
++  if (description == "V8PrivateProperty::CachedAccessor::kWindowProxy") {
++    return "get window";
++  }
++  if (description == "Window#DocumentCachedAccessor") return "get document";
++  return std::string();
++}
++
 +Behaviour BehaviourOf(const Stream& stream) {
 +  Behaviour behaviour;
 +  std::map<uint64_t, std::string> names;
 +  for (const HostRecord& record : stream.records) {
 +    if (record.kind == reb::kRecordEntity) {
 +      const EntityRecord entity = ParseEntity(stream, record);
++      if (entity.kind == reb::EntityKind::kSymbol) {
++        const std::string description = Unquoted(entity.name);
++        const std::string getter = CachedGetter(description);
++        if (!getter.empty()) {
++          behaviour.cached_getters[getter] = description;
++        }
++      }
 +      if (entity.kind != reb::EntityKind::kHostObject &&
 +          entity.kind != reb::EntityKind::kOther) {
 +        continue;
@@ -1002,11 +1017,18 @@ index 00000000..cb838f6b
 +       !templates_[receiver->second].IsEmpty())) {
 +    signature = v8::Signature::New(isolate_, TemplateOf(receiver->second));
 +  }
-+  v8::Local<v8::FunctionTemplate> made = v8::FunctionTemplate::New(
-+      isolate_, Replayer::Call, v8::Integer::New(isolate_, number), signature,
-+      object.length,
-+      constructs ? v8::ConstructorBehavior::kAllow
-+                 : v8::ConstructorBehavior::kThrow);
++  auto cached = behaviour_.cached_getters.find(object.function_name);
++  v8::Local<v8::FunctionTemplate> made =
++      cached != behaviour_.cached_getters.end()
++          ? v8::FunctionTemplate::NewWithCache(
++                isolate_, Replayer::Call,
++                v8::Private::ForApi(isolate_, Text(cached->second)),
++                v8::Integer::New(isolate_, number), signature, object.length)
++          : v8::FunctionTemplate::New(
++                isolate_, Replayer::Call, v8::Integer::New(isolate_, number),
++                signature, object.length,
++                constructs ? v8::ConstructorBehavior::kAllow
++                           : v8::ConstructorBehavior::kThrow);
 +  made->SetClassName(Text(object.function_name));
 +  ++functions_;
 +  if (constructs) {
@@ -1456,10 +1478,10 @@ index 00000000..cb838f6b
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/global-shape.h b/src/reb-replay/global-shape.h
 new file mode 100644
-index 00000000..04b6022f
+index 00000000..47232bbe
 --- /dev/null
 +++ b/src/reb-replay/global-shape.h
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,189 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1547,8 +1569,16 @@ index 00000000..04b6022f
 +  // Names a window's named properties object was asked for. It is asked only
 +  // for what neither the window nor its prototype has, so these were not there.
 +  std::set<std::string> not_on_window;
++  // The attributes of a window that V8 answers from a private value of it,
++  // without calling the embedder: those whose value the recording shows being
++  // put there, as the getter's name and the private's description.
++  std::map<std::string, std::string> cached_getters;
 +};
 +Behaviour BehaviourOf(const Stream& stream);
++
++// The getter that a private value of this description stands for, or nothing.
++// These are Blink's [CachedAccessor] attributes of Window.
++std::string CachedGetter(const std::string& description);
 +
 +class GlobalBuilder final {
 + public:
@@ -2855,10 +2885,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..c1b2bf44
+index 00000000..2e20cbf7
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2118 @@
+@@ -0,0 +1,2124 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2887,6 +2917,7 @@ index 00000000..c1b2bf44
 +#include "src/base/logging.h"
 +#include "src/objects/instance-type.h"
 +#include "src/reb-replay/engine.h"
++#include "src/reb-replay/global-shape.h"
 +
 +namespace v8::internal::reb_replay {
 +
@@ -4360,10 +4391,15 @@ index 00000000..c1b2bf44
 +            records()[definitions_[reb::ObjectNumber(key)].record];
 +        size_t from = 1;
 +        v8::Local<v8::Value> description = Value(entity.words, &from);
-+        held.Reset(isolate_,
-+                   v8::Private::New(isolate_, description->IsString()
-+                                                  ? description.As<v8::String>()
-+                                                  : v8::Local<v8::String>()));
++        v8::Local<v8::String> text = description->IsString()
++                                         ? description.As<v8::String>()
++                                         : v8::Local<v8::String>();
++        // One a cached getter reads is the one the getter was made with.
++        const bool cached =
++            !text.IsEmpty() &&
++            !CachedGetter(*v8::String::Utf8Value(isolate_, text)).empty();
++        held.Reset(isolate_, cached ? v8::Private::ForApi(isolate_, text)
++                                    : v8::Private::New(isolate_, text));
 +      }
 +      (void)target->SetPrivate(context, held.Get(isolate_), value);
 +      return;

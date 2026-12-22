@@ -5,6 +5,12 @@ The free-disk reserve is the only bound on what a content session stores
 is told to keep 1 TiB more free space than the volume has, so it refuses every
 artifact, and each refused body must say so in its record, its row and the
 session summary.
+
+A request body can end before the receiver's refusal of its first bytes is
+back. Its record then says captured, because the browser read it whole, and an
+`artifact_capture_failed` record with the reason `disk_reserve` names that
+record and its artifact. Either form names the refusal; neither one alone may
+be missing.
 """
 
 from __future__ import annotations
@@ -65,6 +71,17 @@ def counted(run: Run, category: str, problems: list[str]) -> str:
     return f"{count} {category}"
 
 
+def refused_after_the_read(run: Run, record) -> bool:
+    """Whether the refusal came back after this body's record was written, and names it."""
+    if record.state != "captured" or not summary_checks(run.api.summary(), "artifact_capture_failed",
+                                                        reason="disk_reserve"):
+        return False
+    return any(event["process_id"] == record.process_id and event.get("parent_event_id") == record.sequence
+               and event.get("artifact_id") == record.artifact_id
+               and bytes.fromhex(event.get("payload") or "").rstrip(b"\0") == b"disk_reserve"
+               for event in run.api.events("artifact_capture_failed"))
+
+
 def verify(run: Run) -> None:
     report = run.report
     for name in RESULTS:
@@ -99,15 +116,17 @@ def verify(run: Run) -> None:
         problems.append(f"response case {body.get('case')}, artifact {body.get('artifact_id')}")
     rows = find_rows(run.rows(), target="/reserve/request", method="POST")
     records = for_row(run.records()[0], rows[0]) if len(rows) == 1 else []
+    late = len(records) == 1 and refused_after_the_read(run, records[0])
     if len(records) != 1:
         problems.append(f"{len(rows)} request rows with {len(records)} request_body records")
-    elif (records[0].state, records[0].artifact_id, records[0].sha256) != (REFUSED, "0", None):
+    elif not late and (records[0].state, records[0].artifact_id, records[0].sha256) != (REFUSED, "0", None):
         problems.append(f"request body state {records[0].state}, artifact {records[0].artifact_id}, "
                         f"digest {'present' if records[0].sha256 else 'absent'}")
     stored = run.api.artifacts(kind="request_body,response_body")
     if stored:
         problems.append(f"{len(stored)} request or response bodies were stored past the reserve")
-    shown = ", ".join([counted(run, "request_body", problems), counted(run, "response_body", problems)])
+    sent = "1 request_body refused after its read" if late else counted(run, "request_body", problems)
+    shown = f"{sent}, {counted(run, 'response_body', problems)}"
     report.check(ISSUE, "bodies refused for the disk reserve", problems,
-                 f"the request and response bodies are {REFUSED}, none is stored, and the summary counts "
+                 f"the request and response bodies name the refusal, none is stored, and the summary counts "
                  f"them apart from other refusals ({shown})")

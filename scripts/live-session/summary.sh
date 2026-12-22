@@ -85,6 +85,11 @@ esac
 # Said only when it is on: a session without the experiment prints what it always did.
 if [[ "${complete_recording_state}" == on ]]; then
   echo "Complete recording: on for this session; the page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target you own or are authorized to test"
+  if [[ "${native_wasm_dispatch}${native_wasm_call_indirect}" == *1* ]]; then
+    echo "Wasm dispatch sampling: on, as asked, beside the recording"
+  else
+    echo "Wasm dispatch sampling: off, because the recording holds every branch. Read it, or set REB_NATIVE_WASM_EVERY_RECORD=1 to sample as well"
+  fi
 elif [[ "${light_recording_state}" == on ]]; then
   echo "Light recording: on for this session; it stores the page's outside inputs and not its steps, which a replay adds later. A script can still time calls into the browser, and the page may wait for the recorder. Only for a target you own or are authorized to test"
 fi

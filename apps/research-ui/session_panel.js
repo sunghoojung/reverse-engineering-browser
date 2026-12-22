@@ -143,8 +143,8 @@
     // An experiment for one session, never saved: it turns on the options in
     // `implies`, keeps request content, and needs Content capture.
     {key: 'complete_recording', name: 'Complete recording (experiment)', content: true,
-      implies: ['request_stacks', 'wasm_dispatch', 'wasm_every_record'],
-      detail: 'Keeps request content, request stacks and every Wasm record, and lets the page wait for room instead of dropping records. Only for a page you own or may test, never for passive observation of public pages. The page runs much slower, a script can notice that, and a recording can use many gigabytes of disk.'},
+      implies: ['request_stacks'],
+      detail: 'Keeps request content, request stacks and every step, Wasm branches included, and lets the page wait for room instead of dropping records. Only for a page you own or may test, never for passive observation of public pages. The page runs much slower, a script can notice that, and a recording can use many gigabytes of disk.'},
     {key: 'document_start', name: 'Allow document-start Console scripts',
       detail: 'A live Console may arm a script that runs before page scripts, after you confirm it there.'},
     {key: 'canvas_images', name: 'Canvas images', content: true,
@@ -215,7 +215,12 @@
   const IMPLIED_NOTE = 'Part of complete recording; turn that off to change it.';
   const impliedByComplete = key => view.mode === 'content' && session.options?.complete_recording === true
     && ADVANCED.find(option => option.key === 'complete_recording').implies.includes(key);
-  const optionOn = key => session.options?.[key] === true || impliedByComplete(key);
+  // A complete recording holds every branch, so it takes no Wasm samples unless
+  // Every Wasm record asks for them; the saved choice stays underneath.
+  const SAMPLED_NOTE = 'A complete recording holds every branch and takes no samples; turn on Every Wasm record to sample as well.';
+  const leftToRecording = key => key === 'wasm_dispatch' && view.mode === 'content'
+    && session.options?.complete_recording === true && session.options.wasm_every_record !== true;
+  const optionOn = key => impliedByComplete(key) || (session.options?.[key] === true && !leftToRecording(key));
   function optionHeld(option) {
     const state = key => view.state?.options?.[key];
     const held = key => state(key)?.held === true;
@@ -233,7 +238,8 @@
     box.dataset.focusKey = `option:${option.key}`;
     box.checked = optionOn(option.key);
     const implied = impliedByComplete(option.key);
-    const held = optionHeld(option) || implied;
+    const left = leftToRecording(option.key);
+    const held = optionHeld(option) || implied || left;
     if (held) {
       row.dataset.held = 'true';
       box.setAttribute('aria-disabled', 'true');
@@ -251,7 +257,7 @@
     });
     const text = element('span', 'session-panel-mode-text');
     text.append(element('span', 'session-panel-mode-name', option.name),
-      element('span', 'session-panel-mode-detail', implied ? `${option.detail} ${IMPLIED_NOTE}` : held ? `${option.detail} ${HELD_NOTE}` : option.detail));
+      element('span', 'session-panel-mode-detail', implied ? `${option.detail} ${IMPLIED_NOTE}` : left ? `${option.detail} ${SAMPLED_NOTE}` : held ? `${option.detail} ${HELD_NOTE}` : option.detail));
     row.append(box, text);
     return row;
   }
@@ -564,7 +570,7 @@
   // shows nothing and asks nothing; one that cannot be answered yet asks again
   // a few times, since the backend may still be starting.
   const completeLabel = document.getElementById('session-complete');
-  const COMPLETE_TITLE = 'This session is a complete recording: it keeps request content, request stacks and every Wasm record, and lets the page wait for room instead of dropping records. '
+  const COMPLETE_TITLE = 'This session is a complete recording: it keeps request content, request stacks and every step, and lets the page wait for room instead of dropping records. '
     + 'The page runs much slower, a script can notice that, and a recording can use many gigabytes of disk. Only for a page you own or may test.';
   const LIGHT_TITLE = 'This session is a light recording: it stores what comes in from outside the page’s code and not the steps the code takes, which a replay adds later. '
     + 'It keeps request content, a script can time calls into the browser, and the page may wait for the recorder. Only for a page you own or may test.';

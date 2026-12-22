@@ -279,12 +279,20 @@ for (const phrase of ['Complete recording (experiment)',
   assert(text().includes(phrase), `complete recording says: ${phrase}`);
 }
 {
-  const implied = ['request_stacks', 'wasm_dispatch', 'wasm_every_record'];
+  const implied = ['request_stacks'];
+  // Its stream holds every branch, so the samplers are not armed unasked.
+  const samplers = ['wasm_dispatch', 'wasm_every_record'];
   const rowOf = key => option(key).closest('label');
   // Turning it on turns on what it keeps, and holds those on while it is on.
-  assert.deepEqual(implied.map(key => option(key).checked), [true, true, false]);
+  assert.deepEqual([...implied, ...samplers].map(key => option(key).checked), [true, true, false]);
   toggle('complete_recording');
-  assert.deepEqual(implied.map(key => option(key).checked), [true, true, true], 'complete recording turns on what it implies');
+  assert.deepEqual(implied.map(key => option(key).checked), [true], 'complete recording turns on what it implies');
+  assert.deepEqual(samplers.map(key => option(key).checked), [false, false], 'complete recording leaves sampling off');
+  assert(rowOf('wasm_dispatch').textContent.includes('A complete recording holds every branch and takes no samples'), 'and says why');
+  // Asking for every record samples beside the recording.
+  toggle('wasm_every_record');
+  assert.deepEqual(samplers.map(key => option(key).checked), [true, true], 'sampling asked for is taken');
+  toggle('wasm_every_record');
   for (const key of implied) {
     assert.equal(option(key).getAttribute('aria-disabled'), 'true', `${key} is held while complete recording is on`);
     assert.equal(rowOf(key).dataset.held, 'true');
@@ -296,7 +304,7 @@ for (const phrase of ['Complete recording (experiment)',
   assert.equal(option('complete_recording').getAttribute('aria-disabled'), null);
   // Turning it off frees them and brings back what was chosen for them.
   toggle('complete_recording');
-  assert.deepEqual(implied.map(key => option(key).checked), [true, true, false], 'complete recording leaves no choice behind');
+  assert.deepEqual([...implied, ...samplers].map(key => option(key).checked), [true, true, false], 'complete recording leaves no choice behind');
   for (const key of implied) assert.equal(option(key).getAttribute('aria-disabled'), null, `${key} is free again`);
   toggle('wasm_every_record');
 }
@@ -408,8 +416,8 @@ assert.equal(option('request_stacks').getAttribute('aria-disabled'), 'true', 'wh
 buttonNamed('Start Session').click();
 await settle();
 assert.deepEqual(posted.at(-1), {op: 'start', mode: 'content'});
-assert.deepEqual(startOptions.at(-1), {...optionValues, complete_recording: true, request_stacks: true, wasm_dispatch: true,
-  wasm_every_record: true, extension_traffic: true}, 'a Content start names complete recording and what it implies');
+assert.deepEqual(startOptions.at(-1), {...optionValues, complete_recording: true, request_stacks: true,
+  wasm_dispatch: false, extension_traffic: true}, 'a Content start names complete recording and what it implies');
 radio('metadata').checked = true;
 radio('metadata').dispatchEvent(new window.Event('change'));
 assert.equal(option('complete_recording'), null, 'Metadata only hides complete recording, which needs request content');

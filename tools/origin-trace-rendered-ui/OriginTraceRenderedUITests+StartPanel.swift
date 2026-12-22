@@ -218,13 +218,17 @@ extension OriginTraceRenderedUITests {
       try await ui.click("#session-panel-option-request-stacks")
       let before = try await ui.json(checked)
       try await ui.click("#session-panel-option-complete-recording")
-      try await ui.click("#session-panel-option-wasm-every-record")
+      try await ui.click("#session-panel-option-request-stacks")
       let complete = try await ui.json(checked)
-      for key in ["complete-recording", "request-stacks", "wasm-dispatch", "wasm-every-record"] {
+      for key in ["complete-recording", "request-stacks"] {
         XCTAssertEqual(complete[key] as? Bool, true, "complete recording keeps \(key) on: \(complete)")
+      }
+      for key in ["wasm-dispatch", "wasm-every-record"] {
+        XCTAssertEqual(complete[key] as? Bool, false, "complete recording leaves \(key) off: \(complete)")
       }
       let part = try await panelText(ui)
       XCTAssertTrue(part.contains("Part of complete recording; turn that off to change it."), "a held option says why: \(part)")
+      XCTAssertTrue(part.contains("A complete recording holds every branch and takes no samples"), "sampling says why it is off: \(part)")
       _ = try await ui.reveal("#session-panel-option-complete-recording", block: "center")
       try await assertStartPanelFits(ui, "start panel complete recording")
       try await ui.screenshot("start-panel-complete-recording")

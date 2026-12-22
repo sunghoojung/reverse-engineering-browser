@@ -369,6 +369,36 @@ fn every_capture_limit_is_a_named_exclusion_never_plain_complete() {
     assert_eq!(Case::complete().verdict()["verdict"], "complete");
 }
 
+/// A complete recording takes no Wasm samples unless asked, and its stream
+/// holds every branch, so the samplers it left off are not an exclusion.
+#[test]
+fn a_complete_recording_without_wasm_samples_leaves_nothing_out() {
+    let samplers = ["wasm_dispatch", "wasm_call_indirect", "wasm_every_record"];
+    let off = |complete_recording: bool| {
+        let mut case = Case::complete();
+        let mut configuration = configuration();
+        configuration["complete_recording"] = json!(complete_recording);
+        for sampler in samplers {
+            configuration["captures"][sampler] = json!(false);
+        }
+        configuration["captures"]["canvas_images"] = json!(false);
+        case.files.configuration = Record::Present(configuration);
+        case.verdict()
+    };
+    assert_eq!(
+        cause(&off(true), "captures_disabled")["captures"],
+        json!(["canvas_images"])
+    );
+    let other = off(false);
+    let named = cause(&other, "captures_disabled")["captures"].clone();
+    for sampler in samplers {
+        assert!(
+            named.as_array().unwrap().contains(&json!(sampler)),
+            "{named}"
+        );
+    }
+}
+
 #[test]
 fn a_configuration_that_does_not_say_is_not_read_as_no_limits() {
     for fault in [

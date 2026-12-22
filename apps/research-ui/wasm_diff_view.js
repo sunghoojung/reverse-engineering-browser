@@ -87,7 +87,10 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
   const picker = el('select', 'wasm-diff-picker'); picker.setAttribute('aria-label', 'Module to compare with');
   withLabel.append(picker);
   const close = el('button', 'source-tool wasm-diff-close', 'Close'); close.type = 'button'; close.setAttribute('aria-label', 'Close module comparison');
-  head.append(title, current, withLabel, close);
+  // Names and comments follow the matched functions (wasm_carry.js).
+  const carry = el('button', 'source-tool wasm-diff-carry', 'Carry annotations…'); carry.type = 'button'; carry.disabled = true;
+  carry.title = 'Copy names and comments from one of these modules to the other, after a preview';
+  head.append(title, current, withLabel, carry, close);
   const summary = el('p', 'wasm-diff-summary'); summary.setAttribute('role', 'status');
   const filters = el('div', 'wasm-diff-filters'); filters.setAttribute('role', 'group'); filters.setAttribute('aria-label', 'Show rows');
   const filterButtons = new Map();
@@ -123,6 +126,7 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
     stateBox.hidden = kind === 'ready';
     stateBox.dataset && (stateBox.dataset.state = kind);
     stateText.textContent = text;
+    carry.disabled = kind !== 'ready' || !globalThis.openWasmCarry;
     retry.hidden = !canRetry;
     body.hidden = kind !== 'ready';
   }
@@ -298,6 +302,12 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
   }
   button.addEventListener('click', () => { if (isOpen) closePanel(); else open(); });
   close.addEventListener('click', () => closeToMenu());
+  carry.addEventListener('click', () => {
+    if (!shown) return;
+    const side = (artifactId, sha256) => ({artifact_id: artifactId, sha256,
+      name: (listModules() ?? []).find(module => module.artifact_id === artifactId)?.name ?? (artifactId === source.artifact_id ? nameOf(source) : '')});
+    globalThis.openWasmCarry?.({from: side(shown.a, shown.aHash), to: side(shown.b, shown.bHash), restore: () => carry});
+  });
   retry.addEventListener('click', () => load());
   more.addEventListener('click', () => loadMore());
   const pickerValue = () => [...picker.querySelectorAll('option')].find(option => option.selected)?.value ?? picker.value;

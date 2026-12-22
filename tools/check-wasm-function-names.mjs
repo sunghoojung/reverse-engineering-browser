@@ -533,7 +533,7 @@ async function checkWiring() {
     assert((await read(path)).includes('wasm_function_names.js'), path);
   assert(app.includes("if (typeof RebWasmFunctionNames !== 'undefined') RebWasmFunctionNames.changed();"));
   assert(app.includes("if (view.wasm && typeof RebWasmFunctionNames !== 'undefined') RebWasmFunctionNames.decorateInspectRow(row, view.wasm.row(index),"));
-  assert(app.includes('setInterval(() => { refresh(); evidenceNames.poll?.(); }, 2000);'), 'The 2 s tick polls the names library');
+  assert(app.includes('setInterval(() => { refresh(); followComments(evidenceNames.poll?.()); }, 2000);'), 'The 2 s tick polls the names library');
   const module = await read('apps/research-ui/wasm_function_names.js');
   assert(!/innerHTML|insertAdjacentHTML|outerHTML/.test(module), 'Names are inserted as text only');
   for (const path of ['apps/research-ui/flow_graph.js', 'apps/research-ui/xrefs_view.js', 'apps/research-ui/request_stack.js']) {

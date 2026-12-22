@@ -6962,10 +6962,10 @@ index 00000000..4dde28df
 +#endif  // V8_REB_REPLAY_STATE_READER_H_
 diff --git a/src/reb-replay/stream.cc b/src/reb-replay/stream.cc
 new file mode 100644
-index 00000000..1ab6e411
+index 00000000..21492ce7
 --- /dev/null
 +++ b/src/reb-replay/stream.cc
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,429 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6980,6 +6980,7 @@ index 00000000..1ab6e411
 +#include <cstring>
 +
 +#include "src/base/logging.h"
++#include "src/objects/instance-type-inl.h"
 +
 +namespace v8::internal::reb_replay {
 +
@@ -7209,6 +7210,19 @@ index 00000000..1ab6e411
 +  entity.kind = static_cast<reb::EntityKind>(descriptor >> 56);
 +  entity.flags = static_cast<uint32_t>((descriptor >> 48) & 0xff);
 +  entity.size = descriptor & ((uint64_t{1} << 48) - 1);
++  // A recorder from before host objects were told apart by the API object's
++  // instance type called the embedder's wrappers "other". For those the size
++  // is the instance type, which says what they are.
++  if (entity.kind == reb::EntityKind::kOther &&
++      (entity.flags & reb::kEntityUnsupportedContent) != 0 &&
++      entity.size <= LAST_TYPE &&
++      InstanceTypeChecker::IsJSApiWrapperObject(
++          static_cast<InstanceType>(entity.size))) {
++    entity.kind = reb::EntityKind::kHostObject;
++    entity.flags &= ~reb::kEntityUnsupportedContent;
++    entity.flags |= reb::kEntityNoContent;
++    entity.size = 0;
++  }
 +  Reader reader(stream, record.words, 1);
 +  entity.name = reader.Cell();
 +  if (entity.kind == reb::EntityKind::kFunction) {

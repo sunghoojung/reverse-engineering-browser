@@ -24,26 +24,31 @@ DOM reads and a click handler (the script calls `click()`, so the input is not
 a trusted one), `fetch` with a JSON answer, a dedicated worker, and an iframe of
 another site.
 
-**The first real recordings, on 2026-12-21.** With V8 patch `0042` all seven
-pages recorded complete and the command exited 0. Size of the recording, and how
-many times as long the page took as in its ordinary session:
+**The first real recordings and replays, on 2026-12-22.** All seven pages
+recorded complete, every replay `matched`, and the command exited 0. The size of
+the recording, and how many times as long the page took as in its ordinary
+session:
 
-| Page | Recording | Slower |
-| --- | --- | --- |
-| plain | 15.9 MiB | 24.5x |
-| JavaScript VM | 13.0 MiB | 20.5x |
-| Wasm VM | 269.0 MiB | 43.8x |
-| DOM | 3.7 MiB | 4.5x |
-| `fetch` | 0.3 MiB | 0.9x |
-| worker | 0.6 MiB | 1.3x |
-| iframe | 0.8 MiB | 0.6x |
+| Page | Recording | Slower | Replay |
+| --- | --- | --- | --- |
+| plain | 15.9 MiB | 22.6x | matched |
+| JavaScript VM | 13.0 MiB | 17.9x | matched |
+| Wasm VM | 13.1 MiB | 9.2x | matched |
+| DOM | 3.7 MiB | 4.0x | matched |
+| `fetch` | 0.3 MiB | 1.2x | matched |
+| worker | 0.6 MiB | 1.1x | matched (both threads) |
+| iframe | 0.8 MiB | 0.8x | matched (both frames) |
 
-That is the recording's verdict. The whole session's verdict
-(`get_session_completeness`) was still `incomplete` on all seven, for two
-reasons outside the recording: the browser ended on the launcher's SIGTERM
-without flushing (Brave patch `0028` is the fix), and the two empty response
-bodies of each page (the answer and the favicon) were aborted streams the
-receiver could not tell from lost ones. Both fixes need a new Brave build.
+The browser was a component build with V8 patches to `0042`, Chromium patches to
+`0074` and Brave patches to `0028`, on Apple silicon. A day earlier, before a
+complete recording left out the Wasm samples, the Wasm VM page took 269.0 MiB and
+43.8 times as long.
+
+The whole session's verdict (`get_session_completeness`) is a separate question.
+It was `complete_with_named_exclusions` on six pages. The JavaScript VM page
+stays `incomplete`: it makes more buffers in one task than the snapshot limit
+keeps ([#701](https://github.com/sunghoojung/reverse-engineering-browser/issues/701)).
+Its recording and replay do not depend on those snapshots.
 
 The command's judging is
 checked with made-up answers (`tools/check-first-real-recording.py`, in
@@ -251,15 +256,15 @@ differences:
 ## Replay it
 
 The [replay tool](../product/replay-tool-v1.md) runs the recorded code of one
-thread again, offline, and says whether it was the same run. It has only ever
-replayed test programs, so the first replay of a page is a check of the tool, and
-its likely answer is not `matched`. Use the owned page above and nothing else.
+thread again, offline, and says whether it was the same run. The only real pages
+it has replayed are the seven above, so on another page an answer other than
+`matched` may be a gap in the tool. Use owned pages and nothing else.
 
 Build the program from the sources of the browser that recorded. Do it in a
 copy-on-write clone of the browser worktree, so the checkout with the working
-browser is not touched. **These build steps have not been run**: CI compiles the
-program with a standalone V8 on Linux (x64, and arm64 in the simulator), never
-inside Chromium and never for macOS.
+browser is not touched. These steps were run on 2026-12-22 and took 12 minutes. CI
+compiles the program with a standalone V8 on Linux only (x64, and arm64 in the
+simulator), without V8's debug checks, which this build has on.
 
 ```sh
 REPO=/absolute/path/to/this/repository
@@ -268,6 +273,8 @@ SIDE="$WT-replay"                             # same APFS volume
 BROWSER_OUT=out/Static_arm64                  # the folder the browser was built in
 cp -c -R "$WT" "$SIDE"
 find "$SIDE" -type l -lname "$WT/*"           # must print nothing: such a link leads back
+# After a component build it prints three cxx.h links below the browser's own output
+# folder. Point them into $SIDE; the replay build does not read them.
 ls "$SIDE/src/v8/src/reb-replay"               # the sync applied 0039 with the other patches
 mkdir "$SIDE/src/out/Replay"
 cp "$SIDE/src/$BROWSER_OUT/args.gn" "$SIDE/src/out/Replay/"
@@ -290,7 +297,7 @@ must stay the browser's. Then:
 ```sh
 export PATH="$SIDE/src/brave/vendor/depot_tools:$PATH" PYTHONPATH="$SIDE/src/brave/script"
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-cd "$SIDE/src" && ./buildtools/mac/gn/gn gen out/Replay && autoninja -C out/Replay v8:reb-replay
+cd "$SIDE/src" && ./buildtools/mac/gn gen out/Replay && autoninja -C out/Replay v8:reb-replay
 ```
 
 Run it from that folder: V8's snapshot and ICU data lie beside it. A recording
@@ -331,7 +338,7 @@ a browser without patch `0042` holds a V8 type number for a Module and an
 Instance, and V8's build arguments decide those numbers. The standalone V8 this
 program was written against numbers them 8 lower than Brave, so it refuses such a
 recording by that reason. `0042` records them by module and instance number
-instead. **No program built in a browser's tree has replayed either kind.**
+instead, and a program built in the browser's tree replays such a recording.
 
 With a browser that has `0042`, build `reb-replay` as above, dump the global as
 above, then record and replay the one page:

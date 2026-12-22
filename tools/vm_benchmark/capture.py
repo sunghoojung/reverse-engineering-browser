@@ -20,7 +20,11 @@ ROOT = Path(__file__).resolve().parents[2]
 FLAGS = {"jsv": [], "lua": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"],
          "control": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"], "array": [],
          "sealed": ["--wasm-dispatch", "--wasm-call-indirect", "--wasm-every-record"]}
-STORE = ("events.jsonl", "origin-trace.jsonl", "request-signals.jsonl", "artifacts")
+# The last five are what the completeness verdict reads besides the evidence itself. The receiver's
+# own record is inside `artifacts`.
+STORE = ("events.jsonl", "origin-trace.jsonl", "request-signals.jsonl", "artifacts",
+         "capture-configuration-v1.json", "events.jsonl.broker-stop-v1.json", "events.jsonl.reb-lock-v1",
+         "origin-trace.jsonl.reb-lock-v1", "request-signals.jsonl.reb-lock-v1")
 
 
 def reb_api(*arguments: str, env: dict) -> dict:

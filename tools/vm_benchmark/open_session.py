@@ -6,6 +6,7 @@ Stands alone, so `kit` can copy it beside a solver's evidence.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -22,7 +23,13 @@ def open_session(session: Path, backend: Path) -> int:
                "--api-collection", str(session.parent / f"{session.name}.api-collection.json"),
                "--local-analyst", str(session.parent / f"{session.name}.analyst.json")]
     if (session / "recording").is_dir():
-        command += ["--session-complete-recording", "--recording-directory", str(session / "recording")]
+        configuration = session / "capture-configuration-v1.json"
+        light = configuration.is_file() and json.loads(configuration.read_text()).get("light_recording") is True
+        # The backend takes a recording only as part of a capture it was launched for. Nothing listens
+        # at this socket, so the session reads as one whose capture has ended.
+        command += ["--socket", str(session.parent / f"{session.name}.broker.sock"), "--session-request-content",
+                    "--session-light-recording" if light else "--session-complete-recording",
+                    "--recording-directory", str(session / "recording")]
     print(f"endpoint file: {endpoint} (press Ctrl+C to stop)", flush=True)
     try:
         return subprocess.run(command, check=False).returncode

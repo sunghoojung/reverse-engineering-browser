@@ -166,7 +166,12 @@
 #screen-vm .vm-session-status { grid-column: 3; grid-row: 1; justify-self: end; padding: 0; min-width: 0; }
 #screen-vm .vm-session-copy { display: none; }
 #screen-vm .vm-session-chip { padding: 3px 6px; font-size: 10px; letter-spacing: 0; }
-#vm-findings-workspace:not([hidden]) { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; overflow: hidden; }
+/* The finding's detail keeps the height its controls need (--vm-detail-floor).
+   Where the screen is shorter, as beside the open Console, the workspace
+   scrolls instead of cutting the handler listing and the analysis tabs off.
+   The rows around it keep their content height: a scrolling example has no
+   automatic minimum, so an auto row would shrink to nothing. */
+#vm-findings-workspace:not([hidden]) { --vm-detail-floor: 424px; display: grid; grid-template-rows: minmax(min-content, auto) minmax(min-content, auto) minmax(var(--vm-detail-floor), 1fr) minmax(min-content, auto); overflow: hidden auto; overscroll-behavior: contain; }
 /* The notice grows with its chips when they wrap, and the grid's flexible row
    gives the room back: a fixed-height scroll box cut its lines off. */
 #vm-findings-workspace > .vm-notice { margin: 0; padding: 4px 12px; font-size: 10px; border-bottom: 1px solid var(--line); }
@@ -196,7 +201,7 @@
 #screen-vm .vm-row .vm-kind { border: 0; padding: 0; font: 10px var(--mono); color: var(--muted); }
 #screen-vm .vm-row-meta { font-size: 10px; }
 #screen-vm .vm-row-correlation { display: none; }
-#screen-vm .vm-detail { display: flex; flex-direction: column; gap: 0; padding: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+#screen-vm .vm-detail { display: flex; flex-direction: column; gap: 0; padding: 0; min-height: 0; overflow: hidden auto; background: var(--bg); }
 #screen-vm .vm-detail > .vm-detail-card { border: 0; flex: none; background: var(--chrome); }
 #screen-vm .vm-detail-head { min-height: 0; padding: 8px 12px; gap: 8px; border-bottom: 1px solid var(--line-soft); }
 #screen-vm .vm-detail-head h2 { margin: 0; font-size: 12px; font-weight: 600; }
@@ -206,14 +211,14 @@
 #screen-vm .vm-metric { display: flex; align-items: baseline; gap: 6px; border: 0; background: none; padding: 6px 14px 6px 0; }
 #screen-vm .vm-metric span { font-size: 10px; color: var(--muted); }
 #screen-vm .vm-metric strong { margin: 0; font: 600 10px var(--mono); color: var(--text); }
-#screen-vm .vm-workspace-host { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+#screen-vm .vm-workspace-host { display: flex; flex: 1; flex-direction: column; min-height: auto; }
 /* Notices, title and evidence class vary in number and keep their own height;
    only the handler body and the analysis dock share the remaining space. */
-#screen-vm .vm-workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 0; margin: 0; }
+#screen-vm .vm-workspace { display: flex; flex-direction: column; flex: 1; min-height: auto; gap: 0; margin: 0; }
 #screen-vm .vm-workspace > * { flex: none; }
 #screen-vm .vm-workspace > p.vm-workspace-notice { margin-block: 0; }
-#screen-vm .vm-workspace > .vm-workbench-body { flex: 1 1 150px; }
-#screen-vm .vm-workspace > .vm-workbench-inspector { flex: 1.4 1 200px; }
+#screen-vm .vm-workspace > .vm-workbench-body { flex: 1 1 110px; min-height: 104px; }
+#screen-vm .vm-workspace > .vm-workbench-inspector { flex: 1.4 1 130px; min-height: 120px; }
 #screen-vm .vm-workspace:has(> .vm-workspace-notice) { grid-template-rows: auto auto minmax(150px, 1.4fr) minmax(145px, 1fr); }
 #screen-vm .vm-workspace-title { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 10px; background: var(--panel-2); border-bottom: 1px solid var(--line); }
 #screen-vm .vm-workspace-title span { font-size: 10px; }
@@ -283,7 +288,9 @@
 @media (max-width: 900px), (max-height: 650px) {
   /* A short workbench shows either the analysis or the dock. The complete
      disclosure header stays outside both scrollers, never a sliver of text. */
-  #vm-findings-workspace:not([hidden]) { grid-template-rows: auto auto auto minmax(0, 1fr) auto; }
+  /* Beside the open Console the rows around it leave this scroller a few
+     pixels, so it keeps a floor too and the workspace scrolls to it. */
+  #vm-findings-workspace:not([hidden]) { --vm-detail-floor: 220px; grid-template-rows: minmax(min-content, auto) minmax(min-content, auto) auto minmax(var(--vm-detail-floor), 1fr) minmax(min-content, auto); }
   #vm-findings-workspace > #vm-analysis-toggle { grid-row: 3; }
   #vm-findings-workspace > .vm-grid { grid-row: 4; }
   #vm-findings-workspace > .vm-program-example { grid-row: 5; }
@@ -304,6 +311,9 @@
   #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) > .vm-grid { display: flex; flex-direction: column; overflow: hidden; }
   #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) :is(.vm-list-pane, .vm-detail > :not(.vm-workspace-host), .vm-workspace > :not(.vm-workbench-inspector)) { display: none; }
   #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) .vm-detail { flex: 1; overflow: hidden; }
+  /* The dock alone fills the pane and scrolls inside itself: with an automatic
+     minimum the host grew to the whole panel and pushed the tabs out. */
+  #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) :is(.vm-workspace-host, .vm-workspace) { min-height: 0; }
   #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) .vm-workspace > .vm-workbench-inspector { display: flex; flex: 1; border-top: 0; }
 }
 @media (max-width: 600px) {
@@ -391,9 +401,9 @@
 #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1.5fr) minmax(240px, 1fr); }
 #screen-vm .vm-workbench-listing .vm-workspace-heading, #screen-vm .vm-pane-label { min-height: 25px; box-sizing: border-box; padding: 4px 8px; background: var(--panel-2); border-bottom: 1px solid var(--line); color: var(--text); }
 #screen-vm .vm-workspace-heading h4, #screen-vm .vm-pane-label { font-size: 11px; }
-#screen-vm .vm-listing-toolbar { display: flex; align-items: center; gap: 3px; padding: 3px 4px; border-bottom: 1px solid var(--line); background: var(--chrome); flex-shrink: 0; }
+#screen-vm .vm-listing-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; padding: 3px 4px; border-bottom: 1px solid var(--line); background: var(--chrome); flex-shrink: 0; }
 #screen-vm .vm-listing-toolbar button { padding: 2px 6px; min-width: 24px; min-height: 24px; border-radius: 0; }
-#screen-vm .vm-listing-toolbar input { min-width: 0; width: 100%; min-height: 24px; height: 24px; flex: 1; border-radius: 0; }
+#screen-vm .vm-listing-toolbar input { min-width: 96px; width: 100%; min-height: 24px; height: 24px; flex: 1; border-radius: 0; }
 #screen-vm .vm-listing-count { font: 10px var(--mono); color: var(--muted); white-space: nowrap; }
 #screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 104px 42px minmax(65px, 1fr) 66px 42px; gap: 6px; padding: 4px 8px; }
 #screen-vm .vm-workbench-listing .vm-handler-row { min-height: 24px; font: 11px/1.4 var(--mono); border-bottom: 0; }
@@ -409,6 +419,17 @@
 @media (max-width: 1150px) {
   #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1fr) 220px; }
   #screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 88px 42px minmax(55px, 1fr) 60px; }
+}
+/* A finding's detail beside a docked pane is narrower than the window says, so
+   the listing and the selected handler stack where the detail itself is narrow,
+   as the windows under 900 px do below. */
+#screen-vm .vm-detail { container: vm-detail / inline-size; }
+@container vm-detail (max-width: 560px) {
+  #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1fr); }
+  #screen-vm .vm-workspace > .vm-workbench-body { min-height: 236px; }
+  #screen-vm .vm-selection-inspector { border-left: 0; border-top: 1px solid var(--line); max-height: 160px; }
+  #screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 88px 42px minmax(55px, 1fr) 60px; }
+  #screen-vm .vm-workbench-listing .vm-handler-head > :nth-child(5), #screen-vm .vm-workbench-listing .vm-handler-samples { display: none; }
 }
 @media (max-width: 900px), (max-height: 650px) {
   #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1fr); }

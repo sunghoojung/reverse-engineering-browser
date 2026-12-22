@@ -221,7 +221,8 @@
           if (!request) throw new Error('its stored records no longer form this request');
           // Tab sets and links have no request ID, so the store read lacks them;
           // the index row has them, now and in each later answer.
-          Object.assign(request, {tabsFromIndex: true, recordsPartial: partial});
+          // Where its records start in the store, for a read of the ones Traffic does not keep.
+          Object.assign(request, {tabsFromIndex: true, recordsPartial: partial, firstOffset: indexed.indexRow.first_offset});
           copyTrafficIndexFacts(request, indexed);
           retainTrafficRequest(request);
           rebuildTrafficRequests();

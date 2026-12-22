@@ -282,7 +282,11 @@ function setConsoleTrafficView(open) {
   document.querySelector('#console-experiment-traffic').hidden = !open;
 }
 function investigationBeforeScreen(name) {
-  if (!investigationRestore && investigationNavigation && name !== investigationScreen()) investigationNavigation.record();
+  if (!investigationRestore && investigationNavigation && name !== investigationScreen()) {
+    investigationNavigation.record();
+    // "Opened from ..." describes the screen being left. A warning stays until something answers it.
+    if (document.querySelector('#investigation-navigation').dataset.status === 'ready') document.querySelector('#investigation-notice').textContent = '';
+  }
   retireInvestigationReturn();
 }
 function openInvestigation({kind, identity, relation, inspectorTab, range}) {

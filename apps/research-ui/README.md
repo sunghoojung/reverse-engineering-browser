@@ -112,15 +112,26 @@ export dialog, and ⌘ / Ctrl with a digit is ignored while it is open.
 
 An empty query lists the nine workspaces and four actions: open or close the
 Console, open the notebook, switch the theme, and collapse or expand the
-sidebar. Typing also searches retained Traffic requests (method, host and path,
-status, type and exact request identity), captured source files (name, URL,
-kind and size) and the VM findings currently listed, and offers one **Search all
-sources** entry that runs the Sources text search for the query. Matching is a
-case-insensitive literal substring of a result's title or detail. A title that
-starts with the query ranks first, then a word inside the title, any title
-match, a detail that starts with it or has it at a word start, and any detail
-match; ties keep their source order. Each group lists at most 50 results and
-says how many more matched; the status line repeats it.
+sidebar. Typing also searches the session's requests, captured source files
+(name, URL, kind and size) and the VM findings currently listed, and offers one
+**Search all sources** entry that runs the Sources text search for the query.
+
+Requests in the newest records match by method, host and path, status, type and
+exact request identity. When the session holds older records, the same text is
+also asked of the request index, which searches the method, full URL and status
+of every stored request and takes the words of the
+[Traffic filter](#traffic-columns-and-filters) (`domain:`, `method:`, `-word`).
+Until it answers, the group says **Searching every stored request…** and the
+status line counts results "so far". If it cannot answer, the group says that
+only the newest requests were searched, and why. A number is matched against request and process IDs in the newest
+records only, which the group says too. An older request opens in Traffic through
+the same store read as its row.
+
+Matching is a case-insensitive literal substring of a result's title or detail.
+A title that starts with the query ranks first, then a word inside the title,
+any title match, a detail that starts with it or has it at a word start, and any
+detail match; ties keep their source order. Each group lists at most 50 results
+and says how many more matched; the status line repeats it.
 
 Arrow Up and Down move through the results and wrap, Home and End jump to the
 first and last, and Enter or a click runs one. Escape, a click outside or ⌘ K
@@ -130,9 +141,10 @@ sidebar entries, requests and files open through the exact-identity link (so
 Back returns and a changed or ambiguous record is refused), rows without an
 exact identity are selected the way a click on the row or Quick Open does, and
 a VM finding is selected through its own list row. Captured titles and details
-are inserted as text. Typing in the palette reads only what the workspaces
-already hold and never fetches, captures or runs anything; only choosing **Search
-all sources** reads retained artifact text, through Sources.
+are inserted as text. Typing in the palette reads what the workspaces already
+hold and the request index, one read at a time: newer text or closing the palette
+stops it. It never captures or runs anything; only choosing **Search all sources**
+reads retained artifact text, through Sources.
 
 Other modules can add result groups through one registry:
 
@@ -140,7 +152,7 @@ Other modules can add result groups through one registry:
 const remove = globalThis.RebCommandPalette?.addProvider({
   id: 'names',        // unique; registering the same id replaces the provider
   group: 'Names',     // group heading, at most 64 characters
-  search(query) {     // synchronous and bounded; never fetches
+  search(query) {     // answers at once and bounded
     return [{title: 'checkoutSignature', detail: 'cart.js:42', run() { /* open it */ }}];
   }
 });
@@ -154,9 +166,19 @@ called for an empty query. Return an array of `{title, detail?, run}` with a
 non-empty string title, an optional string detail and a function; the palette
 keeps only results whose title or detail contains the query, so a superset is
 fine, and ranks and caps them like the built-in groups. It scans at most 10,000
-candidates per provider and says so when a list is longer. Malformed results are
-skipped and counted in the group. A provider that throws or returns anything
-other than an array shows a note in its own group, and the other groups are
+candidates per provider and says so when a list is longer.
+
+A provider that reads an index returns `{items, more?, notes?, searching?}`
+instead: `more` counts matches it did not list, `notes` are lines of text for its
+group, and `searching: true` says that its answer is not complete. It gets
+`search(query, {changed})` and calls `changed()` once its answer is there; the
+palette then asks again for the same text and keeps the result the reader moved
+to. An item with `matched: true` was matched by the provider and is kept even
+when its text does not contain the query. An optional `stop()` runs when the
+palette closes.
+
+Malformed results are skipped and counted in the group. A provider that throws or
+returns anything else shows a note in its own group, and the other groups are
 unaffected. The palette closes and restores focus before `run` is called, and an
 exception from `run` is logged without breaking the page. External groups follow
 the built-in ones in registration order. `addProvider` throws a `TypeError` for
@@ -362,7 +384,11 @@ stays readable.
 
 Arrow keys move through rows, Enter or double-click opens the existing row in
 Traffic, Sources, Fingerprinting or Evidence, `/` focuses the filter, and Escape
-returns focus to where it came from. Drag the gap to the dock's left to widen
+returns focus to where it came from. A record that opens in Evidence can be
+anywhere in the stored session: the dock says that it is looking, the workspace
+changes only once that exact record is found, and the dock keeps the selection
+the reference belongs to. If the record is missing, duplicated or cannot be read,
+the dock says so and nothing opens. Drag the gap to the dock's left to widen
 it (see [Pane sizes](#pane-sizes)). Below 1000 px the dock covers the workspace
 edge instead of squeezing it. The dock queries [`/api/xrefs`](../../protocol/http-api.md#cross-references)
 once per selection, debounces selection changes, and aborts stale requests.
@@ -700,11 +726,14 @@ test saves a Traffic HAR from the bundled backend.
 ## Saved investigation notebook
 
 Use **Notebook** in the sidebar to create a named local notebook, then **Pin
-selected evidence** from a captured Source, native Request, or selected Evidence
+selected evidence** from a captured Source, a request selected in Traffic, or any
+record selected in Evidence, such as a native network record or a Wasm
 observation. Add a concise name and note and choose **Save pin**. Exact captured
 source ranges are preserved when they came from verified original-byte navigation.
-Reopening resolves the same retained identity; changed, missing or ambiguous
-records remain explicit. Names can repeat without confusing their scoped IDs.
+Pinning and reopening check the record in the newest window or, when it is older,
+in the stored session, and an older one opens in the range that holds it. A
+changed, missing, ambiguous or unreadable record stays explicit. Names can repeat
+without confusing their scoped IDs.
 
 Notebooks survive application reload as non-executable JSON scratchpads in the
 existing Analyst library. The notebook opens as a side sheet beside the evidence
@@ -2359,6 +2388,9 @@ capture, fetch anything or change a row.
 | `agent_panel_menus.js`, `agent_panel_surface.js` | The More menu, the Info and Clear sheets and the provider and model picker; the centered states: loading, the messages when the agent cannot turn on, setup, consent and the empty conversation |
 | `request_stack.js` | Initiator tab: the native request or navigation call stack and task chain from `get_request_stack`, opening Sources at a frame, and the initiator chain |
 | `command_palette.js` | The ⌘ / Ctrl + K palette: provider registry, matching, ranking and caps, and its dialog controller; `app.js` supplies the built-in providers |
+| `evidence_package.js` | The Evidence screen: its list, record inspector, ranges, exact opens and the metadata package panel |
+| `evidence_observations.js` | The Evidence observation model, without DOM: request, parent and context groups, the exact parent of a record, artifact references, decoded fields and the filter's words |
+| `evidence_records.js` | Exact reads of stored records for Evidence, the notebook and cross-references: a record by identity, the range around it, the first record that names an artifact, and a request's own records |
 | `evidence_chips.js`, `evidence_chips.css` | The shared [evidence chips](#evidence-chips): count, reason and evidence-class chips with their panels, keyed reconciliation, limits, empty states, notices, count grouping and session-relative evidence time |
 | `pane_layout.js` | Shared pointer and keyboard pane resizing, responsive constraints, and local size preferences |
 | `traffic_view.js` | Native request ledger cells (name, type, size, status, initiator, waterfall), request body record wording and artifact reads, the General coverage view, the stacked split, and the saved-capture export document |
@@ -2370,7 +2402,7 @@ capture, fetch anything or change a row.
 | `traffic_cookies.js` | The Cookies tab: checked cookie list reads, request and response tables, filtered-out cookies, sort, copy and name provenance |
 | `traffic_payload.js` | The Payload tab: query parameters, the parsed and source request body, find and copy, and Capture details |
 | `traffic_payload_model.js` | The Payload tab's toggles and body model: query pairs, multipart parts, binary detection, source rows, the JSON tree and Find counts, without DOM |
-| `traffic_index.js` | The request index client: the read block's rows, totals and facets, and a selected row's records from the event store |
+| `traffic_index.js` | The request index client: the read block's rows, totals and facets, a selected row's records from the event store, and the command palette's search |
 | `traffic_filter.js` | The filter grammar, Invert, Hide internal, 3rd-party, Failed and the time range over the newest window, mirroring the request index |
 | `traffic_columns.js` | Column widths, hidden columns, the header menu, saved layout and fitting columns to the table width |
 | `traffic_overview.js` | The timing strip and its pointer and keyboard time-range selection |
@@ -4095,14 +4127,25 @@ session changes. A stale request is cancelled. The page keeps no artifact bytes.
 Open **Evidence → Inspect observations & artifacts** in the Requests inspector,
 or **Evidence** from Flow. The initial view leads with the selected request,
 a bounded recorded-observation list and an independently scrolling record inspector.
-It separates native request records, explicit same-process parent links, matching
-nonzero session/process/navigation/frame context and unlinked retained records.
+It separates the request's own records (its lifecycle, its header, body, cookie
+and target records, and the receiver's outcome of each of their artifacts), other
+records linked by a recorded parent, matching nonzero
+session/process/navigation/frame context, and unlinked records. A parent is a
+record of the same process, except where the browser records the outcome or the
+request of a renderer's record: that parent is in the renderer it names. The
+summary counts linked records and exact artifact references, "in view" when the
+session holds more records than the range. The outcomes of a request older than
+the range are read once by its request ID, and the summary says while that runs
+or why it failed.
 The compact request summary keeps the missing-parent count and unknown coverage
 visible beside the reading panes.
 A context match never establishes causation, value flow or request ownership.
 
-The inspector exposes the operation, original bounded inline payload, recorded
-outcome, monotonic time and exact artifact reference. API/property markers do not
+The inspector exposes the operation, the decoded fields of a fixed-layout payload
+above its raw hex, the recorded outcome, monotonic time and exact artifact
+reference. A list row shows a binary record's URL or first decoded fields.
+Identical bytes are stored once, so a body record can name an artifact whose URL
+is another request's; the inspector says so. API/property markers do not
 supply arguments, return values, exceptions or Promise settlement. Observer,
 placement, producer and historical build remain unknown. IDs and original hashes
 are available in **Provenance & exact identifiers**; they do not crowd every row.
@@ -4113,8 +4156,9 @@ from sorted unique session/process IDs, so a later-arriving record can fill one;
 absent numbers alone do not prove capture loss. Long request headings ellipsize
 with their full displayed text in a tooltip. Coverage opens a bounded, keyboard-
 scrollable disclosure above the workspace and never consumes the pane height;
-Escape closes it and restores the summary focus. Records remain in retained
-order within relationship groups, not a cross-process execution timeline.
+Escape closes it and restores the summary focus. Request and linked records are
+listed by their recorded time, the other groups in retained order; neither is a
+cross-process execution timeline.
 
 The view holds one range of up to 5,000 stored records at a time: the newest,
 which each poll replaces, or an older one. When the store holds more, the range
@@ -4125,10 +4169,13 @@ at a time; a newer move supersedes a read still running, a failed read keeps the
 view and says why, and a read that reaches the end of the store is the live newest
 range again. A clear or another store returns to the newest range, since cursors
 do not survive it. The selected request's own lifecycle records, read by ID from
-the request index, stay in view in every range. Artifact references resolve
-against the whole catalog. The view renders 50 observations per page, bounds each
-parent lookup to 32 links and does not fetch a missing parent; the range that holds
-it shows it. Search filters existing observations only. Arrow keys, Home and
+the request index, stay in view in every range, and **Show the records around
+it** moves to the range that holds one. **Inspect recorded parent** finds a parent
+that is not in view the same way. Artifact references resolve against the whole
+catalog. The view renders 50 observations per page. The filter covers the records
+in view: operation, payload, decoded fields, artifact URL, and `event`, `process`,
+`request` or `artifact` with a number. An artifact ID it does not match can be
+looked up in the stored session from the empty list. Arrow keys, Home and
 End move through the displayed order. At 760 px and below, **Observations / Selected
 record** switches between full-width panes. Unchanged refreshes preserve inspector
 DOM, disclosures, focus and scroll. Eviction explicitly clears the selected record
@@ -4142,7 +4189,10 @@ visible; already retained observations remain inspectable after a refresh failur
 original byte size and the approved shared investigation adapter. The adapter opens
 original Sources passively and preserves shared Back history; URL matches never
 substitute. Builds without that adapter show a visible unavailable explanation.
-This tab adds no backend read, capture, analysis or execution. Final composed
+Reads are `GET /api/events` only; this tab adds no capture, analysis or
+execution. In a window 800 px high or less, the request summary takes two lines,
+the filter shows no labels above it and the count shares the pager's row, so the
+list has room for more records. Final composed
 release acceptance must exercise the working adapter with the Sources ownership
 repairs rather than accepting the unavailable standalone state.
 

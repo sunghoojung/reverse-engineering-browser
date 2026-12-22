@@ -388,9 +388,118 @@ async function checkPaletteProviders(root) {
   console.log('PASS command palette providers: workspaces and actions click their own controls, exact request/artifact identities use the linked opener, identity-less rows reuse row and Quick Open selection, VM findings select their own row, stale and ambiguous items refused, Search all sources entry without reads (production app.js block, not rendered QA)');
 }
 
+// A provider that reads a stored index answers later, and knows of more matches
+// than it lists.
+async function checkPaletteLateAnswers(root) {
+  const ui = loadPalette(await readFile(join(root, 'apps/research-ui/command_palette.js'), 'utf8'));
+  const {palette, fire, dialog, input, list, status} = ui;
+  let answer = null, changed = null, stops = 0;
+  const near = {id: 'near', group: 'Near', search: () => [item('match near')]};
+  const api = palette.mount({trigger: ui.trigger, providers: [near, {id: 'stored', group: 'Stored', stop: () => {stops++;},
+    search: (_query, tools) => {changed = tools.changed; return answer;}}]});
+  const active = () => options(list).find(option => option.getAttribute('aria-selected') === 'true')?.children[0].textContent;
+  answer = {items: [item('match early')], searching: true, notes: ['Searching every stored request…']};
+  api.open('match');
+  assert.deepEqual(titles(list), ['match near', 'match early']);
+  assert.match(list.textContent, /Searching every stored request…/);
+  assert.equal(status.textContent, '2 results so far · still searching', 'An unfinished search never reads as a final count');
+  // The answer lands for the same text. The row the reader moved to stays active.
+  fire(input, 'keydown', {key: 'ArrowDown'}); assert.equal(active(), 'match early');
+  answer = {items: [{...item('GET other.example', 'decided by the index'), matched: true}, item('match early'), item('unrelated')], more: 7, notes: ['A note.']};
+  changed();
+  assert.deepEqual(titles(list), ['match near', 'match early', 'GET other.example'], 'A row its provider matched is kept, after the ones whose text matches');
+  assert.equal(active(), 'match early'); assert.match(list.textContent, /7 more, refine the query.*A note\./);
+  assert.equal(status.textContent, '3 results · Stored shows 2 of 9; refine the query');
+  // A late answer for a text that is no longer typed, or a closed palette, draws nothing.
+  const late = changed;
+  input.value = 'nothing here'; answer = {items: []}; fire(input, 'input'); assert.equal(options(list).length, 0);
+  answer = {items: [{...item('late row'), matched: true}]}; late(); assert.equal(options(list).length, 0, 'An answer to an older text is not drawn');
+  changed(); assert.deepEqual(titles(list), ['late row']);
+  const last = changed; assert.equal(stops, 0); api.close(); assert.equal(stops, 1, 'Closing stops a search nobody waits for');
+  last(); assert.equal(dialog.open, false); assert.equal(options(list).length, 0);
+  answer = {items: 'no list'}; api.open('match'); assert.match(list.textContent, /Stored.*unavailable: its search failed/); api.close();
+  console.log('PASS command palette late answers: searching is stated, provider-matched rows and remainders kept, the moved-to row survives a redraw, stale answers and closed dialogs draw nothing, closing stops the search (production module, not rendered QA)');
+}
+
+// Requests older than the newest window come from the request index.
+async function checkPaletteRequestIndex(root) {
+  const app = await readResearchUiApp(root), read = name => readFile(join(root, 'apps/research-ui', name), 'utf8');
+  const start = app.indexOf('      // Command palette (Cmd/Ctrl + K).');
+  const block = app.slice(start, app.indexOf('\n      })();\n', start) + '\n      })();\n'.length);
+  const requestRoot = app.slice(app.indexOf('      function requestTraceRoot('), app.indexOf('      function requestSignalProfileSelection('));
+  const calls = [], reads = [];
+  let mounted = null, timers = [], screen = 'evidence';
+  const control = {hidden: true, getAttribute: () => null, click() {}, focus() {}};
+  const event = sequence => ({session_id: '11', process_id: 17, sequence_number: sequence, request_id: sequence, type: 'request_started', category: 'network'});
+  const request = (id, method, path, sequence) => ({id, origin: 'live', method, path, status: 200, type: 'xhr', events: [event(sequence)]});
+  const row = (id, method, path, sequence, records) => ({...request(id, method, path, sequence), events: [],
+    indexRow: {records, first_offset: '64', root: {session_id: '11', process_id: 17, sequence_number: sequence, request_id: sequence}}});
+  const context = {
+    URL, AbortController, AbortSignal, Intl, clearTimeout: id => {timers = timers.filter(timer => timer.id !== id);},
+    setTimeout: (run, delay) => {const id = timers.length + 1; timers.push({id, run, delay}); return id;},
+    document: {documentElement: {dataset: {}}, querySelector: selector => selector === '.screen:not([hidden])' ? {id: `screen-${screen}`} : control, querySelectorAll: () => []},
+    state: {requests: [], vmFindings: [], eventNextBefore: null, trafficIndex: null},
+    elements: {vmList: {querySelectorAll: () => []}, requestRows: {querySelectorAll: () => []}, requestFilter: {focus() {}}},
+    RebCommandPalette: {mount: options => {mounted = options; return {open() {}};}},
+    integerText: (value, field) => String(value[field]), capturedSources: () => [],
+    showScreen: name => {calls.push(['showScreen', name]); screen = name;}, selectRequest: () => {}, requestAnimationFrame: () => {},
+    loadTrafficRequest: (value, focus) => calls.push(['loadTrafficRequest', value.id, focus]),
+    trafficRecordCount: value => value.events.length
+  };
+  // traffic_view.js holds the type labels; the index module and the filter grammar are the ones Traffic uses.
+  const sources = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js', 'traffic_filter.js', 'traffic_index.js', 'investigation_navigation.js'].map(read))).join('\n');
+  runInNewContext(`${sources}\n${requestRoot}\n${block}\n;investigationNavigation = {record: () => {}};`, context);
+  context.openInvestigation = link => {calls.push(['openInvestigation', link.identity.sequence]); return true;};
+  const provider = mounted.providers.find(value => value.id === 'requests');
+  const newest = [request('new-1', 'GET', 'https://api.example.test/beacon?n=1', '901'), request('new-2', 'GET', 'https://api.example.test/other', '902')];
+  context.state.requests = newest;
+  let answers = [];
+  context.state.trafficIndex = {search: (query, signal) => new Promise((resolve, reject) => {reads.push({query: plain(query), signal}); answers.push({resolve, reject});})};
+  let redraws = 0;
+  const ask = query => provider.search(query, {changed: () => {redraws++;}});
+  const settle = async run => {run(); for (let turn = 0; turn < 5; turn++) await Promise.resolve();};
+
+  // The newest records are the whole session: nothing older is left to ask for.
+  assert(Array.isArray(ask('beacon'))); assert.equal(timers.length, 0);
+  context.state.eventNextBefore = '4096';
+  let found = ask('beacon');
+  assert.equal(found.searching, true); assert.deepEqual(plain(found.notes), ['Searching every stored request…']);
+  assert.equal(found.items.length, 2, 'The newest requests are listed while the store is searched');
+  assert.equal(ask('beacon').searching, true); assert.equal(timers.length, 1, 'One text is asked for once');
+  ask('beacon?n'); assert.equal(timers.length, 1, 'A newer text replaces a read that did not start');
+  timers.shift().run(); assert.deepEqual(reads.map(value => value.query), [{sort: 'capture', order: 'desc', limit: '50', q: 'beacon?n'}]);
+  ask('beacon'); assert.equal(reads[0].signal.aborted, true, 'A newer text stops the read in flight');
+  timers.shift().run();
+  await settle(() => answers[0].resolve({status: 'ready', matching: 1, rows: []})); assert.equal(redraws, 0, 'The stopped answer is not drawn');
+  const old = row('old-1', 'POST', 'https://api.example.test/beacon?n=0', '12', 3);
+  await settle(() => answers[1].resolve({status: 'ready', capped: true, matching: 94, rows: [{...newest[0], indexRow: row('', '', '', '901', 1).indexRow}, old]}));
+  assert.equal(redraws, 1); found = ask('beacon');
+  assert.deepEqual(plain(found.items.map(value => [value.title, value.matched === true])), [['GET api.example.test/beacon?n=1', true], ['POST api.example.test/beacon?n=0', true], ['GET api.example.test/other', false]],
+    'Each stored request once; a newest one the index did not decide stays searchable by its identifiers');
+  assert.equal(found.more, 92); assert.equal(found.searching, undefined); assert.deepEqual(plain(found.notes), []);
+  assert.match(found.items[1].detail, /request 12 · session 11 · process 17 · sequence 12/);
+  calls.length = 0; found.items[1].run(); assert.deepEqual(calls, [['showScreen', 'traffic'], ['loadTrafficRequest', 'old-1', true]], 'An older request is read from the store');
+  calls.length = 0; found.items[0].run(); assert.deepEqual(calls, [['openInvestigation', '901']], 'A request the window holds whole opens as before');
+
+  // A leading method, as titles show it, is searched as one.
+  ask('post collect'); timers.shift().run(); assert.equal(reads.at(-1).query.q, 'method:post collect');
+  await settle(() => answers.at(-1).reject(new Error('fixture answer 503')));
+  found = ask('post collect');
+  assert.deepEqual(plain(found.notes), ['Only the newest 2 requests were searched: fixture answer 503.'], 'A failed read says what was searched');
+  assert.equal(found.items.length, 2); assert(!found.searching);
+  ask('901'); timers.shift().run(); await settle(() => answers.at(-1).resolve({status: 'ready', matching: 0, rows: []}));
+  assert.match(ask('901').notes[0], /searched in the newest records only/);
+  ask('gone'); timers.shift().run(); provider.stop(); assert.equal(reads.at(-1).signal.aborted, true, 'Closing the palette stops the read');
+  context.state.trafficIndex = null;
+  assert.match(ask('beacon').notes[0], /Only the newest 2 requests were searched: this window has no request index/);
+  console.log('PASS command palette request index: every stored request is searched, searching and failure are stated, superseded reads stop, older requests open through the store read (production app.js block, not rendered QA)');
+}
+
 export async function checkCommandPalette(root) {
   await checkPaletteModule(root);
+  await checkPaletteLateAnswers(root);
   await checkPaletteProviders(root);
+  await checkPaletteRequestIndex(root);
   const html = await readFile(join(root, 'apps/research-ui/index.html'), 'utf8');
   const scripts = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(match => match[1]);
   assert.equal(scripts[0], 'command_palette.js', 'The registry loads before every module that may add a provider');

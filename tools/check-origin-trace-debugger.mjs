@@ -39,6 +39,7 @@ await import('./origin-trace-debugger-check/sources-derived-history.mjs');
 await import('./origin-trace-debugger-check/canvas-ownership.mjs');
 await import('./origin-trace-debugger-check/sources-browser-fixture.mjs');
 await import('./origin-trace-debugger-check/evidence-workspace.mjs');
+await import('./origin-trace-debugger-check/evidence-links.mjs');
 await import('./origin-trace-debugger-check/browser-fixtures.mjs');
 
 console.log('PASS retained native/offline UI models; no rendered browser QA performed');

@@ -340,22 +340,36 @@
 
       function renderLiveBrowserTabCount() { elements.signalLiveTabs.textContent = 'Captured tabs'; elements.signalLiveTabs.dataset.live = 'false'; elements.signalLiveTabs.title = 'Tab identifiers come from retained native evidence, not a live browser inventory.'; }
 
+      const fingerprintTabEvents = events => state.signalTabId === 'all' ? events
+        : events.filter(event => signalTabKey(event) === state.signalTabId);
+
+      // The records of one tab in the chosen category, newest first. The list shows the first of them.
+      function fingerprintCategoryEvents(signalEvents) {
+        return signalEvents.filter(event => state.signalCategoryFilter === 'all' || event.category === state.signalCategoryFilter)
+          .sort((left, right) => {
+            const delta = integerValue(right, 'monotonic_time_ns') - integerValue(left, 'monotonic_time_ns');
+            if (delta !== 0n) return delta < 0n ? -1 : 1;
+            const sequenceDelta = integerValue(right, 'sequence_number') - integerValue(left, 'sequence_number');
+            return sequenceDelta < 0n ? -1 : sequenceDelta > 0n ? 1 : 0;
+          });
+      }
+
+      // Whether the list holds this exact record. A link to any other record
+      // must not come here: the list would select its newest one instead.
+      function fingerprintLists(key) {
+        return fingerprintCategoryEvents(fingerprintTabEvents(fingerprintEventsFromEvents(state.events)))
+          .slice(0, signalEventDisplayLimit).some(event => signalEventKey(event) === key);
+      }
+
       function renderFingerprintActivity() {
         const allSignalEvents = fingerprintEventsFromEvents(state.events);
         renderFingerprintTabScopes(allSignalEvents);
         renderLiveBrowserTabCount();
-        const signalEvents = state.signalTabId === 'all' ? allSignalEvents
-          : allSignalEvents.filter(event => signalTabKey(event) === state.signalTabId);
+        const signalEvents = fingerprintTabEvents(allSignalEvents);
         const familyCounts = new Map();
         signalEvents.forEach(event => familyCounts.set(event.category, (familyCounts.get(event.category) ?? 0) + 1));
-        const visibleEvents = signalEvents.filter(event =>
-          state.signalCategoryFilter === 'all' || event.category === state.signalCategoryFilter);
-        const orderedEvents = [...visibleEvents].sort((left, right) => {
-          const delta = integerValue(right, 'monotonic_time_ns') - integerValue(left, 'monotonic_time_ns');
-          if (delta !== 0n) return delta < 0n ? -1 : 1;
-          const sequenceDelta = integerValue(right, 'sequence_number') - integerValue(left, 'sequence_number');
-          return sequenceDelta < 0n ? -1 : sequenceDelta > 0n ? 1 : 0;
-        }).slice(0, signalEventDisplayLimit);
+        const visibleEvents = fingerprintCategoryEvents(signalEvents);
+        const orderedEvents = visibleEvents.slice(0, signalEventDisplayLimit);
         if (!orderedEvents.some(event => signalEventKey(event) === state.selectedSignalEventKey)) {
           state.selectedSignalEventKey = orderedEvents[0] ? signalEventKey(orderedEvents[0]) : null;
         }

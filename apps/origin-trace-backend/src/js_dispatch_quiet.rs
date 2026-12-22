@@ -120,18 +120,21 @@ impl Armed {
     }
 }
 
+/// Where a script was compiled.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Place {
+    pub session: u64,
+    pub context: u64,
+    pub process: u64,
+    pub thread: u64,
+    pub document: bool,
+}
+
 /// One stored record that bears on whether a site stayed quiet.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Fact {
-    /// A context compiled a JavaScript text, on this thread.
-    Compiled {
-        digest: Sha,
-        session: u64,
-        context: u64,
-        process: u64,
-        thread: u64,
-        document: bool,
-    },
+    /// A context compiled the JavaScript text with this digest.
+    Compiled { digest: Sha, place: Place },
     /// A context recorded a dispatch of this text's site.
     Observed {
         session: u64,
@@ -158,11 +161,13 @@ pub(crate) fn fact(event: &Value) -> Option<Fact> {
             (record.outcome == 0 && record.kind != compiled_script::WASM_KIND).then_some(())?;
             Some(Fact::Compiled {
                 digest: record.sha256,
-                session: number("session_id")?,
-                context: record.execution_context_id,
-                process: number("process_id")?,
-                thread: number("thread_id")?,
-                document: number("frame_id").unwrap_or(0) != 0,
+                place: Place {
+                    session: number("session_id")?,
+                    context: record.execution_context_id,
+                    process: number("process_id")?,
+                    thread: number("thread_id")?,
+                    document: number("frame_id").unwrap_or(0) != 0,
+                },
             })
         }
         "js_dispatch_observation" => {
@@ -187,7 +192,7 @@ pub(crate) fn fact(event: &Value) -> Option<Fact> {
 /// The facts a report reads.
 #[derive(Default)]
 pub(crate) struct Seen {
-    compiled: BTreeMap<Sha, BTreeSet<(u64, u64, u64, u64, bool)>>,
+    compiled: BTreeMap<Sha, BTreeSet<Place>>,
     observed: HashSet<(u64, u64, Sha, u32)>,
     unarmed: HashSet<(u64, u64, u64, usize)>,
 }
@@ -195,18 +200,8 @@ pub(crate) struct Seen {
 impl Seen {
     pub(crate) fn add(&mut self, fact: Fact) {
         match fact {
-            Fact::Compiled {
-                digest,
-                session,
-                context,
-                process,
-                thread,
-                document,
-            } => {
-                self.compiled
-                    .entry(digest)
-                    .or_default()
-                    .insert((session, context, process, thread, document));
+            Fact::Compiled { digest, place } => {
+                self.compiled.entry(digest).or_default().insert(place);
             }
             Fact::Observed {
                 session,
@@ -231,11 +226,7 @@ impl Seen {
 
 /// One context that compiled armed sites and says nothing about them.
 pub(crate) struct Quiet {
-    pub session: u64,
-    pub context: u64,
-    pub process: u64,
-    pub thread: u64,
-    pub document: bool,
+    pub place: Place,
     pub slots: BTreeSet<usize>,
 }
 
@@ -253,13 +244,20 @@ pub(crate) fn report(armed: &Armed, seen: &Seen) -> Report {
     let mut without_compiled_script = Vec::new();
     for site in &armed.sites {
         let mut compiled = false;
-        for &(session, context, process, thread, document) in site
+        for &place in site
             .digests
             .iter()
             .filter_map(|digest| seen.compiled.get(digest))
             .flatten()
         {
             compiled = true;
+            let Place {
+                session,
+                context,
+                process,
+                thread,
+                ..
+            } = place;
             if seen
                 .observed
                 .contains(&(session, context, site.source_sha256, site.anchor))
@@ -273,11 +271,7 @@ pub(crate) fn report(armed: &Armed, seen: &Seen) -> Report {
             contexts
                 .entry((session, context))
                 .or_insert_with(|| Quiet {
-                    session,
-                    context,
-                    process,
-                    thread,
-                    document,
+                    place,
                     slots: BTreeSet::new(),
                 })
                 .slots
@@ -287,11 +281,10 @@ pub(crate) fn report(armed: &Armed, seen: &Seen) -> Report {
             without_compiled_script.push(site.slot);
         }
     }
-    for quiet in contexts.values_mut() {
-        let key = (quiet.session, quiet.context);
+    for (&(session, context), quiet) in &mut contexts {
         quiet
             .slots
-            .retain(|&slot| !covered.contains(&(key.0, key.1, slot)));
+            .retain(|&slot| !covered.contains(&(session, context, slot)));
     }
     Report {
         contexts: contexts
@@ -336,7 +329,7 @@ pub(crate) fn omission(
     let quiet = report
         .contexts
         .iter()
-        .filter(|quiet| quiet.session == session)
+        .filter(|quiet| quiet.place.session == session)
         .filter_map(|quiet| {
             let slots = quiet.slots.intersection(&here).copied().collect::<Vec<_>>();
             (!slots.is_empty()).then_some((quiet, slots))
@@ -353,7 +346,7 @@ pub(crate) fn omission(
             "{} {} {} {}",
             if index == 0 { "" } else { "," },
             context.realm().replace('_', " "),
-            context.context,
+            context.place.context,
             site_list(slots)
         );
         // 240 is the omission's length limit; the tail below takes the rest.
@@ -368,7 +361,7 @@ pub(crate) fn omission(
 
 impl Quiet {
     pub(crate) fn realm(&self) -> &'static str {
-        if self.document {
+        if self.place.document {
             "document"
         } else {
             "worker_or_worklet"

@@ -9,7 +9,7 @@ use crate::{
     artifact_lookup::{self, Content},
     error::Result,
     index_db::{self, SqlResult},
-    js_dispatch_quiet::{self, Armed, Fact, Report, Seen, Sha},
+    js_dispatch_quiet::{self, Armed, Fact, Place, Report, Seen, Sha},
 };
 use rusqlite::{Connection, Transaction, params};
 use serde_json::{Value, json};
@@ -36,14 +36,7 @@ impl Folded {
         let key = index_db::key;
         for fact in std::mem::take(&mut self.0) {
             match fact {
-                Fact::Compiled {
-                    digest,
-                    session,
-                    context,
-                    process,
-                    thread,
-                    document,
-                } => transaction
+                Fact::Compiled { digest, place } => transaction
                     .prepare_cached(
                         "INSERT OR IGNORE INTO dispatch_compiles(sha256, session, context, process, thread, document)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -51,11 +44,11 @@ impl Folded {
                     .sql()?
                     .execute(params![
                         &digest[..],
-                        key(session),
-                        key(context),
-                        key(process),
-                        key(thread),
-                        document
+                        key(place.session),
+                        key(place.context),
+                        key(place.process),
+                        key(place.thread),
+                        place.document
                     ]),
                 Fact::Observed {
                     session,
@@ -109,27 +102,20 @@ fn seen(connection: &Connection, armed: &Armed) -> Result<Seen> {
     for digest in digests {
         let rows = compiles
             .query_map([&digest[..]], |row| {
-                Ok((
-                    row.get::<_, i64>(0)? as u64,
-                    row.get::<_, i64>(1)? as u64,
-                    row.get::<_, i64>(2)? as u64,
-                    row.get::<_, i64>(3)? as u64,
-                    row.get(4)?,
-                ))
+                Ok(Place {
+                    session: row.get::<_, i64>(0)? as u64,
+                    context: row.get::<_, i64>(1)? as u64,
+                    process: row.get::<_, i64>(2)? as u64,
+                    thread: row.get::<_, i64>(3)? as u64,
+                    document: row.get(4)?,
+                })
             })
             .sql()?;
         for row in rows {
-            let (session, context, process, thread, document) = row.sql()?;
-            seen.add(Fact::Compiled {
-                digest,
-                session,
-                context,
-                process,
-                thread,
-                document,
-            });
-            contexts.insert((session, context));
-            threads.insert((session, process, thread));
+            let place = row.sql()?;
+            seen.add(Fact::Compiled { digest, place });
+            contexts.insert((place.session, place.context));
+            threads.insert((place.session, place.process, place.thread));
         }
     }
     let mut observed = connection
@@ -205,7 +191,12 @@ fn stored_without_compile(
     let (slots, wanted): (Vec<_>, Vec<_>) = report
         .without_compiled_script
         .iter()
-        .flat_map(|&slot| armed.sites[slot].digests.iter().map(move |sha| (slot, *sha)))
+        .flat_map(|&slot| {
+            armed.sites[slot]
+                .digests
+                .iter()
+                .map(move |sha| (slot, *sha))
+        })
         .flat_map(|(slot, sha)| sessions.iter().map(move |&session| (slot, (session, sha))))
         .unzip();
     let contents = [Content::Source, Content::Body];
@@ -226,11 +217,11 @@ fn section(armed: &Armed, report: &Report, stored: &[usize]) -> Value {
         .take(CONTEXTS)
         .map(|quiet| {
             json!({
-                "session_id": quiet.session.to_string(),
-                "execution_context_id": quiet.context.to_string(),
+                "session_id": quiet.place.session.to_string(),
+                "execution_context_id": quiet.place.context.to_string(),
                 "realm": quiet.realm(),
-                "process_id": quiet.process,
-                "thread_id": quiet.thread,
+                "process_id": quiet.place.process,
+                "thread_id": quiet.place.thread,
                 "site_slots": quiet.slots,
             })
         })
@@ -274,7 +265,12 @@ pub(super) fn document(
             "js_dispatch_sites_quiet",
             "info",
             format!(
-                "{quiet} execution contexts compiled a script that holds an armed JavaScript dispatch site and have no record and no gap for it; js_dispatch_sites.contexts names them. This is not a known loss: the site may not have run."
+                "{} a script that holds an armed JavaScript dispatch site, with no record and no gap for it; js_dispatch_sites.contexts names them. This is not a known loss: the site may not have run.",
+                if quiet == 1 {
+                    "1 execution context compiled".to_owned()
+                } else {
+                    format!("{quiet} execution contexts compiled")
+                }
             ),
         );
         item["count"] = json!(quiet.to_string());
@@ -286,8 +282,12 @@ pub(super) fn document(
             "js_dispatch_sites_compile_not_recorded",
             "info",
             format!(
-                "{} armed JavaScript dispatch sites are in a script this session stores, and no compile of it was recorded; js_dispatch_sites.stored_without_compile lists them. Either nothing compiled it, or it compiled before capture was configured in its process, where a site it ran leaves no record and may leave no gap.",
-                stored.len()
+                "{} in a script this session stores, and no compile of it was recorded; js_dispatch_sites.stored_without_compile lists them. Either nothing compiled it, or it compiled before capture was configured in its process, where a site it ran leaves no record and may leave no gap.",
+                if stored.len() == 1 {
+                    "1 armed JavaScript dispatch site is".to_owned()
+                } else {
+                    format!("{} armed JavaScript dispatch sites are", stored.len())
+                }
             ),
         );
         item["count"] = json!(stored.len().to_string());

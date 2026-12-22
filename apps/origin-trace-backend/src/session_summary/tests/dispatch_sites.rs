@@ -201,7 +201,10 @@ fn a_stored_text_with_no_recorded_compile_is_said() {
     std::fs::write(artifacts.join("manifest.jsonl"), format!("{body}\n")).unwrap();
     arm(
         &store,
-        &[(NEVER, NEVER.as_bytes(), 0), (SOURCE, marked.as_bytes(), 14)],
+        &[
+            (NEVER, NEVER.as_bytes(), 0),
+            (SOURCE, marked.as_bytes(), 14),
+        ],
     );
     let worker = place(40, 8, 4);
     write(&store, &[compiled(1, "another text", worker)]);

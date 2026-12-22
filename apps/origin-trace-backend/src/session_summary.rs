@@ -209,7 +209,8 @@ pub fn build(
                 let stored = Stored::read(index.connection, &index.position)?;
                 let (scripts, script_checks) =
                     script_sources::document(index.connection, artifacts, deadline)?;
-                let dispatch = dispatch_sites::document(index.connection, state.store, artifacts, deadline)?;
+                let dispatch =
+                    dispatch_sites::document(index.connection, state.store, artifacts, deadline)?;
                 let ends = event_index::ends(index.connection)?;
                 let names = completeness::names(
                     index.connection,

@@ -11,22 +11,22 @@ pub(crate) const SESSION: &str = "9";
 
 /// A record's place: the context that ran, and its thread.
 #[derive(Clone, Copy)]
-pub(crate) struct Place {
+pub(crate) struct At {
     pub context: u64,
     pub thread: u32,
     /// The payload's realm byte: 1 document, 2 dedicated, 3 shared, 4 service.
     pub realm: u8,
 }
 
-pub(crate) const fn place(context: u64, thread: u32, realm: u8) -> Place {
-    Place {
+pub(crate) const fn place(context: u64, thread: u32, realm: u8) -> At {
+    At {
         context,
         thread,
         realm,
     }
 }
 
-fn placed(mut event: Value, sequence: u64, at: Place) -> Value {
+fn placed(mut event: Value, sequence: u64, at: At) -> Value {
     event["session_id"] = json!(SESSION);
     event["sequence_number"] = json!(sequence.to_string());
     event["thread_id"] = json!(at.thread);
@@ -34,7 +34,7 @@ fn placed(mut event: Value, sequence: u64, at: Place) -> Value {
 }
 
 /// A `script_compiled` record of `source`, which made a script.
-pub(crate) fn compiled(sequence: u64, source: &str, at: Place) -> Value {
+pub(crate) fn compiled(sequence: u64, source: &str, at: At) -> Value {
     let mut payload = compiled_records::payload(0);
     payload[24..32].copy_from_slice(&at.context.to_le_bytes());
     payload[32..40].copy_from_slice(&(source.len() as u64).to_le_bytes());
@@ -46,7 +46,7 @@ pub(crate) fn compiled(sequence: u64, source: &str, at: Place) -> Value {
 }
 
 /// A version 4 dispatch record of the `switch` at `anchor` of `source`.
-pub(crate) fn dispatched(sequence: u64, source: &str, anchor: u32, at: Place) -> Value {
+pub(crate) fn dispatched(sequence: u64, source: &str, anchor: u32, at: At) -> Value {
     let mut payload = dispatches::record(source, anchor, 1);
     (payload[0], payload[88]) = (4, at.realm);
     if at.realm == 2 {
@@ -60,7 +60,7 @@ pub(crate) fn dispatched(sequence: u64, source: &str, anchor: u32, at: Place) ->
 
 /// The renderer's gap for a site compiled before it was armed. It names a
 /// thread and no context.
-pub(crate) fn unarmed(sequence: u64, slot: usize, at: Place) -> Value {
+pub(crate) fn unarmed(sequence: u64, slot: usize, at: At) -> Value {
     let reason = format!("native_js_dispatch_site_{slot}_compiled_before_arming");
     let mut event = compiled(sequence, "", at);
     event["category"] = json!("vm");
@@ -108,7 +108,7 @@ fn quiet(armed: &Armed, events: &[Value]) -> Vec<(u64, Vec<usize>)> {
     report(armed, &seen)
         .contexts
         .into_iter()
-        .map(|quiet| (quiet.context, quiet.slots.into_iter().collect()))
+        .map(|quiet| (quiet.place.context, quiet.slots.into_iter().collect()))
         .collect()
 }
 

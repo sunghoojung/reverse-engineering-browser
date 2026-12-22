@@ -194,6 +194,8 @@ completeness verdict.
 - A context is a frame or a worker. The documents a frame shows in one process
   share it, so a record from any of them counts for it. A gap names a thread
   and no context, so it counts for every context of that thread.
+- Quiet contexts are ordinary for a paint worklet: Blink loads its script into
+  several scopes and paints in one.
 - The compile record has the digest of the UTF-8 text V8 saw and the site file
   that of its UTF-16 units, so the two are joined through the site's
   `artifact_sha256`. Where that artifact starts with a byte order mark, the
@@ -288,10 +290,10 @@ context (a script a request stack named) or frame 0 (a compiled source), and a
 text already stored leaves no second compiled source. The row's `realm` and
 `context_id` say where it ran. It then joins the row to the
 classified site whose `location.anchor_offset` (VM detector producer 1.10.0)
-maps to the record's UTF-16 anchor and has the same shape. A malformed record is counted
-as the workspace omission `native-js-observation-invalid` where its key names
-the artifact's text: a document's in the artifact's frame, a worker's or
-worklet's in any frame. A record that no
+maps to the record's UTF-16 anchor and has the same shape. A malformed record
+is counted as the workspace omission `native-js-observation-invalid` where its
+key names the artifact's text: a document's in the artifact's frame, a
+worker's or worklet's in any frame. A record that no
 analyzed artifact matches is counted as the analysis input-coverage omission
 `native-js-observation-unmatched`; it is never attached by URL or by guessing.
 A self call has several anchors, listed as `location.read_anchor_offsets` (VM

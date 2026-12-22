@@ -983,11 +983,12 @@ plain message:
 copy of the armed site file. `armed` counts its sites,
 `without_compiled_script` the sites whose text no `script_compiled` record
 matches, `stored_without_compile` lists those of them whose text the session
-stores all the same, and `quiet_contexts` counts the contexts of the check above. `contexts` names
-up to 256 of them (`contexts_omitted` counts the rest), each with its
-`session_id`, `execution_context_id`, `realm` (`document` or
-`worker_or_worklet`), `process_id`, `thread_id` and `site_slots`, the indexes
-of its quiet sites in the file.
+stores all the same, and `quiet_contexts` counts the contexts of the
+`js_dispatch_sites_quiet` check. `contexts` names up to 256 of them
+(`contexts_omitted` counts the rest), each with its `session_id`,
+`execution_context_id`, `realm` (`document` or `worker_or_worklet`),
+`process_id`, `thread_id` and `site_slots`, the indexes of its quiet sites in
+the file.
 
 `response_bodies` counts every request's response body case from the request
 index's rows ([request index v2](request-index-v2.md)): `cases` lists each case
@@ -1459,7 +1460,7 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/15`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/16`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
 every broker refusal pair, every `capture_stream_end` record (one row each, so
 every span of a stream is kept) and the unreadable-line count, so a poll reads them

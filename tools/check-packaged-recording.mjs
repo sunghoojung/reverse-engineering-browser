@@ -3,7 +3,9 @@
 //
 // The browser is a stand-in bundle: it holds every name the launcher looks for
 // in Brave's image, then runs the disposable browser the other launcher checks
-// use. It never connects to the recorder, so the recording has no streams. That
+// use, without the switches that lead to the recorder. That browser is the
+// release's own Brave in the release workflow, which would record a page that
+// opens before the check ends it. So the recording has no streams, always. That
 // is the point: what is proved is the packaged start (the recorder from the
 // bundle holds the folder and its lock, the backend reports the mode) and the
 // packaged end (the verifier from the bundle writes the verdict in the summary
@@ -45,10 +47,19 @@ async function standInBrowser(directory, browser, contents) {
   await writeFile(join(framework, "Stand-in Framework"), [...names].join("\n") + "\n");
   const executable = join(bundle, "Contents/MacOS/Stand-in Brave");
   // The launcher reads the framework's path from the executable, as it does
-  // from Brave's.
+  // from Brave's. A recording Brave without these two switches records nothing.
   await writeFile(
     executable,
-    `#!/bin/sh\n# ../Frameworks/Stand-in Framework.framework/Versions/1/Stand-in Framework\nexec ${quote(browser)} --headless=new --disable-gpu "$@"\n`,
+    `#!/bin/sh\n# ../Frameworks/Stand-in Framework.framework/Versions/1/Stand-in Framework
+for argument do
+  shift
+  case $argument in
+    --reb-complete-recording | --reb-recorder-socket=*) ;;
+    *) set -- "$@" "$argument" ;;
+  esac
+done
+exec ${quote(browser)} --headless=new --disable-gpu "$@"
+`,
     { mode: 0o700 },
   );
   return executable;
@@ -143,15 +154,19 @@ export async function checkPackagedRecording({ app, browser, environment }) {
         process.kill(-child.pid, "SIGTERM");
       } catch {}
     }
+    // Cleared once the launcher ends: a pending timer would hold this process.
+    let overdue;
     const code = await Promise.race([
       exited,
-      wait(180000).then(() => {
-        try {
-          process.kill(-child.pid, "SIGKILL");
-        } catch {}
-        throw new Error(`the packaged launcher did not end after SIGTERM:\n${output.slice(-4000)}`);
+      new Promise((_, reject) => {
+        overdue = setTimeout(() => {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {}
+          reject(new Error(`the packaged launcher did not end after SIGTERM:\n${output.slice(-4000)}`));
+        }, 180000);
       }),
-    ]);
+    ]).finally(() => clearTimeout(overdue));
     assert.notEqual(code, null, output.slice(-4000));
     // The stand-in never reaches the recorder, so the recording has no stream
     // and the launcher must not call that complete.

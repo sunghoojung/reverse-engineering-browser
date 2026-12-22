@@ -825,6 +825,17 @@ get_wasm_run_memory {"run_id": "<run_id>", "read": 0}
 get_wasm_run_memory {"run_id": "<run_id>", "read": 0, "start": 32768}
 ```
 
+To see values while the function runs, name instructions by module byte offset.
+Each time one is reached, a row keeps the number it is about to choose by and
+the memory you name. This shows the words of an interpreter that decrypts its
+program as it goes, which no captured bytes hold; `tools/vmre.py rerun` asks for
+it and prints the program ([vmre](../../tools/vmre_kit/README.md)):
+
+```text
+run_wasm_function {..., "observe": {"sites": [15893], "memory": [{"offset": 0, "length": 4}]}}
+get_wasm_run_memory {"run_id": "<run_id>", "read": <observed.read>}
+```
+
 `get_wasm_runs {"artifact_id": "9"}` returns the newest run whole. A record
 that echoes large memory writes returns a structural summary; its `run_id` and
 read digests are still there. Details: [WASM run v1](../../protocol/wasm-run-v1.md).
@@ -1128,8 +1139,9 @@ start and says a newer build is needed.
 Nothing turns it on for you: it is off unless you pass it, and an inherited
 `REB_COMPLETE_RECORDING` never reaches an agent session.
 `get_session_context` shows `capture_options.complete_recording: true`. That
-is a label, not a proof: read `get_session_summary` for gaps and drops, and
-treat the recording as complete only if it reports none.
+is a label, not a proof. The proof is `recording.verdict` of
+`list_recording_streams`: only `complete` means that every step of every thread
+is there. `reasons` says what is not.
 
 `light_recording: true` is the other experiment, under the same rules for targets.
 It records only what came into the page from outside and leaves the compilers on,
@@ -1200,7 +1212,8 @@ get_recording_function_source {"stream": "1", "kind": "js", "id": "<function.id>
 `wait_ms` waits for the index; without it a large recording answers from
 part of itself and the answer says so in `incomplete`. Ask again while
 `index.wait.timed_out` is true. Each ranked row has `sequence_call` and, for
-JavaScript, `source_call`: pass their `arguments` as they stand.
+JavaScript, `source_call`: pass their `arguments` as they stand. `tools/vmre.py
+scan` and `trace` do all of this for you ([vmre](../../tools/vmre_kit/README.md)).
 
 The first `get_recording_dispatchers` ranks the places that chose between many
 handlers. Read the first few, not only the first: a parser or a tokenizer ranks
@@ -1233,8 +1246,15 @@ no one dispatcher; the ranking then lists several places with a part each.
 
 The [agent swarm playbook](agent-swarm-playbook.md) has the steps, the note
 format and the permission of each role. The
-[vmre kit](../../tools/vmre_kit/README.md) runs recipes 14, 21, 29, 30 and 36
-for one page as a few commands.
+[vmre kit](../../tools/vmre_kit/README.md) runs recipes 14, 21, 27, 29, 30 and 36
+for one page as a few commands. Start there: for an interpreter in JavaScript or
+in Wasm it lists the handlers with their code and writes out the guest program.
+
+```sh
+python3 tools/vmre.py scan     --endpoint-file FILE --permission full
+python3 tools/vmre.py handlers --endpoint-file FILE --permission full
+python3 tools/vmre.py program  --endpoint-file FILE --permission full
+```
 
 ## Response shapes at a glance
 

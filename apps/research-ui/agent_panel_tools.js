@@ -104,6 +104,10 @@ function createAgentPanelTools(ctx) {
       case 'reload': return 'Reload the active tab';
       case 'switch_tab': return `Switch to tab ${Number(body.index) || 0}`;
       case 'close_tab': return Number.isInteger(body.index) ? `Close tab ${body.index}` : 'Close the active tab';
+      case 'answer_dialog': {
+        const count = typeof body.text === 'string' ? [...body.text].length : -1;
+        return `${body.accept === true ? 'Accept' : 'Dismiss'} the dialog the page opened${count < 0 ? '' : ` with an answer of ${count} character${count === 1 ? '' : 's'}`}`;
+      }
       case 'wait': return body.until === 'load' ? 'Wait for the page to load and its network to go quiet' : 'Wait for the page\'s network to go quiet';
       case 'list_inputs': return 'List the controls on the capture browser page';
       case 'reset_wasm_sample_budgets': return 'Reset both Wasm sample budgets';

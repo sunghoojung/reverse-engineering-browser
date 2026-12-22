@@ -224,7 +224,12 @@ pages uses the narrower setup below.
    with `ref`, `text`, `clear` and `submit`, `scroll` with `ref` for an
    element that is not `visible`, `navigate` or `new_tab` with a URL inside
    the authorization, `back`, `forward`, `reload`, `switch_tab` or
-   `close_tab` with an index from `get_browser_tabs`.
+   `close_tab` with an index from `get_browser_tabs`. `confirmed` true means
+   the effect was seen, `unconfirmed` says why it was not, and `ok` false
+   means it did not work. `dialog` names an alert, confirm, prompt or
+   beforeunload dialog the page opened; read its message in the snapshot and
+   answer it with `answer_dialog` (`accept`, `text` for a prompt), since
+   everything else is refused with `dialog_open` until then.
 4. `browser_action {"body": {"action": "wait", "until": "load"}}` (or the
    default `network_idle`); `settled` false means the timeout came first.
 5. `get_events {"after": "<events_after of step 3>", "category": "network"}`

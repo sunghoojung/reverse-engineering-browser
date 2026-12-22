@@ -1,8 +1,21 @@
 //! HTTP results as MCP tool results: inline JSON, the structural summary, a
 //! 304 status object, a bounded error, or an image checked against its policy.
+use super::content::Boundary;
 use super::summary::{structural_summary, summary_text};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+/// How a result is brought within the inline limit.
+#[derive(Clone, Copy)]
+pub(super) struct Inline<'a> {
+    pub limit: usize,
+    pub string_chars: usize,
+    /// The rules a structural summary applies first, or `None` when the
+    /// document already went through them.
+    pub withhold: Option<&'a Boundary<'a>>,
+    /// The query parameters a caller lowers to be answered in full.
+    pub lower: &'a [&'a str],
+}
 
 /// `x-reb-mcp.image_results` for one operation: the result field that holds
 /// the image, the media types it may have and its largest decoded size.
@@ -132,8 +145,7 @@ pub(super) fn project_completed(
     headers: &BTreeMap<String, String>,
     bytes: &[u8],
     unreadable: bool,
-    limit: usize,
-    string_chars: usize,
+    inline: Inline<'_>,
 ) -> Value {
     if status == 304 {
         return not_modified_result(headers);
@@ -142,10 +154,16 @@ pub(super) fn project_completed(
         let error = super::bounded_http_error(spec, status, bytes);
         return tool_message(error.to_string(), true);
     }
-    project_success_body(bytes, limit, string_chars)
+    project_success_body(bytes, inline)
 }
 
-pub(super) fn project_success_body(bytes: &[u8], limit: usize, string_chars: usize) -> Value {
+pub(super) fn project_success_body(bytes: &[u8], inline: Inline<'_>) -> Value {
+    let Inline {
+        limit,
+        string_chars,
+        withhold,
+        lower,
+    } = inline;
     let value: Value = match serde_json::from_slice(bytes) {
         Ok(value) => value,
         Err(error) => {
@@ -172,7 +190,8 @@ pub(super) fn project_success_body(bytes: &[u8], limit: usize, string_chars: usi
         }
         return result;
     }
-    let summary = structural_summary(bytes, limit, string_chars, &value);
+    let value = withhold.map_or_else(|| value.clone(), |boundary| boundary.withhold(&value));
+    let summary = structural_summary(bytes, limit, string_chars, lower, &value);
     let text = summary_text(&summary, limit);
     if text.len() > limit || text.is_empty() {
         return tool_message(

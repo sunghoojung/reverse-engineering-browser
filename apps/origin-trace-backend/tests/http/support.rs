@@ -41,31 +41,49 @@ impl Server {
     /// A backend whose session folder is `root`, for a test that must name a
     /// path inside it before the backend starts.
     pub(crate) async fn start_in(root: tempfile::TempDir, args: &[String]) -> Self {
-        Self::launch(root, args, false).await
+        let stores = root.path().to_owned();
+        Self::launch(root, &stores, args, false).await
+    }
+    /// A backend on the evidence in `stores`, with its own files in `root` and
+    /// its temporary ones in `root/tmp`.
+    pub(crate) async fn start_on(root: tempfile::TempDir, stores: &Path, args: &[String]) -> Self {
+        Self::launch(root, stores, args, false).await
     }
     async fn start_with_options(args: &[String], helper_canaries: bool) -> Self {
-        Self::launch(tempfile::tempdir().unwrap(), args, helper_canaries).await
+        let root = tempfile::tempdir().unwrap();
+        let stores = root.path().to_owned();
+        Self::launch(root, &stores, args, helper_canaries).await
     }
-    async fn launch(root: tempfile::TempDir, args: &[String], helper_canaries: bool) -> Self {
+    async fn launch(
+        root: tempfile::TempDir,
+        stores: &Path,
+        args: &[String],
+        helper_canaries: bool,
+    ) -> Self {
         let endpoint = root.path().join("endpoint");
         let mut child = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
         child
             .args(["--port", "0", "--endpoint-file"])
             .arg(&endpoint)
             .args(["--store"])
-            .arg(root.path().join("events.jsonl"))
+            .arg(stores.join("events.jsonl"))
             .args(["--trace-store"])
-            .arg(root.path().join("trace.jsonl"))
+            .arg(stores.join("trace.jsonl"))
             .args(["--signal-store"])
-            .arg(root.path().join("signals.jsonl"))
+            .arg(stores.join("signals.jsonl"))
             .args(["--artifacts"])
-            .arg(root.path().join("artifacts"))
+            .arg(stores.join("artifacts"))
             .args(["--api-collection"])
             .arg(root.path().join("collection.json"))
             .args(["--local-analyst"])
             .arg(root.path().join("analyst.json"))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
+        if stores != root.path() {
+            let temporary = root.path().join("tmp");
+            std::fs::create_dir(&temporary).unwrap();
+            child.env("TMPDIR", temporary);
+        }
         if helper_canaries {
             #[cfg(unix)]
             {
@@ -130,13 +148,11 @@ impl Server {
             .await
             .unwrap()
     }
-    /// Waits until the request index has read the whole event store, or
-    /// refuses it, with the server's own `wait_ms`. A large store takes longer on a busy machine,
-    /// so there is no limit on the whole wait: it fails when the index has not
-    /// moved for two minutes, longer than a loaded runner has ever held one
-    /// fold, which only a hang or a lost record would do.
+    /// Waits until the request index has read the whole event store, or cannot,
+    /// with the server's own `wait_ms`. A large store takes longer on a busy
+    /// machine, so there is no limit on the whole wait: it fails when the index
+    /// has not moved for `STALL`, which only a hang or a lost record would do.
     pub(crate) async fn wait_for_index(&self) {
-        const STALL: Duration = Duration::from_secs(120);
         let mut indexed = String::new();
         let mut moved = Instant::now();
         loop {
@@ -149,8 +165,8 @@ impl Server {
                 .send()
                 .await
                 .unwrap();
-            // An index that refuses its store, as for an oversized line, never
-            // will read it: the caller's own reads say what that means.
+            // A store that cannot be read, as one without read permission,
+            // never will be: the caller's own reads say what that means.
             if response.status() != 200 {
                 return;
             }
@@ -212,6 +228,56 @@ impl Server {
         let p = self.root.path().join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, bytes).unwrap();
+    }
+}
+
+/// How long a step may show no progress before a test calls it hung: longer
+/// than a loaded runner has ever held one.
+pub(crate) const STALL: Duration = Duration::from_secs(120);
+
+/// The process ID a fake worker writes to `started` when it runs. A worker
+/// shows nothing before that, and a loaded machine can be slow to start one,
+/// so this fails when its request ended without it, or after `STALL`.
+#[cfg(unix)]
+pub(crate) async fn worker_started<T>(
+    started: &std::path::Path,
+    request: &tokio::task::JoinHandle<T>,
+) -> String {
+    let waiting = Instant::now();
+    loop {
+        if let Ok(pid) = std::fs::read_to_string(started)
+            && !pid.is_empty()
+        {
+            return pid.trim().to_owned();
+        }
+        assert!(
+            !request.is_finished(),
+            "The request ended and its worker never started"
+        );
+        assert!(waiting.elapsed() < STALL, "The worker did not start");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+#[cfg(unix)]
+pub(crate) fn process_runs(pid: &str) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+/// Waits until the worker of an abandoned request is gone. The worker must
+/// sleep for longer than `STALL`, so that it cannot end by itself in time.
+#[cfg(unix)]
+pub(crate) async fn worker_stopped(pid: &str) {
+    let waiting = Instant::now();
+    while process_runs(pid) {
+        assert!(
+            waiting.elapsed() < STALL,
+            "The abandoned worker kept running"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 

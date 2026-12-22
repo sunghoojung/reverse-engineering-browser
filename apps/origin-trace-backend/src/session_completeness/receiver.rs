@@ -544,7 +544,7 @@ fn store_causes(store: &Store, stop: Option<&Value>, causes: &mut Vec<Cause>) {
                 "artifact_manifest_damaged",
                 Certainty::Unproven,
                 format!(
-                    "The artifact manifest (manifest.jsonl in the artifact store) is damaged: {} ({}). Until it is repaired no artifact can be read by its id, and what such a line held cannot be checked against the receiver's counts or the blobs.",
+                    "The artifact manifest (manifest.jsonl in the artifact store) is damaged: {} ({}). What such a line held cannot be checked against the receiver's counts or the blobs, and an artifact it names cannot be read by its id. Every other artifact can.",
                     wrong.join(" and "),
                     scan.first_damage.as_deref().unwrap_or("no detail"),
                 ),

@@ -4,6 +4,7 @@
 //! support.rs.
 mod agent_sessions;
 mod annotations_at_scale;
+mod content_boundary;
 mod debugger_observations;
 mod live_endpoint;
 mod native_debugger;

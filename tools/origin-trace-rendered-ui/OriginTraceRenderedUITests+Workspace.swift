@@ -299,7 +299,11 @@ extension OriginTraceRenderedUITests {
       try await show(ui, "traffic")
       try await ui.click("#native-console-toggle")
       try await ui.waitUntil("!document.querySelector('#native-console-panel').hidden", "\(context): the Console did not open")
-      try await assertTrafficListInOrder(ui, "\(context) beside the default Console", compact: false)
+      // An open request beside the list narrows it, so its filters and footer
+      // wrap and the same height is too short for the overview.
+      try await ui.click("#screen-traffic .request-row", containing: "scroll.test")
+      try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "\(context): request detail did not open beside the Console")
+      try await assertTrafficListInOrder(ui, "\(context) beside the default Console and an open request", compact: true)
       try await assertScreensLayOut(ui, consoleScreens, "\(context) beside the default Console", file: file, line: line)
       try await ui.click("#screen-traffic .request-row", containing: "scroll.test")
       try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "\(context): request detail did not open")

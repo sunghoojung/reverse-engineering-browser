@@ -36,7 +36,8 @@ impl Inner {
         }
         // Listing again is how a connected reader sees its selected document
         // go stale. A failed listing leaves an ambiguous pipe, so it ends the
-        // binding with that reason rather than being retried.
+        // binding with that reason rather than being retried. One the browser
+        // only has not answered yet ends nothing.
         if let Some(session) = guard.as_mut() {
             match session.list_live().await {
                 Ok(mut listing) => {
@@ -45,6 +46,9 @@ impl Inner {
                     listing["binding_state"] = json!("connected");
                     listing["message"] = json!(LIVE_CAPTURE_MESSAGE);
                     return listing;
+                }
+                Err(error) if session.late.is_some() => {
+                    return self.busy_state(session, "connected", error);
                 }
                 Err(_) => self.end(guard.take().unwrap(), LOST_EXCHANGE).await,
             }
@@ -56,7 +60,15 @@ impl Inner {
         let listed = match &mut *live {
             LiveBridge::Ready(session) => Some(match session.ended() {
                 Some(why) => Err(why),
-                None => session.list_live().await.map_err(|_| LOST_EXCHANGE),
+                None => match session.list_live().await {
+                    Err(error) if session.late.is_some() => {
+                        let mut state = self.busy_state(session, "ready", error);
+                        state["state"] = json!("idle");
+                        state["session_id"] = Value::Null;
+                        return state;
+                    }
+                    listed => listed.map_err(|_| LOST_EXCHANGE),
+                },
             }),
             _ => None,
         };
@@ -82,6 +94,17 @@ impl Inner {
         };
         json!({"contract_version":2,"available":self.available(),"live_available":false,"state":"idle","session_id":null,
             "document_source":"live_capture","binding_state":live.name(),"targets":[],"truncated":false,"message":message})
+    }
+    // The documents as they were last listed, while the browser cannot list
+    // them again.
+    fn busy_state(&self, session: &Session, binding: &str, why: Error) -> Value {
+        let mut state = session.last_listing();
+        state["available"] = json!(self.available());
+        state["live_available"] = json!(true);
+        state["binding_state"] = json!(binding);
+        state["busy"] = json!(true);
+        state["message"] = json!(why.message);
+        state
     }
     // Read-only. It never arms, clears, drains, launches, evaluates, or retires
     // a session, including a poisoned one: retirement stays with

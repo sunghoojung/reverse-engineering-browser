@@ -47,14 +47,15 @@ The fold reads every record of that session of these types
 | 35 `script_identity` | Script ID to realm, eval flag, start position and source digest |
 | `request_initiated` | The `METHOD host` label of a request stack's sink |
 
-The event index marks these types (`reb-event-index-v1/16`, kind `flow`), so a
+The event index marks these types (`reb-event-index-v1/17`, kind `flow`), so a
 fold reads the session's records of them and nothing else, in store order.
 A record of the session that its decoder refuses counts in
 `coverage.malformed_records`; a `script_cookie` record is checked by the rules
-`get_cookie_provenance` applies. A store line the event index refused (not a
-record, or a duplicate) is never read by any fold; the first such line is
-`coverage.index_damage`. Stack, script and module artifacts are found by
-SHA-256 in the artifact lookup's digest table (`reb-artifact-lookup-v1/7`),
+`get_cookie_provenance` applies. A store line the event index left out (not a
+record, longer than any record, or a duplicate) is never read by any fold;
+`coverage.index_damage` counts such lines, and those of the artifact manifest,
+and names the bytes of the first three of each. Stack, script and module artifacts are found by
+SHA-256 in the artifact lookup's digest table (`reb-artifact-lookup-v1/9`),
 then read in parallel and verified against their digest.
 
 ## Folding

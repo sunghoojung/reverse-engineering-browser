@@ -188,8 +188,8 @@ both sides of a complete one never hides it.
 
 The report is structure: identifiers, counts, offsets, bounded names and
 labels. It is readable at every `reb-api mcp --permission` level. The only
-captured content is `hex` on a data match, up to 64 matched bytes, which
-`--omit-content` (read-only, ask and auto) removes. Full access returns it; the
+captured content is `hex` on a data match, up to 64 matched bytes, which is
+withheld without `--allow-content`. Full access returns it; the
 bytes beyond a match are read with `get_artifact_text encoding=hex`.
 
 ## Interface

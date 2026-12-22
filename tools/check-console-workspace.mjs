@@ -283,13 +283,14 @@ export async function checkTrafficBesideConsole(root) {
   const {watchTrafficSplit}=runInNewContext(view.slice(start,end)+';({watchTrafficSplit})',{ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}});
   const shortAt=(height,detailTop=null)=>{
     const box=(top,bottom,width=700)=>({getBoundingClientRect:()=>({top,bottom,height:bottom-top,width}),dataset:{},clientWidth:width});
-    const tabs={dataset:{}},domain=box(0,28,200),list={...box(0,detailTop??height),querySelector:selector=>selector==='.request-tab-row'?tabs:domain};
+    const tabs={dataset:{}},domain=box(0,28,200),list={...box(0,detailTop||height),querySelector:selector=>selector==='.request-tab-row'?tabs:domain};
     const detail={...box(detailTop??0,height),hidden:detailTop===null};
     const grid={...box(0,height),style:{setProperty(){}},querySelector:selector=>selector==='.request-pane'?list:detail};
-    watchTrafficSplit(grid);return grid.dataset.shortSplit;
+    watchTrafficSplit(grid);assert.equal(grid.dataset.detailStacked,String(detailTop>0),'only a request below the list is stacked');return grid.dataset.shortSplit;
   };
   assert.equal(shortAt(244),'true','the least the Console leaves, 760x560');assert.equal(shortAt(346),'false','1180x679 beside the default Console');
   assert.equal(shortAt(799,400),'true','stacked above an open request');assert.equal(shortAt(800,400),'false');
+  assert.equal(shortAt(345,0),'true','narrowed by an open request beside it, 1180x679 with the default Console');assert.equal(shortAt(400,0),'false');
   console.log('PASS Traffic list beside the open Console: one grid track per fixed row, compact when too short (stylesheets and production watcher; not rendered QA)');
 }
 

@@ -27,7 +27,7 @@ impl AgentFixture {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
-        let sessions = root.path().join("sessions");
+        let sessions = home.join("sessions");
         std::fs::create_dir_all(&home).unwrap();
         let socket = root.path().join("broker.sock");
         let broker = std::os::unix::net::UnixListener::bind(&socket).unwrap();
@@ -99,7 +99,9 @@ for _ in $(seq 1 400); do [[ -e "$dir/broker.ready" ]] && break; sleep 0.05; don
   --socket "$TEST_BROKER_SOCKET" --brave-binary "$REB_BRAVE_BINARY" \
   --brave-profile "$dir/profile" --launcher-pid "$$" ${{labels[@]+"${{labels[@]}}"}} >/dev/null 2>&1 &
 backend=$!
-trap 'kill "$broker" 2>/dev/null || true; wait "$broker" 2>/dev/null || true; kill "$backend" 2>/dev/null; wait "$backend" 2>/dev/null; echo ended > "$dir/ended"; exit 0' TERM
+echo "$backend" > "$dir/backend.pid"
+# The real launcher's words when it found no browser left to close.
+trap '[[ -e "$dir/browser-closed" ]] && echo "Live session cleanup started: browser=none broker=$broker"; kill "$broker" 2>/dev/null || true; wait "$broker" 2>/dev/null || true; kill "$backend" 2>/dev/null; wait "$backend" 2>/dev/null; echo ended > "$dir/ended"; exit 0' TERM
 for _ in $(seq 1 400); do [[ -s "$dir/research-ui.endpoint" ]] && break; sleep 0.05; done
 echo "Origin Trace live session $(basename "$dir")"
 # A test that fails before it ends this session removes the root without
@@ -196,6 +198,34 @@ wait "$backend"
 
     pub(crate) fn agent_sessions(&self) -> std::path::PathBuf {
         self.home.join(".config/origin-trace/agent-sessions")
+    }
+
+    /// The capture browser is closed by hand: its launcher finds it gone and
+    /// stops the session.
+    pub(crate) fn close_browser(&self, id: &str) {
+        let session = self.session(id);
+        std::fs::write(session.join("browser-closed"), "").unwrap();
+        let lock = std::fs::read_link(session.join("profile/SingletonLock")).unwrap();
+        let launcher = lock.to_str().unwrap().rsplit_once('-').unwrap().1;
+        assert!(
+            Command::new("kill")
+                .arg(launcher)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    /// The backend is gone at once, with whatever it was answering.
+    pub(crate) fn kill_backend(&self, id: &str) {
+        let backend = std::fs::read_to_string(self.session(id).join("backend.pid")).unwrap();
+        assert!(
+            Command::new("kill")
+                .args(["-9", backend.trim()])
+                .status()
+                .unwrap()
+                .success()
+        );
     }
 
     pub(crate) fn wait_ended(&self, id: &str) {

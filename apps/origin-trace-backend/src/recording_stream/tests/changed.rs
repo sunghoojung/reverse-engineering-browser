@@ -9,9 +9,10 @@ use super::{
 use crate::recording_stream::{
     chunk_check::{Words, known},
     code_cache::CodeCache,
-    reader::{Progress, StreamReader},
+    reader::{Place, Progress, StreamReader},
     service::Service,
     source::Recording,
+    steps::{Cursor, Detail},
     verify::Verdict,
 };
 use std::{
@@ -382,4 +383,39 @@ fn a_manifest_that_is_gone_after_its_report_is_a_loss_and_not_a_recorder_that_is
     )
     .unwrap();
     assert!(service.list(disk.session()).unwrap().is_none());
+}
+
+/// The first page of a stream, forward and backward, as the route reads it.
+fn pages(reader: &StreamReader) -> String {
+    let budget = Duration::from_secs(5);
+    let page = reader
+        .steps(Place::Step(0), 0, Detail::Call, 500, budget)
+        .unwrap();
+    let before = reader
+        .steps_before(Cursor { step: 0, skip: 1 }, Detail::Call, 500, budget)
+        .unwrap();
+    let word = reader
+        .steps(Place::Word(3), 0, Detail::Call, 500, budget)
+        .unwrap();
+    serde_json::json!([page, before, word]).to_string()
+}
+
+#[test]
+fn steps_are_read_before_the_index_is_begun_and_after_the_last_file_is_gone() {
+    let (disk, indexed) = indexed();
+    let whole = pages(&indexed);
+    // Nobody has built the index of this copy yet.
+    let copy = Disk::new();
+    copy.write(&[StreamSpec::new(1, looped(3, 2).0, "ended")], true);
+    let fresh = open(copy.session());
+    let progress = asked(&fresh, copy.session());
+    assert_eq!((progress.checkpoints, progress.complete), (0, false));
+    assert_eq!(pages(&fresh), whole);
+    // No file is left to begin one with: an empty page, and the reason.
+    fs::remove_file(disk.chunk_path(1, 0)).unwrap();
+    names_files(&asked(&indexed, disk.session()), "chunk 0");
+    let page = indexed
+        .steps(Place::Step(0), 0, Detail::Call, 500, Duration::from_secs(5))
+        .unwrap();
+    assert!(page.items.is_empty() && page.at_end && page.next.is_none());
 }

@@ -1,12 +1,10 @@
 //! The decoder worker over HTTP: queueing, cancellation and the real worker.
 use crate::support::{Server, assert_contract_response};
+#[cfg(unix)]
+use crate::support::{process_runs, worker_started, worker_stopped};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    path::Path,
-    process::Command,
-    time::{Duration, Instant},
-};
+use std::{path::Path, process::Command, time::Duration};
 
 #[cfg(unix)]
 #[tokio::test]
@@ -71,7 +69,7 @@ async fn decoder_runs_until_its_request_goes_away() {
     std::fs::write(
         &decoder,
         format!(
-            "#!/bin/sh\n/bin/cat >/dev/null\ncase \"$2\" in\n  sha256) printf $$ > '{}'; exec /bin/sleep 60 ;;\n  *) printf ok ;;\nesac\n",
+            "#!/bin/sh\n/bin/cat >/dev/null\ncase \"$2\" in\n  sha256) printf $$ > '{}'; exec /bin/sleep 600 ;;\n  *) printf ok ;;\nesac\n",
             started.display()
         ),
     )
@@ -92,16 +90,7 @@ async fn decoder_runs_until_its_request_goes_away() {
         })
     };
     let running = transform(1, "sha256");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let pid = loop {
-        if let Ok(pid) = std::fs::read_to_string(&started)
-            && !pid.is_empty()
-        {
-            break pid;
-        }
-        assert!(Instant::now() < deadline, "The decoder did not start");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let pid = worker_started(&started, &running).await;
     let queued = transform(2, "sha512");
     // There is no deadline: past the two seconds a decode once had, both
     // requests are still waiting and the engine reports itself busy.
@@ -109,25 +98,10 @@ async fn decoder_runs_until_its_request_goes_away() {
     assert!(!running.is_finished() && !queued.is_finished());
     let state: Value = server.get("/api/decoder").await.json().await.unwrap();
     assert_eq!(state["busy"], true);
-    let alive = |pid: &str| {
-        Command::new("/bin/kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    };
-    assert!(alive(&pid));
+    assert!(process_runs(&pid));
     // The request going away stops its decoder and lets the queue move on.
     running.abort();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(&pid) {
-        assert!(
-            Instant::now() < deadline,
-            "The abandoned decoder kept running"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    worker_stopped(&pid).await;
     let response = queued.await.unwrap();
     assert_eq!(response.status(), 200);
     assert_eq!(

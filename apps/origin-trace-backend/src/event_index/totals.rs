@@ -3,7 +3,7 @@ use crate::{
     broker_refusal::{self, RefusalCount},
     error::Result,
     event_window::{self, NamedGap},
-    index_db::{Position, SqlResult},
+    index_db::{Position, SqlResult, Unreadable, unreadable},
 };
 use rusqlite::Connection;
 
@@ -20,7 +20,10 @@ pub struct Totals {
     pub named_gaps: Vec<NamedGap>,
     /// In first-seen order.
     pub broker_refusals: Vec<RefusalCount>,
+    /// With a last line that is already too long to become a record.
     pub malformed_lines: u64,
+    /// Where those lines are.
+    pub unreadable: Unreadable,
     /// Every non-blank line the index folded, valid or not.
     pub lines: u64,
     /// Valid or not, records whose session, process and sequence an earlier
@@ -116,7 +119,8 @@ pub fn totals(connection: &Connection, position: &Position) -> Result<Totals> {
         queue_drops_saturated,
         named_gaps,
         broker_refusals,
-        malformed_lines,
+        malformed_lines: malformed_lines + u64::from(position.long_line),
+        unreadable: Unreadable::read(connection, position, unreadable::LINE | unreadable::INVALID)?,
         lines,
         duplicate_identities,
     })

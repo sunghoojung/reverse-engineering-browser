@@ -453,6 +453,18 @@ impl App {
             artifact_lookup: Arc::default(),
             waiters: Arc::new(Semaphore::new(event_query::MAX_WAITERS)),
         });
+        // Every read of an unreadable store fails; the one who started the
+        // backend should not have to find that out from the first of them.
+        for store in [
+            &app.options.store,
+            &app.options.artifacts.join("manifest.jsonl"),
+        ] {
+            if let Err(error) = crate::evidence::regular_file(store)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                eprintln!("{error}");
+            }
+        }
         app.native_console.arm_live_bridge().await;
         // Keeps the disk indexes up with their stores, so a lookup in a long
         // session reads an index instead of building one, and opening stored
@@ -569,7 +581,7 @@ impl App {
                 self.live_wasm.state()?
             }
             "/api/native-debugger" => self.native_debugger_route(q).await?,
-            "/api/native-console" => self.native_console.state().await,
+            "/api/native-console" => self.native_console_route().await,
             "/api/native-console/document-start" => self.document_start_route(q).await?,
             "/api/analysis/vm/experiments" => self.vm_experiments.list()?,
             "/api/vm-debugger" => self.owned_vm_debugger.state().await?,
@@ -815,7 +827,7 @@ impl App {
                 .await
                 .map_err(|_| Error::new(500, "Native debugger command failed"))?
             }
-            "/api/native-console/actions" => self.native_console.action(value).await,
+            "/api/native-console/actions" => self.native_console_action(value).await,
             "/api/js-invocation-sites/actions" => {
                 validation::schema("JsInvocationSiteAction", value, 400)?;
                 self.invocation_site_action(value).await
@@ -831,12 +843,7 @@ impl App {
                 let recording = self.lifecycle.state() == capture::State::Running;
                 self.live_browser.action(value, recording).await
             }
-            "/api/browser/actions" => {
-                validation::schema("BrowserAction", value, 400)?;
-                self.live_only("No browser was changed.")?;
-                let recording = self.lifecycle.state() == capture::State::Running;
-                self.live_browser.browser_action(value, recording).await
-            }
+            "/api/browser/actions" => self.browser_action_route(value).await,
             "/api/capture/actions" => {
                 validation::schema("CaptureAction", value, 400)?;
                 self.capture_action(value).await

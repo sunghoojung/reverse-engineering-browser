@@ -27,15 +27,24 @@ pub(super) async fn live_instance(client: &reqwest::Client, endpoint: &str) -> O
         })
 }
 
+/// What came of the first page.
+pub(super) struct FirstPage {
+    /// Capture recorded something after it opened.
+    pub(super) observed: bool,
+    /// What its tab shows, when the browser could be asked.
+    pub(super) state: Option<String>,
+    /// Why the tab does not show the page.
+    pub(super) error: Option<String>,
+}
+
 /// Opens the first page. The ready line can come a moment before the browser
 /// holds its profile, so a not-yet-running browser is retried briefly.
-/// Returns whether capture recorded anything after the page opened.
 pub(super) async fn open_url(
     client: &reqwest::Client,
     endpoint: &str,
     instance: &str,
     url: &str,
-) -> Result<bool, String> {
+) -> Result<FirstPage, String> {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let response = client
@@ -49,7 +58,13 @@ pub(super) async fn open_url(
         let status = response.status().as_u16();
         let body: Value = response.json().await.unwrap_or(Value::Null);
         if (200..300).contains(&status) {
-            return Ok(body["capture_observed"] == true);
+            return Ok(FirstPage {
+                observed: body["capture_observed"] == true,
+                state: body["page_state"].as_str().map(str::to_owned),
+                error: (body["ok"] == false)
+                    .then(|| body["unconfirmed"].as_str().map(str::to_owned))
+                    .flatten(),
+            });
         }
         if status == 409 && body["code"] == "target_unavailable" && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(250)).await;

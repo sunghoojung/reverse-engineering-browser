@@ -314,7 +314,10 @@ impl State {
             } else if self.events_epoch != rows.position.epoch {
                 return Ok(false);
             }
-            self.store_damage = rows.damage.map(|error| error.message);
+            self.store_damage = match (rows.damage, probe.damage.clone()) {
+                (Some(events), Some(manifest)) => Some(format!("{events}. {manifest}")),
+                (events, manifest) => events.or(manifest),
+            };
             self.store_end = rows.position.file_end;
             if let Some(&(_, end)) = rows.rows.last() {
                 let file = match &mut store {

@@ -14,19 +14,35 @@ reb-api call get_events --read-only --endpoint-file "$ENDPOINT" \
   --param type=gap --param limit=20
 ```
 
-Each recipe works at the [permission level](local-coding-agents.md#permission-levels)
-it names: Read only, Ask for actions (or Auto-approve, the same tools), or Full
-access. `get_session_context` reports the connection's level in
-`mcp_admission`. Every Origin Trace feature and the operations behind it are
-in the [feature coverage table](agent-feature-coverage.md).
+Each recipe assumes a [permission level](local-coding-agents.md#permission-levels).
+`get_session_context` reports the connection's level in `mcp_admission`, and a
+call the level does not list is refused with the level that does.
+
+| Level | Recipes |
+| --- | --- |
+| Read only | 1 to 12, 23, 28 to 31, 36, and reading names in 26 |
+| Ask for actions, or Auto-approve (the same tools) | 13, 18 to 20, 25, saving names in 26 |
+| Full access, or `--allow-effects --allow-session-start` | 14 to 17 and 32 to 35, which act on a session the agent started |
+| Full access, or `--allow-content` | 21 and 22, the screenshot and page text in 33, and the handler source in 36; 27 needs `--allow-effects` too |
+
+24 is about Full access itself, and 37 gives each agent its own level.
+
+Below Full access a result never holds
+[captured content](../../protocol/http-api.md#withheld-content): source,
+bytecode, bodies, header and cookie values, page text, what the Console
+returned and an event's `payload` are `{"omitted":"content"}`. That is not a
+gap in the capture. Use the decoded fields beside them, or say which value is
+needed so the researcher can raise the level. Every Origin Trace feature and
+the operations behind it are in the
+[feature coverage table](agent-feature-coverage.md).
 
 Keep responses small. JSON over 128 KiB comes back from MCP as a structural
-summary (counts and shapes, no records), so filter first and use a `limit`
-around 20 to 50. Every filtered read returns `query`. Pass
-`query.next_before` as `before` for older matches and `query.next_after` as
-`after` for newer ones. `query.limited` means more matches exist past this
-page; `query.budget_exhausted` means the 64 MiB scan budget ended the page
-first.
+summary (counts and shapes, no records) whose `lower_to_inline` names the
+parameters to lower, so filter first and use a `limit` around 20 to 50. Every
+filtered read returns `query`. Pass `query.next_before` as `before` for older
+matches and `query.next_after` as `after` for newer ones. `query.limited` means
+more matches exist past this page; `query.budget_exhausted` means the 64 MiB
+scan budget ended the page first.
 
 ## 1. Confirm what you are connected to
 
@@ -132,8 +148,8 @@ get_events {"type": "wasm_dispatch_observation,wasm_guest_dispatch,wasm_guest_in
 ```
 
 Good: the samples in file order, each with `sequence_number`,
-`monotonic_time_ns`, `artifact_id` (the module), the hex `payload`, and
-`wasm_observation` when the type is `wasm_dispatch_observation` or
+`monotonic_time_ns`, `artifact_id` (the module), the hex `payload` (Full
+access), and `wasm_observation` when the type is `wasm_dispatch_observation` or
 `wasm_indirect_observation`. `status` `decoded` names `function_index`,
 `module_byte_offset`, `sample_index`, `js_invocation_state`, and
 `js_invocation_id`. A dispatch object also has `selector` and `table_count`.
@@ -141,8 +157,10 @@ An indirect object also has `table_index`, `slot`, `callee_function_index`,
 and `resolution` (`resolved`, `null`, `out-of-bounds`, `foreign`,
 `unresolved`). `status` `invalid` has no fields. A payload version other than
 1 or 2 is invalid in full, not a version-2 prefix. The hex remains, and the
-decode does not need an opcode workspace for that module. The
-payload layouts are in
+decode does not need an opcode workspace for that module. Guest records
+(`wasm_guest_dispatch`, `wasm_guest_invocation`) have no decoded field, so below
+Full access read their identifiers and times here and their opcodes with recipe
+13. The payload layouts are in
 [native Wasm dispatch](../../protocol/native-wasm-dispatch-v1.md#wire-contract)
 (event 17, and event 20 for `call_indirect`) and
 [native Wasm guest](../../protocol/native-wasm-guest-v1.md#capture-and-identity)
@@ -166,8 +184,8 @@ get_events {"type": "wasm_guest_dispatch", "parent_event_id": "123", "limit": 50
 ```
 
 The chain between activations, such as an outer dispatcher calling an inner
-one, is in the invocation payload (`parent_invocation_id` and
-`parent_dispatch_sequence_number`; see
+one, is in the invocation payload, which needs Full access
+(`parent_invocation_id` and `parent_dispatch_sequence_number`; see
 [parent activation](../../protocol/native-wasm-guest-v1.md#parent-activation-and-exact-outer-dispatch)).
 `native_guest_parent_unresolved` gaps mean a parent could not be linked;
 those records keep no invented parent.
@@ -178,8 +196,9 @@ those records keep no invented parent.
 get_events {"type": "gap", "limit": 50}
 ```
 
-`named_gaps` lists each `category` and `reason` with a count, and each gap
-record carries its reason as the hex payload. Reasons are fixed producer
+`named_gaps` lists each `category` and `reason` with a count at every level, for
+the part of the store the page scanned. Each gap record also carries its reason
+as the hex payload, which needs Full access. Reasons are fixed producer
 identifiers, for example:
 
 | Reason | Meaning |
@@ -290,9 +309,10 @@ get_origin_trace {"session_id": "42", "request_id": "91",
 
 The four values come from one event: `session_id`, `request_id`,
 `process_id` and `sequence_number`. Good: a `steps` chain back to the
-initiating script or frame. `empty`, `ambiguous` and `partial` are successful
-answers, not errors: report them and stop. Never substitute a URL or time
-match. `get_request_signal_profile` takes the same four values.
+initiating script or frame; a step's `value` needs Full access. `empty`,
+`ambiguous` and `partial` are successful answers, not errors: report them and
+stop. Never substitute a URL or time match. `get_request_signal_profile` takes
+the same four values.
 
 ## 11. Find the frame that loaded a host's scripts
 
@@ -331,9 +351,10 @@ can need longer: then the answer is a `vm-analysis-progress` document whose
 again, with `wait_ms` up to 60000; the analysis goes on in between.
 
 `state: unknown` with `reason: dispatch-samples-unavailable` means no
-dispatch samples were retained, not an empty program. Large documents come
-back as structural summaries; the Origin Trace VM Lab view shows the full
-workspace.
+dispatch samples were retained, not an empty program. Below Full access an
+opcode seen in the page is returned without the byte position it was read at,
+since the two together are the bytecode. Large documents come back as
+structural summaries; the Origin Trace VM Lab view shows the full workspace.
 
 ## 14. Start a session with capture options
 
@@ -478,9 +499,9 @@ native_console_action {"body": {"action": "evaluate", "session_id": "<session_id
 ```
 
 Good: `status: ok` with `type` and `text` (at most 8 KiB, `truncated`
-marked); the ancestor origins confirm which page holds the frame. For code
-that needs `await`, or to read the message of what it threw, evaluate through
-`runtime` instead:
+marked), which is what the page returned and so needs Full access; the ancestor
+origins confirm which page holds the frame. For code that needs `await`, or to
+read the message of what it threw, evaluate through `runtime` instead:
 
 ```text
 native_console_action {"body": {"action": "runtime", "session_id": "<session_id>",
@@ -495,9 +516,10 @@ still waits. Send the second until `runtime.status` is no longer `pending`.
 
 Console messages come from `runtime` with `{"operation": "poll"}`. `status:
 stale_target` means either another `target_id` than the one you connected to,
-or a document that navigated; its `text` says which and what to send next.
-`get_native_console` then shows `selection: {"status": "stale", ...}`. To
-switch frames, `stop` with the `session_id`, then `connect_live` again. A 409
+or a document that navigated. `get_native_console` then shows `selection:
+{"status": "stale", ...}` with a `message` that says what to send next, at
+every level. To switch frames, `stop` with the `session_id`, then
+`connect_live` again. A 409
 "already open" names the open `session_id` to stop.
 
 ## 19. Run a snippet before a child frame's own scripts
@@ -547,8 +569,9 @@ pattern, so i32 `-1` is `4294967295`. `ok` returns `memory` or `results`.
 `unknown_export`, `unknown_function`, `unknown_memory`, `signature_mismatch`,
 `stale_document`, and `instance_mismatch` have `entered: false`. A mismatch
 does not enter. `trap` and `did_not_return` have `entered: true` and no
-`results`. A stale document or a different instance is refused and does not
-change memory. These commands do not replace dispatch capture.
+`results`. Below Full access the memory bytes and result bits are withheld. A
+stale document or a different instance is refused and does not change memory.
+These commands do not replace dispatch capture.
 Details: [live Wasm instance commands](../../protocol/live-wasm-instance-v1.md).
 
 ## 21. Read source or a body in pages
@@ -574,7 +597,8 @@ named in its `get_events` records. For readable JavaScript, page
 JavaScript bodies. `replacements` counts bytes that were not UTF-8. At Full
 access header blocks and cookie lists read as text too, and
 `get_request_headers` and `get_request_cookies` return credential and cookie
-values; below it the blocks are refused and the values withheld.
+values; below it the text reads are not listed and every header and cookie value
+is withheld.
 
 ## 22. Find text across every retained file
 
@@ -804,6 +828,17 @@ arrives:
 ```text
 get_wasm_run_memory {"run_id": "<run_id>", "read": 0}
 get_wasm_run_memory {"run_id": "<run_id>", "read": 0, "start": 32768}
+```
+
+To see values while the function runs, name instructions by module byte offset.
+Each time one is reached, a row keeps the number it is about to choose by and
+the memory you name. This shows the words of an interpreter that decrypts its
+program as it goes, which no captured bytes hold; `tools/vmre.py rerun` asks for
+it and prints the program ([vmre](../../tools/vmre_kit/README.md)):
+
+```text
+run_wasm_function {..., "observe": {"sites": [15893], "memory": [{"offset": 0, "length": 4}]}}
+get_wasm_run_memory {"run_id": "<run_id>", "read": <observed.read>}
 ```
 
 `get_wasm_runs {"artifact_id": "9"}` returns the newest run whole. A record
@@ -1037,7 +1072,9 @@ Those of a list box are `option` nodes that are always there.
 
 When the page opens an alert, a confirm, a prompt or the question before
 leaving, the result that saw it has `dialog` with its `kind` and `title`, and
-everything that needs the page answers `dialog_open` until you answer it. The
+everything that needs the page answers `dialog_open` until you answer it, the
+Console included: `get_native_console` says `busy` with the dialog's name, and
+the same connection goes on once it is answered. The
 snapshot has its `message` too:
 
 ```text
@@ -1048,8 +1085,8 @@ browser_action {"body": {"action": "answer_dialog", "accept": true, "text": "Ada
 
 `accept` true presses OK (or Leave, or Reload) and `text` answers a prompt.
 Read the message before you accept: a confirm may delete something. After a
-`close_tab` or `reload` that left the page where it was, look for `dialog` with
-kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
+`navigate`, `close_tab` or `reload` that left the page where it was, look for
+`dialog` with kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
 permission request or a sign-in; ask the researcher to answer that one.
 
 Every `browser_action` result has `events_after`, the store position before
@@ -1073,9 +1110,34 @@ browser_action {"body": {"action": "close_tab", "index": 1}}
 
 `navigate` opens the page in a new tab and closes the one it replaced, so the
 new page has no back history; `previous_tab_kept` names why the old tab
-stayed, if it did. `back`, `forward` and `reload` press the browser's own menu
-items. The last tab is never closed (`state_conflict`); end the session
-instead. `dependency_unavailable` names the app that needs Accessibility (and,
+stayed, if it did. Both ways to open a page say in `page_state` what its tab
+shows: `loaded`, `loading`, `network_error` (then `ok` is false: check the
+address and that its server is up), `crashed` or `browser_page`. Each action
+says which tab is in front after it (`active_index`, `active_title`), so do not
+guess after `close_tab`: indexes after a closed tab move down by one. `back`,
+`forward` and `reload` press the browser's own menu items. The last tab is never
+closed (`state_conflict`); end the session instead.
+
+A sign-in or a payment often opens a popup window. The click that opened it
+answers `tabs_changed` true with `active_popup` true, and every browser tool
+then acts on the popup. Follow it, and when it closes itself the result that
+saw it names the page it came from:
+
+```text
+browser_action {"body": {"action": "click", "ref": "e14"}}
+get_browser_snapshot {"limit": 100}
+browser_action {"body": {"action": "switch_tab", "index": 1}}
+browser_action {"body": {"action": "close_tab", "index": 2}}
+```
+
+`switch_tab` goes back to the opener and leaves the popup open; `close_tab`
+closes it like a tab. `navigate` replaces what is in front, so a popup too.
+
+When someone closes the capture browser by hand, the session ends and its
+evidence stays. The next call says so with the session's folder, and
+`start_live_session` starts another one on the same connection.
+
+`dependency_unavailable` names the app that needs Accessibility (and,
 for the screenshot, Screen Recording); `state_conflict` on a ref means its
 element left the page, so take a new snapshot. Only act on the authorized
 target: these are real clicks and keys.
@@ -1109,8 +1171,9 @@ start and says a newer build is needed.
 Nothing turns it on for you: it is off unless you pass it, and an inherited
 `REB_COMPLETE_RECORDING` never reaches an agent session.
 `get_session_context` shows `capture_options.complete_recording: true`. That
-is a label, not a proof: read `get_session_summary` for gaps and drops, and
-treat the recording as complete only if it reports none.
+is a label, not a proof. The proof is `recording.verdict` of
+`list_recording_streams`: only `complete` means that every step of every thread
+is there. `reasons` says what is not.
 
 `light_recording: true` is the other experiment, under the same rules for targets.
 It records only what came into the page from outside and leaves the compilers on,
@@ -1142,7 +1205,8 @@ start_live_session {"url": "<the authorized page>", "fresh_profile": true}
 session_action {"body": {"action": "end", "confirm": true}}
 ```
 
-Keep the `session_dir` of each start and compare them in the shell:
+Keep the `session_dir` of each start (`~` is the home folder) and compare them
+in the shell:
 
 ```sh
 python3 tools/twin-runs.py "$LOW1" "$HIGH" --control "$LOW2" --control "$LOW3" --control "$LOW4"
@@ -1181,7 +1245,8 @@ get_recording_function_source {"stream": "1", "kind": "js", "id": "<function.id>
 `wait_ms` waits for the index; without it a large recording answers from
 part of itself and the answer says so in `incomplete`. Ask again while
 `index.wait.timed_out` is true. Each ranked row has `sequence_call` and, for
-JavaScript, `source_call`: pass their `arguments` as they stand.
+JavaScript, `source_call`: pass their `arguments` as they stand. `tools/vmre.py
+scan` and `trace` do all of this for you ([vmre](../../tools/vmre_kit/README.md)).
 
 The first `get_recording_dispatchers` ranks the places that chose between many
 handlers. Read the first few, not only the first: a parser or a tokenizer ranks
@@ -1214,8 +1279,15 @@ no one dispatcher; the ranking then lists several places with a part each.
 
 The [agent swarm playbook](agent-swarm-playbook.md) has the steps, the note
 format and the permission of each role. The
-[vmre kit](../../tools/vmre_kit/README.md) runs recipes 14, 21, 29, 30 and 36
-for one page as a few commands.
+[vmre kit](../../tools/vmre_kit/README.md) runs recipes 14, 21, 27, 29, 30 and 36
+for one page as a few commands. Start there: for an interpreter in JavaScript or
+in Wasm it lists the handlers with their code and writes out the guest program.
+
+```sh
+python3 tools/vmre.py scan     --endpoint-file FILE --permission full
+python3 tools/vmre.py handlers --endpoint-file FILE --permission full
+python3 tools/vmre.py program  --endpoint-file FILE --permission full
+```
 
 ## Response shapes at a glance
 

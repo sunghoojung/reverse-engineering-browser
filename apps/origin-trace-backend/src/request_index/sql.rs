@@ -5,7 +5,7 @@ use super::{
     query::{RequestQuery, TabScope, glob},
 };
 use crate::{
-    error::{Error, Result},
+    error::Result,
     index_db::{self, SqlResult},
 };
 use rusqlite::{Connection, OptionalExtension, types::Value as SqlValue};
@@ -104,11 +104,8 @@ CREATE TABLE IF NOT EXISTS counts(id INTEGER PRIMARY KEY CHECK (id = 0), malform
 INSERT OR IGNORE INTO counts VALUES (0, 0);
 ";
 
-fn unreadable(error: serde_json::Error) -> Error {
-    Error::new(
-        500,
-        format!("The request index holds an unreadable row: {error}"),
-    )
+fn decode(connection: &Connection, data: &[u8]) -> Result<Row> {
+    serde_json::from_slice(data).map_err(|_| index_db::distrust(connection))
 }
 
 pub(super) fn load(connection: &Connection, ordinal: i64) -> Result<Row> {
@@ -117,7 +114,7 @@ pub(super) fn load(connection: &Connection, ordinal: i64) -> Result<Row> {
         .sql()?
         .query_row([ordinal], |row| row.get(0))
         .sql()?;
-    serde_json::from_slice(&data).map_err(unreadable)
+    decode(connection, &data)
 }
 
 pub(super) fn load_id(connection: &Connection, id: &str) -> Result<Option<Row>> {
@@ -129,8 +126,7 @@ pub(super) fn load_id(connection: &Connection, id: &str) -> Result<Option<Row>> 
         .query_row([id], |row| row.get(0))
         .optional()
         .sql()?;
-    data.map(|data| serde_json::from_slice(&data).map_err(unreadable))
-        .transpose()
+    data.map(|data| decode(connection, &data)).transpose()
 }
 
 /// The row's own tab and its linked set's tabs; empty is a capture error.

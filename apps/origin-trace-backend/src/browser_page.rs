@@ -7,9 +7,10 @@
 //! performs the few actions this module chooses. There is no Chrome DevTools
 //! Protocol and no page JavaScript.
 //!
-//! Browser UI is touched in exactly four ways, each on an element the
-//! browser itself exposes: a tab in the tab strip is selected, a tab's own
-//! close button is pressed, the menu items with the fixed Back, Forward and
+//! Browser UI is touched in exactly five ways, each on an element the
+//! browser itself exposes: a tab in the tab strip is selected, a browser
+//! window is brought to the front, the own close button of a tab or of a
+//! popup window is pressed, the menu items with the fixed Back, Forward and
 //! Reload key equivalents are pressed, and a dialog the page's script opened
 //! is accepted or dismissed. Nothing types into the address bar, and the only
 //! free-form text that reaches a dialog is the answer to the page's own
@@ -28,12 +29,14 @@ mod dialog;
 mod menu;
 mod snapshot;
 mod tabs;
+mod titles;
 
 pub use actions::*;
 pub use dialog::*;
 pub use menu::*;
 pub use snapshot::*;
 pub use tabs::*;
+pub use titles::*;
 
 /// Network quiet: the store has had no new network record for `quiet`.
 /// `last_network` is when the last one was seen, or the wait's start.

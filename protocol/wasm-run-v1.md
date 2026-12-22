@@ -42,7 +42,8 @@ private exports for the target, for the start function when `run_start` is set,
 and for memory 0. Every other section is copied byte for byte. The record keeps
 `provenance.module_sha256` (the captured bytes) and `executed_module_sha256`
 (the copy). `function.byte_offset` and `function.byte_end` locate the target's
-body in the captured bytes.
+body in the captured bytes. A run that observes instructions changes the copy
+once more, as [below](#observed-instructions).
 
 Data and element segments initialize as usual. With `run_start` the start
 function runs first, under the same budget; otherwise `start_function.ran` is
@@ -77,6 +78,41 @@ memory `match`, and `all_match` (which also requires the outcome `returned`).
 One entry per read is all a test vector needs; a second would only repeat the
 question. It is not a disclosure control: an expectation is answered only to a
 caller that may read the run's values anyway (see below).
+
+## Observed instructions
+
+`memory_reads` show memory only after the call. `observe` shows it while the
+function runs, which is what an interpreter needs whose program is decrypted as
+it goes: no captured bytes hold the words its handlers see.
+
+```json
+{"observe": {"sites": [15893, 15710], "memory": [{"offset": 0, "length": 4}, {"offset": 32, "length": 4}]}}
+```
+
+`sites` are module byte offsets at which an instruction begins, as
+`get_wasm_pseudocode` and `get_recording_dispatchers` give them. Each time the
+run reaches one, before the instruction executes, it keeps one row: the index of
+the site, the number the instruction is about to choose by, and then the bytes
+of each `memory` region in order. The first two are 32-bit little-endian. The
+number is the operand of a `br_table`, `br_if`, `if` or `call_indirect`, and 0
+for any other instruction.
+
+The record's `observed` gives the number of `rows`, `row_bytes`, the `sha256` of
+them all, and for each site its `function_index`, `operator` and whether it
+`chooses`. `get_wasm_run_memory` returns the rows in pages as the read with the
+index `observed.read`, which is one past the request's own reads.
+
+The interpreter has no hook, so the copy that runs gets one: a function type
+after the module's types, a one-element table after its tables, a local after
+those of each observed function, and before each site a call through that table
+into the runner. No index the module uses moves, the call leaves the operand
+stack and memory as they were, and results are the same. It does cost fuel.
+
+A site that is no instruction of the module, or that is named twice, is refused
+with 400, and so is a region that does not fit the memory the module begins
+with. A run keeps at most 64 MiB of rows, as much as the largest memory it may
+have. One that reaches this stops as `observation_limit` with
+`observed.complete` false; every row before that is whole.
 
 ## Limits
 
@@ -174,6 +210,7 @@ dropped HTTP connection does not cancel the run or its storage.
 | `deadline_exceeded` | The wall-clock deadline was reached: before a call, between fuel slices, at an import call, or (phase `instantiate`) while the module was compiled and instantiated. |
 | `call_depth_exceeded` | The call depth or value stack limit was reached (`trap_kind: stack_overflow`). |
 | `memory_limit`, `table_limit` | A memory or table the module declares or imports exceeds its limit at instantiation, or a growth that must succeed was refused. |
+| `observation_limit` | The observed rows reached what a run keeps, so it stopped; the rows before that are whole. |
 | `instantiation_failed` | Instantiation failed for another reason, such as an out-of-bounds data segment. |
 | `memory_write_out_of_bounds` | A requested write does not fit memory 0; the target was not called. |
 
@@ -193,7 +230,7 @@ attempted call in order: `sequence`, `function_index`, `module`, `field`,
 `import_calls_total` and
 `import_calls_truncated`, `memory_pages_after`, `memory_reads` (status `read`,
 `out_of_bounds` or `no_memory`, with the `sha256` of the bytes read),
-`memory_snapshot`, `expectation`, the
+`memory_snapshot`, `observed`, `expectation`, the
 `request` as run (without its confirmation) and `provenance`: `artifact_id`,
 `module_sha256`, `module_byte_size`, `run_id_source`, `inputs_digest` (SHA-256 of the request
 without its confirmation), the interpreter and its version, the effective
@@ -257,7 +294,9 @@ several memories and tables, a function body over 200 KB, float results such
 as `1e300`, exact float spellings, the deadline at an import call, import
 results and records kept whole, overlapping and repeated reads stored once and
 read back in pages, an evicted run's memory removed with it, and inline reads
-of earlier records still paged. `tests/http/wasm_runs.rs` covers the
+of earlier records still paged, and observed instructions: the rows of a machine
+that decrypts its own program, unchanged results, the row limit and refused
+sites. `tests/http/wasm_runs.rs` covers the
 confirmation refusal, hash mismatch, contract shapes, storage and listing, that
 the captured bytes and manifest are unchanged after runs, a 2 MiB write and
 7 MiB of reads read back whole through HTTP and `reb-api`, and two runs at

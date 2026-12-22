@@ -1036,7 +1036,7 @@ client connected through `scripts/reb-api-mcp.sh` can run at the same level
 | **Read only** (default) | Structural reads | Nothing | Question, pins, structural results |
 | **Ask for actions** | Reads and actions | **Allow once** per action | The same |
 | **Auto-approve actions** | Reads and actions | Nothing; every call and result is in the transcript | The same |
-| **Full access** | Also content reads (`get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `export_requests_har`), offline runs of captured Wasm (`run_wasm_function`, `get_wasm_runs`, `get_wasm_run_memory`), store-path and draft reads, its own live sessions (`start_live_session`, `session_action`), and the browser tools on those sessions (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`; this loop passes text, so a screenshot's image is named, not shown) | Nothing | Also source, Wasm bytes and disassembly, VM bytecode, request and response bodies, cookie values and credential headers, and every content field of results |
+| **Full access** | Also content reads (`get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_recording_function_source`, `export_requests_har`), offline runs of captured Wasm (`run_wasm_function`, `get_wasm_runs`, `get_wasm_run_memory`), store-path and draft reads, its own live sessions (`start_live_session`, `session_action`), and the browser tools on those sessions (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`; this loop passes text, so a screenshot's image is named, not shown) | Nothing | Also source, Wasm bytes and disassembly, VM bytecode, request and response bodies, cookie values and credential headers, and every content field of results |
 
 Below Full access the tool server omits captured content from every result,
 and reads that return local store paths (`get_health`) or the researcher's own
@@ -1252,10 +1252,11 @@ Nothing goes to a model provider through the in-app agent while
 [data sharing](#settings) is off for the session. Otherwise, as
 the disclosure says: the question, excerpts the researcher pins, and every
 tool result, including its URLs, hosts, identifiers and counts. Tool calls and
-full results are visible in the transcript. Below Full access the level
-includes `--omit-content`, which makes every response structural: rows and
-identifiers stay, while source, bytecode, disassembly, bodies, and long
-strings do not. Those leave only when pinned. At Full access they leave
+full results are visible in the transcript. Below Full access every response
+is structural: rows, names and identifiers stay, while source, bytecode,
+disassembly, bodies, header and cookie values, page text and long strings do
+not ([withheld content](../../protocol/http-api.md#withheld-content)). Those
+leave only when pinned. At Full access they leave
 whenever the agent reads them, as the consent box says. The
 ChatGPT path stores nothing at OpenAI (`store: false`, with encrypted reasoning
 replayed from local history). Pins are bounded to 128 KiB each and 512 KiB per

@@ -66,13 +66,14 @@ impl App {
             let filter = artifact_query::ArtifactFilter::parse(&q)?;
             let cursor = event_query::cursor(&q)?;
             let root = self.options.artifacts.clone();
-            let (page, filter) = self
+            let ((page, left_out), filter) = self
                 .blocking(move || {
-                    artifact_query::read(&root, &filter, cursor, limit).map(|page| (page, filter))
+                    artifact_query::read(&root, &filter, cursor, limit).map(|read| (read, filter))
                 })
                 .await?;
             let mut result = json!({"count":page.records.len(),"artifact_receiver_configured":configured,"artifact_receiver_connected":connected});
-            result["query"] = artifact_query::query_document(&page, &filter, cursor, limit);
+            result["query"] =
+                artifact_query::query_document(&page, left_out, &filter, cursor, limit);
             result["artifacts"] = Value::Array(page.records);
             result
         };

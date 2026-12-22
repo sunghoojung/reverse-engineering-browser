@@ -314,6 +314,17 @@ const eventsOf = (id, records) => Array.from({length: records}, (_, sequence) =>
   assert(t.reads.some(url => url.startsWith('/api/requests?')), 'The window path starts the first index read');
 }
 {
+  // A row whose initiating script the backend had no time to read is asked for again, and only until it is there.
+  const t = indexFixture({holdIndex: true});
+  const asked = () => t.reads.filter(url => url.startsWith('/api/requests?')).length;
+  t.setIndexRows([{...t.row(0, 2), initiator: 'script', initiator_frame: {status: 'unresolved', reason: 'not_resolved_yet'}}]);
+  t.api.renderRequests(); t.releaseIndex(); await quiet();
+  assert.equal(asked(), 2, 'An answer with such a row is followed by another read');
+  t.setIndexRows([{...t.row(0, 2), initiator: 'script', initiator_frame: {status: 'unresolved', reason: 'source_not_retained'}}]);
+  t.releaseIndex(); await quiet();
+  assert.equal(asked(), 2, 'A settled row ends them');
+}
+{
   // H1: a store read for row A does not retake the selection after row B was chosen.
   const t = indexFixture({windowCount: 2});
   t.state.requests = t.state.nativeRequests = t.state.nativeRequests.map(request => ({...request, events: [{}, {}], details: [], origin: 'live'}));

@@ -124,7 +124,8 @@ for(const native of [false,true]){
   const copies=h.clips.length;
   h.setHarAnswer({status:200,body:{log:{entries:[],_reb:{complete:false,error:'the row could not be read'}}}});await f.submit.click();assert.equal(h.clips.length,copies);assert.match(f.status.textContent,/the row could not be read/);
   h.setHarAnswer({status:200,body:{log:{entries:[{}],_reb:{complete:false,error:null,incomplete_entries:1}}}});await f.submit.click();assert.equal(h.clips.length,copies+1);assert.match(f.status.textContent,/Copied locally\. 1 entry lacks something/);
-  h.setHarAnswer({status:404,body:{error:'No request row has ID R7'}});await f.submit.click();assert.equal(h.clips.length,copies+1);assert.match(f.status.textContent,/No request row has ID R7/);
+  h.setHarAnswer({status:200,body:{log:{entries:[{}],_reb:{complete:false,error:null,incomplete_entries:0,index:{malformed_records:'1'}}}}});await f.submit.click();assert.match(f.status.textContent,/Copied locally\. The request index .*could not read some of its records, so requests may be missing/);
+  h.setHarAnswer({status:404,body:{error:'No request row has ID R7'}});await f.submit.click();assert.equal(h.clips.length,copies+2);assert.match(f.status.textContent,/No request row has ID R7/);
   h.setHarAnswer({status:200,body:{log:{entries:[{}],_reb:{complete:true}}}});
   h.set('scope','list');assert.equal(f.destination.value,'save','The list moves the destination back to a file');
   h.workflow.close();

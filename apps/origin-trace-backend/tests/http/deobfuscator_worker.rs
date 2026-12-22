@@ -4,12 +4,10 @@ use crate::support::source_facts::{
     put_source_facts_artifact, source_fact_rows, source_facts_worker, uncached,
 };
 use crate::support::{Server, assert_contract_response};
+#[cfg(unix)]
+use crate::support::{worker_started, worker_stopped};
 use serde_json::{Value, json};
-use std::{
-    path::Path,
-    process::Command,
-    time::{Duration, Instant},
-};
+use std::{path::Path, process::Command, time::Duration};
 
 #[cfg(unix)]
 #[tokio::test]
@@ -71,7 +69,7 @@ async fn source_facts_queue_behind_the_worker_and_stop_when_the_request_goes_awa
     let started = directory.path().join("started");
     let worker = source_facts_worker(
         directory.path(),
-        &format!("printf $$ > '{}'; /bin/sleep 60", started.display()),
+        &format!("printf $$ > '{}'; /bin/sleep 600", started.display()),
     );
     let server =
         Server::start_with_args(&["--deobfuscator".into(), worker.display().to_string()]).await;
@@ -82,19 +80,7 @@ async fn source_facts_queue_behind_the_worker_and_stop_when_the_request_goes_awa
         server.url
     );
     let facts = tokio::spawn(async move { client.get(url).send().await });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let pid = loop {
-        if let Ok(pid) = std::fs::read_to_string(&started)
-            && !pid.is_empty()
-        {
-            break pid;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "Source facts worker did not start"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
+    let pid = worker_started(&started, &facts).await;
     // A second analysis waits for the worker instead of being refused.
     let client = server.client.clone();
     let url = format!("{}/api/deobfuscation?artifact_id=7", server.url);
@@ -104,22 +90,7 @@ async fn source_facts_queue_behind_the_worker_and_stop_when_the_request_goes_awa
     // There is no deadline: the analysis runs until its request goes away,
     // which stops the worker and lets the queue move on.
     facts.abort();
-    let alive = |pid: &str| {
-        Command::new("/bin/kill")
-            .args(["-0", pid.trim()])
-            .stderr(std::process::Stdio::null())
-            .status()
-            .unwrap()
-            .success()
-    };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while alive(&pid) {
-        assert!(
-            Instant::now() < deadline,
-            "The abandoned facts worker kept running"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    worker_stopped(&pid).await;
     // The fake worker answers nothing but facts, so the queued request ends.
     assert_eq!(queued.await.unwrap().status(), 502);
 }

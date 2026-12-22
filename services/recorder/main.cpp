@@ -237,7 +237,7 @@ rec::RecorderReply Handle(rec::Recorder& recorder,
       break;
     }
     case rec::RecorderRequestKind::kRelease:
-      recorder.Release(request.owner);
+      recorder.Release(request.owner, request.unused == 1);
       owners.erase(request.owner);
       break;
     case rec::RecorderRequestKind::kAnnounce:
@@ -296,8 +296,9 @@ void ServeConnection(const int raw_descriptor, rec::Recorder& recorder) {
   }
   // The browser is gone or finished: rings no thread claimed are of no use.
   // Rings a thread claimed stay, and the recorder seals them from the ring.
+  // Nobody said of these processes that they never got a page.
   for (const std::uint64_t owner : owners) {
-    recorder.Release(owner);
+    recorder.Release(owner, false);
   }
 }
 

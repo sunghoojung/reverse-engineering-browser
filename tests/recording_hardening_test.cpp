@@ -190,7 +190,7 @@ void TestLateClaimFindsNoRing() {
   const std::unique_ptr<MappedRing> claimed = ClaimRing(first[1]);
   PutStream(claimed->view, 40, true);
   MarkEnded(*claimed);
-  recorder->Release(1);
+  recorder->Release(1, false);
   Check(!RingProducer::TryClaim(unclaimed->view, static_cast<std::uint32_t>(getpid()), 2,
                                 kThreadMain),
         "a ring released unclaimed cannot be claimed any more, though its page holds the file");

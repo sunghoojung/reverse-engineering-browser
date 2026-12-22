@@ -145,6 +145,13 @@ Before running:
 While running, at the word that needs it:
 
 - a value the stream marks as not kept, when the page is about to receive it;
+- an object type that this program's V8 numbers differently from the browser's.
+  The build arguments of the two decide the numbers, so build the program in the
+  source tree of the browser that recorded;
+- a stack overflow that the recorded page met while entering a function, when the
+  replay runs out at one of V8's earlier checks instead. Which check a recorded
+  page reached depends on how its process was laid out, so one program's
+  recordings can replay and another's be refused;
 - memory shared with another thread, and dropped crossings;
 - a second global in one thread, such as a frame of the same site;
 - a Wasm module the browser compiled or started itself;

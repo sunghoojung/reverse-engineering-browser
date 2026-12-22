@@ -3063,10 +3063,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..057e2402
+index 00000000..8bf27303
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2238 @@
+@@ -0,0 +1,2250 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3264,6 +3264,10 @@ index 00000000..057e2402
 +      }
 +      case reb::kRecordCallback:
 +        questions_[static_cast<uint32_t>(record.payload & 0xffff)].push_back(at);
++        if ((record.payload & 0xffff) == 16 && !record.words.empty() &&
++            Is(record.words[0], Tag::kObject)) {
++          access_checked_.insert(reb::ObjectNumber(record.words[0]));
++        }
 +        break;
 +      default:
 +        break;
@@ -3531,6 +3535,14 @@ index 00000000..057e2402
 +  }
 +  switch (entity.kind) {
 +    case EntityKind::kHostObject:
++      // A nameless one that nothing asks a name of, that no access check was
++      // asked about and that no interface made is a v8::External: to the page,
++      // an object with nothing in it.
++      if ((entity.name.empty() || entity.name.front() != '"') &&
++          access_checked_.count(number) == 0) {
++        return bind(v8::External::New(isolate_, this,
++                                      v8::kExternalPointerTypeTagDefault));
++      }
 +      Refuse("the page gets a host object of class " +
 +                 (name.empty() ? "(none)" : name) +
 +                 ", which the global has no interface for",
@@ -5307,10 +5319,10 @@ index 00000000..057e2402
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..327ab890
+index 00000000..67fa392a
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,340 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5623,6 +5635,7 @@ index 00000000..327ab890
 +  // Objects whose names were asked for, by number. A nameless one is the window
 +  // of another site.
 +  std::set<uint64_t> asked_by_name_;
++  std::set<uint64_t> access_checked_;  // objects behind an access check
 +  std::set<uint64_t> globals_;  // the windows' own global objects
 +  std::map<uint64_t, v8::Global<v8::Private>> privates_;
 +  std::vector<std::shared_ptr<v8::BackingStore>> kept_;
@@ -5652,10 +5665,10 @@ index 00000000..327ab890
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..e4b604ba
+index 00000000..e9d04409
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,838 @@
+@@ -0,0 +1,891 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6076,6 +6089,56 @@ index 00000000..e4b604ba
 +  return static_cast<size_t>(static_cast<ptrdiff_t>(word) - shift_);
 +}
 +
++// A word that differs only in a V8 instance type, which the recorder keeps for
++// an object whose content it does not describe: the two V8s number their types
++// differently. Says how, or nothing.
++// A function whose frame does not fit is unwound before it is entered. The
++// replay forces the recorded overflow at whichever check comes first, and V8 has
++// checks before that one which the recorded run passed.
++std::string Session::OverflowedDeeper(size_t at) const {
++  if (at + 1 >= expected_.words.size()) return std::string();
++  const uint64_t header = expected_.words[at];
++  if ((header & Recorder::kRecordBit) == 0 ||
++      static_cast<Kind>((header >> Recorder::kRecordKindShift) & 0x3f) !=
++          Kind::kJsUnwind ||
++      (header & Recorder::kMaxPayload) != 0 ||
++      (expected_.words[at + 1] >> 32) != 0) {
++    return std::string();
++  }
++  for (const Cut& cut : cuts_) {
++    if (cut.overflow && cut.end == at) {
++      return "the recorded page ran out of stack while entering a function, and "
++             "the replay ran out at an earlier check of V8's, before that "
++             "function";
++    }
++  }
++  return std::string();
++}
++
++std::string Session::OtherTypes(size_t at, uint64_t replayed) const {
++  if (at == 0 || at >= expected_.words.size()) return std::string();
++  const uint64_t recorded = expected_.words[at];
++  const uint64_t before = expected_.words[at - 1];
++  const bool descriptor =
++      (before & Recorder::kRecordBit) != 0 &&
++      ((before >> Recorder::kRecordKindShift) & 0x3f) == reb::kRecordEntity &&
++      ((recorded >> 48) & reb::kEntityUnsupportedContent) != 0;
++  const bool not_kept =
++      reb::CellTag(recorded) == static_cast<uint8_t>(reb::Tag::kNotKept) &&
++      ((recorded >> 48) & 0xff) ==
++          static_cast<uint64_t>(reb_input::NotKeptReason::kUnsupported);
++  if ((!descriptor && !not_kept) || (recorded >> 32) != (replayed >> 32) ||
++      recorded == replayed) {
++    return std::string();
++  }
++  return "this program's V8 numbers its object types differently from the one "
++         "that recorded: type " +
++         std::to_string(recorded & 0xffffffff) + " there is " +
++         std::to_string(replayed & 0xffffffff) +
++         " here. Build reb-replay in the source tree of the browser that "
++         "recorded, with its build arguments";
++}
++
 +void Session::Compare() {
 +  const size_t finished = finished_.load(std::memory_order_relaxed);
 +  while (compared_ < finished) {
@@ -6095,11 +6158,14 @@ index 00000000..e4b604ba
 +      taken_ = taken;
 +    } else {
 +      const bool more = next_ < expected_.words.size();
-+      const bool acts =
-+          more && LeadsToAnActOfTheEmbedder(expected_.words, next_);
++      std::string cannot = OtherTypes(next_, word);
++      if (cannot.empty()) cannot = OverflowedDeeper(next_);
++      const bool acts = cannot.empty() && more &&
++                        LeadsToAnActOfTheEmbedder(expected_.words, next_);
 +      Outcome outcome =
-+          At(acts ? Verdict::kRefused : Verdict::kLeft,
-+             acts   ? "the browser acted in the middle of page code, in a hook "
++          At(acts || !cannot.empty() ? Verdict::kRefused : Verdict::kLeft,
++             !cannot.empty() ? cannot.c_str()
++             : acts ? "the browser acted in the middle of page code, in a hook "
 +                      "or an interrupt that the recording does not say how to "
 +                      "repeat"
 +             : more ? "the replay wrote another word than the recording has"
@@ -6496,10 +6562,10 @@ index 00000000..e4b604ba
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
 new file mode 100644
-index 00000000..e9c7f90d
+index 00000000..140c9de9
 --- /dev/null
 +++ b/src/reb-replay/session.h
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,208 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6662,6 +6728,8 @@ index 00000000..e9c7f90d
 +  // Compares the words finished so far; ends the replay where one differs.
 +  void Compare();
 +  bool Consume(uint64_t word, size_t* at, int* taken) const;
++  std::string OtherTypes(size_t at, uint64_t replayed) const;
++  std::string OverflowedDeeper(size_t at) const;
 +  [[noreturn]] void End(const Outcome& outcome);
 +  Outcome At(Verdict verdict, const std::string& why, size_t at) const;
 +  std::string PlaceOf(size_t at) const;
@@ -8328,10 +8396,17 @@ index 4a0a1aeb..28bd340d 100644
    i::FlagScope<bool> lazy_source_positions_;
  };
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
-index c40acf33..3852dd08 100644
+index c40acf33..96153123 100644
 --- a/test/cctest/test-reb-host-inputs.cc
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -53,6 +53,9 @@
+@@ -48,11 +48,16 @@
+ #include "include/v8-template.h"
+ #include "include/v8-typed-array.h"
+ #include "include/v8-wasm.h"
++#include "include/libplatform/libplatform.h"
++#include "src/init/v8.h"
+ #include "src/execution/isolate.h"
+ #include "src/execution/reb-host-inputs-format.h"
  #include "src/execution/reb-host-inputs.h"
  #include "src/execution/reb-recorder.h"
  #include "src/flags/flags.h"
@@ -8341,7 +8416,7 @@ index c40acf33..3852dd08 100644
  #include "test/cctest/cctest.h"
  #include "test/common/flag-utils.h"
  
-@@ -64,6 +67,17 @@ namespace {
+@@ -64,6 +69,17 @@ namespace {
  
  using Recorder = i::RebRecorder;
  namespace reb = i::reb_input;
@@ -8359,7 +8434,7 @@ index c40acf33..3852dd08 100644
  
  // --- The stream ----------------------------------------------------------------
  
-@@ -108,69 +122,6 @@ class RebRing final : public v8::NativeRecordingSink {
+@@ -108,69 +124,6 @@ class RebRing final : public v8::NativeRecordingSink {
    std::vector<uint64_t> words_;
  };
  
@@ -8429,7 +8504,7 @@ index c40acf33..3852dd08 100644
  std::string Show(const HostRecord& record);
  void ShowStream(const Stream& stream, const char* why);
  
-@@ -182,138 +133,6 @@ void ShowStream(const Stream& stream, const char* why);
+@@ -182,138 +135,6 @@ void ShowStream(const Stream& stream, const char* why);
      CHECK(condition);                            \
    } while (false)
  
@@ -8568,7 +8643,7 @@ index c40acf33..3852dd08 100644
  struct CallRecord {
    uint32_t kind = 0;
    uint64_t callback = 0;
-@@ -374,33 +193,6 @@ EnterRecord ParseEnter(const Stream& stream, const HostRecord& record) {
+@@ -374,33 +195,6 @@ EnterRecord ParseEnter(const Stream& stream, const HostRecord& record) {
    return enter;
  }
  
@@ -8602,7 +8677,7 @@ index c40acf33..3852dd08 100644
  const HostRecord* FindEntity(const Stream& stream, uint64_t number) {
    for (const HostRecord& record : stream.records) {
      if (record.kind == reb::kRecordEntity && record.payload == number) {
-@@ -519,6 +311,10 @@ v8::Local<v8::String> Str(v8::Isolate* isolate, const char* text) {
+@@ -519,6 +313,10 @@ v8::Local<v8::String> Str(v8::Isolate* isolate, const char* text) {
  //   $REB_JS_STREAM_DIR/host-inputs-<name>/streams/1/0.rebr, ...  chunk files
  //   marks.txt                                          empty: no mark() here
  //   scripts/<id>.js                                    the scripts of Run()
@@ -8613,7 +8688,7 @@ index c40acf33..3852dd08 100644
  // The layout is the stored-file layout of the contract
  // (protocol/native-recording-stream-v1.md). Scripts that eval, Function, a
  // module or a dynamic import made have no file; the stream holds their text.
-@@ -543,7 +339,9 @@ void WriteWholeFile(const std::string& path, const void* data, size_t size) {
+@@ -543,7 +341,9 @@ void WriteWholeFile(const std::string& path, const void* data, size_t size) {
  
  void WriteRecording(const std::string& name,
                      const std::vector<uint64_t>& finished,
@@ -8624,7 +8699,7 @@ index c40acf33..3852dd08 100644
    const char* directory = std::getenv("REB_JS_STREAM_DIR");
    if (directory == nullptr || *directory == '\0') return;
    std::string safe = "host-inputs-";
-@@ -584,6 +382,14 @@ void WriteRecording(const std::string& name,
+@@ -584,6 +384,14 @@ void WriteRecording(const std::string& name,
      if (words.empty()) break;
    }
    WriteWholeFile(base + "/marks.txt", "", 0);
@@ -8639,7 +8714,7 @@ index c40acf33..3852dd08 100644
    for (const auto& source : sources) {
      WriteWholeFile(base + "/scripts/" + std::to_string(source.first) + ".js",
                     source.second.data(), source.second.size());
-@@ -593,7 +399,8 @@ void WriteRecording(const std::string& name,
+@@ -593,7 +401,8 @@ void WriteRecording(const std::string& name,
  #else
  
  void WriteRecording(const std::string&, const std::vector<uint64_t>&,
@@ -8649,7 +8724,7 @@ index c40acf33..3852dd08 100644
  
  #endif  // V8_OS_POSIX
  
-@@ -632,14 +439,13 @@ class Watchdog final {
+@@ -632,14 +441,13 @@ class Watchdog final {
    std::thread thread_;
  };
  
@@ -8670,7 +8745,7 @@ index c40acf33..3852dd08 100644
          turbofan_(&i::v8_flags.turbofan, recording ? false : i::v8_flags.turbofan),
          maglev_(&i::v8_flags.maglev, recording ? false : i::v8_flags.maglev),
          fast_api_(&i::v8_flags.turbo_fast_api_calls, false),
-@@ -657,7 +463,72 @@ class RebHost final {
+@@ -657,7 +465,72 @@ class RebHost final {
                          recording ? false : i::v8_flags.flush_bytecode),
          lazy_source_positions_(
              &i::v8_flags.enable_lazy_source_positions,
@@ -8744,7 +8819,7 @@ index c40acf33..3852dd08 100644
      records_ = recording;
      v8::Isolate::CreateParams params;
      params.array_buffer_allocator = CcTest::array_buffer_allocator();
-@@ -673,6 +544,7 @@ class RebHost final {
+@@ -673,6 +546,7 @@ class RebHost final {
    void Dispose() {
      if (isolate_ == nullptr) return;
      context_.Reset();
@@ -8752,7 +8827,7 @@ index c40acf33..3852dd08 100644
      resolver_.Reset();
      isolate_->Dispose();
      isolate_ = nullptr;
-@@ -697,6 +569,7 @@ class RebHost final {
+@@ -697,6 +571,7 @@ class RebHost final {
                    v8::FunctionTemplate::New(isolate_, function.callback));
      }
      if (extra != nullptr) extra(isolate_, global);
@@ -8760,7 +8835,7 @@ index c40acf33..3852dd08 100644
      context_.Reset(isolate_, v8::Context::New(isolate_, nullptr, global));
    }
  
-@@ -731,8 +604,10 @@ class RebHost final {
+@@ -731,8 +606,10 @@ class RebHost final {
    // that reads every recording back (REB_JS_STREAM_DIR; nothing is written
    // without it). It is the last thing a test does with the host: no word is
    // recorded after it. |test| is the name of the test function (__func__) or a
@@ -8773,7 +8848,7 @@ index c40acf33..3852dd08 100644
      const char* directory = std::getenv("REB_JS_STREAM_DIR");
      if (directory == nullptr || *directory == '\0') return;
      if (!records_ || isolate_ == nullptr) return;
-@@ -740,7 +615,38 @@ class RebHost final {
+@@ -740,7 +617,38 @@ class RebHost final {
      records_ = false;
      std::string name = test;
      if (name.rfind("TestRebHost", 0) == 0) name = name.substr(11);
@@ -8813,7 +8888,7 @@ index c40acf33..3852dd08 100644
    }
  
    v8::Global<v8::Promise::Resolver>& resolver() { return resolver_; }
-@@ -749,23 +655,14 @@ class RebHost final {
+@@ -749,23 +657,14 @@ class RebHost final {
   private:
    Watchdog watchdog_;
    RebRing ring_;
@@ -8840,7 +8915,7 @@ index c40acf33..3852dd08 100644
    v8::Global<v8::Promise::Resolver> resolver_;
  };
  
-@@ -1837,6 +1734,116 @@ UNINITIALIZED_TEST(RebHostTemplateObjectsAndTheirAccessors) {
+@@ -1837,6 +1736,116 @@ UNINITIALIZED_TEST(RebHostTemplateObjectsAndTheirAccessors) {
    host.DumpRecording(__func__);
  }
  
@@ -8957,7 +9032,7 @@ index c40acf33..3852dd08 100644
  // --- What V8 asks the embedder -----------------------------------------------------
  
  namespace {
-@@ -1915,6 +1922,8 @@ std::vector<CompileReport>* g_compile_reports = nullptr;
+@@ -1915,6 +1924,8 @@ std::vector<CompileReport>* g_compile_reports = nullptr;
  bool CompileReportsEnabled() { return true; }
  
  void ObserveCompile(const v8::CompiledScript& script) {
@@ -8966,7 +9041,7 @@ index c40acf33..3852dd08 100644
    const Stream so_far = DecodeStream(g_host->Words());
    size_t questions = 0;
    for (const HostRecord* record : OfKind(so_far, reb::kRecordCallback)) {
-@@ -3362,836 +3371,50 @@ UNINITIALIZED_TEST(RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder) {
+@@ -3362,837 +3373,82 @@ UNINITIALIZED_TEST(RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder) {
  
  // --- Replay ----------------------------------------------------------------------------
  //
@@ -9725,7 +9800,16 @@ index c40acf33..3852dd08 100644
 -  // original had, so the entities of callbacks are numbered the same way.
 -  static constexpr int kMadeFunction = 17;
 -  static v8::FunctionCallback ReplayFor(int function);
--
++// The words of a recording as the embedder leaves them: ended.
++std::vector<uint64_t> Ended(std::vector<uint64_t> words) {
++  // The word in progress, which RebHost::Words gives last.
++  if (words.back() == Recorder::kEmptyBits) words.pop_back();
++  const uint64_t end = words.size();
++  words.push_back(Recorder::Header(v8::NativeRecordKind::kStreamEnd, 1, 1));
++  words.push_back(end);
++  return words;
++}
+ 
 - private:
 -  const Stream& stream_;
 -  std::vector<std::string> sources_;
@@ -9747,14 +9831,23 @@ index c40acf33..3852dd08 100644
 -  std::map<uint32_t, std::vector<size_t>> callbacks_;
 -  std::map<uint32_t, size_t> callback_taken_;
 -};
--
++[[noreturn]] void EndedEarly(const replay::Outcome& outcome) {
++  FATAL("the replay ended at word %zu: %s, recorded %s, replayed %s; %s",
++        outcome.at, outcome.why.c_str(), Hex(outcome.recorded, 16).c_str(),
++        Hex(outcome.replayed, 16).c_str(), outcome.place.c_str());
++}
+ 
 -// Distinct functions with distinct code: V8 names an embedder function by its
 -// address, and a linker that folds equal functions would make one of many.
 -template <int N>
 -void ReplayFunction(const Info& info) {
 -  g_replayer->Answer(info, N);
--}
--
++// A function of the page's global that the recording answers.
++v8::Local<v8::FunctionTemplate> Replayed(v8::Isolate* isolate, int number) {
++  return v8::FunctionTemplate::New(isolate, replay::Replayer::Call,
++                                   v8::Int32::New(isolate, number));
+ }
+ 
 -#define REB_REPLAY_ENTRY(n) ReplayFunction<n>
 -v8::FunctionCallback Replayer::ReplayFor(int function) {
 -  static const v8::FunctionCallback table[] = {
@@ -9767,24 +9860,32 @@ index c40acf33..3852dd08 100644
 -      REB_REPLAY_ENTRY(18), REB_REPLAY_ENTRY(19)};
 -  CHECK_LT(function, static_cast<int>(std::size(table)));
 -  return table[function];
-+// The words of a recording as the embedder leaves them: ended.
-+std::vector<uint64_t> Ended(std::vector<uint64_t> words) {
-+  // The word in progress, which RebHost::Words gives last.
-+  if (words.back() == Recorder::kEmptyBits) words.pop_back();
-+  const uint64_t end = words.size();
-+  words.push_back(Recorder::Header(v8::NativeRecordKind::kStreamEnd, 1, 1));
-+  words.push_back(end);
-+  return words;
++// The functions of the page's global, in the order the embedder's are, and the
++// class with its method.
++void InstallReplayed(v8::Isolate* isolate,
++                     v8::Local<v8::ObjectTemplate> global) {
++  int number = 0;
++  for (const NamedCallback& real : CommonFunctions()) {
++    global->Set(isolate, real.name, Replayed(isolate, number++));
++  }
++  v8::Local<v8::FunctionTemplate> counter = Replayed(isolate, number++);
++  counter->SetClassName(Str(isolate, "Counter"));
++  counter->InstanceTemplate()->SetInternalFieldCount(1);
++  counter->PrototypeTemplate()->Set(isolate, "inc", Replayed(isolate, number));
++  global->Set(isolate, "Counter", counter);
++  global->Set(isolate, "hostRemoteWindow", Replayed(isolate, ++number));
  }
 -#undef REB_REPLAY_ENTRY
  
 -v8::ModifyCodeGenerationFromStringsResult ReplayModify(
 -    v8::Local<v8::Context>, v8::Local<v8::Value>, bool) {
 -  return g_replayer->AnswerModify();
-+[[noreturn]] void EndedEarly(const replay::Outcome& outcome) {
-+  FATAL("the replay ended at word %zu: %s, recorded %s, replayed %s; %s",
-+        outcome.at, outcome.why.c_str(), Hex(outcome.recorded, 16).c_str(),
-+        Hex(outcome.replayed, 16).c_str(), outcome.place.c_str());
++// Another site's window, of which only names can be asked: the embedder
++// answers each with its length.
++v8::Intercepted RemoteName(v8::Local<v8::Name> name,
++                           const v8::PropertyCallbackInfo<v8::Value>& info) {
++  info.GetReturnValue().Set(name.As<v8::String>()->Length());
++  return v8::Intercepted::kYes;
  }
  
 -v8::MaybeLocal<v8::Promise> ReplayImport(v8::Local<v8::Context>,
@@ -9793,47 +9894,58 @@ index c40acf33..3852dd08 100644
 -                                         v8::Local<v8::String>,
 -                                         v8::Local<v8::FixedArray>) {
 -  return g_replayer->AnswerImport();
-+// A function of the page's global that the recording answers.
-+v8::Local<v8::FunctionTemplate> Replayed(v8::Isolate* isolate, int number) {
-+  return v8::FunctionTemplate::New(isolate, replay::Replayer::Call,
-+                                   v8::Int32::New(isolate, number));
++bool NoAccess(v8::Local<v8::Context>, v8::Local<v8::Object>,
++              v8::Local<v8::Value>) {
++  return false;
  }
  
- // The functions of the page's global, in the order the embedder's are, and the
+-// The functions of the page's global, in the order the embedder's are, and the
 -// class with its methods. Function 17 is the one the embedder makes.
 -std::vector<NamedCallback> ReplayFunctions() {
 -  std::vector<NamedCallback> functions;
 -  int index = 0;
-+// class with its method.
-+void InstallReplayed(v8::Isolate* isolate,
-+                     v8::Local<v8::ObjectTemplate> global) {
-+  int number = 0;
-   for (const NamedCallback& real : CommonFunctions()) {
+-  for (const NamedCallback& real : CommonFunctions()) {
 -    functions.push_back({real.name, Replayer::ReplayFor(index++)});
-+    global->Set(isolate, real.name, Replayed(isolate, number++));
-   }
+-  }
 -  return functions;
--}
--
++void HostRemoteWindow(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::ObjectTemplate> window = v8::ObjectTemplate::New(isolate);
++  window->SetAccessCheckCallbackAndHandler(
++      NoAccess, v8::NamedPropertyHandlerConfiguration(RemoteName),
++      v8::IndexedPropertyHandlerConfiguration());
++  info.GetReturnValue().Set(
++      v8::Context::NewRemoteContext(isolate, window).ToLocalChecked());
+ }
+ 
 -constexpr int kReplayCounterNew = 15;
 -constexpr int kReplayCounterInc = 16;
--
++bool NoCustomDescriptors(v8::Local<v8::Context>) { return false; }
+ 
 -void InstallCounterReplay(v8::Isolate* isolate,
 -                          v8::Local<v8::ObjectTemplate> global) {
 -  v8::Local<v8::FunctionTemplate> counter = v8::FunctionTemplate::New(
 -      isolate, Replayer::ReplayFor(kReplayCounterNew));
-+  v8::Local<v8::FunctionTemplate> counter = Replayed(isolate, number++);
-   counter->SetClassName(Str(isolate, "Counter"));
-   counter->InstanceTemplate()->SetInternalFieldCount(1);
+-  counter->SetClassName(Str(isolate, "Counter"));
+-  counter->InstanceTemplate()->SetInternalFieldCount(1);
 -  counter->PrototypeTemplate()->Set(
 -      isolate, "inc",
 -      v8::FunctionTemplate::New(isolate,
 -                                Replayer::ReplayFor(kReplayCounterInc)));
-+  counter->PrototypeTemplate()->Set(isolate, "inc", Replayed(isolate, number));
-   global->Set(isolate, "Counter", counter);
+-  global->Set(isolate, "Counter", counter);
++// The tasks V8 posts to the thread, among them the end of a compilation.
++bool RunTask(v8::Isolate* isolate) {
++  return v8::platform::PumpMessageLoop(i::V8::GetCurrentPlatform(), isolate);
  }
  
-@@ -4204,6 +3427,7 @@ struct Scenario {
+ // A scenario: scripts the embedder runs in turn, and what the machine says.
+@@ -4200,10 +3456,13 @@ struct Scenario {
+   std::string name;
+   std::vector<std::string> sources;
+   uint64_t seed = 1;
++  // Whether V8 is left to run its tasks after each script.
++  bool tasks = false;
+ };
  
  struct Outcome {
    std::vector<std::string> results;
@@ -9841,15 +9953,37 @@ index c40acf33..3852dd08 100644
    Stream stream;
  };
  
-@@ -4221,6 +3445,7 @@ Outcome RunReal(const Scenario& scenario) {
+@@ -4211,16 +3470,28 @@ Outcome RunReal(const Scenario& scenario) {
+   FakeSource source(scenario.seed);
+   RebHost host(true, &source, 1 << 16);
+   CurrentHost current(&host);
+-  host.Open(CommonFunctions(), InstallCounter);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  // Kept after the others, whose places the replay numbers them by.
++  functions.push_back({"hostRemoteWindow", HostRemoteWindow});
++  host.Open(functions, InstallCounter);
+   {
+     v8::Isolate::Scope isolate_scope(host.isolate());
+     host.isolate()->SetModifyCodeGenerationFromStringsCallback(ModifyCode);
+     host.isolate()->SetHostImportModuleDynamicallyCallback(ImportCallback);
++    host.isolate()->SetWasmCustomDescriptorsEnabledCallback(
++        NoCustomDescriptors);
+   }
+   Outcome outcome;
    for (const std::string& source_text : scenario.sources) {
      outcome.results.push_back(host.Run(source_text));
++    if (!scenario.tasks) continue;
++    v8::Isolate::Scope isolate_scope(host.isolate());
++    for (int i = 0; i < 200; ++i) {
++      if (RunTask(host.isolate())) continue;
++      v8::base::OS::Sleep(v8::base::TimeDelta::FromMilliseconds(1));
++    }
    }
 +  outcome.words = host.Words();
    outcome.stream = host.Decode();
    // What the replay answers from is a real recording of an isolate with
    // embedder functions: the reader job reads it too. The replay's own stream
-@@ -4229,28 +3454,6 @@ Outcome RunReal(const Scenario& scenario) {
+@@ -4229,28 +3500,6 @@ Outcome RunReal(const Scenario& scenario) {
    return outcome;
  }
  
@@ -9878,7 +10012,7 @@ index c40acf33..3852dd08 100644
  std::string Show(const HostRecord& record) {
    std::string text = "kind " + Hex(record.kind, 2) + " payload " +
                       Hex(record.payload, 12) + " words";
-@@ -4275,50 +3478,33 @@ void ShowStream(const Stream& stream, const char* why) {
+@@ -4275,50 +3524,34 @@ void ShowStream(const Stream& stream, const char* why) {
    std::fflush(stderr);
  }
  
@@ -9919,6 +10053,7 @@ index c40acf33..3852dd08 100644
 +  std::vector<std::string> results;
 +  replay::Session session(Ended(recorded.words), EndedEarly);
 +  session.set_global_setup(InstallReplayed);
++  session.set_run_task(RunTask);
 +  session.set_script_ended([&](bool threw, const std::string& text) {
 +    results.push_back((threw ? "exception " : "") + text);
 +  });
@@ -9947,7 +10082,30 @@ index c40acf33..3852dd08 100644
  }
  
  // A small deterministic generator, so a program is a function of its seed.
-@@ -4504,26 +3690,3 @@ UNINITIALIZED_TEST(RebHostReplayOfRandomPrograms) {
+@@ -4496,6 +3729,22 @@ UNINITIALIZED_TEST(RebHostReplayOfHandwrittenScenarios) {
+         "out.join()",
+         "r"},
+        17});
++  scenarios.push_back(
++      {"a window of another site",
++       {"var w = hostRemoteWindow(); var out = [w.postMessage, w.chrome];\n"
++        "out.push(w.postMessage + w.name); out.join()"},
++       19});
++#if V8_ENABLE_WEBASSEMBLY
++  scenarios.push_back(
++      {"a compilation behind a promise",
++       {"var out = []; var empty = new Uint8Array([0,97,115,109,1,0,0,0]);\n"
++        "WebAssembly.compile(empty).then(function(m) {\n"
++        "  out.push(WebAssembly.Module.exports(m).length); });\n"
++        "out.join()",
++        "out.join()"},
++       21,
++       true});
++#endif  // V8_ENABLE_WEBASSEMBLY
+   for (const Scenario& scenario : scenarios) CheckReplays(scenario);
+ }
+ 
+@@ -4504,26 +3753,3 @@ UNINITIALIZED_TEST(RebHostReplayOfRandomPrograms) {
      CheckReplays(RandomScenario(seed));
    }
  }

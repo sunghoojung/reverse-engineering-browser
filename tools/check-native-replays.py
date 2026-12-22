@@ -32,7 +32,7 @@ STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA, JS_SCRIPT = 1, 8, 9
 HOST_RETURN, HOST_READ = 0x33, 0x39
 INT_TAG, NOT_KEPT_TAG = 0x04, 0x0D
 VERDICTS = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}
-HOST_BUFFER = 0x36
+HOST_BUFFER, ENTITY = 0x36, 0x30
 
 # Recordings the program must refuse, with the reason it must give. Everything
 # else must match. A recording that starts to match, or fails another way, fails
@@ -51,6 +51,14 @@ REFUSED = {
     "host-inputs-LongStringsTheValve": "did not keep a value the page is about to get",
     "host-inputs-NearHeapLimitAnswerIsRecorded": "a question of kind 17",
 }
+
+# Where the recorded stack ran out depends on how the recording process was laid
+# out: in some layouts the frame that did not fit was one being entered, and V8
+# has checks before that one. Such a recording is refused for that, and in the
+# other layouts it matches.
+MAY_BE_REFUSED = dict.fromkeys(
+    ("recursion-to-a-stack-overflow", "stack-overflow-in-a-getter-and-a-callback"),
+    "ran out of stack while entering a function")
 
 # What a test program ran V8 with beside --reb-recording.
 FLAGS = {"host-inputs-LongStringsTheValve": "--reb-recording-max-value-bytes=1000"}
@@ -177,6 +185,8 @@ def check_recording(replays, folder):
             wrong = f"called {answer['verdict']}, and word {differs} differs"
         elif refused:
             wrong = "matched, and it is one that is refused"
+    elif answer["verdict"] == "refused" and name in MAY_BE_REFUSED and MAY_BE_REFUSED[name] in answer["why"]:
+        pass
     elif answer["verdict"] != "refused" or not refused or refused not in answer["why"]:
         wrong = f"{answer['verdict']} at word {answer.get('word')}: {answer['why']} ({answer.get('place')})"
     if wrong and replays.failures:
@@ -426,6 +436,20 @@ def check_altered_either(replays, folder, name, change):
     return told
 
 
+def check_other_types(replays, folders):
+    """A recording of a V8 that numbers object types differently is refused by that name."""
+    folder = folders / "host-inputs-InterceptedWriteAnswersTrueUnlessTheCallbackSaysNot"
+
+    def renumber(words):
+        # The descriptor of an object whose content the recording does not describe.
+        at = next(at + 1 for at, kind, _, _ in records(words) if kind == ENTITY and words[at + 1] >> 48 & 0x40)
+        words[at] += 8
+        return at
+
+    return check_altered(replays, folder, "other object types", renumber, "refused",
+                         lambda answer, at: "numbers its object types differently" in answer["why"])
+
+
 def check_not_whole(replays, folders, scratch):
     """"matched" is for a stream that is whole, step 1 to 4 of "Complete" in the protocol.
 
@@ -580,6 +604,7 @@ def main():
             ("broken", lambda: check_broken(replays, folders, scratch)),
             ("crafted", lambda: check_crafted(replays, folders, scratch)),
             ("not whole", lambda: check_not_whole(replays, folders, scratch)),
+            ("other types", lambda: check_other_types(replays, folders)),
             ("stack machine", lambda: check_values(
                 replays, folders / "host-inputs-Replay-values-stack-machine",
                 javascript_recipe(folders / "host-inputs-Replay-values-stack-machine", "switch (op)",

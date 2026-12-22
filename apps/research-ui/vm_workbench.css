@@ -311,6 +311,9 @@
   #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) > .vm-grid { display: flex; flex-direction: column; overflow: hidden; }
   #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) :is(.vm-list-pane, .vm-detail > :not(.vm-workspace-host), .vm-workspace > :not(.vm-workbench-inspector)) { display: none; }
   #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) .vm-detail { flex: 1; overflow: hidden; }
+  /* The dock alone fills the pane and scrolls inside itself: with an automatic
+     minimum the host grew to the whole panel and pushed the tabs out. */
+  #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) :is(.vm-workspace-host, .vm-workspace) { min-height: 0; }
   #vm-findings-workspace:has(> #vm-analysis-toggle[aria-expanded="false"]):has(.vm-workbench-inspector) .vm-workspace > .vm-workbench-inspector { display: flex; flex: 1; border-top: 0; }
 }
 @media (max-width: 600px) {

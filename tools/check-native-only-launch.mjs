@@ -1139,9 +1139,13 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   assert.deepEqual(keptAll.receipts, ['broker'], keptAll.stderr);
   assert.equal(await copy(), mixedSites);
   assert.doesNotMatch(keptAll.stdout, /left out/);
+  // The number the start answer carries, said for every session.
+  const counted = count => new RegExp(`^REB_LIVE_SESSION_JS_DISPATCH_LEFT_OUT: ${count}$`, 'm');
+  assert.match(keptAll.stdout, counted(0));
   const olderBrave = await launchWith(release.executable, shapedSwitches);
   assert.deepEqual(olderBrave.receipts, ['broker'], olderBrave.stderr);
   assert.match(olderBrave.stdout, /This Brave cannot observe handler reads or if ladders, so 2 of the JavaScript dispatch sites are left out\./);
+  assert.match(olderBrave.stdout, counted(2));
   assert.equal(await copy(), '{"calls only":1}');
   await writeFile(shaped, '{"sites":[{"shape":"switch"}],"version":1}');
   const onlyOlder = await launchWith(release.executable, shapedSwitches);
@@ -1167,7 +1171,9 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
     assert.deepEqual(documentsOnly.receipts, ['broker'], documentsOnly.stderr);
     assert.match(documentsOnly.stdout, workersSaid);
   }
-  assert.doesNotMatch((await launchWith(release.executable, switches.packaged)).stdout, workersSaid, 'nothing is said without dispatch sites');
+  const noSites = await launchWith(release.executable, switches.packaged);
+  assert.doesNotMatch(noSites.stdout, workersSaid, 'nothing is said without dispatch sites');
+  assert.match(noSites.stdout, counted(0));
   assert((await readFile(join(root, 'scripts/live-session/preflight.sh'), 'utf8')).includes(`'${realmNames}'`));
   // The text the launcher looks for is the one the browser code holds. Two
   // adjacent literals there become one string.

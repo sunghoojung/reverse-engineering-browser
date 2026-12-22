@@ -8,6 +8,7 @@ use std::{
 
 const READY_LINE: &str = "Origin Trace live session ";
 const FAILURE_LINE: &str = "REB_LIVE_SESSION_FAILURE: ";
+const LEFT_OUT_LINE: &str = "REB_LIVE_SESSION_JS_DISPATCH_LEFT_OUT: ";
 
 /// Waits for a launcher that is already exiting, such as after its failure
 /// line, so its own cleanup can finish.
@@ -101,6 +102,20 @@ pub(super) fn with_option_names(cause: &str) -> String {
     } else {
         format!("{cause} (For this start: {}.)", named.join("; "))
     }
+}
+
+/// How many JavaScript dispatch sites the launcher says it left out of this
+/// session, 0 included. It says so before its ready line. None when it did not
+/// say, which is never read as 0.
+pub(super) fn dispatch_sites_left_out(log: &str) -> Option<u32> {
+    log.lines().find_map(|line| {
+        let count = line.strip_prefix(LEFT_OUT_LINE)?;
+        count
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| count.parse().ok())
+            .flatten()
+    })
 }
 
 pub(super) fn ready(log: &str) -> Option<String> {

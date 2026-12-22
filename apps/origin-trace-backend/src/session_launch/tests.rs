@@ -428,3 +428,21 @@ fn launcher_output_names_the_session_or_its_failure() {
     );
     assert_eq!(failure(log), None);
 }
+
+#[test]
+fn a_launcher_that_says_no_left_out_count_is_not_read_as_zero() {
+    let said = |count: &str| {
+        dispatch_sites_left_out(&format!(
+            "noise\nREB_LIVE_SESSION_JS_DISPATCH_LEFT_OUT: {count}\nOrigin Trace live session 1\n"
+        ))
+    };
+    assert_eq!(said("0"), Some(0));
+    assert_eq!(said("12"), Some(12));
+    for malformed in ["", "-1", "+1", "two", "1 2", "4294967296"] {
+        assert_eq!(said(malformed), None, "{malformed}");
+    }
+    assert_eq!(
+        dispatch_sites_left_out("Origin Trace live session 1\n"),
+        None
+    );
+}

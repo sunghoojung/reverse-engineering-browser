@@ -44,7 +44,8 @@ impl Server {
         let stores = root.path().to_owned();
         Self::launch(root, &stores, args, false).await
     }
-    /// A backend on the evidence in `stores`, with its own files in `root`.
+    /// A backend on the evidence in `stores`, with its own files in `root` and
+    /// its temporary ones in `root/tmp`.
     pub(crate) async fn start_on(root: tempfile::TempDir, stores: &Path, args: &[String]) -> Self {
         Self::launch(root, stores, args, false).await
     }
@@ -78,6 +79,11 @@ impl Server {
             .arg(root.path().join("analyst.json"))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
+        if stores != root.path() {
+            let temporary = root.path().join("tmp");
+            std::fs::create_dir(&temporary).unwrap();
+            child.env("TMPDIR", temporary);
+        }
         if helper_canaries {
             #[cfg(unix)]
             {

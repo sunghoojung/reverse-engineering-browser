@@ -97,6 +97,7 @@ mod workspace;
 mod workspace_lease;
 mod xrefs;
 pub use app::App;
+pub use artifact_lookup::close as close_artifact_indexes;
 pub use config::Options;
 pub use endpoint::{PublishedEndpoint, has_live_publisher};
 

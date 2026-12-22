@@ -99,6 +99,12 @@ fn index(root: &Path) -> Shared {
     index
 }
 
+/// Closes the open indexes, for a backend that ends: nothing else drops a
+/// static, and an index kept in a temporary folder would leave it behind.
+pub fn close() {
+    lock(&OPEN).clear();
+}
+
 /// The validated manifest record of `id`, from the whole manifest.
 pub fn find(root: &Path, id: &str, deadline: Instant) -> Result<Value> {
     let index = index(root);

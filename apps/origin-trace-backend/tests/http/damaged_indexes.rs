@@ -242,10 +242,19 @@ async fn a_read_only_session_is_read_whole() {
         }
         // The backend's own files go elsewhere, as the launcher puts them.
         let state = tempfile::tempdir().unwrap();
-        let server = Server::start_on(state, session.path(), &[]).await;
+        let mut server = Server::start_on(state, session.path(), &[]).await;
         let found = answers(&server).await;
         assert_same(&found, &expected, "read only");
         assert_eq!(names(&evidence), before);
+        // A backend that is stopped takes its temporary indexes with it.
+        let temporary = [server.root.path().join("tmp")];
+        assert_eq!(names(&temporary).len(), INDEXES.len());
+        assert_eq!(
+            unsafe { libc::kill(server.child.id() as i32, libc::SIGTERM) },
+            0
+        );
+        server.child.wait().unwrap();
+        assert_eq!(names(&temporary), Vec::<PathBuf>::new());
         drop(server);
         for folder in &evidence {
             mode(folder, 0o700);

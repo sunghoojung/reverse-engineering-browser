@@ -178,7 +178,7 @@ NativeRecordingRelay::Grant NativeRecordingRelay::GrantRings(const std::uint64_t
   return grant;
 }
 
-void NativeRecordingRelay::ReleaseRings(const std::uint64_t owner) {
+void NativeRecordingRelay::ReleaseRings(const std::uint64_t owner, const bool unused) {
   base::AutoLock lock(lock_);
   if (!active_ || descriptor_ < 0) {
     return;
@@ -186,6 +186,7 @@ void NativeRecordingRelay::ReleaseRings(const std::uint64_t owner) {
   recording::RecorderRequest request;
   request.kind = recording::RecorderRequestKind::kRelease;
   request.owner = owner;
+  request.unused = unused ? 1 : 0;
   // The recorder sends no answer, so nothing is waited for. A connection too
   // full to take it now keeps its place for the requests that follow: the
   // recorder releases every owner of a connection that ends, and seals the rings
@@ -356,7 +357,7 @@ NativeRecordingRelay::Grant NativeRecordingRelay::GrantRings(std::uint64_t,
                                                              std::uint32_t) {
   return {};
 }
-void NativeRecordingRelay::ReleaseRings(std::uint64_t) {}
+void NativeRecordingRelay::ReleaseRings(std::uint64_t, bool) {}
 
 }  // namespace reb
 

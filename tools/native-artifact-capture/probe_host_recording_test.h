@@ -155,9 +155,28 @@ void NativeProbeHostRecordingRings() {
     host->BindClient({&client});
     Check(granted(client) == 16, "A second renderer holds its own sixteen rings");
     reb::NativeProbeHost::FinishAfterExit(std::move(host));
-    Check(relay.released == std::vector<std::uint64_t>{7},
-          "A renderer that exited gives its rings back exactly once");
+    Check(relay.released == std::vector<std::uint64_t>{7} && relay.released_unused.empty(),
+          "A renderer that exited gives its rings back exactly once, and one the browser no "
+          "longer knows is not called unused");
   }
+
+  // The browser's spare renderer: it never got a page, and the recorder is told.
+  auto& process = content::RenderProcessHost::Instance();
+  for (const bool unused : {true, false}) {
+    relay.Reset(1000);
+    process.unused = unused;
+    RecordingProbeClient client;
+    auto host = std::make_unique<reb::NativeProbeHost>(session, process.id);
+    host->BindClient({&client});
+    host->ReleaseRecordingRings();
+    Check(relay.released.size() == 1 && relay.released_unused.size() == (unused ? 1 : 0),
+          unused ? "A renderer that never got a page is released as unused"
+                 : "A renderer that got a page is not released as unused");
+    host->ReleaseRecordingRings();
+    host.reset();
+    Check(relay.released.size() == 1, "and only once, also when the session ended before it did");
+  }
+  process.unused = false;
 
   // A recorder that has fewer rings than asked, or none, is a visible gap
   // once per renderer, never a silent shortfall.

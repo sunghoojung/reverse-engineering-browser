@@ -118,8 +118,10 @@ class Recorder final {
                                      std::uint32_t main_rings,
                                      std::uint32_t worker_rings,
                                      std::vector<GrantedRing>& granted);
-  // The owner is gone: drops its rings that no thread claimed.
-  void Release(std::uint64_t owner);
+  // The owner is gone: drops its rings that no thread claimed. One that ended
+  // with none claimed is a reason the recording is incomplete, unless the browser
+  // says it put no page in the process (`unused`).
+  void Release(std::uint64_t owner, bool unused);
   // The browser is about to configure the page process `process_id` (0: not
   // known yet) as `owner`. The manifest lists it from now on, and one that is
   // never granted a ring is a reason the recording is incomplete. kStopped once

@@ -89,8 +89,8 @@ read the handler names from the obfuscated machine's own decrypted string table,
 and the c5 solver knew Lua's opcode numbers. The times are the solvers' own
 estimates, not measured. It is one run of each, so it says nothing about spread.
 
-c9 to c11 were added after that pilot and no solver has run them, so nothing
-says yet that they are hard. Their machines are small and readable JavaScript.
+c9 to c11 were added after that pilot. They were captured with the v0.6.0 Brave,
+but no solver has run them, so nothing says yet that they are hard. Their machines are small and readable JavaScript.
 What should cost a solver time is not the names but the work: telling spellings
 apart and splitting double handlers (c9), writing code that reads a machine
 rather than a list of numbers (c10), and disassembling a long program while

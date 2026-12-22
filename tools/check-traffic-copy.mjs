@@ -24,9 +24,14 @@ const server = createServer((request, response) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
+// The shell reads the command from its input, as it does when one is pasted:
+// Linux refuses a single argument over 128 KiB, and a copied body can be longer.
 function shell(command) {
-  return new Promise((resolve, reject) => execFile('/bin/sh', ['-c', `${command} --silent --show-error --output /dev/null`],
-    {timeout: 30000}, (error, stdout, stderr) => error ? reject(new Error(`${error.message}\n${stderr}`)) : resolve(stdout)));
+  return new Promise((resolve, reject) => {
+    const child = execFile('/bin/sh', ['-s'], {timeout: 30000},
+      (error, stdout, stderr) => error ? reject(new Error(`${error.message}\n${stderr}`)) : resolve(stdout));
+    child.stdin.end(`${command} --silent --show-error --output /dev/null\n`);
+  });
 }
 async function run(entry) {
   received.length = 0;

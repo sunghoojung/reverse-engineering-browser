@@ -39,7 +39,7 @@ REB_API="$REPO/apps/origin-trace-backend/target/debug/reb-api"
 The pins did not change, so everything the v0.6.0 build proved about them
 still holds: depot_tools, Brave's own patches, the toolchain and the
 `gn gen` of the overlay targets. No existing patch changed; the stacks only
-gained patches and now hold 29 Brave, 62 Chromium and 43 V8 patches:
+gained patches and now hold 29 Brave, 63 Chromium and 43 V8 patches:
 
 - V8 `0027` to `0042`: failed compiles and every Wasm module, one recording
   stream per isolate, JavaScript and Wasm control flow and the outside inputs
@@ -48,10 +48,10 @@ gained patches and now hold 29 Brave, 62 Chromium and 43 V8 patches:
   dispatch steps skipped in generated code, dispatch in worker isolates, a
   smaller Wasm capture footprint, and the browser's wrappers named as host
   objects.
-- Chromium `0069` to `0074`: runtime buffers read after Wasm memory growth,
+- Chromium `0069` to `0075`: runtime buffers read after Wasm memory growth,
   compile origins and failures, browser work labelled in recordings, the
-  recording streams per isolate, dispatch in worker realms, and Wasm host calls
-  followed by V8's number.
+  recording streams per isolate, dispatch in worker realms, Wasm host calls
+  followed by V8's number, and a session that opens its own page only.
 - Brave `0025-flush-native-capture-at-quit` and
   `0028-flush-native-capture-at-session-end`: the transport flushes and ends
   every stream when the browser quits or a signal ends it.

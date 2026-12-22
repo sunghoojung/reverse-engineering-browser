@@ -195,9 +195,11 @@ bool NativeArtifactStream::End(const std::uint64_t creator_event_id) {
   return true;
 }
 
-void NativeArtifactStream::Abort() {
+void NativeArtifactStream::Abort(const NativeArtifactStreamAbortReason reason) {
   if (state_ == NativeArtifactStreamState::kOpen) {
-    Fail(NativeArtifactStreamState::kAborted);
+    static_cast<void>(Control(NativeArtifactStreamOp::kAbort,
+                              static_cast<std::uint64_t>(reason)));
+    state_ = NativeArtifactStreamState::kAborted;
   }
 }
 

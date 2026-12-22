@@ -345,7 +345,11 @@ cause. A clean quit writes `REB_TRANSPORT_FLUSH` with what it sent. Patch
 `0025-flush-native-capture-at-quit` calls
 `NativeProbeSocketClient::FlushAtQuit()` as the last statement of
 `ChromeBrowserMainParts::PreShutdown()`, which runs on the main thread after the
-run loop stops and before the browser's threads are shut down. It stops the
+run loop stops and before the browser's threads are shut down. SIGTERM, which
+is how a live session ends its browser, never gets there: Chromium answers it
+with `chrome::SessionEnding()`, which ends the process inside that function.
+`0028-flush-native-capture-at-session-end` therefore calls the same flush after
+`EndSession()` in `BraveBrowserProcessImpl`. The flush stops the
 session, which closes and drains every page process's queue and writes each
 stream's end record, then sends the ring and the spill, writes the browser
 stream's end record and closes the connection. It waits at most three seconds, by

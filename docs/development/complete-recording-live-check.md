@@ -24,23 +24,28 @@ DOM reads and a click handler (the script calls `click()`, so the input is not
 a trusted one), `fetch` with a JSON answer, a dedicated worker, and an iframe of
 another site.
 
-**The first real recordings, on 2026-12-21, were not complete.** All seven pages
-gave the same answer recorded as in their ordinary sessions, and no recording was
-judged complete:
+**The first real recordings, on 2026-12-21.** With V8 patch `0042` all seven
+pages recorded complete and the command exited 0. Size of the recording, and how
+many times as long the page took as in its ordinary session:
 
-- every page: objects were recorded as ones whose content is missing (flag bit
-  6). They are of four kinds: the browser's own wrappers (`HTMLDocument`,
-  `NodeList`, `Response` and others); two `Object`s on every page that the
-  extension bindings set on each global, taken to be `v8::External` values; and,
-  on the Wasm VM page, one `WebAssembly.Module` and one
-  `WebAssembly.Instance`. Nothing else left any page's inputs not held;
-- the iframe page: the decoder also stopped reading one of the frame's streams
-  ([#691](https://github.com/sunghoojung/reverse-engineering-browser/issues/691)).
+| Page | Recording | Slower |
+| --- | --- | --- |
+| plain | 15.9 MiB | 24.5x |
+| JavaScript VM | 13.0 MiB | 20.5x |
+| Wasm VM | 269.0 MiB | 43.8x |
+| DOM | 3.7 MiB | 4.5x |
+| `fetch` | 0.3 MiB | 0.9x |
+| worker | 0.6 MiB | 1.3x |
+| iframe | 0.8 MiB | 0.6x |
 
-V8 patch `0042` is the fix for the flagged objects. It needs a new Brave build,
-and no recording has been made with it. The stream the decoder stopped at was
-the reader's own fault, fixed since: it kept one code cache for all of a
-session's streams, which number their code alike. The command's judging is
+That is the recording's verdict. The whole session's verdict
+(`get_session_completeness`) was still `incomplete` on all seven, for two
+reasons outside the recording: the browser ended on the launcher's SIGTERM
+without flushing (Brave patch `0028` is the fix), and the two empty response
+bodies of each page (the answer and the favicon) were aborted streams the
+receiver could not tell from lost ones. Both fixes need a new Brave build.
+
+The command's judging is
 checked with made-up answers (`tools/check-first-real-recording.py`, in
 `make check`).
 

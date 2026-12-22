@@ -66,7 +66,9 @@ class NativeArtifactStream final {
   [[nodiscard]] bool Checkpoint(std::uint64_t snapshot_id);
   // `creator_event_id` names a creator the open header left zero.
   [[nodiscard]] bool End(std::uint64_t creator_event_id = 0);
-  void Abort();
+  // `reason` says why nothing is lost, when nothing is.
+  void Abort(NativeArtifactStreamAbortReason reason =
+                 NativeArtifactStreamAbortReason::kUnstated);
 
   // The pool's space hook: posts every waiting stream's resume.
   static void OnPoolSpace() noexcept;

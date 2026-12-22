@@ -86,6 +86,7 @@ namespace {
 
 namespace {
 
+using artifact_detail::DigestHex;
 using artifact_detail::IsZeroDigest;
 using artifact_detail::SaturatingAdd;
 using artifact_detail::Sha256;
@@ -107,8 +108,11 @@ ArtifactReceiveStatus ArtifactReceiver::ReceiveStreamFrame(std::istream& stream,
       frame.session_id == 0 || frame.artifact_id == 0 || (!data && !control) ||
       (data ? frame.data_size == 0 || frame.data_size > kMaxArtifactStreamChunkBytes
             : frame.data_size != 0) ||
+      (data && frame.value != 0) ||
+      (frame.op == ArtifactStreamOp::kAbort &&
+       frame.value > static_cast<std::uint64_t>(ArtifactStreamAbortReason::kAlreadyStored)) ||
       ((data || frame.op == ArtifactStreamOp::kAbort) &&
-       (frame.value != 0 || frame.content_size != 0 || !IsZeroDigest(frame.expected_sha256)))) {
+       (frame.content_size != 0 || !IsZeroDigest(frame.expected_sha256)))) {
     return Reject(ArtifactReceiveStatus::kInvalid, "Invalid artifact stream frame");
   }
   if (limits_.expected_session_id != 0 && frame.session_id != limits_.expected_session_id) {
@@ -133,8 +137,7 @@ ArtifactReceiveStatus ArtifactReceiver::ReceiveStreamFrame(std::istream& stream,
   if (!data) {
     stream_position_ = ArtifactStreamPosition::kFrameBoundary;
     if (frame.op == ArtifactStreamOp::kAbort) {
-      DropStream(frame.artifact_id);
-      SaturatingAdd(stats_.streams_aborted, 1);
+      AbortStream(frame.artifact_id, static_cast<ArtifactStreamAbortReason>(frame.value));
       return ArtifactReceiveStatus::kAccepted;
     }
     return frame.op == ArtifactStreamOp::kCheckpoint ? Checkpoint(open, frame)
@@ -267,6 +270,35 @@ void ArtifactReceiver::DropStream(const std::uint64_t artifact_id) noexcept {
   static_cast<void>(
       unlinkat(evidence_guard_.Directory(), found->second->temporary_name.c_str(), 0));
   streams_.erase(found);
+}
+
+// Counts an abort, and whether the sender's reason for it holds. The stream's
+// own bytes decide: an empty one holds nothing, and one whose digest names a
+// blob on disk holds nothing that is not stored.
+void ArtifactReceiver::AbortStream(const std::uint64_t artifact_id,
+                                   const ArtifactStreamAbortReason reason) {
+  Stream& open = *streams_.find(artifact_id)->second;
+  SaturatingAdd(stats_.streams_aborted, 1);
+  bool stored = false;
+  if (reason == ArtifactStreamAbortReason::kAlreadyStored && open.size != 0) {
+    Sha256 bytes = open.sha256;
+    const int blob = EvidenceGuard::OpenFile(blob_directory_.Descriptor(),
+                                             DigestHex(bytes.Final()) + ".bin", O_RDONLY);
+    stored = blob >= 0;
+    if (stored) {
+      close(blob);
+    }
+  }
+  if (stored) {
+    SaturatingAdd(stats_.streams_aborted_stored, 1);
+  } else if (reason == ArtifactStreamAbortReason::kNothingToStore && open.size == 0) {
+    SaturatingAdd(stats_.streams_aborted_empty, 1);
+  } else if (aborted_streams_.size() < kArtifactAbortedStreamLimit) {
+    aborted_streams_.push_back({artifact_id,
+                                open.creator_pending ? 0 : open.header.creator_event_id,
+                                open.size, open.header.kind});
+  }
+  DropStream(artifact_id);
 }
 
 void ArtifactReceiver::AbandonStreams() noexcept {

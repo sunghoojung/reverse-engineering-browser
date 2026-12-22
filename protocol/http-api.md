@@ -679,6 +679,13 @@ question does not need what it keeps. Named invocation sites are strict:
 invocation capture refuses the start instead of silently dropping the sites.
 `REB_BRAVE_COMPONENTS` is removed too: no option names Shields' filter lists, so
 an agent session has none.
+The start result also has `js_dispatch_sites_left_out`: how many sites of
+`js_dispatch_sites` the launcher left out because this Brave was built before
+handler reads and if ladders could be armed, 0 when none, also without a site
+file. The launcher says it in its log before its ready line
+(`REB_LIVE_SESSION_JS_DISPATCH_LEFT_OUT: <count>`). It is null when the
+launcher did not say, such as a `REB_LIVE_SESSION_SCRIPT` of an older build,
+and then the number is unknown. Those sites leave no record and no gap.
 The start result's `options` (and `js_invocation_sites_armed`), the first
 line of the launch log (`Agent session options: {...}`) and the session
 context's `capture_options` show what the session runs with. A launcher

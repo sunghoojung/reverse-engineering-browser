@@ -394,6 +394,10 @@ if (( js_dispatch_newer_sites > 0 )) &&
     fail_live_session 1 "Brave at ${brave_binary} cannot observe any site in REB_NATIVE_JS_DISPATCH_SITES: it was built before handler reads and if ladders could be armed, and the file ${js_dispatch_cause//$'\n'/ }. Use the Brave Browser Development build released with this Origin Trace, or unset REB_NATIVE_JS_DISPATCH_SITES."
   fi
 fi
+# `reb-api session start` and start_live_session answer with this number, so it
+# is printed for every session, 0 included: a session that says nothing is
+# answered with null, never with 0. It is printed before the ready line.
+echo "REB_LIVE_SESSION_JS_DISPATCH_LEFT_OUT: ${js_dispatch_left_out}"
 # A Brave built before Chromium patch 0073 arms the main thread only: workers
 # run the same sites and leave no record and no gap. A session without a worker
 # loses nothing, so the launch goes on, and says it here, in its switch line and

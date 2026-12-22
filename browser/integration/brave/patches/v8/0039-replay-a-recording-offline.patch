@@ -539,10 +539,10 @@ index 00000000..b45504ed
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..9816c0a6
+index 00000000..81e7dc3e
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
-@@ -0,0 +1,1009 @@
+@@ -0,0 +1,1015 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -562,6 +562,7 @@ index 00000000..9816c0a6
 +#include "src/base/logging.h"
 +#include "src/execution/reb-host-inputs.h"
 +#include "src/reb-replay/replayer.h"
++#include "src/objects/instance-type.h"
 +
 +namespace v8::internal::reb_replay {
 +
@@ -751,6 +752,8 @@ index 00000000..9816c0a6
 +      // The recorder calls an object with embedder fields a host object, so an
 +      // embedder's class that it calls another has none.
 +      Behaviour::Class& known = behaviour.classes[name];
++      known.special |= entity.kind == reb::EntityKind::kHostObject &&
++                       entity.size == JS_SPECIAL_API_OBJECT_TYPE;
 +      if (known.embedder_fields < 0) {
 +        known.embedder_fields =
 +            (entity.flags & reb::kEntityEmbedderFields) != 0 ? 1 : 0;
@@ -1016,6 +1019,9 @@ index 00000000..9816c0a6
 +        has(10) ? Replayer::IndexedDelete : nullptr, nullptr,
 +        has(9) ? Replayer::IndexedDefine : nullptr,
 +        has(7) ? Replayer::IndexedDescribe : nullptr));
++  } else if (known->special && !named) {
++    // Nothing the page did reached the interceptor, so it answers nothing.
++    made->SetHandler(v8::IndexedPropertyHandlerConfiguration());
 +  }
 +}
 +
@@ -1554,10 +1560,10 @@ index 00000000..9816c0a6
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/global-shape.h b/src/reb-replay/global-shape.h
 new file mode 100644
-index 00000000..792238d4
+index 00000000..4c22aeff
 --- /dev/null
 +++ b/src/reb-replay/global-shape.h
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,200 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1640,6 +1646,8 @@ index 00000000..792238d4
 +    std::map<std::string, Property> natives;  // answered by a callback
 +    std::set<int> interceptors;               // the call kinds 5 to 17 seen
 +    int embedder_fields = -1;                 // below 0 when none was seen
++    // Its objects have an interceptor, though the stream may show no call of it.
++    bool special = false;
 +  };
 +  std::map<std::string, Class> classes;
 +  // Whether any object of the stream has embedder fields. Where the recorded
@@ -2970,10 +2978,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..6b229590
+index 00000000..5211bffa
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2154 @@
+@@ -0,0 +1,2167 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2997,6 +3005,7 @@ index 00000000..6b229590
 +#include "include/v8-primitive.h"
 +#include "include/v8-proxy.h"
 +#include "include/v8-regexp.h"
++#include "include/v8-template.h"
 +#include "include/v8-typed-array.h"
 +#include "include/v8-wasm.h"
 +#include "src/base/logging.h"
@@ -4296,6 +4305,18 @@ index 00000000..6b229590
 +    // that stands for one of its own, is the one the global has by that name.
 +    if (found.IsEmpty() && script == 0) {
 +      found = host_->Make(ParseEntity(stream_, entity));
++    }
++    // A constructor without a name in which the recording shows nothing
++    // running is one of a template without code, which any other such is.
++    size_t end = exit_of_[index];
++    if (found.IsEmpty() && script == 0 && kind == 2 && Unquoted(name).empty() &&
++        end < records().size()) {
++      while (end > index + 1 && Skippable(records()[end - 1])) --end;
++      if (end == index + 1) {
++        found = v8::FunctionTemplate::New(isolate_)
++                    ->GetFunction(Context())
++                    .ToLocalChecked();
++      }
 +    }
 +    if (!found.IsEmpty()) {
 +      Bind(reb::ObjectNumber(callee_cell), found);
@@ -7353,7 +7374,7 @@ index 00000000..4dde28df
 +#endif  // V8_REB_REPLAY_STATE_READER_H_
 diff --git a/src/reb-replay/stream.cc b/src/reb-replay/stream.cc
 new file mode 100644
-index 00000000..21492ce7
+index 00000000..7738b7aa
 --- /dev/null
 +++ b/src/reb-replay/stream.cc
 @@ -0,0 +1,429 @@
@@ -7611,8 +7632,8 @@ index 00000000..21492ce7
 +          static_cast<InstanceType>(entity.size))) {
 +    entity.kind = reb::EntityKind::kHostObject;
 +    entity.flags &= ~reb::kEntityUnsupportedContent;
++    // The size stays: it says whether V8 counted the object as special.
 +    entity.flags |= reb::kEntityNoContent;
-+    entity.size = 0;
 +  }
 +  Reader reader(stream, record.words, 1);
 +  entity.name = reader.Cell();

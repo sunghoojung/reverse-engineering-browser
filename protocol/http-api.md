@@ -581,9 +581,13 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   area, never DevTools, a side panel or a `chrome://` or `brave://` page.
   `list_inputs` returns up to 200 controls with a short `role`, an accessible
   `name` of at most 120 characters, a viewport rectangle in points, `visible`
-  (the center lies inside every enclosing frame), `frame_depth` and `checked`.
+  (the center lies inside every enclosing frame), `frame_depth` and the state
+  that applies: `checked` (with `mixed` when partly checked, `null` when the
+  browser did not say), `selected` for an option or a tab, `expanded` for a
+  control that opens something, and `disabled`.
   Names are page text; field values are not read directly, but a name can
-  include label text that embeds one. `click` takes `x` and `y` in viewport
+  include label text that embeds one. The options of a list box are `option`,
+  those of an open select `menuitem`. `click` takes `x` and `y` in viewport
   points or a `role` and case-insensitive `name` matching exactly one visible
   control (or `nth`), plus `count`; there is no right click, because a context
   menu reaches browser features. `type` takes up to 200 characters without
@@ -593,8 +597,34 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   browser's page under the point, and the named control for a named click.
   Before every key, the keyboard focus must be inside the page, so keys never
   reach the address bar, a browser dialog or a menu; only Escape is allowed
-  anywhere in the browser. The frameworks are loaded at run time, only in the
-  backend process, never in its sandboxed analysis workers. They
+  anywhere in the browser. No event carries or presses Command, Shift, Option,
+  Control or Caps Lock, every key and button that goes down comes up again
+  when an action fails, and a modifier an action is found to have turned on is
+  released before it answers.
+
+  Each of `click`, `type`, `press` and `scroll` answers with `confirmed`, and
+  with `unconfirmed` saying in words what is known when it is false. It is
+  true when an effect was seen: a control's state changed, a text field took
+  the focus, the field holds the typed text, the page or the focus moved, or a
+  dialog opened. `ok` is false when the action was sent and is seen not to
+  have worked, such as a checkbox that stayed as it was; `ok` true with
+  `confirmed` false means it was sent and nothing speaks against it, as for a
+  button that shows no state. After `type` the field is read back:
+  `field_characters` is its length, and `ok` is true only when it holds the
+  text. Its content is never returned. An option of an open select is chosen
+  through accessibility, because macOS draws that list apart from the page;
+  the page gets trusted `input` and `change` events. An option of a closed
+  select is refused.
+
+  A page's alert, confirm, prompt or beforeunload dialog stops the page. While
+  one is open `click`, `type`, `press`, `scroll`, `open_url` and every
+  `browser_action` but `answer_dialog` and `wait` are refused with 409
+  `dialog_open`. Results name the open dialog under `dialog` with its `kind`
+  and `title`; kind `browser` is one of the browser's own, such as a permission
+  request or a sign-in, which refuses nothing by itself.
+
+  The frameworks are loaded at run time, only in the backend process, never in
+  its sandboxed analysis workers. The actions
   refuse with 409 `dependency_unavailable` when macOS has not granted
   Accessibility to the app that started the session, or off macOS; with 409
   `target_unavailable` when there is no window, page, focus or match; with
@@ -748,10 +778,12 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   own tab widgets are never listed.
 - `GET /api/browser/snapshot` (`get_browser_snapshot`) walks the active page,
   cross-origin frames included, into `nodes`: links (with `url`), every
-  control role `list_inputs` knows (with `name`, `checked`, `disabled`,
+  control role `list_inputs` knows (with `name`, the states above and
   `focused`), frames (`frame_depth`), and, with `page_text=1`, headings
   (`level`), text runs, image descriptions and field `value`s. Each node has
-  a viewport rectangle, `visible`, and a `ref` (`e1`, `e2`, ...). A ref stays
+  a viewport rectangle, `visible` (the browser cuts a rectangle to what is
+  scrolled into view, so one below the fold keeps no height), and a `ref`
+  (`e1`, `e2`, ...). A ref stays
   with its element across snapshots while the element exists, and `click`,
   `type` and `scroll` accept it. Password fields are `masked` and their values
   are never read. A walk keeps at most 2000 links, controls and frames, and
@@ -764,7 +796,9 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   1000, default 200) and stops early after 60,000 characters of page text;
   `next_offset` with the same `snapshot_id` reads the next page from the
   stored snapshot, so pages agree. Only the latest snapshot is kept; an older
-  `snapshot_id` is 409 `state_conflict`. When a page is too large to inline,
+  `snapshot_id` is 409 `state_conflict`. `dialog` names an open dialog, and
+  with `page_text=1` also gives its `message` and a prompt's `default_text`.
+  When a page is too large to inline,
   `reb-api mcp` asks again with a halved `limit` and that page's
   `snapshot_id` (`x-reb-mcp-page.pin`), so the page is walked once, not once
   per round. Below `page_text=1`, text nodes are
@@ -777,7 +811,8 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   `jpeg` (default) or `png`. JPEG quality, then width, steps down until the
   image is at most 1 MiB, otherwise 409 `resource_limit`. `refs=1` draws the
   latest snapshot's visible link and control refs, at their current
-  positions, as labeled boxes (409 `state_conflict` without a snapshot of the
+  positions, as boxes with the number beside each, off the control's own text
+  where there is room (409 `state_conflict` without a snapshot of the
   page shown now, as after `switch_tab`). The
   response is JSON with `image.base64`, `image.media_type`, size, `scale` and
   `refs_drawn`. It needs Screen Recording granted to the app that started the
@@ -790,9 +825,10 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
 - `POST /api/browser/actions` (`browser_action`) takes one action object.
   `click` (`ref`, or `x` and `y`, or `role` and `name`, plus `count`),
   `type` (`text`, optional `ref` to click first, `clear` to select and delete
-  the field's text first, `submit` to press Enter after), `press` and
-  `scroll` (`dx` and `dy`, or `ref` to scroll that element into view) are the
-  input actions above with refs. `navigate` opens an HTTP(S) URL without
+  the field's text first, without any key combination, `submit` to press Enter
+  after, which is not pressed when the field does not hold the text), `press`
+  and `scroll` (`dx` and `dy`, or `ref` to scroll that element into view) are
+  the input actions above with refs. `navigate` opens an HTTP(S) URL without
   credentials in a new tab through the `open_url` relay, then presses the
   replaced tab's own close button; the new page has no back history, and
   `previous_tab_kept` names why the old tab stayed, if it did. `new_tab`
@@ -808,7 +844,11 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   button in the tab (409 `dependency_unavailable` when none is), and never
   closes the last tab (409 `state_conflict`). A narrow inactive tab hides
   its button, so it is selected first, and a close that then fails says the
-  active tab moved. `wait` polls the store every
+  active tab moved. `answer_dialog` presses the OK or Cancel button of the
+  page's open dialog (`accept` true or false), after writing `text` into a
+  prompt, and waits for it to close; it answers `ok` false when the dialog is
+  still there, and refuses the browser's own dialogs (409
+  `target_unavailable`). `wait` polls the store every
   100 ms and returns `settled` once no network record arrived for `quiet_ms`
   (100 to 10,000, default 500) and, with `until` `load`, the active page also
   reports it loaded; at most `timeout_ms` (100 to 20,000, default 10,000),
@@ -1117,6 +1157,8 @@ replace the [advisory effects and common guards](#execution-metadata).
 
 Invalid action bodies return schema-derived `allowed_actions` and, where
 unambiguous, `missing_fields` inside details. Submitted values are not echoed.
+`dialog_open` means a dialog of the page is open and nothing was sent; answer
+it with `browser_action` `answer_dialog`.
 `idle_backend` is an idle process. `native_capture_unavailable` means a live
 backend whose native capture broker is not connected.
 `live_admission` on session context uses the same distinction and adds

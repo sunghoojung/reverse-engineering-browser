@@ -111,7 +111,7 @@ fn controls_include_cross_frame_ones_and_exclude_browser_chrome() {
     );
     let checkbox = &listing.elements[2];
     assert_eq!(checkbox.frame_depth, 1);
-    assert_eq!(checkbox.checked, Some(false));
+    assert_eq!(checkbox.state.checked, Some(Checked::No));
     assert_eq!(
         checkbox.name,
         "hCaptcha checkbox. Select in order to trigger the challenge"

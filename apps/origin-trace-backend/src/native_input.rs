@@ -7,7 +7,8 @@
 //! no Chrome DevTools Protocol and no page JavaScript.
 //!
 //! Input must never reach browser controls, browser dialogs or another
-//! application. So a click is sent only after a hit test shows the element
+//! application, and must never leave a key or the mouse button down (see
+//! `hands`). So a click is sent only after a hit test shows the element
 //! under the point belongs to the page (and to the named control), and a key
 //! only while the keyboard focus is inside the page. Only left clicks exist,
 //! since a context menu would reach browser features. macOS must grant
@@ -54,6 +55,9 @@ const ROLES: [(&str, Option<&str>, &str); 16] = [
     ("AXDisclosureTriangle", None, "disclosure"),
 ];
 
+/// An option of a list box. The browser gives it no role of its own.
+pub(crate) const OPTION: &str = "option";
+
 /// Named keys for `press`, with their macOS virtual key codes.
 pub const KEYS: [(&str, u16); 13] = [
     ("Enter", 36),
@@ -79,6 +83,14 @@ pub struct Rect {
     pub height: f64,
 }
 impl Rect {
+    /// Whether `frame` can be seen and clicked here, its center included.
+    /// The browser cuts a frame to what its scrolled containers show, and
+    /// reports one that is scrolled out at their edge, with no height or
+    /// width left or with one point of it.
+    pub(crate) fn shows(&self, frame: &Rect) -> bool {
+        let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+        frame.width > 1.0 && frame.height > 1.0 && self.contains(x, y)
+    }
     fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
     }
@@ -103,7 +115,7 @@ pub struct Element {
     pub frame: Rect,
     pub clip: Rect,
     pub frame_depth: u32,
-    pub checked: Option<bool>,
+    pub state: State,
 }
 
 /// The controls of the page, and the page viewport in screen points.
@@ -145,6 +157,26 @@ pub trait Node: Sized {
         None
     }
     fn focused(&self) -> Option<bool> {
+        None
+    }
+    /// Whether an option or a tab is the selected one.
+    fn selected(&self) -> Option<bool> {
+        None
+    }
+    /// Whether a control that opens something has it open; `None` for one
+    /// that opens nothing.
+    fn expanded(&self) -> Option<bool> {
+        None
+    }
+    /// Whether a window keeps the whole app waiting for an answer.
+    fn modal(&self) -> bool {
+        false
+    }
+    /// The buttons macOS presses for Return and Escape in an alert.
+    fn default_button(&self) -> Option<Self> {
+        None
+    }
+    fn cancel_button(&self) -> Option<Self> {
         None
     }
     /// Whether a web area has finished loading (`AXLoaded`).
@@ -258,9 +290,9 @@ pub fn collect<N: Node>(
         truncated: false,
     };
     let mut nodes = Vec::new();
-    let mut stack = vec![(page, 0usize, 0u32, viewport, true)];
+    let mut stack = vec![(page, 0usize, 0u32, viewport, true, Within::Page)];
     let mut visited = 0;
-    while let Some((node, depth, frame_depth, clip, root)) = stack.pop() {
+    while let Some((node, depth, frame_depth, clip, root, within)) = stack.pop() {
         visited += 1;
         if visited > MAX_NODES || expired(deadline) {
             listing.truncated = true;
@@ -279,7 +311,9 @@ pub fn collect<N: Node>(
         } else {
             Vec::new()
         };
-        if let Some(short) = short_role(&role, node.subrole().as_deref())
+        let subrole = node.subrole();
+        let inside = within.child(&node, &role, subrole.as_deref());
+        if let Some(short) = within.control(&role, subrole.as_deref())
             && let Some(frame) = node.frame()
         {
             if listing.elements.len() == MAX_ELEMENTS {
@@ -288,13 +322,11 @@ pub fn collect<N: Node>(
             }
             listing.elements.push(Element {
                 role: short,
-                name: clean_name(&node.name()),
+                name: control_name(&node, short),
                 frame,
                 clip,
                 frame_depth,
-                checked: matches!(short, "checkbox" | "switch" | "radio")
-                    .then(|| node.checked())
-                    .flatten(),
+                state: State::read(&node, short, within),
             });
             nodes.push(node);
         }
@@ -302,7 +334,7 @@ pub fn collect<N: Node>(
             children
                 .into_iter()
                 .rev()
-                .map(|child| (child, depth + 1, frame_depth, clip, false)),
+                .map(|child| (child, depth + 1, frame_depth, clip, false, inside)),
         );
     }
     Some((listing, nodes))
@@ -310,12 +342,7 @@ pub fn collect<N: Node>(
 
 impl Listing {
     fn visible(&self, element: &Element) -> bool {
-        let frame = element.frame;
-        frame.width > 0.0
-            && frame.height > 0.0
-            && element
-                .clip
-                .contains(frame.x + frame.width / 2.0, frame.y + frame.height / 2.0)
+        element.clip.shows(&element.frame)
     }
     pub fn document(&self) -> Value {
         let round = |value: f64| (value * 10.0).round() / 10.0;
@@ -333,9 +360,7 @@ impl Listing {
                     "visible": self.visible(element),
                     "frame_depth": element.frame_depth,
                 });
-                if let Some(checked) = element.checked {
-                    item["checked"] = json!(checked);
-                }
+                element.state.write(&mut item);
                 item
             }).collect::<Vec<_>>(),
             "truncated": self.truncated,
@@ -344,10 +369,14 @@ impl Listing {
 }
 
 mod grant;
+mod hands;
 mod parse;
+mod readback;
+mod state;
 
 pub use grant::*;
 pub use parse::*;
+pub use state::*;
 
 fn untrusted() -> Error {
     let named = grant_subject();
@@ -355,6 +384,16 @@ fn untrusted() -> Error {
         "macOS has not granted Accessibility to the app that started this session{named}, so nothing was sent to the browser. Grant it in System Settings > Privacy & Security > Accessibility: Origin Trace for app sessions, or the terminal or T3 Code app for sessions started from reb-api. Then retry.",
     ))
     .with_code(Code::DependencyUnavailable)
+}
+
+/// The refusal while a dialog of the page waits for an answer: the page and
+/// its input stand still until then.
+fn dialog_open(kind: crate::browser_page::DialogKind) -> Error {
+    Error::conflict(format!(
+        "The page's {} dialog is open and nothing else reaches the page until it is answered, so nothing was sent. get_browser_snapshot shows it under dialog; answer it with browser_action answer_dialog.",
+        kind.name()
+    ))
+    .with_code(Code::DialogOpen)
 }
 
 fn lost(message: impl Into<String>) -> Error {
@@ -397,6 +436,52 @@ pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (pid, request);
+        Err(unsupported())
+    }
+}
+
+/// The dialog open in the browser, with its kind and heading, or `None`.
+pub fn dialog(pid: i32) -> Result<Option<Value>> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::dialog(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        Err(unsupported())
+    }
+}
+
+/// Refuses work that a dialog of the page would hold up or that would answer
+/// it: leaving the tab cancels a confirm or a prompt.
+pub fn refuse_under_dialog(pid: i32) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::refuse_under_dialog(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        Ok(())
+    }
+}
+
+/// Accepts or dismisses the page's open dialog with the dialog's own button,
+/// after writing `text` into a prompt, giving up at `until`.
+pub fn answer_dialog(
+    pid: i32,
+    accept: bool,
+    text: Option<&str>,
+    until: std::time::Instant,
+) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::answer_dialog(pid, accept, text, until)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, accept, text, until);
         Err(unsupported())
     }
 }
@@ -520,7 +605,12 @@ pub struct ScreenLayout {
     pub url: Option<String>,
     /// Ref numbers and their current frames relative to the viewport.
     pub refs: Vec<(u64, Rect)>,
+    /// Text of the page beside those, which a label should not cover.
+    pub texts: Vec<Rect>,
     pub snapshot_id: Option<u64>,
+    /// The open dialog, which is in a window of its own and so not in the
+    /// picture.
+    pub dialog: Option<Value>,
 }
 
 pub fn screen_layout(pid: i32, refs: bool) -> Result<ScreenLayout> {

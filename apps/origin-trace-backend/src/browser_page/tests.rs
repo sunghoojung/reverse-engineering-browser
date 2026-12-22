@@ -1,5 +1,8 @@
 use super::*;
 
+mod controls;
+mod dialogs;
+
 #[derive(Clone, Default)]
 struct Fake {
     role: &'static str,
@@ -13,6 +16,12 @@ struct Fake {
     checked: Option<bool>,
     key: Option<(&'static str, i64)>,
     identifier: Option<&'static str>,
+    selected: Option<bool>,
+    expanded: Option<bool>,
+    disabled: bool,
+    modal: bool,
+    /// A window's default and cancelling buttons.
+    named: Vec<Fake>,
     children: Vec<Fake>,
 }
 impl Node for Fake {
@@ -54,6 +63,24 @@ impl Node for Fake {
     }
     fn clone_handle(&self) -> Self {
         self.clone()
+    }
+    fn enabled(&self) -> Option<bool> {
+        Some(!self.disabled)
+    }
+    fn selected(&self) -> Option<bool> {
+        self.selected
+    }
+    fn expanded(&self) -> Option<bool> {
+        self.expanded
+    }
+    fn modal(&self) -> bool {
+        self.modal
+    }
+    fn default_button(&self) -> Option<Self> {
+        self.named.first().cloned()
+    }
+    fn cancel_button(&self) -> Option<Self> {
+        self.named.get(1).cloned()
     }
 }
 fn node(role: &'static str, name: &'static str, frame: (f64, f64, f64, f64)) -> Fake {
@@ -109,7 +136,8 @@ fn page() -> Fake {
         node("AXImage", "Company logo", (700.0, 110.0, 64.0, 64.0)),
         node("AXImage", "", (700.0, 200.0, 64.0, 64.0)),
         frame,
-        text("Far below", (110.0, 2000.0, 80.0, 18.0)),
+        // Chromium reports what is below the fold at the viewport's edge.
+        text("Far below", (110.0, 700.0, 80.0, 0.0)),
     ];
     page.children = vec![group];
     page
@@ -217,7 +245,10 @@ fn snapshots_read_text_fields_and_frames_without_password_values() {
     );
     assert!(snapshot.nodes[3].masked);
     assert_eq!(snapshot.nodes[3].value, None);
-    assert_eq!(snapshot.nodes[4].checked, Some(true));
+    assert_eq!(
+        snapshot.nodes[4].state.checked,
+        Some(native_input::Checked::Yes)
+    );
     assert_eq!(
         snapshot.nodes[6].url.as_deref(),
         Some("https://demo.example/reset")
@@ -320,8 +351,7 @@ fn pages_continue_by_offset_and_stop_at_the_character_budget() {
             masked: false,
             level: None,
             url: None,
-            checked: None,
-            disabled: false,
+            state: native_input::State::default(),
             focused: false,
             frame: Rect {
                 x: 0.0,
@@ -607,6 +637,24 @@ fn browser_actions_are_validated_before_any_platform_call() {
         parse_action(&json!({"action":"close_tab"})).unwrap(),
         Action::CloseTab(None)
     );
+    // An empty answer to a prompt is an answer too.
+    for (request, accept, text) in [
+        (
+            json!({"action":"answer_dialog","accept":false}),
+            false,
+            None,
+        ),
+        (
+            json!({"action":"answer_dialog","accept":true,"text":""}),
+            true,
+            Some(String::new()),
+        ),
+    ] {
+        assert_eq!(
+            parse_action(&request).unwrap(),
+            Action::AnswerDialog { accept, text }
+        );
+    }
     assert_eq!(
         parse_action(&json!({"action":"wait"})).unwrap(),
         Action::Wait {
@@ -639,6 +687,10 @@ fn browser_actions_are_validated_before_any_platform_call() {
         json!({"action":"navigate","url":"https://user:pw@example.test/"}),
         json!({"action":"navigate","url":"https://example.test/","text":"x"}),
         json!({"action":"back","url":"https://example.test/"}),
+        json!({"action":"answer_dialog"}),
+        json!({"action":"answer_dialog","accept":"yes"}),
+        json!({"action":"answer_dialog","accept":false,"text":"Ada"}),
+        json!({"action":"answer_dialog","accept":true,"text":"a\nb"}),
         json!({"action":"switch_tab"}),
         json!({"action":"switch_tab","index":-1}),
         json!({"action":"wait","until":"idle"}),

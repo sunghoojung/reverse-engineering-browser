@@ -105,6 +105,8 @@ fn instructions_name_only_real_tools() {
         "new_tab",
         "switch_tab",
         "close_tab",
+        "answer_dialog",
+        "dialog_open",
         "dependency_unavailable",
         "complete_with_named_exclusions",
     ];

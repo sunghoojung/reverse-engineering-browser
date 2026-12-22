@@ -226,7 +226,10 @@ The loop the tools are built for:
    shows the same refs drawn on the page.
 3. `browser_action` `click` or `type` with a `ref` (`clear` and `submit` for
    forms), `navigate`, `new_tab`, `back`, `forward`, `reload`, `switch_tab`,
-   `close_tab` or `scroll`, then `wait` for `network_idle` or `load`.
+   `close_tab` or `scroll`, then `wait` for `network_idle` or `load`. An input
+   answers `confirmed` when its effect was seen, and `dialog` names an open
+   alert, confirm, prompt or beforeunload dialog, which `answer_dialog`
+   accepts or dismisses.
 4. `get_events` with `after` set to the action's `events_after` reads the
    records stored since that action started, which can include other tabs,
    timers and late records of earlier steps; `get_requests` and the other

@@ -64,6 +64,23 @@ pub fn parse_ref(value: &Value) -> Result<u64> {
         })
 }
 
+/// Text to type or to answer a prompt with. Line breaks and other controls
+/// are keys with meaning; those are for press.
+pub fn parse_text(value: &Value, least: usize) -> Result<String> {
+    value
+        .as_str()
+        .filter(|text| {
+            (least..=MAX_TEXT).contains(&text.chars().count())
+                && !text.chars().any(char::is_control)
+        })
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            Error::bad(format!(
+                "text must be {least} to {MAX_TEXT} characters without line breaks or control characters"
+            ))
+        })
+}
+
 fn keys(request: &Value, allowed: &[&str]) -> Result<()> {
     let object = request
         .as_object()
@@ -117,9 +134,9 @@ pub fn parse_on(request: &Value, surface: Surface) -> Result<Input> {
                 (false, true, false) => {
                     let role = request["role"].as_str().map(str::to_owned);
                     if request.get("role").is_some()
-                        && !role
-                            .as_deref()
-                            .is_some_and(|role| ROLES.iter().any(|(_, _, short)| *short == role))
+                        && !role.as_deref().is_some_and(|role| {
+                            role == OPTION || ROLES.iter().any(|(_, _, short)| *short == role)
+                        })
                     {
                         return Err(Error::bad("role must be a control role from list_inputs"));
                     }
@@ -173,25 +190,14 @@ pub fn parse_on(request: &Value, surface: Surface) -> Result<Input> {
             } else {
                 keys(request, &["action", "text"])?;
             }
-            // Line breaks and other controls are keys with meaning; use press.
-            let text = request["text"]
-                .as_str()
-                .filter(|text| {
-                    (1..=MAX_TEXT).contains(&text.chars().count())
-                        && !text.chars().any(char::is_control)
-                })
-                .ok_or_else(|| {
-                    Error::bad(format!(
-                        "text must be 1 to {MAX_TEXT} characters without line breaks or control characters"
-                    ))
-                })?;
+            let text = parse_text(&request["text"], 1)?;
             let flag = |key: &str| match request.get(key) {
                 None => Ok(false),
                 Some(Value::Bool(value)) => Ok(*value),
                 Some(_) => Err(Error::bad(format!("{key} must be true or false"))),
             };
             Ok(Input::Type {
-                text: text.to_owned(),
+                text,
                 target: match request.get("ref") {
                     None => None,
                     Some(value) => Some(parse_ref(value)?),

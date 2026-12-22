@@ -242,11 +242,12 @@ printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=off; complete_recording=1'), ['--reb-capture-request-content'],
     'the setting alone passes nothing: only a Brave found to define the switch gets it');
   // The recorder's socket goes with the switch and nowhere else: a Brave that has no recorder is given neither.
+  // A code cache could hand over bytecode numbered for another recording, so a recording reads none.
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=on'),
-    ['--reb-capture-request-content', '--reb-complete-recording', '--reb-recorder-socket=/recorder.sock']);
+    ['--reb-capture-request-content', '--reb-complete-recording', '--reb-recorder-socket=/recorder.sock', '--v8-cache-options=none']);
   // A light recording asks for the same rings with the same switch: the V8 flag says what is written to them.
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=off; light_recording_state=on'),
-    ['--reb-capture-request-content', '--reb-complete-recording', '--reb-recorder-socket=/recorder.sock']);
+    ['--reb-capture-request-content', '--reb-complete-recording', '--reb-recorder-socket=/recorder.sock', '--v8-cache-options=none']);
   const summary = section('if [[ "${complete_recording_state}" == on ]]; then\n  echo "Complete recording: on', 'if [[ "${request_stacks_state}" == browser_unsupported ]]');
   const say = (state, embedded, light = 'off', probes = 0) => spawnSync(shell, ['-c', `set -eu; ${section('switch_hint() {', 'echo "Origin Trace live session')}
 embedded_session=${embedded}; complete_recording_state=${state}; light_recording_state=${light}; native_wasm_dispatch=${probes}; native_wasm_call_indirect=${probes}; ${summary}`], {encoding:'utf8'});

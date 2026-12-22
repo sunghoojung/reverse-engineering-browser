@@ -637,7 +637,9 @@ whose bits the mask lacks stays off, except that both recordings are refused wit
 lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
 `~/.config/origin-trace/agent-sessions/research-profiles`, so a sign-in
-carries over; `fresh_profile` gives one session a new, empty profile in its
+carries over. The tabs of an earlier session do not: a session opens `url` and
+nothing else (Chromium patch `0075`; a browser without it brings back every
+earlier tab). `fresh_profile` gives one session a new, empty profile in its
 session folder, and a start while another Brave holds the shared profile is
 refused with a cause that names it. Defaults come from the start request
 alone; an inherited capture switch, site file,

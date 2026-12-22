@@ -674,6 +674,15 @@ switch it does not know, so either would start a session that claims a
 recording it cannot make; the launcher refuses instead and says a newer build
 is needed.
 
+Chromium patch `0075-open-only-the-sessions-page` keeps the tabs of an earlier
+session out of this one. Brave restores the last session by default, so the
+profile that agent sessions share opened with the tabs of all earlier sessions
+(79 on one Mac), and selecting one, or closing the tab beside it, loaded that
+page into the running session. The restore also waits in a nested run loop at
+startup, and after a browser that had crashed that loop slept for 15 to 30
+seconds before the first page opened. A browser started with `--reb-session-id`
+now opens the URL it was given and no more.
+
 `browser/native_debugger_pause_host.cc` serves the socket and routes each
 command to the one authorized document, and holds two deadlines the renderer
 cannot time for itself: the 60 second lease over a pause, started from the

@@ -2832,10 +2832,10 @@ index 00000000..74b31bc5
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..01618212
+index 00000000..14e6bb4a
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,2053 @@
+@@ -0,0 +1,2062 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2862,6 +2862,7 @@ index 00000000..01618212
 +#include "include/v8-typed-array.h"
 +#include "include/v8-wasm.h"
 +#include "src/base/logging.h"
++#include "src/objects/instance-type.h"
 +#include "src/reb-replay/engine.h"
 +
 +namespace v8::internal::reb_replay {
@@ -3245,6 +3246,14 @@ index 00000000..01618212
 +  }
 +  v8::Local<v8::Value> made = host_->Make(entity);
 +  if (!made.IsEmpty()) return bind(made);
++  // A v8::External holds a pointer only native code can read: to the page it is
++  // an object with nothing in it, so a new one is the same to the page.
++  if (entity.kind == EntityKind::kOther &&
++      (entity.flags & reb::kEntityUnsupportedContent) != 0 &&
++      entity.size == JS_EXTERNAL_OBJECT_TYPE) {
++    return bind(v8::External::New(isolate_, this,
++                                  v8::kExternalPointerTypeTagDefault));
++  }
 +  if ((entity.flags & reb::kEntityUnsupportedContent) != 0) {
 +    Refuse("the page gets an object of the embedder's of class " + name +
 +               ", whose content the recording does not describe",

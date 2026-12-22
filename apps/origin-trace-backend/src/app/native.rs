@@ -16,7 +16,7 @@ fn held_by(dialog: &Value) -> String {
             .to_owned();
     }
     format!(
-        " The page has a dialog open ({kind}): answer it with browser_action answer_dialog, and the Console answers again."
+        " The page has a dialog open ({kind}): answer it (browser_action answer_dialog), and the Console answers again."
     )
 }
 

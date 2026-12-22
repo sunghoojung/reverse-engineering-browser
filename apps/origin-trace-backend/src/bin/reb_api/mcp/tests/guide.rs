@@ -109,6 +109,11 @@ fn instructions_name_only_real_tools() {
         "close_tab",
         "answer_dialog",
         "dialog_open",
+        "page_state",
+        "network_error",
+        "browser_page",
+        "tabs_changed",
+        "active_title",
         "dependency_unavailable",
         "complete_with_named_exclusions",
     ];

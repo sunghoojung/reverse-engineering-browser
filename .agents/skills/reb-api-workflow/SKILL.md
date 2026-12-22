@@ -230,6 +230,9 @@ pages uses the narrower setup below.
    beforeunload dialog the page opened; read its message in the snapshot and
    answer it with `answer_dialog` (`accept`, `text` for a prompt), since
    everything else is refused with `dialog_open` until then.
+   `tabs_changed` means a tab or popup window opened or closed; the browser
+   tools act on the one `active_title` names, and `switch_tab` goes back.
+   `page_state` says what an opened page shows, a dead address included.
 4. `browser_action {"body": {"action": "wait", "until": "load"}}` (or the
    default `network_idle`); `settled` false means the timeout came first.
 5. `get_events {"after": "<events_after of step 3>", "category": "network"}`
@@ -240,7 +243,9 @@ pages uses the narrower setup below.
    usual.
 6. Take a new snapshot after the page changes. A ref whose element left the
    page is refused (`state_conflict`), never clicked elsewhere.
-7. `session_action {"body": {"action": "end", "confirm": true}}`.
+7. `session_action {"body": {"action": "end", "confirm": true}}`. After it, or
+   when the browser was closed by hand, `start_live_session` starts the next
+   session on the same connection; the evidence stays in `session_dir`.
 
 `dependency_unavailable` names the app that needs Accessibility (every
 browser tool) or Screen Recording (the screenshot); ask the researcher to

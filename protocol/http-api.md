@@ -765,19 +765,32 @@ window of the process holding the session's `--brave-profile`, read it
 through the same accessibility tree as the input actions above, and need the
 same Accessibility grant. They return 409 `idle_backend` unless `capture_mode`
 is `live`, `target_unavailable` when no process holds the profile or no
-window, tab strip or page is found, and `dependency_unavailable` without
-Accessibility or off macOS. No DevTools protocol, extension or page JavaScript
+window, tab or page to read is found, and `dependency_unavailable` without
+Accessibility or off macOS. When the tab in front shows no page to read, the
+message says what it shows instead (see `page_state`) and what to do. No DevTools protocol, extension or page JavaScript
 is used. Through MCP they are session operations, so only `--permission full`
 (or `--allow-effects --allow-session-start`) lists them, and only for a
 session the connection started. Every address they return, the page's, a
 tab's, a link's or a frame's, is cut at 2048 characters and loses any
 `user:pass@` before its host, as `navigate` and `new_tab` refuse such URLs.
 
-- `GET /api/browser/tabs` (`get_browser_tabs`) returns the window's tab strip
-  in order, each tab's `index`, `title` (bounded like a control name) and
-  `active`, plus `active_index`, the active page's `url` and whether it
-  `loaded`. The tab strip is the tab group outside every web area, so a page's
-  own tab widgets are never listed.
+- `GET /api/browser/tabs` (`get_browser_tabs`) returns the tabs of the capture
+  browser in tab strip order, each tab's `index`, `title` (bounded like a
+  control name), `window` and `active`, plus `active_index`, `active_title`,
+  the active page's `url`, whether it `loaded` and its `page_state`. The tab
+  strip is the tab group outside every web area, so a page's own tab widgets
+  are never listed. A popup window, as `window.open` with a size opens one for
+  a sign-in or a payment, has no tab strip: it is listed after the window that
+  opened it with `popup` true, and `active_popup` and `note` say when it is in
+  front. Windows keep their order when another comes to the front, so an index
+  keeps its meaning. A `title` is the page's own: what the browser adds to a
+  tab's name for screen readers, such as "Memory usage - 80 MB", "Audio
+  playing" or "Network error", is taken off. The page's exact title is known
+  while its tab is selected and kept from then, so one that ends in the same
+  words stays whole.
+- `page_state` is `loaded`, `loading` (a page that has not finished, or no page
+  yet), `network_error` (the browser's error page), `crashed`, or
+  `browser_page` (one of the browser's own, such as New Tab).
 - `GET /api/browser/snapshot` (`get_browser_snapshot`) walks the active page,
   cross-origin frames included, into `nodes`: links (with `url`), every
   control role `list_inputs` knows (with `name`, the states above and
@@ -832,21 +845,33 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   and `scroll` (`dx` and `dy`, or `ref` to scroll that element into view) are
   the input actions above with refs. `navigate` opens an HTTP(S) URL without
   credentials in a new tab through the `open_url` relay, then presses the
-  replaced tab's own close button; the new page has no back history, and
-  `previous_tab_kept` names why the old tab stayed, if it did. `new_tab`
-  opens a URL beside the others. `back`, `forward` and `reload` press the
+  close button of the tab or popup window it replaces; the new page has no
+  back history, and `previous_tab_kept` names why the old one stayed, if it
+  did: `dialog_open` when its page asks before it is left. `new_tab`
+  opens a URL beside the others. Both, and `open_url`, look at what the new tab
+  shows for a moment: `page_state`, `url` and `confirmed`, with the next step in
+  `unconfirmed`, and `ok` false for a dead address or a crash. A slow page is
+  `loading` and `ok`. `back`, `forward` and `reload` press the
   menu item with key equivalent Command-[, Command-] or Command-R, matched by
   key equivalent with modifiers read as Command alone; when several items
   match, only one in the History or View menu is pressed, otherwise none is
-  (409 `dependency_unavailable`). `switch_tab` presses the tab at `index`,
-  and answers 409 `command_outcome_unknown` when the tab strip does not show
+  (409 `dependency_unavailable`). `switch_tab` brings the window of the tab or popup at `index` to the front and
+  presses the tab,
+  and answers 409 `command_outcome_unknown` when the browser does not show
   it selected in time, since the press was already sent; `close_tab` presses
   the close button of the tab at `index` or of the active tab, identified by
   its close subrole, identifier or localized Close name and never another
-  button in the tab (409 `dependency_unavailable` when none is), and never
-  closes the last tab (409 `state_conflict`). A narrow inactive tab hides
-  its button, so it is selected first, and a close that then fails says the
-  active tab moved. `answer_dialog` presses the OK or Cancel button of the
+  button in the tab (409 `dependency_unavailable` when none is), or a popup
+  window's own close button, and never
+  closes the last tab (409 `state_conflict`). A tab behind another hides
+  its button, so it is selected for a moment and the tab that was active is
+  selected again. `ok`, `closed` and `confirmed` are false when the tab was not
+  seen to go, `unconfirmed` says why, and a page that asks before it is left
+  has its question under `dialog`. Every action that can change the tabs
+  returns `active_index`, `active_title`, `active_popup` and `tab_count`; an
+  input or an answer that changed them also has `tabs_changed`, as when a click
+  opened a popup window or a popup closed itself. While a page is paused in
+  the debugger, each result has `debugger_paused`. `answer_dialog` presses the OK or Cancel button of the
   page's open dialog (`accept` true or false), after writing `text` into a
   prompt, and waits for it to close; it answers `ok` false when the dialog is
   still there, and refuses the browser's own dialogs (409
@@ -854,7 +879,8 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   100 ms and returns `settled` once no network record arrived for `quiet_ms`
   (100 to 10,000, default 500) and, with `until` `load`, the active page also
   reports it loaded; at most `timeout_ms` (100 to 20,000, default 10,000),
-  its last poll included. Every action answers within 25 seconds, below
+  its last poll included. With `load`, an error page or a crashed one ends the
+  wait early, `settled` false, and `page_state` and `note` say so. Every action answers within 25 seconds, below
   `reb-api`'s default 30-second client timeout, since its work cannot be
   stopped once the client has gone. It is one deadline that every step
   stops at, the wait for another session's input included: that wait ends

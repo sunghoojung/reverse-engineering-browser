@@ -962,6 +962,12 @@ repository (`src/v8` under Chromium):
 git apply --include='src/*' <repository>/browser/integration/brave/patches/v8/0042-name-wrappers-as-host-objects.patch
 ```
 
+V8 patch `0043` refuses every code cache while `--reb-recording` is set. A
+recording's function numbers are operands of the bytecode, so bytecode cached in
+one recording would name functions by another stream's numbers in the next. The
+launcher already keeps Blink from reading or writing a cache during a recording;
+this covers a browser that is started another way.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

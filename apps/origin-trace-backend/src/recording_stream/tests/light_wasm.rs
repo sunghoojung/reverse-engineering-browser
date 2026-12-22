@@ -93,6 +93,50 @@ fn asynchronous_wasm_is_held() {
     assert!(v.inputs.held && v.unknown_records == 0);
 }
 
+/// The records of `instantiate` of bytes and then of `instantiateStreaming`, in
+/// the order V8 wrote them in the job of its own tests. The objects that a
+/// result names follow its slots.
+#[test]
+fn both_objects_of_an_instantiation_are_held_in_the_order_v8_writes_them() {
+    let both = |s: &mut S, call: u64, module: Option<u64>| {
+        went_on(s, call, INSTANTIATED);
+        s.entity(8, NO_CONTENT, UNDEF, &[]);
+        let promise = s.entities;
+        let result = s.entity(3, 0, short(b"Object"), &[]);
+        let next = result + 1;
+        let (module, instance) = match module {
+            Some(known) => (known, next),
+            None => (next, next + 1),
+        };
+        let name = s.string1(b"instance");
+        let slots = [short(b"module"), obj(10, module), name, obj(10, instance)];
+        s.rec(0x31, result, &[&[0], &slots]);
+        if module == next {
+            wasm(s, &[int(1), int(1), int(call as i64)]);
+        }
+        wasm(s, &[int(2), int(1), int(call as i64)]);
+        s.rec(0x37, 0, &[&[obj(8, promise), obj(3, result)]]);
+    };
+    let mut s = light3();
+    // The compilation settles a promise of V8's own. The reaction to it, in the
+    // browser's checkpoint, instantiates.
+    went_on(&mut s, 1, COMPILED);
+    no_bytes(&mut s);
+    let module = wasm(&mut s, &[int(1), int(1), int(1)]);
+    settle(&mut s, obj(10, module));
+    s.rec(0x34, 0x104, &[&[UNDEF, UNDEF, 0]]);
+    both(&mut s, 1, Some(module));
+    s.rec(0x35, 0, &[&[UNDEF]]);
+    // Here nothing is settled at the end of the compilation, and the start
+    // function calls an import before the instantiation ends.
+    went_on(&mut s, 2, COMPILED);
+    crossing(&mut s);
+    both(&mut s, 2, None);
+    let (v, report) = read(s.words());
+    assert!(report.error.is_none(), "{:?}", report.error);
+    assert_eq!(v.verdict, "inputs_complete", "{v:#?}");
+}
+
 /// v0.6.1 writes version 2: a Wasm object is content the stream lacks there,
 /// and nothing of version 3 is read in it.
 #[test]

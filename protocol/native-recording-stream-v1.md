@@ -1395,7 +1395,9 @@ kind 12 stands where V8 went on with a call: for a compilation, and again for th
 instantiation that followed it. It stands right before the `host_settle` it leads
 to, and an entity names only the call of the last such record. `instantiate` of
 bytes has two: the first settles a promise of V8's own with the module, the second
-the page's with both objects.
+the page's with both objects. `instantiateStreaming` has two as well, and V8 goes
+from the first straight into the instantiation, so only the second leads to a
+settle.
 Where an instantiation runs the page's code (the getters of the imports, a start
 function), the calls that code makes stand between the two records. That code is
 entered by V8 for the page and not by the embedder, so there is no `host_enter`.

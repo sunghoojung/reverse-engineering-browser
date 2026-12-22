@@ -989,8 +989,10 @@ it. It also records the `stack` of an error the browser makes, in both modes, wh
 no recording held. A complete recording is otherwise unchanged. See
 [WebAssembly in a light stream](../../../protocol/native-recording-stream-v1.md#webassembly-in-a-light-stream).
 `test-reb-light-wasm` holds the rules and prints what a large module costs on the
-lines that begin with `REB_LIGHT_WASM_COST`. The patch needs no Chromium change and
-applies on top of `0043`.
+lines that begin with `REB_LIGHT_WASM_COST`. In the x64 job a module of 32 MiB took
+139 ms longer to compile, which is the time of its one digest, and 200 crossings of
+it 0.44 ms instead of 0.34 ms. The patch needs no Chromium change and applies on
+top of `0043`.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

@@ -1143,10 +1143,10 @@ index e5bed780..7f74cad0 100644
 -
 diff --git a/test/cctest/test-reb-light-wasm.cc b/test/cctest/test-reb-light-wasm.cc
 new file mode 100644
-index 00000000..ba5b3844
+index 00000000..3a102ee2
 --- /dev/null
 +++ b/test/cctest/test-reb-light-wasm.cc
-@@ -0,0 +1,804 @@
+@@ -0,0 +1,813 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1429,6 +1429,13 @@ index 00000000..ba5b3844
 +  return functions;
 +}
 +
++// Runs |source|, which leaves nothing. The host asks for the text of what a
++// script leaves, and of a promise that is a call of the browser of its own
++// (V8 enters the promise's toString), which the stream rightly has.
++void Load(LightHost* light, const std::string& source) {
++  CHECK_EQ(std::string("0"), light->Run(source + "\n0;"));
++}
++
 +// Lets V8 end what it has in flight, until the page has called hostCount()
 +// |calls| times.
 +void RunTasks(RebHost* host, int calls) {
@@ -1489,17 +1496,17 @@ index 00000000..ba5b3844
 +  LightHost light(Setting{}, nullptr);
 +  CurrentHost current(light.host());
 +  light.host()->Open(WasmFunctions());
-+  light.Run(Prelude() +
-+            "WebAssembly.compile(caller).then(function(made) {\n"
-+            "  out.push(made instanceof WebAssembly.Module);\n"
-+            "  return WebAssembly.instantiate(caller, twice);\n"
-+            "}).then(function(both) {\n"
-+            "  out.push(both.instance.exports.run(20));\n"
-+            "  return WebAssembly.instantiate(both.module, twice);\n"
-+            "}).then(function(instance) {\n"
-+            "  out.push(instance.exports.run(21));\n"
-+            "  hostCount();\n"
-+            "});");
++  Load(&light, Prelude() +
++                   "WebAssembly.compile(caller).then(function(made) {\n"
++                   "  out.push(made instanceof WebAssembly.Module);\n"
++                   "  return WebAssembly.instantiate(caller, twice);\n"
++                   "}).then(function(both) {\n"
++                   "  out.push(both.instance.exports.run(20));\n"
++                   "  return WebAssembly.instantiate(both.module, twice);\n"
++                   "}).then(function(instance) {\n"
++                   "  out.push(instance.exports.run(21));\n"
++                   "  hostCount();\n"
++                   "});");
 +  RunTasks(light.host(), 1);
 +  CHECK_EQ(std::string("true,40,42"), light.Run("out.join()"));
 +  const std::vector<uint64_t> words = light.Words();
@@ -1529,15 +1536,16 @@ index 00000000..ba5b3844
 +  LightHost light(Setting{}, nullptr);
 +  CurrentHost current(light.host());
 +  light.host()->Open(WasmFunctions());
-+  light.Run(Prelude() +
-+            "Promise.all([WebAssembly.compile(caller),"
-+            " WebAssembly.compile(starts), WebAssembly.compile(caller)])\n"
-+            "  .then(function(made) {\n"
-+            "    out.push(made[0] === made[2]);\n"
-+            "    made.forEach(function(m) {"
-+            " out.push(WebAssembly.Module.exports(m).length); });\n"
-+            "    hostCount();\n"
-+            "  });");
++  Load(&light,
++       Prelude() +
++           "Promise.all([WebAssembly.compile(caller),"
++           " WebAssembly.compile(starts), WebAssembly.compile(caller)])\n"
++           "  .then(function(made) {\n"
++           "    out.push(made[0] === made[2]);\n"
++           "    made.forEach(function(m) {"
++           " out.push(WebAssembly.Module.exports(m).length); });\n"
++           "    hostCount();\n"
++           "  });");
 +  RunTasks(light.host(), 1);
 +  CHECK_EQ(std::string("false,1,0,1"), light.Run("out.join()"));
 +  const std::vector<uint64_t> words = light.Words();
@@ -1582,30 +1590,30 @@ index 00000000..ba5b3844
 +      streaming.Finish({});
 +    });
 +  };
-+  light.Run(Prelude() +
-+            "WebAssembly.compileStreaming({}).then(function(made) {\n"
-+            "  out.push(WebAssembly.Module.exports(made)[0].name);\n"
-+            "  hostCount();\n"
-+            "});");
++  Load(&light, Prelude() +
++                   "WebAssembly.compileStreaming({}).then(function(made) {\n"
++                   "  out.push(WebAssembly.Module.exports(made)[0].name);\n"
++                   "  hostCount();\n"
++                   "});");
 +  CHECK_EQ(1, browser.streams.size());
 +  send(kCaller, sizeof(kCaller));
 +  RunTasks(light.host(), 1);
-+  light.Run(
-+      "WebAssembly.instantiateStreaming(Promise.resolve({}), echo)\n"
-+      "  .then(function(both) {\n"
-+      "    out.push(both.instance instanceof WebAssembly.Instance);\n"
-+      "    hostCount();\n"
-+      "  });");
++  Load(&light,
++       "WebAssembly.instantiateStreaming(Promise.resolve({}), echo)\n"
++       "  .then(function(both) {\n"
++       "    out.push(both.instance instanceof WebAssembly.Instance);\n"
++       "    hostCount();\n"
++       "  });");
 +  CHECK_EQ(2, browser.streams.size());
 +  send(kStarts, sizeof(kStarts));
 +  RunTasks(light.host(), 2);
 +  // The fetch failed, which the page's own promise says.
-+  light.Run(
-+      "WebAssembly.compileStreaming(Promise.reject(new TypeError('gone')))"
-+      ".catch(note).then(hostCount);");
++  Load(&light,
++       "WebAssembly.compileStreaming(Promise.reject(new TypeError('gone')))"
++       ".catch(note).then(hostCount);");
 +  RunTasks(light.host(), 3);
 +  // The connection broke, which the browser says.
-+  light.Run("WebAssembly.compileStreaming({}).catch(note).then(hostCount);");
++  Load(&light, "WebAssembly.compileStreaming({}).catch(note).then(hostCount);");
 +  CHECK_EQ(3, browser.streams.size());
 +  AsBrowser(light.host(), [&] {
 +    browser.streams.back()->Abort(v8::Exception::TypeError(
@@ -1667,7 +1675,7 @@ index 00000000..ba5b3844
 +  CurrentHost current(light.host());
 +  Browser browser;
 +  light.host()->Open(WasmFunctions(), InstallStreaming);
-+  light.Run(Prelude() + "WebAssembly.compileStreaming({}).then(hostCount);");
++  Load(&light, Prelude() + "WebAssembly.compileStreaming({}).then(hostCount);");
 +  CHECK_EQ(1, browser.streams.size());
 +  constexpr size_t kFirst = 4;
 +  std::thread other(
@@ -1750,17 +1758,18 @@ index 00000000..ba5b3844
 +  LightHost light(Setting{}, nullptr);
 +  CurrentHost current(light.host());
 +  light.host()->Open(WasmFunctions());
-+  light.Run(Prelude() +
-+            "WebAssembly.compile(refused).catch(note).then(function() {\n"
-+            "  return WebAssembly.instantiate(refused, twice);\n"
-+            "}).catch(note).then(function() {\n"
-+            "  return WebAssembly.instantiate(5);\n"
-+            "}).catch(note).then(function() {\n"
-+            "  return WebAssembly.instantiate(caller, {});\n"
-+            "}).catch(note).then(function() {\n"
-+            "  return WebAssembly.instantiate(caller,"
-+            " {get e() { throw 'mine'; }});\n"
-+            "}).catch(note).then(hostCount);");
++  Load(&light,
++       Prelude() +
++           "WebAssembly.compile(refused).catch(note).then(function() {\n"
++           "  return WebAssembly.instantiate(refused, twice);\n"
++           "}).catch(note).then(function() {\n"
++           "  return WebAssembly.instantiate(5);\n"
++           "}).catch(note).then(function() {\n"
++           "  return WebAssembly.instantiate(caller, {});\n"
++           "}).catch(note).then(function() {\n"
++           "  return WebAssembly.instantiate(caller,"
++           " {get e() { throw 'mine'; }});\n"
++           "}).catch(note).then(hostCount);");
 +  RunTasks(light.host(), 1);
 +  CHECK_EQ(std::string("CompileError,CompileError,TypeError,TypeError,mine"),
 +           light.Run("out.join()"));

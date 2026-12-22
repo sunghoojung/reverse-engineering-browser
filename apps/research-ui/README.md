@@ -695,8 +695,14 @@ commands: `tools/export-captured-client.mjs` (client projects, see
 local files only and never send captured requests.
 `node tools/check-captured-export-ui.mjs` exercises the dialog handlers with an
 in-memory DOM, and `node tools/check-traffic-copy.mjs` runs each generated cURL
-command and fetch call against a loopback server. The packaged native Save-panel
-test saves a Traffic HAR from the bundled backend.
+command and fetch call against a loopback server.
+
+The app build checks the native save requests (`tools/check-har-save.swift`), and
+`tools/check-origin-trace-package.mjs` saves a Traffic HAR from the bundled
+backend through Apple's real Save panel (`tools/har-save-ui`): exact bytes,
+Cancel, a refused second request, a folder that cannot be written, and a reload
+while the panel is open. It opens app windows and needs a Mac that supports Xcode
+UI testing. Overwriting a file is not exercised.
 
 ## Saved investigation notebook
 

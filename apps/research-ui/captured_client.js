@@ -91,19 +91,7 @@ function capturedClientSource(identity, evidence) {
   if (record.method_truncated || record.url_truncated || record.request.headers_truncated) problems.push('Method, URL or request headers are truncated.');
   if (body.state === 'empty' && (body.text || body.base64)) problems.push('An empty-body marker conflicts with retained body content.');
   if (body.truncated || !['available','empty'].includes(body.state) || body.base64) problems.push('Request body is missing, incomplete, binary or unavailable. Original evidence is retained separately.');
-  const templateProblems = Object.values(input).filter(value => typeof value === 'string').concat(input.headers.flat())
-    .some(value => value.includes('{{')) ? ['Literal template delimiters require manual editing before Repeater import; raw project export preserves them.'] : [];
-  return {kind:'capture',identity,input,evidence,problems:[...new Set(problems)],templateProblems};
-}
-
-function capturedClientRun(entry, context, capture = null) {
-  if (!entry?.resolved_request || !Number.isSafeInteger(entry.id) || entry.id < 1 || typeof context !== 'string' || !context) throw new TypeError('Choose a retained Repeater run.');
-  const resolved = entry.resolved_request;
-  const input = {method:resolved.method,url:resolved.url,headers:resolved.headers.map(({name,value}) => [name,value]),body:resolved.body,timeout_ms:resolved.timeout_ms};
-  const evidence = JSON.parse(JSON.stringify(entry));
-  if (new TextEncoder().encode(JSON.stringify(evidence)).length > 786432) throw new TypeError('This run exceeds the project evidence limit.');
-  return {kind:'repeater',identity:{context,execution_id:entry.id,started_at_ms:entry.started_at_ms},input,evidence,
-    capture:capture ? JSON.parse(JSON.stringify(capture)) : null,problems:capturedClientIssues(input),templateProblems:[]};
+  return {kind:'capture',identity,input,evidence,problems:[...new Set(problems)]};
 }
 
 function capturedClientRedactUrl(value) {
@@ -304,8 +292,7 @@ function capturedClientProject(source, mode) {
   let origin = null; try { origin = new URL(input.url).origin; } catch { /* Explicit unknown. */ }
   const provenance = {format:'reb-client-project-v1',mode,operation:'request-001',service:'service-001',observed_origin:origin,
     source_kind:source.kind,source_identity:source.identity,problems:source.problems,
-    capture_identity:source.kind === 'capture' ? source.identity : source.capture?.identity ?? null,
-    capture_relation:source.kind === 'capture' ? 'Exact selected retained capture snapshot.' : source.capture ? source.capture.relation : 'No exact source-capture linkage is retained for this run; none was guessed.',
+    capture_identity:source.identity,capture_relation:'Exact selected retained capture snapshot.',
     limitations:['One observed operation only; no endpoint discovery or generated service schema.',
       'Retained CDP representations are not original HTTP wire bytes; duplicate wire headers, original casing/order and extra-info headers may be absent.',
       'HTTP clients normalize URLs and headers. TLS, compression, CORS, storage and cookies differ from the original browser.',
@@ -315,20 +302,7 @@ function capturedClientProject(source, mode) {
       'Raw files can contain credentials or personal data. Redacted names, paths and provenance can still be sensitive. Review before sharing.']};
   const files = [], add = (path,text) => files.push({path:'reb-client-project/'+path,text}), json = value => JSON.stringify(value,null,2)+'\n';
   add('provenance.json',json(provenance));
-  if (source.kind === 'capture') add('evidence/capture.json',json(capturedClientCaptureCopy(source.evidence,mode)));
-  else {
-    const evidence = JSON.parse(JSON.stringify(source.evidence));
-    if (!raw) {
-      for (const request of [evidence.request,evidence.resolved_request]) if (request) {
-        request.url = capturedClientRedactUrl(request.url); request.body = '<redacted>';
-        request.headers = request.headers.map(header => ({...header,value:'<redacted>'}));
-      }
-      if (evidence.response) { evidence.response.url = capturedClientRedactUrl(evidence.response.url); evidence.response.body = '<redacted>'; evidence.response.body_sha256 = null;
-        evidence.response.headers = evidence.response.headers.map(header => ({...header,value:'<redacted>'})); if (evidence.response.error) evidence.response.error = '<redacted>'; }
-    }
-    add('evidence/repeater-run.json',json({format:'reb-client-run-evidence-v1',mode,run:evidence}));
-    if (source.capture) add('evidence/capture.json',json(capturedClientCaptureCopy(source.capture.evidence,mode)));
-  }
+  add('evidence/capture.json',json(capturedClientCaptureCopy(source.evidence,mode)));
   add('requests/request-001.json',json(input));
   add('config.example.json',json({configVersion:'reb-client-config-v1',allowedOrigin:'',request:null,transport:{mode:'standard',browserProfile:null},timeoutMs:null,redirectPolicy:'manual',cookiePolicy:'omit',responseChecks:{statuses:[],contentType:null,jsonFields:[]}}));
   for (const [path,text] of Object.entries(capturedClientTemplates.capturedClientGoFiles())) add(path,text);

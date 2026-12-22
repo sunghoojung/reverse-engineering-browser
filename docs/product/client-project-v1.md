@@ -335,16 +335,3 @@ supported; no conflicting declaration is silently dropped.
   offline. CI requests both lanes. No toolchain is installed automatically.
   Tagged compile/runtime evidence must be reported separately; standard Go
   success is not profile-provider coverage.
-- `make app-build`: compiled native archive checks and normal app build.
-  Packaged WebKit smoke validates owned-page malformed-payload rejection and
-  subframe refusal. A test-only Xcode UI bundle targets the already-built,
-  relocated app and clicks Apple's out-of-process Save panel. Its native smoke
-  uses authored bytes and five real panels for Cancel/no-write, exact saved bytes, repeated-request refusal,
-  actual atomic-write failure, navigation cancellation and replacement-document
-  save. Test hooks require both explicit native smoke flags and accept no JS
-  destination. Xcode screenshots and its result bundle are retained with the
-  package diagnostics. The runner must already support Xcode UI testing; the
-  test never changes Accessibility, TCC or system security settings.
-  Overwrite confirmation and content-process termination during a
-  save are not runtime-exercised. A Linux cloud environment cannot compile or
-  visually verify the macOS panel; report macOS CI evidence separately.

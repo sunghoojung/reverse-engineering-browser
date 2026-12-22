@@ -498,7 +498,7 @@ function pythonProject(source, mode, httpClient) {
   if (!Object.hasOwn(versions,httpClient)) throw new TypeError('Choose requests or httpx.');
   const project = client.capturedClientProject(source,mode);
   const prefix = 'reb-client-project/';
-  const paths = ['provenance.json','requests/request-001.json','config.example.json','.gitignore','evidence/capture.json','evidence/repeater-run.json'];
+  const paths = ['provenance.json','requests/request-001.json','config.example.json','.gitignore','evidence/capture.json'];
   const files = project.files.filter(file=>paths.includes(file.path.slice(prefix.length)));
   const add = (path,text) => files.push({path:prefix+path,text});
   files.find(file=>file.path===prefix+'.gitignore').text+='__pycache__/\n.venv/\n';

@@ -393,6 +393,81 @@ def intl_gn_arguments(gn_args):
     return gn_args.replace("v8_enable_i18n_support=false", "v8_enable_i18n_support=true")
 
 
+# The release browser is built without debug checks (dcheck_always_on=false),
+# where a variable used only inside a DCHECK is an error and a DCHECK's
+# expression is never evaluated. The tests run with the checks on, so every
+# source a V8 patch touches is also compiled with them off, and with ICU and
+# Temporal on as the browser has them. Objects only: nothing is linked or run.
+def release_gn_arguments(gn_args):
+    """The standalone arguments as the release browser builds its objects."""
+    release = intl_gn_arguments(gn_args)
+    for off, on in (("v8_dcheck_always_on=true", "v8_dcheck_always_on=false"),
+                    ("v8_enable_temporal_support=false", "v8_enable_temporal_support=true")):
+        if release.count(off) != 1:
+            raise ValueError("The standalone profile no longer sets " + off)
+        release = release.replace(off, on)
+    return release
+
+
+def temporal_headers_only(crate):
+    """The BUILD.gn of Temporal's Rust crate without the Rust library.
+
+    The library needs Chromium's Rust toolchain, which this job never fetches,
+    but only a link needs the library. An object needs the crate's C++ headers,
+    which are in the checkout and stay on the include path.
+    """
+    changed, count = re.subn(
+        r'^  public_deps = \[ "//third_party/rust/temporal_capi/v\w+:lib" \]\n', "", crate, flags=re.M)
+    if count != 1 or "temporal_capi_include_dirs" not in changed:
+        raise ValueError("The temporal_capi group no longer names one library and its headers")
+    return changed
+
+
+# Patched folders the browser build leaves out: V8's tests, and the Wasm
+# interpreter (DrumBrake), which only v8_enable_drumbrake=true compiles.
+NOT_IN_BROWSER = ("test/", "src/wasm/interpreter/")
+
+
+def release_sources(patches):
+    """The sources the patches compile into the browser's V8. Headers have no
+    object of their own."""
+    touched = set()
+    for patch in patches:
+        touched.update(re.findall(r"^diff --git a/\S+ b/(\S+)$", patch, flags=re.M))
+    return sorted(path for path in touched
+                  if path.endswith((".cc", ".tq")) and not path.startswith(NOT_IN_BROWSER))
+
+
+def release_objects(sources, compdb, v8):
+    """Every object that `ninja -t compdb` says is compiled from one of sources.
+
+    A Torque source compiles through the C++ generated from it. A source that
+    no object comes from would go unchecked without a word, so it is an error,
+    as is a command that still switches debug checks on.
+    """
+    objects, found = set(), set()
+    for entry in compdb:
+        output = entry.get("output", "")
+        if not output.endswith(".o"):
+            continue
+        compiled = os.path.normpath(os.path.join(entry["directory"], entry["file"]))
+        for source in sources:
+            if source.endswith(".tq"):
+                generated = tuple(f"/torque-generated/{source[:-3]}-tq{kind}.cc" for kind in ("", "-csa"))
+                matches = compiled.endswith(generated)
+            else:
+                matches = compiled == os.path.join(v8, source)
+            if matches:
+                if re.search(r"(?<!\S)-D(?:DEBUG|DCHECK_ALWAYS_ON)(?![\w])", entry["command"]):
+                    raise ValueError("Debug checks are still on for " + source)
+                objects.add(output)
+                found.add(source)
+    missing = sorted(set(sources) - found)
+    if missing:
+        raise ValueError("Patched sources that no object is compiled from: " + ", ".join(missing))
+    return sorted(objects)
+
+
 def run_tests(tests, run_one, record):
     """Run every test, so one job reports all that fail and not only the first."""
     failed = []
@@ -590,10 +665,59 @@ def check_gn_arguments():
     raise AssertionError("An unknown V8 target was accepted")
 
 
+def check_release_objects():
+    """Every patched source is compiled without debug checks, or the check fails."""
+    arguments = gn_arguments("arm64", Path("/clang"))
+    release = release_gn_arguments(arguments).split(" ")
+    assert [pair for pair in zip(arguments.split(" "), release) if pair[0] != pair[1]] == [
+        ("v8_enable_temporal_support=false", "v8_enable_temporal_support=true"),
+        ("v8_enable_i18n_support=false", "v8_enable_i18n_support=true"),
+        ("v8_dcheck_always_on=true", "v8_dcheck_always_on=false")]
+    group = 'group("temporal_capi") {\n  public_configs = [ ":temporal_capi_include_dirs" ]\n%s}\n'
+    library = '  public_deps = [ "//third_party/rust/temporal_capi/v0_2:lib" ]\n'
+    assert temporal_headers_only(group % library) == group % ""
+    for changed in (group % "", group % (library * 2), library):
+        try:
+            temporal_headers_only(changed)
+        except ValueError:
+            continue
+        raise AssertionError("A changed Temporal dependency was accepted")
+    patch = "".join(f"diff --git a/{path} b/{path}\n" for path in (
+        "src/api/api.cc", "src/api/api.h", "src/builtins/math.tq", "src/wasm/interpreter/wasm-interpreter.cc",
+        "test/cctest/test-api.cc", "BUILD.gn"))
+    sources = release_sources([patch, patch])
+    assert sources == ["src/api/api.cc", "src/builtins/math.tq"], sources
+
+    def entry(file, output, flags="-DNDEBUG"):
+        return {"directory": "/v8/out/release", "file": file, "output": output,
+                "command": f"clang++ {flags} -c {file} -o {output}"}
+
+    compdb = [
+        entry("../../src/api/api.cc", "obj/v8_base/api.o"),
+        entry("../../src/api/api.cc", "obj/other/api.o"),
+        entry("gen/torque-generated/src/builtins/math-tq-csa.cc", "obj/torque/math-tq-csa.o"),
+        entry("../../src/api/api-arguments.cc", "obj/v8_base/api-arguments.o"),
+        entry("../../src/api/api.cc", "obj/stamp"),
+    ]
+    assert release_objects(sources, compdb, "/v8") == [
+        "obj/other/api.o", "obj/torque/math-tq-csa.o", "obj/v8_base/api.o"]
+    for bad_sources, bad_compdb in (
+        (sources + ["src/gone.cc"], compdb),
+        (sources, compdb + [entry("../../src/api/api.cc", "obj/debug/api.o", "-DDEBUG")]),
+        (sources, [entry("../../src/api/api.cc", "obj/api.o", "-DDCHECK_ALWAYS_ON=1")]),
+    ):
+        try:
+            release_objects(bad_sources, bad_compdb, "/v8")
+        except ValueError:
+            continue
+        raise AssertionError("An unchecked source was accepted")
+
+
 def self_test():
     check_run_tests()
     check_every_listed_test_file_runs()
     check_gn_arguments()
+    check_release_objects()
     patches = sorted((ROOT / "browser/integration/brave/patches/v8").glob("*.patch"))
     assert patches
     for patch in patches:
@@ -1063,6 +1187,26 @@ def main():
         run(["ninja", "-C", "out/native-intl", "-j", str(args.jobs), *INTL_OBJECTS], v8)
         receipt["intl_objects"] = list(INTL_OBJECTS)
         save_receipt()
+        # The release browser's objects, on the processor it ships for.
+        if args.v8_target_cpu == "arm64":
+            started = time.monotonic()
+            # The other two configurations have Temporal off and never read this.
+            crate = v8 / "third_party/rust/temporal_capi/BUILD.gn"
+            crate.write_text(temporal_headers_only(crate.read_text()))
+            run([str(gn_binary), "gen", "out/native-release", "--fail-on-unused-args",
+                 "--script-executable=" + receipt["gn_script_executable"],
+                 "--args=" + release_gn_arguments(gn_args)], v8)
+            sources = [source for source in release_sources(
+                patch.read_text() for patch in
+                (ROOT / "browser/integration/brave/patches/v8").glob("*.patch")) if (v8 / source).is_file()]
+            compdb = json.loads(run(["ninja", "-C", "out/native-release", "-t", "compdb"], v8, True))
+            objects = release_objects(sources, compdb, str(v8))
+            run(["ninja", "-C", "out/native-release", "-k", "0", "-j", str(args.jobs), *objects], v8)
+            receipt["release_objects"] = {"sources": sources, "objects": objects,
+                                          "seconds": round(time.monotonic() - started)}
+            print(f"PASS {len(sources)} patched sources compile without debug checks: "
+                  f"{len(objects)} objects in {receipt['release_objects']['seconds']} s", flush=True)
+            save_receipt()
         run([str(gn_binary), "gen", "out/native-runtime", "--fail-on-unused-args",
              "--script-executable=" + receipt["gn_script_executable"], "--args=" + gn_args], v8)
         # -k 0 keeps compiling past a failed object, so one run reports every

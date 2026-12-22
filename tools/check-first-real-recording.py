@@ -9,11 +9,13 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TOOL = Path(__file__).with_name("first-real-recording.py")
@@ -77,7 +79,7 @@ class Browser:
     def read(self, folder, directory):
         return self.reading
 
-    def replay(self, directory, stream):
+    def replay(self, directory, stream, _kind):
         self.replayed.append(stream)
         return self.replays[stream] if isinstance(self.replays, dict) else self.replays
 
@@ -202,17 +204,24 @@ def check_replay_tool_answers(root):
                                  ("refused", "4", ("refused", "w (word 12, a.js:1)")),
                                  ("matched_incomplete", "5", ("matched_incomplete", "the end record"))]:
         os.environ.update(SAYS=says, CODE=code)
-        assert browser.replay(root, 1) == expected
+        assert browser.replay(root, 1, 1) == expected
     os.environ.update(SAYS="matched", CODE="3")
-    assert browser.replay(root, 1)[0] == "failed"
+    assert browser.replay(root, 1, 1)[0] == "failed"
     os.environ.update(SAYS="matched", CODE="1")
-    assert browser.replay(root, 1)[0] == "failed"
+    assert browser.replay(root, 1, 1)[0] == "failed"
     os.environ.update(SAYS="matched", CODE="2")
-    assert browser.replay(root, 1)[0] == "not run"
+    assert browser.replay(root, 1, 1)[0] == "not run"
     # The cause of a crash comes before a long stack.
     tool.write_text("import sys\nprint('The replay failed: Debug check failed')\nprint('frame\\n' * 500)\nsys.exit(1)\n")
-    state, said = browser.replay(root, 1)
+    state, said = browser.replay(root, 1, 1)
     assert state == "failed" and "Debug check failed" in said, said
+    # A worker's stream is replayed with the worker's description when there is one.
+    tool.write_text("import sys\nprint('The replay failed: ' + sys.argv[sys.argv.index('--global') + 1])\nsys.exit(1)\n")
+    for given, kind, used in [((), 2, "page.json"), (("--replay-worker-global", "/worker.json"), 2, "worker.json"),
+                              (("--replay-worker-global", "/worker.json"), 1, "page.json")]:
+        browser.options = options_for(root, "--replay-program", "/bin/true", "--replay-global", "/page.json", *given)
+        browser.options.replay_tool = tool
+        assert used in browser.replay(root, 1, kind)[1]
 
 
 def check_run_and_report(root):
@@ -243,6 +252,14 @@ def check_run_and_report(root):
         assert "not built" in said.getvalue()
     finally:
         frr.Server, frr.stop_leftovers = real
+
+
+def check_choice(root):
+    names = [case[0] for case in frr.CASES + frr.SITE_CASES]
+    assert len(set(names)) == len(names)
+    assert frr.chosen(options_for(root)) == frr.CASES
+    assert frr.chosen(options_for(root, "--site-shapes")) == frr.SITE_CASES
+    assert [case[0] for case in frr.chosen(options_for(root, "--case", "frames", "--case", "dom"))] == ["dom", "frames"]
 
 
 def check_ending(root):
@@ -279,9 +296,16 @@ def check_server():
     server = frr.Server()
     try:
         base = f"http://127.0.0.1:{server.server_port}"
-        for _, page, _ in frr.CASES:
+        for _, page, _ in frr.CASES + frr.SITE_CASES:
             with frr.urlopen_local(f"{base}/first-recording/{page}") as response:
-                assert b"<!doctype html>" in response.read()
+                text = response.read().decode()
+            assert "<!doctype html>" in text
+            # The one address that must not be there starts the page's error handler.
+            for name in set(re.findall(r'(?:src=|fetch\(|import\(|from |src = )"([^"?#:]+)["?#]', text)) - {"missing.png"}:
+                with frr.urlopen_local(urllib.parse.urljoin(f"{base}/first-recording/", name)) as response:
+                    assert response.read(), (page, name)
+        with frr.urlopen_local(f"{base}/first-recording/bundle.js") as response:
+            assert response.read().decode() == frr.make_bundle(), "the bundle is not the same text every time"
         for name in ("switch-interpreter.js", "cursor-interpreter.wasm"):
             with frr.urlopen_local(f"{base}/dispatch-shapes/{name}") as response:
                 assert response.read()
@@ -311,6 +335,7 @@ def main():
         check_light(root)
         check_replay_tool_answers(root)
         check_run_and_report(root)
+        check_choice(root)
         check_ending(root)
     check_server()
     print("first real recording: judging, reporting, ending and pages hold")

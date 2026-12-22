@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>objects whose interfaces have no name on the global</title>
+<script src="answer.js"></script>
+<script>
+let fixed = seed, mixed = seed;
+// Pages that look at the machine ask for all of these.
+const memory = performance.memory;
+mixed = step(mixed, Math.floor(memory.usedJSHeapSize / memory.jsHeapSizeLimit * 1000));
+fixed = step(fixed, Object.prototype.toString.call(memory).length);
+fixed = step(fixed, "MemoryInfo" in globalThis ? 1 : 2);
+for (const version of ["webgl", "webgl2"]) {
+  const gl = document.createElement("canvas").getContext(version);
+  if (!gl) continue;
+  for (const name of gl.getSupportedExtensions()) {
+    const extension = gl.getExtension(name);
+    for (const key in extension) {
+      fixed = step(fixed, typeof extension[key] === "number" ? extension[key] : key.length);
+    }
+  }
+  const debug = gl.getExtension("WEBGL_debug_renderer_info");
+  if (debug) mixed = step(mixed, gl.getParameter(debug.UNMASKED_VENDOR_WEBGL).length);
+  gl.getExtension("WEBGL_lose_context")?.loseContext();
+  fixed = step(fixed, gl.isContextLost() ? 1 : 2);
+}
+navigator.webkitTemporaryStorage.queryUsageAndQuota((used, quota) => {
+  mixed = step(mixed, Math.floor(quota / 1048576));
+  answer(step(fixed, used), mixed);
+}, () => answer(fixed, mixed));
+</script>

@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>names of elements and frames, listed</title>
+<script src="answer.js"></script>
+<div id="box">text</div>
+<form name="login"><input name="user" value="a"></form>
+<iframe name="inner"></iframe>
+<script>
+let fixed = seed;
+fixed = step(fixed, window[0] === frames.inner ? 1 : 2);
+fixed = step(fixed, window.length);
+for (const name of Object.keys(window)) fixed = step(fixed, name === "0" ? 5 : 6);
+for (const name in window) fixed = step(fixed, name === "box" ? 7 : name.length & 1);
+fixed = step(fixed, Object.getOwnPropertyDescriptor(window, "0") ? 3 : 4);
+fixed = step(fixed, Object.getOwnPropertyDescriptor(window, "box") ? 3 : 4);
+fixed = step(fixed, Object.getOwnPropertyNames(document).length);
+fixed = step(fixed, "login" in document ? 1 : 2);
+fixed = step(fixed, Object.keys(document.forms).join().length);
+fixed = step(fixed, Object.keys(document.forms.login.elements).length);
+answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+</script>

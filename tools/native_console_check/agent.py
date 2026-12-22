@@ -15,7 +15,7 @@ class McpClient:
 
     def __init__(self, reb_api, url):
         self.process = subprocess.Popen(
-            [reb_api, "mcp", "--base-url", url, "--allow-effects", "--timeout", "15"],
+            [reb_api, "mcp", "--base-url", url, "--allow-effects", "--allow-content", "--timeout", "15"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         self.next_id = 1
         initialized = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},

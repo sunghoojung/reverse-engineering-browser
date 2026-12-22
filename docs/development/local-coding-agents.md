@@ -9,13 +9,14 @@ or configure permissions.
 `reb-api mcp` is the only MCP surface. It is a stdio projection of the embedded
 OpenAPI document, described by `x-reb-mcp`. Tool names are operation IDs. The
 default list is the read-only projection. `--allow-effects` lists the other
-operations; it is not authorization or capture redaction. `--permission
+operations; it is not authorization or capture redaction. Captured content is
+withheld from every result unless `--allow-content` is set. `--permission
 read-only|ask|auto|full` sets the same four levels the in-app agent uses
 ([permission levels](#permission-levels)). The server calls only
 the selected loopback root. It does not inline binary artifact bodies. An
-unknown tool, or one hidden without `--allow-effects`, is rejected before any
-HTTP call. JSON larger than the inline limit returns a structural summary and
-omits source, bytecode, and long strings. See
+unknown tool, or one this connection does not list, is rejected before any HTTP
+call; the refusal names the flag that lists it. JSON larger than the inline
+limit returns a structural summary without content or long strings. See
 [AGENTS.md](../../AGENTS.md) and the [HTTP API guide](../../protocol/http-api.md).
 For the calls behind common questions, such as whether a capture worked, which
 Wasm modules a session stored, the samples of one frame, or waiting for new
@@ -131,10 +132,17 @@ before captured values enter a prompt. Leave the client's own confirmation
 settings enabled. Captured content remains untrusted data.
 [SAFETY.md](../../SAFETY.md) owns those boundaries.
 
+With or without `--allow-effects`, results
+[withhold captured content](../../protocol/http-api.md#withheld-content).
+`--allow-content` returns it and also lists the content reads, so it goes to
+the client's model provider. A configuration that has only `--allow-effects`
+and needs source, bodies, header values or event payloads must add it.
+
 `--print-config cursor|claude|codex|grok|t3` prints the matching snippet for
-the explicit selection, or the canonical live default. It includes `--allow-effects` only when that flag
-was passed. The examples below are the write-capable form. Delete
-`--allow-effects` for the read-only list.
+the explicit selection, or the canonical live default. It includes
+`--allow-effects` and `--allow-content` only when that flag was passed. The
+examples below are the write-capable form. Delete `--allow-effects` for the
+read-only list.
 
 ### Let an agent start and drive sessions
 
@@ -233,21 +241,20 @@ The loop the tools are built for:
    evidence reads work as usual.
 5. `session_action` `end` with `confirm` true.
 
-`get_browser_tabs` lists tabs by index for `switch_tab` and `close_tab`. A
-ref stays with its element across snapshots while the element exists, and a
-ref whose element left the page is refused rather than clicked somewhere
-else. Below Full access the browser tools are not listed. With the raw flags
-`--allow-effects --allow-session-start` they are listed without the
-screenshot, and snapshots carry control names, link targets and positions but
-no page text. The tools send real input that pages cannot tell from a
-person's: use them only where the authorization covers interacting with the
-target, and do not use the Mac while an agent drives it. Passive observation
-of public pages never uses Full access: connect with `--allow-effects
---allow-session-start --omit-content`, start with `fresh_profile` true, and
-use only `scroll`, `wait`, `switch_tab`, and `new_tab` or `navigate` for a
-page the researcher named.
-[Browser use](../../protocol/http-api.md#browser-use) has the details and
-[SAFETY.md](../../SAFETY.md) the browser UI actions that exist.
+`get_browser_tabs` lists tabs by index for `switch_tab` and `close_tab`. A ref
+stays with its element across snapshots while the element exists, and a ref
+whose element left the page is refused rather than clicked somewhere else.
+Below Full access the browser tools are not listed. With the raw flags
+`--allow-effects --allow-session-start` they are listed without the screenshot,
+and snapshots carry control names, link targets and positions but no page text.
+The tools send real input that pages cannot tell from a person's: use them only
+where the authorization covers interacting with the target, and do not use the
+Mac while an agent drives it. Passive observation of public pages never uses
+Full access: connect with `--allow-effects --allow-session-start` and not
+`--allow-content`, start with `fresh_profile` true, and use only `scroll`,
+`wait`, `switch_tab`, and `new_tab` or `navigate` for a page the researcher
+named. [Browser use](../../protocol/http-api.md#browser-use) has the details
+and [SAFETY.md](../../SAFETY.md) the browser UI actions that exist.
 
 ### Permission levels
 
@@ -264,25 +271,24 @@ scripts/reb-api-mcp.sh --print-config claude --permission auto
 
 | Level | Server lists | Client setting that makes it this level |
 | --- | --- | --- |
-| `read-only` | Structural reads; every result has captured content omitted | Any |
-| `ask` | Also every effectful operation except running captured Wasm, content still omitted | Keep the client asking before each `origin-trace` tool call, as Claude Code does by default for MCP tools |
+| `read-only` | Structural reads; every result has captured content withheld | Any |
+| `ask` | Also every effectful operation except running captured Wasm, content still withheld | Keep the client asking before each `origin-trace` tool call, as Claude Code does by default for MCP tools |
 | `auto` | The same tools as `ask` | Let the client run `origin-trace` tools without asking: in Claude Code an allow rule for `mcp__origin-trace`; in other clients their own approval setting for this server |
 | `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
 
 The server cannot see whether the client asks, so `ask` and `auto` list the
 same tools; `get_session_context` reports the level in `mcp_admission` so the
 model can say which applies. `full` sends captured source, bytecode,
-disassembly and request and response bodies to the model provider whenever
-the agent reads them, and its own live sessions capture what the app's do,
-request content and Canvas images included: `full` is the one consent for
-that, as the dock's Full access is. A `--allow-sensitive-capture` left in an
-older configuration is accepted and ignored. `full` starts without a live
-endpoint, like `--allow-session-start`. A connection that ends a session it
-started returns to the endpoint it was opened on. `--permission` refuses the
-individual flags beside it; without it, those flags keep their old meaning,
-and `--allow-session-start` gives the same session defaults. None of this is
-authorization: agree on the target, the provider and the data categories
-first.
+disassembly and request and response bodies to the model provider whenever the
+agent reads them, and its own live sessions capture what the app's do, request
+content and Canvas images included: `full` is the one consent for that, as the
+dock's Full access is. A `--allow-sensitive-capture` left in an older
+configuration is accepted and ignored. `full` starts without a live endpoint,
+like `--allow-session-start`. A connection that ends a session it started
+returns to the endpoint it was opened on. `--permission` refuses the individual
+flags beside it. `--allow-session-start` gives the same session defaults. None
+of this is authorization: agree on the target, the provider and the data
+categories first.
 
 Agents with a shell can do the same without MCP. This prints the session
 directory to pass to `--session-dir` or `reb-api call`:

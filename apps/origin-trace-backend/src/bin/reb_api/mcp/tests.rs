@@ -2,13 +2,14 @@
 //! the tests share live here; each child module holds the tests of one topic.
 use super::super::{operations, read_only_eligible, specification};
 use super::call::call_tool;
-use super::content::{
-    drop_keys, hidden_parameters, omit_content_fields, policy_keys, researcher_text_key,
-};
+use super::content::{Boundary, content_number_name, content_string_name, hidden_parameters};
+use super::fields::Field;
 use super::guide::instructions;
 use super::listing::tools;
 use super::paging::{oversized, pin_pages, shrunk_pages};
-use super::results::{image_policy, project_completed, project_image, project_success_body};
+use super::results::{
+    Inline, image_policy, project_completed, project_image, project_success_body,
+};
 use super::session::START_TOOL;
 use super::transport::{Frame, decode_request, read_frame};
 use super::{Admission, Connection, dispatch};
@@ -34,10 +35,35 @@ mod summary;
 fn test_connection(allow_effects: bool) -> Connection<'static> {
     Connection {
         base: "http://127.0.0.1:1/",
-        admission: Admission::flags(allow_effects, false, false, false),
+        admission: Admission::flags(allow_effects, false, false),
         timeout: 1.0,
         expected_instance: None,
     }
+}
+
+/// `document` as the answer of `operation` reaches a connection that has no
+/// content admission.
+fn withheld(operation: &str, document: &serde_json::Value) -> serde_json::Value {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let (_, _, definition) = &ops[operation];
+    Boundary::new(&spec, operation, definition, 200, 160).withhold(document)
+}
+
+/// `body` as a successful answer of an operation the contract does not
+/// describe, with content still in it, under an inline limit.
+fn inlined(body: &[u8], limit: usize) -> serde_json::Value {
+    let nothing = json!({});
+    let boundary = Boundary::new(&nothing, "undeclared", &nothing, 200, 160);
+    project_success_body(
+        body,
+        Inline {
+            limit,
+            string_chars: 160,
+            withhold: Some(&boundary),
+            lower: &["limit"],
+        },
+    )
 }
 
 /// Answers one request, then closes. Only used to prove what MCP returns.

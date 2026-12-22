@@ -48,10 +48,10 @@ it.
   - follow the terms of the site and of the third parties whose scripts and
     frames it loads;
   - keep the evidence on this machine and share no copy or export of it. A
-    model provider sees only the structural results of a connection that
-    omits content (`--permission auto` or lower, or `--omit-content`), never
-    Full access. Conclusions that quote no captured value, such as which
-    hosting platform a site uses, may be shared.
+    model provider sees only the structural results of a connection without
+    `--allow-content` (`--permission auto` or lower), never Full access.
+    Conclusions that quote no captured value, such as which hosting platform a
+    site uses, may be shared.
 
   Anything beyond that is security testing and needs the authorization above.
 - REB does not maintain a list of preapproved sites, verify ownership, or
@@ -667,8 +667,12 @@ it.
   and a choice of one of four permission levels: Read only (the default), Ask
   for actions, Auto-approve actions and Full access. Below Full access, the
   question, researcher-pinned excerpts and the structural results of the tools
-  the model calls (identifiers, counts, URLs and hosts; no source, bytecode,
-  disassembly or request bodies) go to the selected model provider. Read only
+  the model calls (identifiers, counts, names, URLs and hosts; no source,
+  bytecode, disassembly, request or response bodies, header or cookie values or
+  page text) go to the selected model provider. Names a page chose and URLs of
+  up to 160 characters, query included, are among those results and can hold a
+  secret. A script the agent runs in the page (Ask for actions and above) can
+  put page data into one, so read a script before allowing it. Read only
   offers only read-only tools. Ask for actions runs each effectful tool only
   after the researcher's **Allow once**; Auto-approve actions runs them without
   asking. Every tool call and its full result is shown in the transcript at
@@ -684,12 +688,10 @@ it.
   credential header values such as `Authorization` from the request header and
   cookie reads, and the header blocks and cookie lists the text reads and
   search return, so a model can rebuild a request or study a signing scheme.
-  Below Full access those values are withheld (credential headers by header
-  name) and no tool lets the model ask for them; other header values, such as
-  `Location` or `Referer`, are withheld only as content is and can still hold
-  a secret on a connection that does not omit it. Script the agent evaluates
-  in a connected document at Full access returns whatever that page can read,
-  such as `document.cookie`. The agent's own sessions capture what the
+  Below Full access every header and cookie value is withheld, and no tool lets
+  the model ask for one. Script the agent evaluates in a connected document at
+  Full access returns whatever that page can read, such as `document.cookie`;
+  below it the result is withheld. The agent's own sessions capture what the
   researcher's do, request content and Canvas images included; Full access is
   the one consent for that, and its warning says so. Consent in the agent dock
   turns a level on: it shows what leaves the machine for that level, with the
@@ -705,8 +707,9 @@ it.
 - `reb-api mcp --permission read-only|ask|auto|full` applies the same levels to
   a local coding agent connected through `scripts/reb-api-mcp.sh`. `full` (or
   `--allow-content`) sends captured content to that client's model provider in
-  the same way, and is the same one consent for what the sessions it starts
-  capture; `--allow-sensitive-capture` from an older configuration is accepted
+  the same way; a connection with neither withholds it, whatever other flags it
+  has. `full` is the same one consent for what the sessions it starts capture;
+  `--allow-sensitive-capture` from an older configuration is accepted
   and ignored.
 - Researcher names and comments for Wasm functions are joined into the Wasm
   reads as `analyst_name` and `analyst_comment` at every level, like
@@ -754,6 +757,7 @@ of the data-handling policy:
 | Data sharing off: no in-app agent, provider request, CLI turn, model list, CLI sign-in check, sign-in or tool call for the session, and none of them still running once it is taken away (`reb-api mcp` clients keep their own flags) | `SessionSharing` in [`Preferences.swift`](apps/research-ui/macos/Preferences.swift), taken when a session starts and taken away at once by Settings; `requireSharing`, `sharingTicket`, `probe`, `sharingChanged` and `status` in [`AgentBridge.swift`](apps/research-ui/macos/AgentBridge.swift); the ticket in `AgentProviderProxy` ([`AgentProviderProxy.swift`](apps/research-ui/macos/AgentProviderProxy.swift)); checked by [`check-agent-sharing.swift`](tools/check-agent-sharing.swift) |
 | In-app agent permission level and per-call decision for the LangGraph and CLI loops | `AgentPermission.requested` (the level consent sends) and `AgentToolGate` in [`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift), held by `enable` and changed only by `lowerPermission` in [`AgentBridge.swift`](apps/research-ui/macos/AgentBridge.swift), which alone save a level (`AgentPreferences`) |
 | Tool server content, effect and session-start gates (`--permission`, `--allow-content`, `--allow-session-start`) | The dispatch and serve gates in [`mcp.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp.rs), `admitted` and `Admission::for_level` in [`mcp/admission.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/admission.rs), the `tools/list` filter `listed_tools` in [`mcp/listing.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/listing.rs), the call-time check in `call_tool` in [`mcp/call.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/call.rs), and `--allow-session-start` requiring `--allow-effects` in [`cli.rs`](apps/origin-trace-backend/src/bin/reb_api/cli.rs) |
+| Captured content only with `--allow-content`, in any form and from every tool | The `x-reb-content` marks and `x-reb-mcp.withheld_content` in [`openapi.json`](protocol/openapi.json), applied by `Boundary` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs); the refusals for an analyst run's selected artifact and a `compare_float32` artifact in [`mcp/call.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/call.rs); checked by [`content_boundary.rs`](apps/origin-trace-backend/tests/mcp_stdio/content_boundary.rs), which calls every tool against planted secrets |
 | Credential header values, cookie values, and header blocks and cookie lists in the text reads and search, only at Full access | `x-reb-mcp.credential_values` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs); `Credentials` in [`request_headers.rs`](apps/origin-trace-backend/src/request_headers.rs) and `WITHHELD_KINDS` in [`artifact_text.rs`](apps/origin-trace-backend/src/artifact_text.rs) withhold them otherwise |
 | Browser tools only on the agent's own session; page text and screenshots only at Full access | `x-reb-mcp.session_start`, `content_reads`, `page_text` and `image_results` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs) and `project_image` in [`mcp/results.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/results.rs); `AgentToolGate.fullOnly` in [`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift); `PageRequest` and `render_page` in [`browser_page/snapshot.rs`](apps/origin-trace-backend/src/browser_page/snapshot.rs) |
 | Browser UI actions limited to tab selection, a tab's close button, the Back, Forward and Reload menu items and the URL relay | `parse_action` in [`browser_page/actions.rs`](apps/origin-trace-backend/src/browser_page/actions.rs), `tab_strip` and `close_button` in [`browser_page/tabs.rs`](apps/origin-trace-backend/src/browser_page/tabs.rs), `menu_item` in [`browser_page/menu.rs`](apps/origin-trace-backend/src/browser_page/menu.rs); `switch_tab`, `close_tab`, `history` and `navigation_finish` in [`native_input.rs`](apps/origin-trace-backend/src/native_input.rs) and [`native_input/mac/tabs.rs`](apps/origin-trace-backend/src/native_input/mac/tabs.rs); `LiveBrowser::browser_action` in [`live_browser.rs`](apps/origin-trace-backend/src/live_browser.rs), which refuses while capture is stopped |

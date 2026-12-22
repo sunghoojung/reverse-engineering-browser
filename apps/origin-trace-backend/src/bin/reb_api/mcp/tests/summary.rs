@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn small_json_stays_inline() {
     let body = br#"{"status":"ok"}"#;
-    let result = project_success_body(body, 131_072, 160);
+    let result = inlined(body, 131_072);
     assert_eq!(result["isError"], false);
     assert_eq!(result["structuredContent"]["status"], "ok");
     assert!(result["structuredContent"].get("mcp_projection").is_none());
@@ -32,7 +32,7 @@ fn oversized_json_returns_a_structural_summary_without_source() {
     });
     let bytes = serde_json::to_vec(&document).unwrap();
     assert!(bytes.len() > 2048);
-    let result = project_success_body(&bytes, 2048, 160);
+    let result = inlined(&bytes, 2048);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert_eq!(result["isError"], false, "{text}");
     assert!(text.len() <= 2048, "{}", text.len());
@@ -42,6 +42,7 @@ fn oversized_json_returns_a_structural_summary_without_source() {
     assert_eq!(summary["bytes"], bytes.len());
     assert_eq!(summary["limit"], 2048);
     assert_eq!(summary["sha256"].as_str().unwrap().len(), 64);
+    assert_eq!(summary["lower_to_inline"], json!(["limit"]));
     assert_eq!(summary["document"]["schema"], "vm-analysis");
     assert_eq!(summary["document"]["summary"]["likely_vm_count"], 1);
     assert_eq!(summary["document"]["summary"]["failed_count"], 0);
@@ -78,7 +79,7 @@ fn summary_histograms_omit_string_table_values() {
     }
     let document = json!({"entries": entries, "entry_count": 20});
     let bytes = serde_json::to_vec(&document).unwrap();
-    let result = project_success_body(&bytes, 512, 160);
+    let result = inlined(&bytes, 512);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert_eq!(result["isError"], false, "{text}");
     assert!(!text.contains(secret), "{text}");
@@ -92,7 +93,7 @@ fn summary_histograms_omit_string_table_values() {
 #[test]
 fn oversized_non_json_stays_an_error() {
     let bytes = vec![b'x'; 300];
-    let result = project_success_body(&bytes, 128, 160);
+    let result = inlined(&bytes, 128);
     assert_eq!(result["isError"], true);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("inline limit"), "{text}");
@@ -102,15 +103,21 @@ fn oversized_non_json_stays_an_error() {
 #[test]
 fn not_modified_is_a_status_object_and_errors_do_not_echo_bodies() {
     let spec = specification().unwrap();
+    let inline = |limit| Inline {
+        limit,
+        string_chars: 160,
+        withhold: None,
+        lower: &[],
+    };
     let mut headers = std::collections::BTreeMap::new();
     headers.insert("etag".to_owned(), "\"events-1\"".to_owned());
-    let result = project_completed(&spec, 304, &headers, b"SECRET", false, 131_072, 160);
+    let result = project_completed(&spec, 304, &headers, b"SECRET", false, inline(131_072));
     assert_eq!(result["isError"], false);
     assert_eq!(result["structuredContent"]["http_status"], 304);
     assert_eq!(result["structuredContent"]["etag"], "\"events-1\"");
     assert!(!result.to_string().contains("SECRET"));
     headers.insert("ETag".to_owned(), format!("\"{}\"", "x".repeat(300)));
-    let dropped = project_completed(&spec, 304, &headers, b"", false, 128, 160);
+    let dropped = project_completed(&spec, 304, &headers, b"", false, inline(128));
     assert_eq!(dropped["structuredContent"]["http_status"], 304);
     assert!(dropped["structuredContent"].get("etag").is_none());
     let error = project_completed(
@@ -119,8 +126,7 @@ fn not_modified_is_a_status_object_and_errors_do_not_echo_bodies() {
         &std::collections::BTreeMap::new(),
         br#"{"error":{"secret":"LEAKED_BODY"}}"#,
         false,
-        131_072,
-        160,
+        inline(131_072),
     );
     let text = error["content"][0]["text"].as_str().unwrap();
     assert_eq!(error["isError"], true, "{text}");

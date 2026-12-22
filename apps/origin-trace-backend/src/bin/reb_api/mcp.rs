@@ -15,6 +15,8 @@ mod admission;
 mod call;
 #[path = "mcp/content.rs"]
 mod content;
+#[path = "mcp/fields.rs"]
+mod fields;
 #[path = "mcp/guide.rs"]
 mod guide;
 #[path = "mcp/listing.rs"]
@@ -33,7 +35,7 @@ mod summary;
 mod transport;
 
 pub use admission::Admission;
-use admission::{CONTENT_REFUSED, admitted};
+use admission::{admitted, refusal};
 use call::call_tool;
 use guide::instructions;
 use listing::{binary_response, listed_tools};
@@ -118,7 +120,6 @@ async fn dispatch(
     message: &Value,
 ) -> Value {
     let admission = connection.admission;
-    let allow_effects = admission.allow_effects;
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     let method = message["method"].as_str().unwrap_or("");
     let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -176,15 +177,8 @@ async fn dispatch(
                     "Unknown OpenAPI operationId. No request was sent",
                 );
             };
-            if !allow_effects && !read_only_eligible(spec, definition) {
-                return rpc_error(
-                    id,
-                    -32602,
-                    "Operation is outside the read-only OpenAPI projection. No request was sent",
-                );
-            }
-            if !admitted(spec, admission, name, definition) {
-                return rpc_error(id, -32602, CONTENT_REFUSED);
+            if let Some(refusal) = refusal(spec, admission, name, definition) {
+                return rpc_error(id, -32602, refusal);
             }
             rpc_result(&id, call_tool(spec, ops, connection, &params).await)
         }
@@ -204,7 +198,7 @@ pub async fn serve(
     let Admission {
         allow_effects,
         allow_session_start,
-        omit_content,
+        allow_content,
         ..
     } = admission;
     let projection = projection(spec)?;
@@ -226,7 +220,7 @@ pub async fn serve(
     // near 360 MB. The in-app agent starts this server on demand and needs that
     // to stay small: every call still compiles and enforces its own schema, and
     // the test suite compiles every listed schema.
-    for tool in listed.iter().filter(|_| !omit_content) {
+    for tool in listed.iter().filter(|_| allow_content) {
         jsonschema::validator_for(&tool["inputSchema"]).map_err(|error| {
             format!(
                 "OpenAPI MCP input schema for {} did not compile: {error}",

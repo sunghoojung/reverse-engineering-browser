@@ -58,7 +58,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
             session_dir,
             allow_effects,
             allow_session_start,
-            omit_content,
+            omit_content: _,
             allow_content,
             permission,
             allow_sensitive_capture: _,
@@ -68,12 +68,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
             check_timeout(timeout)?;
             let admission = match permission.as_deref() {
                 Some(level) => mcp::Admission::for_level(&spec, level)?,
-                None => mcp::Admission::flags(
-                    allow_effects,
-                    allow_session_start,
-                    omit_content,
-                    allow_content,
-                ),
+                None => mcp::Admission::flags(allow_effects, allow_session_start, allow_content),
             };
             let allow_session_start = admission.allow_session_start;
             if base_url.is_none()

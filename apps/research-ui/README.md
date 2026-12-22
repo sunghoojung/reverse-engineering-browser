@@ -1138,10 +1138,11 @@ Nothing goes to a model provider through the in-app agent while
 [data sharing](#settings) is off for the session. Otherwise, as
 the disclosure says: the question, excerpts the researcher pins, and every
 tool result, including its URLs, hosts, identifiers and counts. Tool calls and
-full results are visible in the transcript. Below Full access the level
-includes `--omit-content`, which makes every response structural: rows and
-identifiers stay, while source, bytecode, disassembly, bodies, and long
-strings do not. Those leave only when pinned. At Full access they leave
+full results are visible in the transcript. Below Full access every response
+is structural: rows, names and identifiers stay, while source, bytecode,
+disassembly, bodies, header and cookie values, page text and long strings do
+not ([withheld content](../../protocol/http-api.md#withheld-content)). Those
+leave only when pinned. At Full access they leave
 whenever the agent reads them, as the consent box says. The
 ChatGPT path stores nothing at OpenAI (`store: false`, with encrypted reasoning
 replayed from local history). Pins are bounded to 128 KiB each and 512 KiB per

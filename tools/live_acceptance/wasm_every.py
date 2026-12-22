@@ -158,7 +158,8 @@ def install(fx: Fixture, _options: Options) -> None:
 def drive(run: Run) -> None:
     measured = Measured(tail=Tail(Path(run.session.document["session_dir"]) / "events.jsonl"))
     run.measurements[NAME] = measured
-    pid = volume.browser_pid(run.session)
+    browser = volume.session_browser(run.session)
+    pid = browser[0] if browser else None
     tail = measured.tail
     tail.read()
     run.open("/wasm-every/index.html")

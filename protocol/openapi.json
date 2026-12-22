@@ -16188,6 +16188,7 @@
                 "description": "Records of the session the fold's decoders refused."
               },
               "index_damage": {
+                "x-reb-content": false,
                 "type": [
                   "string",
                   "null"

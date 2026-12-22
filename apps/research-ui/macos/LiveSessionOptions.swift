@@ -183,14 +183,18 @@ struct LiveSessionOptions: Equatable {
   // What complete recording keeps on, whatever was chosen for them
   // (session_panel.js).
   private static let impliedByComplete = ["request_stacks"]
+  // Under complete recording the Wasm switches say whether to sample beside the
+  // recording, and the panel sends dispatch sampling off when nothing asked, so
+  // neither is a choice about later sessions.
+  private static let heldForComplete = impliedByComplete + ["wasm_dispatch", "wasm_every_record"]
 
   // What a start leaves as the choice for later sessions. The pausing debugger
-  // and complete recording hold for that session only, and so does everything
-  // complete recording turned on: `previous` still says what was chosen.
+  // and complete recording hold for that session only, and so does what a
+  // complete recording turned on or off: `previous` still says what was chosen.
   func afterStart(previous: LiveSessionOptions) -> LiveSessionOptions {
     var kept = self
     if completeRecording {
-      for key in Self.impliedByComplete {
+      for key in Self.heldForComplete {
         if let value = previous.value(key) { kept.set(key, value) }
       }
     }

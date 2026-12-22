@@ -416,6 +416,13 @@ enum LiveSessionFailureChecks {
     leftBehind.extensionTraffic = true
     precondition(completeStart.afterStart(previous: optionDefaults) == leftBehind,
       "a complete recording start saves nothing it turned on")
+    // The panel sends Wasm dispatch sampling off for a recording that asked for
+    // no samples, which is no choice to sample less later.
+    var unsampledStart = optionDefaults
+    unsampledStart.completeRecording = true
+    unsampledStart.wasmDispatch = false
+    precondition(unsampledStart.afterStart(previous: optionDefaults) == optionDefaults,
+      "a complete recording start saves no sampler it left off")
     var everyRecordStart = optionDefaults
     everyRecordStart.wasmEveryRecord = true
     precondition(everyRecordStart.afterStart(previous: optionDefaults) == everyRecordStart

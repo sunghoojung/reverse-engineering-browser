@@ -1,4 +1,5 @@
 //! The stored counts the answer lists, read at one position of the index.
+use super::refusals::{DISK_RESERVE, KEPT_BODIES};
 use super::{FRAME_TYPES, FRAMES, SESSIONS, counts_named};
 use crate::{
     error::Result,
@@ -35,6 +36,38 @@ pub(super) struct Stored {
     pub(super) missing: BTreeMap<String, u64>,
     pub(super) request_tabs: Value,
     pub(super) unresolved: BTreeMap<String, u64>,
+}
+
+/// The bodies whose record says they were kept and whose artifact the receiver
+/// then refused for its disk reserve, by `KEPT_BODIES` number.
+fn refused_after_reading(connection: &Connection) -> Result<Vec<(i64, u64)>> {
+    connection
+        .prepare_cached(
+            "SELECT body, count(*) FROM artifact_refs WHERE reserve = 1 AND body != 0 GROUP BY body",
+        )
+        .sql()?
+        .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))
+        .sql()?
+        .map(|row| row.sql())
+        .collect()
+}
+
+/// Counts them with the bodies whose own record names the reserve, so a body
+/// counts the same whichever record says it was refused.
+fn add_late_refusals(content: &mut Vec<(String, String, u64)>, late: &[(i64, u64)]) {
+    for (number, count) in late {
+        let Some((_, kind)) = KEPT_BODIES.iter().find(|(body, _)| body == number) else {
+            continue;
+        };
+        match content
+            .iter_mut()
+            .find(|(category, reason, _)| category == kind && reason == DISK_RESERVE)
+        {
+            Some(entry) => entry.2 = entry.2.saturating_add(*count),
+            None => content.push(((*kind).into(), DISK_RESERVE.into(), *count)),
+        }
+    }
+    content.sort();
 }
 
 impl Stored {
@@ -220,6 +253,11 @@ impl Stored {
             .map(|(_, reason, count)| (reason.clone(), *count))
             .collect::<Vec<_>>();
         failures.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut content = refusals
+            .into_iter()
+            .filter(|(category, ..)| category != "artifact")
+            .collect::<Vec<_>>();
+        add_late_refusals(&mut content, &refused_after_reading(connection)?);
         let unresolved = counts_named(connection, "unresolved:")?;
         Ok(Self {
             totals: event_index::totals(connection, position)?,
@@ -236,10 +274,7 @@ impl Stored {
             exclusions,
             exclusion_records,
             failures,
-            content: refusals
-                .into_iter()
-                .filter(|(category, ..)| category != "artifact")
-                .collect(),
+            content,
             unattributed_blocks,
             unattributed_lists,
             missing: counts_named(connection, "missing:")?,

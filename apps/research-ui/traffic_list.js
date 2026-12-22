@@ -311,7 +311,8 @@
         {key: 'disk_reserve', label: 'Disk reserve reached', one: 'body', many: 'bodies',
           meaning: 'not stored, to keep the free-disk reserve. Free disk space to keep later bodies',
           reasons: [['request_body', 'not_captured_disk_reserve'], ['response_body', 'not_captured_disk_reserve']],
-          refused: request => request.body?.state === 'not_captured_disk_reserve' || request.responseBody?.state === 'not_captured_disk_reserve'},
+          refused: (request, late) => [request.body, request.responseBody].some(body => body?.state === 'not_captured_disk_reserve' ||
+            (body && late.has(`${body.sessionId}:${body.artifactId}`)))},
         {key: 'session_budget', label: 'Older content budget', one: 'body or URL', many: 'bodies or URLs',
           meaning: 'not kept by the browser that recorded this session. Current capture keeps every body whole',
           reasons: [['request_body', 'not_captured_session_budget'], ['request_target', 'not_retained_session_budget'],
@@ -323,7 +324,11 @@
         const notice = document.querySelector('#request-not-kept');
         if (!notice) return;
         const loaded = TRAFFIC_NOT_KEPT.map(() => 0);
-        for (const request of state.requests) TRAFFIC_NOT_KEPT.forEach((entry, index) => { if (entry.refused(request)) loaded[index] += 1; });
+        // A body the browser had read before the refusal arrived says
+        // `captured`; a later failure of its artifact names the reserve.
+        const late = new Set(state.events.filter(event => event.type === 'artifact_capture_failed' && decodePayload(event) === 'disk_reserve')
+          .map(event => `${event.session_id}:${event.artifact_id}`));
+        for (const request of state.requests) TRAFFIC_NOT_KEPT.forEach((entry, index) => { if (entry.refused(request, late)) loaded[index] += 1; });
         // Every session's summary is read once, a stored one included, since a
         // refusal can be outside the loaded rows; it is read again, at most
         // every 30 s, in a content session or while a refusal shows.

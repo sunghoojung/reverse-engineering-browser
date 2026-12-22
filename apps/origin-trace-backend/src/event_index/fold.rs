@@ -211,20 +211,25 @@ fn identifier(value: &Value) -> i64 {
 /// An artifact a valid event names in its header is an artifact the browser
 /// meant to store, so its id is kept for the manifest to be compared with. A
 /// `artifact_capture_failed` event is the browser's own account that the
-/// artifact is not stored, and says so.
+/// artifact is not stored, and says so. A body the receiver refused after the
+/// browser had read it has a record that says it was kept, so that record and
+/// the failure are joined here by the artifact both name.
 fn artifact_ref(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
     let artifact = identifier(&event["artifact_id"]);
     if artifact == 0 {
         return Ok(());
     }
-    let failed = i64::from(event["type"] == "artifact_capture_failed");
+    let failed = event["type"] == "artifact_capture_failed";
+    let reserve = failed && crate::session_summary::names_disk_reserve(event);
+    let body = crate::session_summary::kept_body(event);
     transaction
         .prepare_cached(
-            "INSERT INTO artifact_refs(artifact, failed) VALUES (?1, ?2)
-             ON CONFLICT(artifact) DO UPDATE SET failed = max(failed, excluded.failed)",
+            "INSERT INTO artifact_refs(artifact, failed, body, reserve) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(artifact) DO UPDATE SET failed = max(failed, excluded.failed),
+                 body = max(body, excluded.body), reserve = max(reserve, excluded.reserve)",
         )
         .sql()?
-        .execute(params![artifact, failed])
+        .execute(params![artifact, failed, body, reserve])
         .sql()?;
     Ok(())
 }

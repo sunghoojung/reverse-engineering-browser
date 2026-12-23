@@ -446,8 +446,8 @@ app integrations, not this route: `reb-api mcp` keeps its own per-connection
 opt-in, `--permission` or `--allow-content`, so choose those flags for the
 scope agreed above.
 
-Prefer structural, bounded results and review them first. The API catalog omits
-raw header/body/query values, but paths, names and identifiers can contain
+Prefer structural, bounded results and review them first. Below Full access a
+result withholds captured content, but paths, names and identifiers can contain
 secrets or personal data. `redacted`, `metadata-only` and `read-only` do not mean
 sanitized. A full Traffic response or raw artifact can disclose credentials even
 when no state is changed. Do not automatically print raw captures, upload them,
@@ -544,8 +544,9 @@ and approval before proposing a distinct action.
 ## Exact evidence → offline client
 
 The observed API catalog (`get_api_observation_catalog`) and exact CDP Traffic
-reads (`get_network_request`) were removed with CDP. Native network records
-carry no bodies to rebuild them. Start from native request evidence instead.
+reads (`get_network_request`) were removed with CDP. Start from native request
+evidence instead: `get_requests` lists the requests, and at Full access
+`export_requests_har` returns the chosen ones with their headers and bodies.
 
 ### 1. Select native evidence without substituting identities
 
@@ -587,12 +588,10 @@ establishes the client's tested transformations, not server compatibility,
 authentication success or browser/TLS fingerprint equivalence. State unsupported
 binary/multipart/streaming/WebSocket cases rather than silently changing them.
 
-The native UI already has a separate **Export project** workflow with Go and
-JavaScript clients. It uses a macOS Save dialog (browser development downloads a
-ZIP) and defaults to no network until deliberate configuration and `--send`.
-[Client project v1](../product/client-project-v1.md) describes its fidelity and
-privacy limits. CLI-assisted code authoring is not an invocation of that UI
-export.
+The app writes no client project: Traffic's **Export…** offers a HAR and GraphQL
+SDL. The generator that once stood behind an in-app export is now
+[an offline command](#export-one-reviewed-saved-request-offline) for documents
+saved before then.
 
 ### 3. Obtain approval before effects
 
@@ -629,7 +628,7 @@ the file within the approved data scope. From the repository, use Node.js 22+:
 node tools/export-captured-client.mjs --input request.json --output project.zip
 ```
 
-This reuses the native UI's configurable Go/JavaScript project generator.
+It writes a configurable Go and JavaScript project.
 Default mode is raw; `--mode redacted_copy` explicitly requests the best-effort
 copy. Raw evidence may contain secrets, and redaction is not a sharing guarantee.
 No endpoint is contacted, target request sent, dependency installed or existing

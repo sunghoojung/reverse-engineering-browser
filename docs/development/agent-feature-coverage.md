@@ -117,8 +117,8 @@ Every option is off unless the start names it, and none is inherited.
 | Find in Inspect | `search_wasm_inspection` (`q`, `match_offset`, `match_limit`) | F | Added; counts and pages every match in every row |
 | Graph (basic-block graph) | `get_wasm_functions`, `get_wasm_function_graph` | R | Covered |
 | Wasm function names (Inspect, Graph, Flow) | Read: `analyst_name` and `analyst_names` in `inspect_wasm`, `get_wasm_functions`, `get_wasm_function_graph`, `get_wasm_pseudocode`, `get_xrefs`, `get_flow_graph`, `get_request_stack`. Write: `analyst_action` `set_wasm_function_name`, or many at once with `wasm_annotation_action` `set_wasm_annotations` | R to read, A to write | Added; names are joined at every level, and writers of different functions never conflict |
-| Wasm comments (shown in Readable) and the list of what is named, unnamed or commented | `get_wasm_annotations`; `analyst_comment` in `inspect_wasm`, `analyst_comments` in `get_wasm_function_graph` and `get_wasm_pseudocode`. Write: `wasm_annotation_action` `set_wasm_annotations` | R to read, A to write | Added; agents write comments, the UI only shows them |
-| Names and comments carried to another build of a module | `wasm_annotation_action` `carry_wasm_annotations` with `dry_run` | A | Added for agents; no UI control yet |
+| Wasm comments (shown and written in Readable) and the list of what is named, unnamed or commented | `get_wasm_annotations`; `analyst_comment` in `inspect_wasm`, `analyst_comments` in `get_wasm_function_graph` and `get_wasm_pseudocode`. Write: `wasm_annotation_action` `set_wasm_annotations` | R to read, A to write | Added |
+| Carry annotations… (names and comments carried to another build of a module) | `wasm_annotation_action` `carry_wasm_annotations` with `dry_run` | A | Added |
 | Run offline… (one function in the stubbed local interpreter) | `run_wasm_function` | F | Added; Full access only, because a run's outcome, fuel, import calls, timing and expectations all disclose computed values |
 | Stored offline runs | `get_wasm_runs` | F | Added; Full access only, for the same reason |
 | Memory a stored run read | `get_wasm_run_memory` with `start`, `length` | F | Added; reads of any size in pages, Full access only for the same reason |
@@ -126,7 +126,7 @@ Every option is off unless the start names it, and none is inherited.
 | Readable (lifted function) | `get_wasm_pseudocode` with `line_offset`, `line_limit` | R (structure, ranges, callees), F (lifted text) | Added; below Full access the lifted text is omitted |
 | Compare with (Wasm module diff) | `get_wasm_module_diff` with `status`, `row_offset`, `row_limit` | R | Added; structure only, so nothing is omitted below Full access |
 | Trace value (complete Wasm value flow for one operand or local, through calls) | `get_wasm_value_flow` with `node_offset`, `node_limit`, `source_*`, `sink_*`, `join_*`, `control`, `interprocedural` | R (structure), F (instruction text) | Added; paged, no node or depth cap; below Full access `text` and `expression` are omitted |
-| Show callers (direct call sites of a Wasm function) | `get_wasm_call_sites` with `offset`, `limit` | R | Added; structure only |
+| Callers in Trace value (direct call sites of a Wasm function) | `get_wasm_call_sites` with `offset`, `limit` | R | Added; structure only |
 | Map (entropy and kind map) | `get_artifact_map` | R | Covered |
 | Facts | `get_source_facts`, `list_source_fact_rows` | A | Covered |
 | Track calls (saved invocation sites) | `get_js_invocation_sites`, `resolve_js_invocation_site`, `js_invocation_site_action` | R to read, A to change | Covered |
@@ -210,30 +210,16 @@ Every option is off unless the start names it, and none is inherited.
 
 ## Totals
 
-The tables have 115 rows.
+The tables have 128 rows.
 
-- **Before the change that added this page**, 76 rows were covered for a
-  client started with `--allow-effects --allow-session-start`. The in-app agent had nine fixed
-  reads (`get_session_context`, `get_session_summary`, `get_events`,
-  `get_artifacts`, `get_origin_trace`, `get_request_signal_profile`,
-  `get_analysis_catalog`, `get_js_invocation_sites`, `inspect_wasm`) plus,
-  with actions on, every effectful operation. It could not read content or
-  start sessions, and every action needed Allow once.
-- **Now** 102 rows are covered: 80 marked Covered (the 76, plus four rows
-  later changes added as covered) and 22 marked Added (request and response
-  bodies, the HAR and copy exports, source text, search across files and
-  within one, Wasm row windows, guest bytecode, the two response options,
-  browser-internal and extension capture, a fresh profile, the session flow
-  graph and its stacks, graph layout, Wasm function names, offline Wasm
-  function runs and their stored records, Wasm library identification, the
-  readable Wasm function, the Wasm module diff and Wasm value flow), and the
-  in-app agent can use all of them at the level each row names, including
-  session control at Full access.
-- **3 rows are partial**: Decode value and Decode range need the value read
-  first (Full access, or a pin), and the Static bytecode, Contextual and
-  Opcode ledger views decode researcher-imported definitions in the page.
-- **10 rows are not exposed**, each for the reason in its row: per-viewer
+- **115 rows are covered**: 84 marked Covered and 31 marked Added. The in-app
+  agent can use every one of them at the level its row names, including session
+  control at Full access.
+- **4 rows are partial**: Decode value and Decode range need the value read
+  first (Full access, or a pin), the Static bytecode, Contextual and Opcode
+  ledger views decode researcher-imported definitions in the page, and comparing
+  two sessions for what capture changed needs a shell.
+- **9 rows are not exposed**, each for the reason in its row: per-viewer
   layout and preferences (columns, panes, theme, navigation history, Console
   snippets and history), the clipboard, the app's own windows and menus, the
-  researcher's own session and its Keychain route, the Save-dialog client
-  export, and the agent's own controls.
+  researcher's own session and its Keychain route, and the agent's own controls.

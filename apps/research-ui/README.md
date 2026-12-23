@@ -12,8 +12,8 @@ and limits.
 
 ## Native-only capture
 
-Origin Trace reads native evidence only. The packaged app opens stored evidence
-or a native live session started by `make live`, and every view is built from
+Origin Trace reads native evidence only. The packaged app starts a native live
+session or opens a stored one, and every view is built from
 broker events, retained artifacts and analyzer documents:
 
 - **Traffic** lists native network events with exact session, process and
@@ -417,8 +417,8 @@ edge instead of squeezing it. The dock queries [`/api/xrefs`](../../protocol/htt
 once per selection, debounces selection changes, and aborts stale requests.
 Only visible rows are mounted, and at most a few nearby pages stay in memory; the
 rest are refetched as the list scrolls. Closing the dock drops the results and
-stops its timers. The stored-evidence window has no backend, so the dock says so
-instead of listing nothing.
+stops its timers. The app's stored-evidence window does not answer this
+read, so the dock says so instead of listing nothing.
 
 ## Debugger sidebar
 
@@ -706,8 +706,7 @@ the 560 px minimum. The workbench shortcuts moved to ⌘7 (Collection), ⌘8
 
 The passive security report is an offline command for one saved exact-request
 API response (`tools/report-passive-security.mjs`, library
-`tools/passive-security.cjs`). Live native Traffic retains no response bodies,
-so Origin Trace has no in-app report. See
+`tools/passive-security.cjs`). It is not offered in the app. See
 [Passive security report v1](../../docs/product/passive-security-report-v1.md)
 for the schema, rules, bounds and commands.
 
@@ -1820,8 +1819,8 @@ Open `http://127.0.0.1:7319`. For a live capture with the pinned custom Brave
 build, use `make live`. Follow the [browser setup](../../browser/README.md)
 before starting a live session.
 
-Native probes retain host-level network metadata only. Enabled native artifacts
-retain unmasked source URLs in their separate local store. CDP content capture
+Without request content, native probes keep a request's host only. Native artifacts
+keep unmasked source URLs in their separate local store. CDP content capture
 was removed; historical `reb-traffic-capture-v1` copies are not re-read by the
 viewer. Broker gaps, queue drops, and network-window evictions remain visible.
 Failed refreshes request a complete validated response on retry, so an unchanged
@@ -1845,7 +1844,7 @@ app pre-creates the matching macOS cache sandbox path before launch.
 All eight fingerprint metadata families are enabled by the standard live
 launcher. `make live` takes the app's defaults: like a Content session, it
 retains the exact data URL returned by Canvas readback and request paths,
-queries and bounded request bodies whenever the category mask holds them, and
+queries and whole request bodies whenever the category mask holds them, and
 runs with quiet mode, Wasm dispatch, request stacks and document-start
 permission. Each switch set to `0` opts out for one run, for example:
 
@@ -2052,7 +2051,7 @@ so, a microtask without its registration says whether promise stacks were off
 or on with nothing remembered, a budget note names the thread's own budget,
 a worker past the renderer's 32 stack tables says nothing was walked, and the
 async callers still not shown are listed.
-Content capture sessions add the path and query and bounded request body
+Content capture sessions add the path and query and the request body's
 bytes, which Payload parses, response bodies, and request and response header
 blocks ([native network v3](../../protocol/native-network-v3.md)). Response
 (`traffic_response.js`) shows a body's capture state, codings, lengths and
@@ -3393,8 +3392,7 @@ a partial table is never kept, so reopening or choosing the pair again
 compares again. An error keeps **Retry comparison**; omissions of an earlier pair are cleared
 first. Graph, Map and Inspect close the table, and Escape or **Close** returns
 focus to **More**. Reopening it on either module of the last pair selects the
-other. In the stored window (`reb://`) each page runs the comparison again in
-a new helper process, within the same bound. Captured
+other. The stored window (`reb://`) reads the same route from its bundled backend. Captured
 names are inserted as text, with the researcher's names for modules and functions
 beside them. The Inspect notice and the identification summary step aside for the
 table. `wasm_diff_view.js` and `wasm_diff_view.css` own the view.
@@ -3555,7 +3553,7 @@ stack effect (loads, stores, arithmetic, `select`, `local.set`) list their
 operands as soon as the row is chosen; calls and branches list theirs after
 the first trace, from its `operand_count`, every one. The panel reads one
 [`wasm-value-flow-v2`](../../protocol/wasm-value-flow-v2.md) slice from
-`/api/wasm/value-flow` (or the `reb://` helper), complete and paged, with no
+`/api/wasm/value-flow`, complete and paged, with no
 node or depth cap and no deadline: while it runs the status counts elapsed
 seconds and **Trace value** becomes **Cancel**, which stops the request and
 its backend analysis. A superseded read is aborted, and the last slice stays
@@ -3755,8 +3753,7 @@ focus stays on the item it was on.
   per-stream Wasm reasons, guest adapter configurations for
   `native_guest_module_backlog`), a sample policy filter, a refused malformed
   record (`limit_or_invalid`), a sampling budget named as the evidence banner
-  names it, another budget such as `native_js_invocation_budget_incomplete`'s
-  call budget, an unavailable stage, missing linkage, code outside Liftoff,
+  names it, an older build's call budget (`native_js_invocation_budget_incomplete`), an unavailable stage, missing linkage, code outside Liftoff,
   else a refusal. It also counts the executions `wasm_dispatch_overflow` and
   `wasm_indirect_overflow` say their sample window refused (identities, and
   at least the largest omitted count) and the queue-drop markers. It names
@@ -4299,7 +4296,7 @@ searches the Hex text, and a query of whole bytes (`0061736d` or
 `00 61 73 6d`) finds them with or without spaces, also across rows. Inspection headings and omission messages are excluded;
 partial coverage stays visible. Failures provide **Retry inspection**.
 The stored-evidence window forwards inspection, graphs, identification,
-pseudocode, value flow, module diff and the artifact map to its bundled backend,
+pseudocode, value flow, module comparison and the artifact map to its bundled backend,
 so it runs the same Rust provider as HTTP. See [WASM Inspection v2](../../protocol/wasm-inspection-v2.md).
 
 **More > Run offline…** on a captured Wasm module opens a dialog that runs one
@@ -4655,7 +4652,7 @@ all cells, including the maximum 706 state / 1,218 comparison locations.
 
 ### Retained execution workspace
 
-Within VM investigation, **Findings / Execution workspace** switches between two
+Within VM investigation, **Findings / Execution** switches between two
 mounted views. Finding selection, detail scroll and source actions remain in the
 Findings view; incoming finding navigation returns there. Identical or failed
 analyzer refreshes update the status notice without rebuilding retained findings,
@@ -4714,7 +4711,7 @@ and inspect the packaged macOS app, including desktop 200% zoom.
 
 ### Observed execution path
 
-In the Execution workspace toolbar, **Listing / Path** switches the same retained
+In the **Execution** toolbar, **Listing / Path** switches the same retained
 execution pane between rows and an observed occurrence graph. The right-hand
 State inspector, exact selection, filters and 64-item page remain synchronized.
 At narrow widths, choosing Path reveals it inside the existing Listing pane;
@@ -4745,8 +4742,7 @@ In the top-level **VM** tab, **Static bytecode** accepts an independent local
 `reb-vm-definition-v1` definition and `reb-vm-bytecode-v1` image. Choose both JSON
 files, then **Analyze**. The separate **Owned example** loads authored loop/branch
 inputs for an explicit analysis; it is not a capture and does not execute a VM.
-Findings, supplied Execution workspace traces/observed Path, and Live owned
-fixture keep their existing independent inputs and controls. Active live Stop
+Findings, the traces and observed Path of Execution, and Live fixture keep their existing independent inputs and controls. Active live Stop
 and Pause controls remain reachable while static bytecode is visible.
 
 The definition declares literal one- or two-byte opcodes, operand widths,
@@ -4786,9 +4782,9 @@ responsive focus/scroll and authored live-control coexistence without native
 commands. DOM checks are not rendered or packaged-app acceptance; run the browser
 gate and inspect the macOS app, including actual desktop 200% zoom.
 
-### Live owned fixture controls
+### Live fixture controls
 
-Open **VM tab** without a captured finding. The workspace also offers **Live owned fixture** when the Rust backend has the
+Open **VM tab** without a captured finding. The workspace also offers **Live fixture** when the Rust backend has the
 bundled `OriginTraceOwnedVmFixture` helper (development binary:
 `build/reb-native-vm-fixture`). Create explicitly chooses the fixed register or
 stack program and starts paused before instruction one. Run, Pause, Step, Stop,
@@ -4821,7 +4817,7 @@ upstream runtime or unknown-code decompilation.
 
 ### Per-build contextual VM analysis
 
-**VM → Contextual build** is an independent offline workspace for supplied
+**VM → Contextual** is an independent offline workspace for supplied
 `reb-vm-contextual-definition-v1` definitions and hash-bound
 `reb-vm-contextual-image-v1` images. Import both JSON files, optionally import
 `reb-vm-contextual-evidence-v1` observations, then choose **Analyze build**.
@@ -4853,7 +4849,7 @@ The supported contract is declarative, hash-bound per-build decoding and linking
 explicit supplied observations. It does not recover vendor VM definitions,
 decrypt images, extract keys/seeds, capture a vendor runtime, or bypass anti-debug
 checks. Vendor compatibility remains unverified. Existing **Static bytecode**,
-**Execution workspace**, **Findings** and **Live owned fixture** workflows remain
+**Execution**, **Findings** and **Live fixture** workflows remain
 independent, with live safety controls preserved when switching modes.
 
 Authored examples (not runtime captures) are in `tools/fixtures/vm-contextual/`:
@@ -4946,8 +4942,7 @@ sits beside explicit Effects, Bytes, Reachability, Coverage, Unknowns, and
 Experiment panels. Panel switching only changes the view; the isolated
 experiment still requires its separate explicit run action. Handler highlighting
 does not establish an opcode binding or filter the finding-wide analysis.
-Execution workspace, Live owned fixture, Static bytecode, and Contextual build
-remain separate modes with their existing ownership and execution controls.
+Execution, Live fixture, Static bytecode, and Contextual remain separate modes with their existing ownership and execution controls.
 
 The collapsed **Explore a built-in VM example** is an authored
 fixture demonstration, not the active capture. Its replay only reveals fixed

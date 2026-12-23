@@ -136,8 +136,8 @@ see what a module contains without executing it:
 inspect_wasm {"artifact_id": "5", "sections": "import,export,function"}
 ```
 
-Request only the sections you need. The full code section can exhaust the
-8,192-row budget, and `coverage` says what was decoded.
+Request only the sections you need. The code section of a large module has many
+pages of rows (recipe 23), and `coverage` says what was decoded.
 
 ## 4. List the Wasm samples for one frame
 
@@ -154,11 +154,12 @@ Good: the samples in file order, each with `sequence_number`,
 access), and `wasm_observation` when the type is `wasm_dispatch_observation` or
 `wasm_indirect_observation`. `status` `decoded` names `function_index`,
 `module_byte_offset`, `sample_index`, `js_invocation_state`, and
-`js_invocation_id`. A dispatch object also has `selector` and `table_count`.
+`js_invocation_id`. A dispatch object also has `selector`, `table_count` and,
+in a version 3 record, `direct_caller`.
 An indirect object also has `table_index`, `slot`, `callee_function_index`,
 and `resolution` (`resolved`, `null`, `out-of-bounds`, `foreign`,
-`unresolved`). `status` `invalid` has no fields. A payload version other than
-1 or 2 is invalid in full, not a version-2 prefix. The hex remains, and the
+`unresolved`). `status` `invalid` has no fields: a dispatch payload version other
+than 1 to 3, or an indirect one other than 1 or 2, is invalid in full. The hex remains, and the
 decode does not need an opcode workspace for that module. Guest records
 (`wasm_guest_dispatch`, `wasm_guest_invocation`) have no decoded field, so below
 Full access read their identifiers and times here and their opcodes with recipe
@@ -331,11 +332,11 @@ recipe 4. Hosts compare case-insensitively against the artifact URL host.
 get_artifacts {"kind": "wasm", "limit": 50}
 ```
 
-Equal `sha256` means identical bytes; stop there. For different digests, run
-the same `inspect_wasm` sections on both and compare counts, imports and
-exports. Function indices do not transfer between builds; match functions by
-shape, table size and host-call profile. Never execute a module to compare it.
-For one module across two sessions, run this recipe on each session's endpoint.
+Equal `sha256` means identical bytes; stop there. For different digests, use
+recipe 30, which matches their functions: a function index does not transfer
+between builds. It compares two modules of one session's store. For builds in two
+sessions, run the same `inspect_wasm` sections on each session's endpoint and
+compare counts, imports and exports. Never execute a module to compare it.
 
 ## 13. Read decoded VM analysis
 
@@ -903,7 +904,7 @@ get_wasm_module_diff {"artifact_id": "9", "compare_artifact_id": "14", "status":
 ```
 
 The filter keeps `unclassified`: those are the rows a `partial` report
-leaves when a limit stopped a step. Good: `status: "complete"`,
+leaves when the cap on similarity scores stopped a step. Good: `status: "complete"`,
 `summary.statuses` with every count, and rows
 whose `a` and `b` sides name a `function` index. Page with the previous
 page's `row_window.next_offset`, never a fixed step: a page stops early when
@@ -929,11 +930,9 @@ its rows are long.
   `score`. Check them with `get_wasm_function_graph` on both sides.
 - **`ambiguous`**: one row per member of a tie, with `group` saying how many
   functions of each module tie. No pair was chosen.
-- **`unclassified`, or a `partial` status**: a limit or the deadline stopped a
-  step; `omissions` says which, and those functions may not really be added or
-  removed. Do not page a partial report: each page is compared again and can
-  stop elsewhere, so pages can repeat or skip rows. Ask again, and page only
-  once `status` is `complete`.
+- **`unclassified`, or a `partial` status**: the cap on similarity scores stopped
+  a step; `omissions` says which, and those functions may not really be added or
+  removed. Asking again gives the same report, and every page is cut from it.
 
 ## 31. Trace a value inside a Wasm function
 
@@ -944,20 +943,24 @@ Structure works at every level; `text` and `expression` need Full access.
 get_wasm_functions {"artifact_id": "9"}
 get_wasm_function_graph {"artifact_id": "9", "function": 12}
 get_wasm_value_flow {"artifact_id": "9", "function": 12, "offset": 4410, "operand": 0, "direction": "backward"}
-get_wasm_value_flow {"artifact_id": "9", "function": 12, "local": 0, "direction": "forward", "interprocedural": true}
+get_wasm_value_flow {"artifact_id": "9", "function": 12, "local": 0, "direction": "forward"}
+get_wasm_call_sites {"artifact_id": "9", "function": 12}
 ```
 
 Take `offset` from a graph row or an `inspect_wasm` row (both are original
 module byte offsets). Good: `status` `computed`; `sources` are the params,
-constants, globals, loads and call results that feed the operand, and a load
-node's `address` edges are its address slice. Forward, `sinks` with kind
-`import_call` are where the value crosses into JavaScript, and `store` sinks say
-by edge kind whether it is the address or the stored value. Each `joins` entry
-lists every incoming edge with `via` and `via_offset`. `interprocedural.steps`
-gives the direct call sites of a parameter (`caller_argument`) and returns
-(`caller_result`); `also_reachable_indirectly` true means those are not every
-caller. `partial` with `truncated` set: narrow `direction`, raise `max_nodes`
-(up to 4096) or `max_depth`, or seed a nearer instruction.
+constants, globals, loads and call results that feed the operand. A node's
+`class` says how sure its link is: `value`, `address` (it computed the address
+of a load), `memory_may` (it may be the value, through memory) or `control`.
+Forward, `sinks` with kind `import_call` are where the value crosses into
+JavaScript. Each `joins` entry lists its incoming edges with `via` and
+`via_offset`. The walk enters the functions that calls name and returns to the
+same call; `interprocedural=false` keeps them closed. `callers.indirect` says
+whether the function can also be reached through a table, an export or a
+reference, so the call sites are then not every caller. There is no node or
+depth cap: page `nodes` with `node_offset`, and `sources`, `sinks` and `joins`
+with their own offsets. `partial` means something could not be followed, and
+`omissions` names it.
 
 ## 32. Pause a page and read its values (experiment)
 

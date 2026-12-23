@@ -407,7 +407,7 @@ send the `replay.json`.
 
 ## Clearing a session
 
-`capture clear` (the Fingerprinting screen's Clear, `capture_action` with
+`capture clear` (**Clear events** on the Fingerprinting screen, `capture_action` with
 `clear`) removes the recording with the other session files. The answer says how
 much went: `recording_removed: {"files": N, "bytes": M}`. It is refused, with
 nothing removed and nothing else cleared, while a recorder still holds

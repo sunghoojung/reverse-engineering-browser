@@ -1,6 +1,12 @@
 # Saved GraphQL introspection to SDL
 
-Traffic toolbar **Export… → Format → GraphQL SDL** exposes captured-response SDL and an explicit local introspection-file picker using the same structural generator. The toolbar remains available without a selected capture, defaulting to local-file SDL in that case. File selection locally validates and prepares the schema; only **Export** saves or copies it. Cancel discards prepared content and pending reads. Browser development offers download or clipboard destinations; native SDL uses the local clipboard. The UI records selected capture identity; source-file SHA-256 remains a CLI receipt.
+In Traffic, **Export… → Format → GraphQL SDL** converts a local introspection
+JSON file with the same structural generator. The dialog opens without a
+selected request too. Choosing a file checks it and prepares the schema; only
+**Export** saves or copies it, and **Cancel** discards it. The browser
+development UI downloads or copies the SDL; the native app copies it. The
+source file's SHA-256 is a receipt of the command below only. The dialog does
+not read a captured response.
 
 Convert an explicitly selected local introspection result into reviewable SDL:
 

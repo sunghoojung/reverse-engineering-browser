@@ -154,13 +154,6 @@ non-executable files, unrelated library preservation, a library above 1 MiB,
 corrupt data, receipt identity, refused and unconfirmed saves, and drafts kept
 across a reload.
 
-The existing `--investigation-ui-browser` mode additionally runs real pointer,
-keyboard and reload workflows through the complete product host, with a clearly
-synthetic bounded HTTP library. It checks wide/760/360 layouts, original-range
-reopen, event/source replacement, eviction, duplicate labels/IDs, interrupted
-storage, draft retention and modal shortcut isolation. It records screenshots and
-structured notebook receipts under the existing investigation UI artifact. This
-fixture does not establish Rust disk persistence or native WebKit acceptance.
 The unchanged actual library store has separate Rust/HTTP persistence tests.
 `node tools/check-investigation-notebook.mjs --persistence /path/to/origin-trace-backend`
 exercises the actual local route, user-only file permissions, process restart and

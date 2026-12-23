@@ -135,7 +135,7 @@
       view.pageError = '';
     } else resetView(selection);
     if (selection.empty) { view.status = 'empty'; view.error = selection.empty; render(); return; }
-    if (!dockAvailable()) { view.status = 'unavailable'; view.error = 'Cross-references read the local backend, which this stored-evidence window does not run. Open a live workspace or the browser development UI.'; render(); return; }
+    if (!dockAvailable()) { view.status = 'unavailable'; view.error = 'Cross-references are not available in this stored-evidence window. Open a live workspace or the browser development UI.'; render(); return; }
     const generation = view.generation;
     const controller = new AbortController();
     view.controller = controller;

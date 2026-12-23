@@ -23,7 +23,6 @@ only these ephemeral references. Reloading the application clears the trail.
 - Captured event: session + process + sequence, lossless canonical identifiers.
 - Captured request: captured event identity + native request ID.
 - Captured artifact: session + artifact ID + SHA-256 + original byte size.
-- Debugger request: retained UI ID + target + protocol request ID + start time.
 - Original range: half-open UTF-8 byte offsets tied to the exact captured artifact.
 
 A source or request link requires exactly one matching retained identity and
@@ -78,22 +77,22 @@ and their DevTools request-id join were removed with CDP.
    Sources selection keeps its existing analysis behavior. Hidden workspaces do
    not start derived analysis.
 
-Request inspector handoffs preserve UTF-8 of the selected displayed value, not
-raw HTTP framing or JSON lexeme bytes. Field trace preserves its existing exact
-string-byte snapshot (including textarea normalization handling). Both label raw
-HTTP offsets unavailable. A handoff cannot overwrite a Decoder draft or active
+**Use selected request value** in Tools copies the UTF-8 of the value Evidence shows,
+not raw HTTP framing or JSON lexeme bytes, and labels raw HTTP offsets
+unavailable. A handoff cannot overwrite a Decoder draft or active
 operation without the existing operation finishing/cancelling and an explicit
 replacement confirmation. Derived Decoder output is interpretation; the label
 does not claim those transformations occurred in the target page.
 
-Console uses a separate disposable browser. A location creates an inert search
+Console runs in a disposable browser, or in a document of the live capture. A
+location creates an inert search
 panel of at most 20 retained exact-URL candidates, without switching or loading
 Sources. Candidates explicitly remain unverified; choosing one opens its own
 retained artifact identity and never applies the Console line offset. Console
 activity links back to a retained transcript row only with matching Console
 session, document and native evaluation request ID. Displayed command numbering
-is separate. Missing scope reports expired output. Console activity, runtime-hook
-request trails, native requests and saved Collection recipes remain distinct.
+is separate. Missing scope reports expired output. Console activity, native
+requests and saved Collection templates remain distinct.
 
 ## Narrow integration boundary
 
@@ -128,21 +127,10 @@ feature's original-byte validator, never reinterpret a pretty-printed offset.
 
 The existing `tools/check-origin-trace-debugger.mjs` driver runs the pure identity,
 branching, bounds, fixture-admission and packaging checks from
-`tools/check-investigation-navigation.mjs`. Its additive
-`--investigation-ui-browser` mode uses the same real browser startup, hit-tested
-pointer controls, keyboard dispatch, screenshots and failure-only diagnostics.
-
-The original synthetic workflow covers request → trace → retained source →
-verified UTF-8/BOM range → Decoder evidence → Back, selected identity and draft
-preservation, keyboard Back/Forward, missing/ambiguous artifacts, foreign-session
-trace rejection, interrupted delivery, unverified Console search and a stale
-return after session change. It verifies that navigation made no action POST.
-It also clicks Open original evidence, exercises native decline/confirm
-replacement dialogs, and checks for derived-analysis requests, not just POSTs.
-The fixture deliberately does not claim to validate native transformation
-algorithms. The existing Decoder and Sources suites own their computational
-contracts. Rendered QA and screenshot inspection on a supported host are required
-before acceptance; passing pure checks is not rendered-browser evidence.
+`tools/check-investigation-navigation.mjs`. The rendered checks of the packaged
+app (`make rendered-ui-check`) cover Back, Forward and the return to a selected
+request. The Decoder and Sources suites own their computational contracts. The
+browser driver that once walked the whole path went with CDP automation.
 
 ## Explicit remaining integration gaps
 
@@ -151,11 +139,9 @@ Flow lineage, native Evidence observations, captured Sources, verified original
 JavaScript ranges and Decoder
 origin navigation. Collection copy has a verified source return, but generic return to Collection
 keeps its current owner-managed draft and execution selection; it does not
-restore historical recipe versions or run results. Generic return to Analyst,
-Memory or Experiments is only a
-workspace return; it does not claim historical run, heap snapshot, execution
-context or result selection restoration. Those owner controllers keep drafts
-and consent. Navigation does not execute or inherit consent for their actions.
+restore historical template versions. Generic return to Analyst is only a
+workspace return; it does not claim to restore a historical run or result
+selection. That controller keeps its drafts and consent. Navigation does not execute or inherit consent for their actions.
 
 Analyst run metadata is run ID + original script ID + library generation. A
 selected request ID in an evidence summary is insufficient for an exact captured
@@ -166,7 +152,7 @@ may not substitute the current request/source selection for the original run
 snapshot.
 
 Evidence selection/export can retain explicit native event keys while labeling
-their relation to a debugger request as correlation. Exact selected keys do not
+their relation to a selected request as correlation. Exact selected keys do not
 upgrade a host/method/time request association to causal evidence. An adapter
 must carry that qualifier or show a retained-window context; it must not silently
 select or discard records. The Evidence workspace keeps that qualifier in its live selection/export context.

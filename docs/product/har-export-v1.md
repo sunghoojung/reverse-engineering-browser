@@ -1,6 +1,8 @@
 # Offline HAR export v1
 
 This page is the offline exporter for one saved `get_network_request` response.
+That operation was removed with CDP, so the command serves files saved before
+then.
 Traffic's own **Export…** saves the request index's HAR instead
 (`export_requests_har`, [Request HAR export](../../protocol/http-api.md#request-har-export)):
 every hop of the selected request or of the filtered list, Raw by default, as
@@ -19,8 +21,7 @@ Unicode validation, regular-file/symlink restrictions and five-field identity.
 The UTF-8 HAR 1.2 output is bounded to 2 MiB, mode 0600, and atomically published
 without replacing an existing path. It is a single entry, not a session-wide
 capture. Existing snapshots without [timing evidence](../../protocol/network-timing-v1.md)
-are explicitly unsupported. Re-capture an authorized request with the new backend
-if source timing is missing; no timestamp is fabricated from display values.
+are explicitly unsupported; no timestamp is fabricated from display values.
 
 Raw is the default and may include cookies, tokens, URLs and private bodies.
 Review before sharing. `redacted_copy` removes query/userinfo/fragment, all header

@@ -12,6 +12,7 @@ use super::{
     model::{self, Kind, Model},
     picture::{self, Span},
     rows::{self, Holds, Row},
+    silent::Silent,
     trace,
 };
 use serde_json::{Value as Json, json};
@@ -34,6 +35,7 @@ pub struct Open {
     /// dispatcher itself works with.
     noise: HashSet<Cell>,
     listing: OnceLock<Listing>,
+    silent: OnceLock<Silent>,
 }
 
 impl Open {
@@ -41,11 +43,15 @@ impl Open {
         let model = Model::new(&machine, chosen);
         let rows = rows::rows(&model, &machine);
         let noise = noise(&machine, &model, &rows);
-        Self { machine, model, rows, noise, listing: OnceLock::new() }
+        Self { machine, model, rows, noise, listing: OnceLock::new(), silent: OnceLock::new() }
     }
 
     pub fn listing(&self) -> &Listing {
         self.listing.get_or_init(|| Listing::new(&self.model, &self.machine))
+    }
+
+    fn silent(&self) -> &Silent {
+        self.silent.get_or_init(|| Silent::new(&self.model, &self.machine))
     }
 
     fn last(&self) -> u32 {
@@ -96,7 +102,7 @@ impl Open {
                 "rows": listing.ops.iter().take(ops).map(|op| json!({
                     "op": self.model.op_words(&self.machine, op.op),
                     "runs": op.runs, "places": op.places, "first_step": op.first,
-                    "does": self.does(op.first, op.last),
+                    "does": self.does(op.first, op.last, &[]),
                 })).collect::<Vec<_>>(),
             },
         })
@@ -157,7 +163,7 @@ impl Open {
             json!({
                 "at": line.at, "op": self.model.op_words(&self.machine, line.op),
                 "runs": line.runs, "first_step": line.first,
-                "does": self.does(line.first, line.last),
+                "does": self.does(line.first, line.last, &line.next),
                 "next": line.next, "more_next": line.more,
             })
         };
@@ -173,9 +179,19 @@ impl Open {
         known(told(first)) || first != last && known(told(last))
     }
 
-    /// What an instruction does, in the words of the run that is understood.
-    fn does(&self, first: u32, last: u32) -> Option<String> {
-        let told = self.model.told(&self.machine, first);
+    /// What an instruction does, in the words of the run that is understood. `next` is
+    /// where it went on to in all of its runs.
+    fn does(&self, first: u32, last: u32, next: &[i64]) -> Option<String> {
+        let mut told = self.model.told(&self.machine, first);
+        if told.condition.is_some() && told.jump.is_none() {
+            // The first run went on, so the other place is the one it jumps to.
+            let on = self.model.place(&self.machine, first + 1);
+            told.jump = match next {
+                [one, other] if Some(*one) == on => Some(*other),
+                [other, one] if Some(*one) == on => Some(*other),
+                _ => None,
+            };
+        }
         if told.right.is_none() && told.jump.is_none() && first != last {
             let other = self.model.told(&self.machine, last);
             if other.right.is_some() || other.jump.is_some() {
@@ -205,7 +221,7 @@ impl Open {
         match (told.jump, &told.condition) {
             (Some(to), None) => parts.push(format!("go to {to}")),
             (Some(to), Some(when)) => parts.push(format!("go to {to} if {when}")),
-            (None, Some(when)) => parts.push(format!("go elsewhere if {when}")),
+            (None, Some(when)) => parts.push(format!("jump if {when}")),
             (None, None) => {}
         }
         (!parts.is_empty()).then(|| parts.join(", "))
@@ -219,14 +235,14 @@ impl Open {
             "value": self.model.value(&self.machine, cell, step),
         });
         if forward {
-            let uses = trace::uses(&self.model, &self.machine, cell, step, limit);
+            let uses = trace::uses(&self.model, &self.machine, self.silent(), cell, step, limit);
             return Ok(json!({
                 "of": start, "direction": "forward",
                 "rows": uses.steps.iter().map(|step| self.step_answer(*step)).collect::<Vec<_>>(),
                 "written_over_by": uses.until, "next_step": uses.next,
             }));
         }
-        let trace = trace::back(&self.model, &self.machine, cell, step, limit);
+        let trace = trace::back(&self.model, &self.machine, self.silent(), cell, step, limit);
         let rows = trace.nodes.iter().enumerate().map(|(nth, node)| {
             let told = node.step.map(|step| self.model.told(&self.machine, step));
             json!({
@@ -237,11 +253,11 @@ impl Open {
                 "value": node.value,
                 "does": told.and_then(|told| self.told_words(&told, node.step?)),
                 "from": node.from,
-                "end": match (node.step, node.known, node.from.is_empty()) {
-                    (None, ..) => Some("start"),
-                    (_, true, true) => Some("constant"),
-                    (_, false, _) => Some("unknown"),
-                    _ => None,
+                "end": match node.step {
+                    None => Some("start"),
+                    _ if !node.followed => Some("not_followed"),
+                    _ if !node.known => Some("unknown"),
+                    _ => node.from.is_empty().then_some("constant"),
                 },
             })
         });

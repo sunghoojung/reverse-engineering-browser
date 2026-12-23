@@ -767,8 +767,8 @@ impl<'a> Finder<'a> {
             let sure = if strong { Sure::Strong } else { Sure::Likely };
             (Verdict::Vm(sure), String::new(), Some(one))
         } else {
-            let note = "The handler each step picked is not known, so this rests on the values alone.";
-            (Verdict::Vm(Sure::Likely), note.into(), Some(one))
+            // The values alone. `Model::new` says more once it knows what they do.
+            (Verdict::Vm(Sure::Likely), String::new(), Some(one))
         }
     }
 }

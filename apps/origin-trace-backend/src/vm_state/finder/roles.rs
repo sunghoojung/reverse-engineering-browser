@@ -7,6 +7,7 @@ use super::{
 };
 use crate::vm_state::{
     machine::{Cell, Machine, NONE, Part},
+    spread::{some_of, spread},
     value::{Tag, Value},
 };
 use serde::Serialize;
@@ -291,7 +292,7 @@ impl Said<'_> {
         let often = |count: usize| count * 100 >= moves * 3;
         if often(list.down) && often(list.up) {
             let machine = self.machine;
-            let deepest = (0..finder.window.steps).step_by(1 + finder.window.steps / 64);
+            let deepest = spread(finder.window.steps, 64);
             let frames = deepest
                 .filter(|t| machine.length(list.place, finder.window.from + *t as u32) > 0)
                 .any(|t| finder.window.at((list.place, Part::Item(0)), t).holds());
@@ -794,7 +795,7 @@ fn near(search: &Search, list: &List, slots: &[Slot], known: &[u32]) -> (usize, 
     let machine = window.machine;
     let (mut near, mut chance, mut looked) = (0, 0.0, 0);
     let mut held = BTreeSet::new();
-    for slot in slots.iter().step_by(slots.len().div_ceil(NEAR)) {
+    for slot in some_of(slots, NEAR) {
         let step = window.from + slot.t as u32;
         let length = machine.length(list.place, step) as i64;
         if length == 0 {

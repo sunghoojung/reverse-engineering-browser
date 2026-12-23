@@ -10,6 +10,7 @@ use crate::vm_state::{
     finder::{Sure, What, code::Cut, window::Map},
     finder_wasm::{Field, Named, Number, Region, WasmFound, WasmReading},
     machine::{Cell, Event, Key, Machine, Part},
+    spread::some_of,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -199,7 +200,9 @@ impl WasmMeanings {
         if let (Some(from), Some(to)) = (place(step), place(step + 1)) {
             let went = to - from;
             let usual = meaning.usual.is_none_or(|usual| went == usual);
-            let away = if told.left.is_some() && meaning.condition.is_none() {
+            let away = if meaning.condition.is_some() {
+                !usual
+            } else if told.left.is_some() {
                 went <= 0
             } else {
                 !(1..=12).contains(&went) || !usual || meaning.jumps
@@ -260,7 +263,7 @@ impl Reader<'_> {
         let mut tables: Vec<(usize, i64)> = Vec::new();
         let mut ops: Vec<(Meaning, Vec<u32>)> = Vec::new();
         for (_, all) in runs {
-            let some: Vec<u32> = all.iter().step_by(all.len().div_ceil(RUNS)).copied().collect();
+            let some = some_of(all, RUNS);
             let went: Vec<i64> = all.iter().filter_map(|step| self.went(*step)).collect();
             let target = self.find_target(&some);
             let rule = target.and_then(|region| self.find_one(region, &some));
@@ -310,8 +313,7 @@ impl Reader<'_> {
             if let (Some(region), None) = (meaning.target, meaning.rule)
                 && self.region(region).size == 8
             {
-                let some = all.iter().step_by(all.len().div_ceil(RUNS)).copied().collect();
-                left.push((region, some));
+                left.push((region, some_of(all, RUNS)));
             }
         }
         let floats = |(region, some): &&(usize, Vec<u32>)| {
@@ -394,8 +396,8 @@ impl Reader<'_> {
     /// that a number of the instruction names.
     fn written(&self, pointer: Number, size: i64, runs: &[u32]) -> Option<Named> {
         let mut gaps: Vec<(u32, HashSet<i64>)> = Vec::new();
-        for step in runs.iter().step_by(runs.len().div_ceil(RUNS)) {
-            let from = pointer.at(self.machine, *step)?;
+        for step in some_of(runs, RUNS) {
+            let from = pointer.at(self.machine, step)?;
             let words = self.machine.events(step + 1).filter_map(|event| match self.machine.event(event) {
                 Event::One((place, Part::Item(word)), _) if place == self.reading.memory => {
                     Some((word as i64 * 4 - from).div_euclid(size) * size)
@@ -404,7 +406,7 @@ impl Reader<'_> {
             });
             let near: HashSet<i64> = words.filter(|gap| gap.abs() <= 64 * size).collect();
             if !near.is_empty() {
-                gaps.push((*step, near));
+                gaps.push((step, near));
             }
         }
         if gaps.len() < 2 {
@@ -840,8 +842,7 @@ impl Reader<'_> {
             return None;
         }
         let some = |jumped: bool| {
-            let all = &ways[usize::from(jumped)];
-            all.iter().step_by(all.len().div_ceil(RUNS / 2)).map(move |step| (*step, jumped))
+            some_of(&ways[usize::from(jumped)], RUNS / 2).into_iter().map(move |step| (step, jumped))
         };
         Some(some(true).chain(some(false)).collect())
     }

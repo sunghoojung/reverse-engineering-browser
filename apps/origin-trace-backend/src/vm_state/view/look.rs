@@ -36,7 +36,12 @@ impl Open {
         if machine.is_memory(cell.0) {
             // `4@1024` starts at that byte, and `4` at the first.
             let start = if let Part::Item(word) = cell.1 { word * 4 } else { 0 };
-            return self.memory(cell.0, start + from, limit, machine.length(cell.0, step), step);
+            let mut answer = self.memory(cell.0, start + from, limit, machine.length(cell.0, step), step);
+            answer["name"] = json!(self.model.name(machine, cell, step));
+            if matches!(cell.1, Part::Item(_)) {
+                answer["value"] = json!(value_words(self, cell, step));
+            }
+            return answer;
         }
         let mut value = machine.at(cell, step);
         let mut place = place_of(machine, cell);

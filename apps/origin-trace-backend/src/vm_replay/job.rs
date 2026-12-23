@@ -9,7 +9,7 @@ use super::{
 use crate::{
     error::{Code, Error, Result},
     recording_stream::{dispatch::Dispatcher, reader::StreamReader, replays, service::Service},
-    vm_state::{finder::{Chosen, Verdict}, machine, view::Open},
+    vm_state::{finder::{Chosen, Sure, Verdict}, machine, view::Open},
 };
 use serde_json::{Value, json};
 use std::{
@@ -68,6 +68,8 @@ struct State {
     outcome: Option<&'static str>,
     error: Option<String>,
     replay: Option<u64>,
+    /// The site of the best machine in that replay.
+    site: Option<usize>,
     looked_at: Vec<Value>,
 }
 
@@ -104,7 +106,7 @@ impl Jobs {
             "id": state.id, "stream": state.stream, "running": state.running,
             "doing": state.doing, "done": state.done, "states_bytes": state.states_bytes,
             "seconds": (state.seconds * 10.0).round() / 10.0,
-            "outcome": state.outcome, "error": state.error, "replay": state.replay,
+            "outcome": state.outcome, "error": state.error, "replay": state.replay, "site": state.site,
             "looked_at": state.looked_at,
         })
     }
@@ -186,6 +188,21 @@ struct Job {
 struct Done {
     outcome: &'static str,
     replay: Option<u64>,
+    /// The best machine, by its number in that replay.
+    site: Option<usize>,
+}
+
+/// What a short look at one site came to.
+struct Look {
+    /// Its number in the short replay.
+    nth: usize,
+    /// Zero when it is not a machine.
+    weight: f64,
+    sure: bool,
+    /// The look already has all of its steps.
+    whole: bool,
+    /// What an answer says of it.
+    told: Value,
 }
 
 type Step<T> = std::result::Result<T, String>;
@@ -203,6 +220,7 @@ impl Job {
                 state.doing = "Done".into();
                 state.outcome = Some(done.outcome);
                 state.replay = done.replay;
+                state.site = done.site;
             }
             Err(_) if self.shared.stop.load(Ordering::Relaxed) => {
                 state.doing = "Stopped".into();
@@ -245,7 +263,7 @@ impl Job {
         let sites = self.sites(&reader)?;
         drop(reader);
         if sites.is_empty() {
-            return Ok(Done { outcome: "no_dispatcher", replay: None });
+            return Ok(Done { outcome: "no_dispatcher", replay: None, site: None });
         }
         let ended = self.follow(stream, &sites);
         // What was only a way to the states goes, once there are some. The replay
@@ -330,45 +348,62 @@ impl Job {
         let most = self.start.most_steps;
         if self.start.only.is_some() {
             let full = self.replay(stream, Some((&all, most)), "Keeping every step")?;
-            return Ok(Done { outcome: "followed", replay: Some(full.number) });
+            return Ok(Done { outcome: "followed", replay: Some(full.number), site: Some(0) });
         }
         let scout_steps = most.map_or(SCOUT, |most| most.min(SCOUT));
         let scout = self.replay(stream, Some((&all, Some(scout_steps))), "Looking at how each of them works")?;
         // The recipe has those in JavaScript first.
         let ordered: Vec<&Site> =
             sites.iter().filter(|site| !site.wasm).chain(sites.iter().filter(|site| site.wasm)).collect();
-        let mut looked: Vec<(usize, f64, bool, Value)> = Vec::new();
+        let mut looked: Vec<Look> = Vec::new();
         for (nth, site) in ordered.iter().enumerate() {
             self.go_on()?;
             self.say(format!("Looking for registers and a stack ({} of {})", nth + 1, ordered.len()), Some(nth as f64 / ordered.len() as f64));
             looked.push(self.look(&scout.folder, nth, site, scout_steps)?);
         }
-        self.shared.state.lock().unwrap().looked_at = looked.iter().map(|one| one.3.clone()).collect();
-        looked.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let machines: Vec<&(usize, f64, bool, Value)> = looked.iter().filter(|one| one.1 > 0.0).collect();
-        let Some(best) = machines.first() else {
+        let told: Vec<Value> = looked.iter().map(|one| one.told.clone()).collect();
+        keep(&scout.folder, &told);
+        self.shared.state.lock().unwrap().looked_at = told;
+        looked.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        let best = looked.first().filter(|one| one.weight > 0.0);
+        let Some(best) = best else {
             // The short look stays: it shows what was looked at.
-            return Ok(Done { outcome: "no_machine", replay: Some(scout.number) });
+            return Ok(Done { outcome: "no_machine", replay: Some(scout.number), site: None });
         };
-        // Far weaker ones are left to be asked for.
-        let machines: Vec<_> = machines.iter().filter(|one| one.1 * 20.0 >= best.1).collect();
-        if machines.iter().all(|one| one.2) {
-            return Ok(Done { outcome: "followed", replay: Some(scout.number) });
+        // Far weaker ones are left to be asked for, and guesses beside a sure one.
+        let is_one = |one: &&Look| one.weight * 20.0 >= best.weight && (one.sure || !best.sure);
+        let machines: Vec<&Look> = looked.iter().filter(is_one).collect();
+        if machines.iter().all(|one| one.whole) {
+            return Ok(Done { outcome: "followed", replay: Some(scout.number), site: Some(best.nth) });
         }
-        let chosen: Vec<&Site> = machines.iter().map(|one| ordered[one.0]).collect();
+        // In the order of the recipe, so that each keeps what was found of it.
+        let mut machines = machines;
+        machines.sort_by_key(|one| one.nth);
+        let site = machines.iter().position(|one| one.nth == best.nth);
+        let chosen: Vec<&Site> = machines.iter().map(|one| ordered[one.nth]).collect();
         let full = self.replay(stream, Some((&chosen, most)), "Keeping every step")?;
+        let told = machines.iter().enumerate().map(|(site, one)| {
+            let mut told = one.told.clone();
+            told["site"] = json!(site);
+            told
+        });
+        keep(&full.folder, &told.collect::<Vec<_>>());
+        // The sites are numbered anew, and those left out have no states.
+        for one in &mut self.shared.state.lock().unwrap().looked_at {
+            let nth = one["site"].as_u64().map(|nth| nth as usize);
+            one["site"] = json!(machines.iter().position(|kept| Some(kept.nth) == nth));
+        }
         self.remove(scout);
-        Ok(Done { outcome: "followed", replay: Some(full.number) })
+        Ok(Done { outcome: "followed", replay: Some(full.number), site })
     }
 
-    /// Whether one site of the short look is a machine: its weight, whether the look
-    /// already has all of its steps, and what an answer says of it.
-    fn look(&self, folder: &Path, nth: usize, site: &Site, most: u64) -> Step<(usize, f64, bool, Value)> {
+    /// Whether one site of the short replay is a machine.
+    fn look(&self, folder: &Path, nth: usize, site: &Site, most: u64) -> Step<Look> {
         let mut told = json!({"site": nth, "dispatcher": site.told, "verdict": "none", "sure": null, "steps": 0, "note": "The replay did not come to it."});
         let file = open_file(&folder.join(STATES)).map_err(|why| format!("The replay kept no states: {why}"))?;
         let machine = machine::read(file, nth as u64).map_err(|error| error.to_string())?;
         let Some(machine) = machine.filter(|machine| machine.steps() > 1) else {
-            return Ok((nth, 0.0, false, told));
+            return Ok(Look { nth, weight: 0.0, sure: false, whole: false, told });
         };
         let steps = machine.steps();
         let open = Open::new(machine, Chosen::default());
@@ -379,7 +414,8 @@ impl Job {
             told["sure"] = json!(sure);
         }
         told["note"] = json!(note);
-        Ok((nth, open.model.weight(), u64::from(steps) < most, told))
+        let sure = matches!(verdict, Verdict::Vm(Sure::Strong | Sure::Likely));
+        Ok(Look { nth, weight: open.model.weight(), sure, whole: u64::from(steps) < most, told })
     }
 
     fn replay(&self, stream: u64, follow: Option<(&[&Site], Option<u64>)>, doing: &str) -> Step<Ended> {
@@ -403,9 +439,7 @@ impl Job {
         let size = std::fs::symlink_metadata(ended.folder.join(STATES)).map_or(0, |found| found.len());
         progress(size);
         if let Some(told) = told {
-            let known = json!({"schema": "reb-vm-followed-v1", "sites": told}).to_string();
-            // Only a help for the reader: without it the sites have no names.
-            let _ = crate::write_private_noclobber(&ended.folder.join(FOLLOWED), known.as_bytes());
+            keep(&ended.folder, &told.into_iter().map(|one| json!({"dispatcher": one})).collect::<Vec<_>>());
         }
         Ok(ended)
     }
@@ -415,6 +449,15 @@ impl Job {
         self.recordings.forget(&one.folder);
         let _ = std::fs::remove_dir_all(&one.folder);
     }
+}
+
+/// Writes beside the states what is known of each site. Only a help for whoever
+/// reads them: without it the sites have no names.
+fn keep(folder: &Path, sites: &[Value]) {
+    let path = folder.join(FOLLOWED);
+    let known = json!({"schema": "reb-vm-followed-v1", "sites": sites}).to_string();
+    let _ = std::fs::remove_file(&path);
+    let _ = crate::write_private_noclobber(&path, known.as_bytes());
 }
 
 /// A recipe in a file of its own, which goes with what is returned.

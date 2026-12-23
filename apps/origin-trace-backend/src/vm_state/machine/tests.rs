@@ -1,85 +1,12 @@
 use super::{
     super::{
         file::Unread,
+        guests::{File, LOCAL, MEMORY, NAME},
         value::{Tag, Value},
     },
     *,
 };
 use std::collections::BTreeMap;
-
-/// Writes a file of states, the plain way.
-#[derive(Default)]
-pub struct File(pub Vec<u8>);
-
-impl File {
-    pub fn new() -> Self {
-        Self(b"REBSTAT1".to_vec())
-    }
-
-    pub fn unsigned(&mut self, mut value: u64) -> &mut Self {
-        while value >= 0x80 {
-            self.0.push(value as u8 | 0x80);
-            value >>= 7;
-        }
-        self.0.push(value as u8);
-        self
-    }
-
-    pub fn signed(&mut self, value: i64) -> &mut Self {
-        self.unsigned((value << 1 ^ value >> 63) as u64)
-    }
-
-    pub fn site(&mut self, number: u64, wasm: bool) -> &mut Self {
-        self.0.push(1);
-        self.unsigned(number);
-        self.0.push(wasm.into());
-        self.unsigned(2);
-        self.0.extend(b"ab");
-        self.unsigned(5).unsigned(7)
-    }
-
-    pub fn text(&mut self, text: &str) -> &mut Self {
-        self.0.push(2);
-        self.unsigned(text.len() as u64);
-        self.0.extend(text.as_bytes());
-        self
-    }
-
-    pub fn place(&mut self, parent: Option<u64>, site: u64, kind: Key, key: u64) -> &mut Self {
-        self.0.push(4);
-        match parent {
-            Some(place) => self.unsigned(place + 1),
-            None => self.unsigned(0).unsigned(site),
-        };
-        self.0.push(kind as u8);
-        self.unsigned(key)
-    }
-
-    pub fn step(&mut self, site: u64, pick: Option<i64>) -> &mut Self {
-        self.0.push(5);
-        self.unsigned(site).unsigned(1).unsigned(3).unsigned(0);
-        self.0.push(pick.is_some().into());
-        if let Some(pick) = pick {
-            self.signed(pick);
-        }
-        self
-    }
-
-    pub fn whole(&mut self, value: i64) -> &mut Self {
-        self.0.push(6);
-        self.signed(value)
-    }
-
-    pub fn set(&mut self, place: u64, value: i64) -> &mut Self {
-        self.0.push(6);
-        self.unsigned(place).whole(value)
-    }
-
-    pub fn end(&mut self, steps: u64) -> &mut Self {
-        self.0.push(9);
-        self.unsigned(steps).unsigned(0)
-    }
-}
 
 fn read_all(file: &File) -> Machine {
     read(file.0.as_slice(), 0).unwrap().unwrap()
@@ -109,8 +36,8 @@ fn random_run(seed: u64, steps: usize) -> (File, Vec<Plain>) {
     let mut random = Random(seed * 2 + 1);
     let mut file = File::new();
     file.site(1, false).site(0, false).text("a").text("list");
-    file.place(None, 0, Key::Name, 0).place(None, 1, Key::Name, 0);
-    file.place(None, 0, Key::Name, 1).place(None, 0, Key::Memory, 0);
+    file.place(None, 0, NAME, 0).place(None, 1, NAME, 0);
+    file.place(None, 0, NAME, 1).place(None, 0, MEMORY, 0);
     let (mut now, mut all) = (Plain::default(), Vec::new());
     for _ in 0..steps {
         if random.next(4) == 0 {
@@ -293,8 +220,8 @@ fn the_events_of_a_step_lead_from_one_state_to_the_next() {
 fn a_place_is_found_below_the_one_it_belongs_to() {
     let mut file = File::new();
     file.site(0, true).text("x").text("y").step(0, Some(4));
-    file.place(None, 0, Key::Local, 1).place(None, 0, Key::Name, 0);
-    file.place(Some(1), 0, Key::Name, 1).place(Some(1), 0, Key::Item, 3).set(2, 9).end(1);
+    file.place(None, 0, LOCAL, 1).place(None, 0, NAME, 0);
+    file.place(Some(1), 0, NAME, 1).place(Some(1), 0, Key::Item as u8, 3).set(2, 9).end(1);
     let machine = read_all(&file);
     assert_eq!(machine.roots(), [0, 1]);
     assert_eq!(machine.children(1), [2, 3]);
@@ -309,7 +236,7 @@ fn a_place_is_found_below_the_one_it_belongs_to() {
 #[test]
 fn numbers_that_are_not_whole_and_64_bit_integers_keep_their_value() {
     let mut file = File::new();
-    file.site(0, false).text("a").place(None, 0, Key::Name, 0);
+    file.site(0, false).text("a").place(None, 0, NAME, 0);
     for bits in [0.5f64.to_bits(), (-0.0f64).to_bits(), f64::NAN.to_bits(), f64::NAN.to_bits() | 1] {
         file.step(0, None).0.extend([6, 0, 7]);
         file.0.extend(bits.to_le_bytes());

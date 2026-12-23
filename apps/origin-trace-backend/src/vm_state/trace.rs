@@ -6,6 +6,7 @@
 use super::{
     machine::{Cell, Machine},
     model::Model,
+    silent::Silent,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -22,6 +23,8 @@ pub struct Node {
     pub from: Vec<usize>,
     /// Whether the rule of the instruction is known, so that `from` is all of it.
     pub known: bool,
+    /// Whether it was gone on from. It was not when the answer was full.
+    pub followed: bool,
     pub depth: u32,
 }
 
@@ -33,17 +36,17 @@ pub struct Trace {
 
 /// How the value a cell holds at a step was made. The nearest instructions come
 /// first.
-pub fn back(model: &Model, machine: &Machine, cell: Cell, step: u32, most: usize) -> Trace {
+pub fn back(model: &Model, machine: &Machine, silent: &Silent, cell: Cell, step: u32, most: usize) -> Trace {
     let mut nodes: Vec<Node> = Vec::new();
     let mut known: HashMap<(Cell, Option<u32>), usize> = HashMap::new();
     let mut left: VecDeque<usize> = VecDeque::new();
     let mut add = |nodes: &mut Vec<Node>, left: &mut VecDeque<usize>, cell: Cell, step: u32, depth: u32| {
         // What a step finds was written by the instruction before it.
-        let by = model.last_write(machine, cell, step).and_then(|write| write.step.checked_sub(1));
+        let by = silent.last_writer(model, machine, cell, step);
         let nth = *known.entry((cell, by)).or_insert(nodes.len());
         if nth == nodes.len() {
             let value = model.value(machine, cell, step);
-            nodes.push(Node { step: by, cell, value, from: Vec::new(), known: by.is_none(), depth });
+            nodes.push(Node { step: by, cell, value, from: Vec::new(), known: by.is_none(), followed: by.is_none(), depth });
             left.push_back(nth);
         }
         nth
@@ -55,6 +58,7 @@ pub fn back(model: &Model, machine: &Machine, cell: Cell, step: u32, most: usize
             left.push_front(nth);
             break;
         }
+        nodes[nth].followed = true;
         let told = model.told(machine, by);
         // Its rule is about the cell it wrote to, and not about others it changed.
         let own = told.writes.is_some_and(|cell| model.is_same(machine, cell, nodes[nth].cell));
@@ -83,8 +87,8 @@ pub struct Uses {
 }
 
 /// The instructions that read what a cell holds at a step, until it is written over.
-pub fn uses(model: &Model, machine: &Machine, cell: Cell, step: u32, most: usize) -> Uses {
-    let until = model.next_write(machine, cell, step).map(|write| write.step - 1);
+pub fn uses(model: &Model, machine: &Machine, silent: &Silent, cell: Cell, step: u32, most: usize) -> Uses {
+    let until = silent.next_writer(model, machine, cell, step);
     // The instruction that writes over it can read it first.
     let last = until.unwrap_or(machine.steps().saturating_sub(2));
     let mut steps = Vec::new();

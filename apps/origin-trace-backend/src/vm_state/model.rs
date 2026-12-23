@@ -33,7 +33,29 @@ impl Model {
         let mut starts: Vec<u32> = starts.collect();
         starts.dedup();
         let kind = if machine.site.wasm { of_wasm(machine, &starts) } else { of_js(machine, &starts, chosen) };
-        Self { kind }
+        let mut model = Self { kind };
+        model.settle(machine);
+        model
+    }
+
+    /// A reading that says what half of the instructions did, each checked against
+    /// every run of it, is not one by chance.
+    fn settle(&mut self, machine: &Machine) {
+        let (from, steps) = self.looked();
+        let is_told = |step: &u32| {
+            let told = self.told(machine, *step);
+            told.right.is_some() || told.jump.is_some() || told.condition.is_some()
+        };
+        if !matches!(&self.kind, Kind::JavaScript { found: Found { verdict: Verdict::Vm(Sure::Likely), .. }, .. }) {
+            return;
+        }
+        let told = (from..from + steps).filter(is_told).count() as u32;
+        let Kind::JavaScript { found, .. } = &mut self.kind else { return };
+        if told * 2 >= steps {
+            found.verdict = Verdict::Vm(Sure::Strong);
+        } else {
+            found.note = "What most of its instructions do was not worked out, so this rests on how the values move.".into();
+        }
     }
 
     pub fn verdict(&self) -> (&Verdict, &str) {

@@ -78,7 +78,8 @@ impl Open {
                 "cell": model::id(machine, *cell), "name": self.model.name(machine, *cell, step),
                 "value": value_words(self, *cell, step),
             })).collect::<Vec<_>>(),
-            "went_to": told.jump, "depth": machine.depth(step),
+            "went_to": told.jump, "jumped": told.condition.as_ref().map(|_| told.jump.is_some()),
+            "depth": machine.depth(step),
             "stream_word": word, "stream_bits": bits,
         })
     }

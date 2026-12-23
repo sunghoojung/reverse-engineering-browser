@@ -7,6 +7,7 @@ use super::{Field, Mover, Number, WasmReading, Window, field_words};
 use crate::vm_state::{
     finder::{Sure, What, code::Cut, grouped, tally::Tally, window::Map},
     machine::{Cell, Machine},
+    spread::some_of,
 };
 use std::collections::{BTreeSet, HashSet};
 
@@ -142,7 +143,7 @@ impl<'a> Regions<'a> {
             .enumerate()
             .flat_map(|(t, wrote)| wrote.iter().map(move |at| (t as u32, *at)))
             .collect();
-        let first = writes.iter().step_by(writes.len().div_ceil(FIRST).max(1)).copied().collect();
+        let first = some_of(&writes, FIRST);
         let is_pointer = |one: &Mover| {
             one.kinds * 10 < window.steps.max(4) * 6
                 && one.at.iter().all(|at| *at == 0 || *at > 64 && *at < window.size)

@@ -5,6 +5,7 @@ use super::{
     machine::{Cell, Event, Machine, Part},
     model::Model,
     rows::{Holds, Row},
+    spread::spread,
     finder::What,
     value::Value,
 };
@@ -81,13 +82,13 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
 /// The lowest and the highest of a number in each column.
 fn line(kind: &str, span: Span, number: impl Fn(u32) -> Option<f64>) -> Json {
     /// Steps of a column that are read.
-    const MOST: u32 = 64;
+    const MOST: usize = 64;
     let mut low = Vec::with_capacity(span.columns as usize);
     let mut high = low.clone();
     for column in 0..span.columns {
         let (from, to) = (span.first(column), span.first(column + 1));
-        let skip = (to - from).div_ceil(MOST).max(1);
-        let numbers = (from..to).step_by(skip as usize).filter_map(&number).filter(|number| number.is_finite());
+        let steps = spread((to - from) as usize, MOST).map(|nth| from + nth as u32);
+        let numbers = steps.filter_map(&number).filter(|number| number.is_finite());
         let both = numbers.fold(None, |both: Option<(f64, f64)>, one| {
             Some(both.map_or((one, one), |(low, high)| (low.min(one), high.max(one))))
         });
@@ -132,8 +133,7 @@ fn dots(machine: &Machine, place: u32, span: Span, slots: u64, slot: impl Fn(u64
     let rows = slots.div_ceil(each);
     let mut seen = vec![0u64; span.columns as usize];
     let events = machine.events(span.from).end..machine.events(span.to - 1).end;
-    let skip = events.len().div_ceil(CHANGES).max(1);
-    for event in events.clone().step_by(skip) {
+    for event in spread(events.len(), CHANGES).map(|nth| events.start + nth as u32) {
         let (at, value) = match machine.event(event) {
             Event::One((one, Part::Item(at)), _) if one == place => (at, 1),
             Event::Many(bulk) if bulk.place == place => (bulk.from, bulk.count),
@@ -156,7 +156,7 @@ fn dots(machine: &Machine, place: u32, span: Span, slots: u64, slot: impl Fn(u64
             }
         }
     }
-    json!({"kind": "slots", "rows": rows, "slots": slots, "points": points, "sampled": skip > 1})
+    json!({"kind": "slots", "rows": rows, "slots": slots, "points": points, "sampled": events.len() > CHANGES})
 }
 
 /// How often each part of a program ran.

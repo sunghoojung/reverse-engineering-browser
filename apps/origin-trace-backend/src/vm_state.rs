@@ -7,12 +7,19 @@ mod column;
 pub mod file;
 pub mod finder;
 pub mod finder_wasm;
+#[cfg(test)]
+#[path = "../tests/support/vm_states.rs"]
+mod guests;
+pub mod listing;
 pub mod machine;
 pub mod meaning;
-pub mod listing;
 pub mod model;
 pub mod picture;
 pub mod rows;
+pub mod silent;
+mod spread;
+#[cfg(test)]
+mod tests;
 pub mod trace;
-pub mod view;
 pub mod value;
+pub mod view;

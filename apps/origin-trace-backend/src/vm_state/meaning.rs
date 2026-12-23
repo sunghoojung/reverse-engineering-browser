@@ -12,10 +12,11 @@ use operator::{OPERATORS, Operator, SINGLES, Single, int};
 use super::{
     finder::{
         Found, Link, Reading, Turn, What,
-        code::{Cut, Kind, Operand},
+        code::{Kind, Operand},
         window::{Map, behind, standing},
     },
     machine::{Cell, Event, Key, Machine, Part},
+    spread::{some_of, spread},
     value::{Tag, Value},
 };
 use std::collections::HashSet;
@@ -132,7 +133,7 @@ pub struct Told {
     pub checks: usize,
     /// Where it went, when that is not the next instruction.
     pub jump: Option<i64>,
-    /// What it goes by, for an instruction that jumps only sometimes.
+    /// When it jumps, for an instruction that does so only sometimes.
     pub condition: Option<String>,
 }
 
@@ -217,7 +218,9 @@ impl Meanings {
             let usual = meaning.usual.is_none_or(|usual| went == usual);
             // One that stores a value and goes on by more than usual can be a longer
             // one, with a text in the program.
-            let away = if told.left.is_some() && meaning.condition.is_none() {
+            let away = if meaning.condition.is_some() {
+                !usual
+            } else if told.left.is_some() {
                 went <= 0
             } else {
                 !(1..=12).contains(&went) || !usual || meaning.jumps
@@ -646,7 +649,8 @@ impl Reader<'_> {
         };
         let Some(list) = list else { return false };
         let steps = self.machine.steps();
-        (0..steps).step_by(1 + steps as usize / 64).all(|step| {
+        spread(steps as usize, 64).all(|step| {
+            let step = step as u32;
             (0..self.machine.length(list, step).min(4096)).all(|at| {
                 let value = self.machine.at((list, Part::Item(at)), step);
                 value.as_whole().is_none_or(|value| value <= 0xff)
@@ -658,7 +662,7 @@ impl Reader<'_> {
         let mut sizes: Vec<i64> = went.iter().copied().filter(|went| (1..=12).contains(went)).collect();
         sizes.sort_unstable();
         let leaps = went.iter().collect::<HashSet<_>>().len() > 1;
-        let runs: Vec<u32> = all.iter().step_by(all.len().div_ceil(RUNS)).copied().collect();
+        let runs = some_of(all, RUNS);
         let target = self.find_target(op, &runs, leaps);
         // Numbers from there on are of the next instruction.
         let long = sizes.first().copied().unwrap_or(i64::MAX);
@@ -671,7 +675,7 @@ impl Reader<'_> {
             checks: found.map_or(0, |found| found.1),
             usual: sizes.first().copied(),
             jumps: target.is_none() && leaps,
-            condition: self.find_condition(&runs, long),
+            condition: if self.goes_both_ways(all, long) { self.find_condition(&runs, long) } else { None },
         }
     }
 
@@ -761,6 +765,19 @@ impl Reader<'_> {
             }
         }
         None
+    }
+
+    /// Whether an operation went on and jumped from one place. Of one that is only
+    /// longer at some places nothing is said to decide it.
+    fn goes_both_ways(&self, runs: &[u32], usual: i64) -> bool {
+        let at = |step| self.machine.at(self.reading.position, step).as_whole();
+        let mut ways: Map<i64, [bool; 2]> = Map::default();
+        runs.iter().any(|step| {
+            let (Some(from), Some(to)) = (at(*step), at(step + 1)) else { return false };
+            let ways = ways.entry(from).or_default();
+            ways[usize::from(to - from != usual)] = true;
+            ways[0] && ways[1]
+        })
     }
 
     /// What says whether an instruction jumps.

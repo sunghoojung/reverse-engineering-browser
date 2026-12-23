@@ -147,14 +147,15 @@ pub fn list(session: &Path) -> Result<Vec<Value>> {
         });
         let told = &report["values"]["sites"];
         let sites = sites.enumerate().filter(|(_, (_, site))| !site["follow"].is_null()).map(|(nth, (kind, site))| {
-            let told = &told[nth];
+            let (told, known) = (&told[nth], &known["sites"][nth]);
             json!({
                 "site": nth,
                 "language": if kind == "wasm" { "webassembly" } else { "javascript" },
                 "found": told["found"], "offset": told["offset"],
                 "steps": told["states"], "followed": told["followed"], "left_out": told["left_out"],
                 "problem": told["problem"].as_str().filter(|why| !why.is_empty()),
-                "dispatcher": known["sites"][nth],
+                "dispatcher": known["dispatcher"], "verdict": known["verdict"], "sure": known["sure"],
+                "note": known["note"],
                 "sha256": site["module_sha256"].as_str().or(site["site"]["source_sha256"].as_str()),
             })
         });

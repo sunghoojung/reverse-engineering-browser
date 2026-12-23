@@ -412,12 +412,12 @@ Good: `session_id`, `endpoint`, `instance_id`, `url_opened: true` and
 recorded, for example because the Brave build is not a capture build: end the
 session and tell the researcher. This connection now reads that session, so
 continue with recipe 2. Starting again ends this connection's previous
-session first. Request content (request paths, queries, headers, cookies and
-bodies; read headers with `get_request_headers` and cookies with
-`get_request_cookies` and `get_cookie_provenance`), Canvas images and, with
-named sites, invocation value digests are kept by default, because the
-researcher's Full access is the consent for them; name `"request_content":
-false`, `"canvas_images": false` or `"js_invocation_digests": false` when the
+session, once the new options are accepted. Request content (request paths,
+queries, headers, cookies and bodies; read headers with `get_request_headers`
+and cookies with `get_request_cookies` and `get_cookie_provenance`), Canvas
+images and, with named sites, invocation value digests are kept by default,
+because the researcher's Full access is the consent for them; name
+`"request_content": false`, `"canvas_images": false` or `"js_invocation_digests": false` when the
 question does not need what they keep. Request content keeps every request and
 response body whole, element images, audio, video and fonts included, with no
 size or count limit; the artifact receiver refuses a body only to keep its

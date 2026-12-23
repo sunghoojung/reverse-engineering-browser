@@ -71,6 +71,69 @@ async fn every_message_of_a_large_poll_can_be_read() {
     assert_eq!(requests.try_iter().count(), 1, "the poll is sent once");
 }
 
+/// A cancelled poll has taken its messages all the same. The next poll of that
+/// document gives them, before its own.
+#[tokio::test]
+async fn the_messages_of_a_cancelled_poll_come_with_the_next_one() {
+    use super::super::polled::Poll;
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let message = |text: &str| json!({"level": "log", "text": text});
+    let answer = |list: &str, rows: &[Value], dropped: u64| json!({"runtime": {"status": "ok", list: rows, "more": false, "dropped": dropped}});
+    let stale = json!({"status": "stale_target", "text": "gone"});
+    let (base, _requests) = serve_recording(vec![
+        answer("messages", &[message("a")], 2),
+        answer("messages", &[message("b")], 0),
+        answer("messages", &[message("other")], 0),
+        answer("events", &[json!({"event_id": "1"})], 0),
+        stale.clone(),
+        answer("messages", &[message("c")], 3),
+        answer("messages", &[], 0),
+    ]);
+    let kept = Kept::new();
+    let connection = full(&base, &kept);
+    // `written` is false for a call that was cancelled before its answer.
+    let poll = async |target: &str, operation: &str, written: bool| {
+        let body = json!({"action": "runtime", "session_id": "7", "target_id": target,
+            "command": {"operation": operation}});
+        let call = json!({"name": "native_console_action", "arguments": {"body": body}});
+        let result = call_tool(&spec, &ops, connection, &call).await;
+        let poll = Poll::of(&base, "native_console_action", &body).unwrap();
+        kept.polled.landed(&poll, written);
+        result["structuredContent"].clone()
+    };
+    poll("9", "poll", false).await;
+    poll("9", "poll", false).await;
+    // Another document and the other list are not mixed in.
+    let other = poll("8", "poll", true).await;
+    assert_eq!(other, answer("messages", &[message("other")], 0));
+    let events = poll("9", "traffic", true).await;
+    assert_eq!(events, answer("events", &[json!({"event_id": "1"})], 0));
+    // An answer without messages takes none of them.
+    assert_eq!(poll("9", "poll", true).await, stale);
+    let every = [message("a"), message("b"), message("c")];
+    assert_eq!(poll("9", "poll", true).await, answer("messages", &every, 5));
+    assert_eq!(poll("9", "poll", true).await, answer("messages", &[], 0));
+}
+
+/// An answer that says work goes on is as final as any other of a call with
+/// effects.
+#[tokio::test]
+async fn a_large_202_of_an_effect_is_kept_too() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let list = (0..40_000).collect::<Vec<_>>();
+    let (base, _requests) = serve_answers(vec![(202, json!({"list": list}))]);
+    let kept = Kept::new();
+    let connection = full(&base, &kept);
+    let call = json!({"name": "native_console_action", "arguments": {"body": {
+        "action": "evaluate", "session_id": "7", "target_id": "9", "source": "1"}}});
+    let result = call_tool(&spec, &ops, connection, &call).await;
+    let cut = &result["structuredContent"];
+    let read = rows(connection, "native_console_action", cut, "/list").await;
+    assert!(json!(read) == json!(list), "{} rows", read.len());
+}
+
 /// Of every tool whose call has effects: its cut answer names parts, the
 /// parts hold the answer, and a part never sends the call.
 #[tokio::test]

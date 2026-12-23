@@ -30,7 +30,7 @@ pub use options::{StartOptions, Switches};
 use backend::{live_instance, open_url};
 use kit::{home, kit};
 use launcher::{dispatch_sites_left_out, exited, failure, ready, stop, with_option_names};
-use session_files::{invocation_sites, private_directory, wasm_module_allowlist_file};
+use session_files::{invocation_sites, named_sites, private_directory, wasm_module_allowlist_file};
 
 const POLL: Duration = Duration::from_millis(200);
 
@@ -109,6 +109,32 @@ fn shields_lists_folder(home: &Path, name: &str) -> Result<PathBuf, String> {
     Err(format!(
         "No filter lists are prepared as {name}: ~/.config/origin-trace/shields-lists/{name} is not a folder. Prepare it with tools/check-brave-parity.py components --out (docs/development/brave-filter-lists.md), or leave shields_lists unset."
     ))
+}
+
+impl StartOptions {
+    /// Refuses what can be told from the options and the files they name, so
+    /// that a start which ends another session first does not end it for
+    /// nothing. The launcher checks what those files hold.
+    pub fn check(&self) -> Result<(), String> {
+        self.validate()?;
+        for (name, path) in [
+            ("brave_binary", &self.brave_binary),
+            ("guest_adapter", &self.guest_adapter),
+            ("js_dispatch_sites", &self.js_dispatch_sites),
+            ("js_invocation_sites", &self.js_invocation_sites),
+        ] {
+            if let Some(path) = path.as_ref().filter(|path| !path.is_file()) {
+                return Err(format!("{name} is not a file: {}", path.display()));
+            }
+        }
+        if let Some(name) = &self.shields_lists {
+            shields_lists_folder(&home()?, name)?;
+        }
+        if let Some(path) = &self.js_invocation_sites {
+            named_sites(path)?;
+        }
+        Ok(())
+    }
 }
 
 pub async fn launch(options: &StartOptions) -> Result<Started, String> {

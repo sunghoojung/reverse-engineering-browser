@@ -43,6 +43,16 @@ pub(super) fn wasm_module_allowlist_file(
     Ok(Some(path))
 }
 
+/// The sites of the file a start names.
+pub(super) fn named_sites(path: &Path) -> Result<Vec<js_invocation_sites::Site>, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("js_invocation_sites cannot be read: {error}"))?;
+    let sites = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(js_invocation_sites::parse_sites_file);
+    sites.ok_or_else(|| "js_invocation_sites is not a native-js-invocation-sites-v1 file: canonical JSON naming at least one distinct function-entry site. resolve_js_invocation_site returns exact site entries.".into())
+}
+
 /// The site file this session arms, as a private copy. A named file is armed
 /// as it is for the whole session. The agent sessions' saved set, even an
 /// empty one, starts as that copy and the session's backend then follows the
@@ -65,12 +75,7 @@ pub(super) fn invocation_sites(
             })?;
         saved.into_iter().map(|saved| saved.site).collect()
     } else if let Some(path) = &options.js_invocation_sites {
-        let bytes = std::fs::read(path)
-            .map_err(|error| format!("js_invocation_sites cannot be read: {error}"))?;
-        std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(js_invocation_sites::parse_sites_file)
-            .ok_or("js_invocation_sites is not a native-js-invocation-sites-v1 file: canonical JSON naming at least one distinct function-entry site. resolve_js_invocation_site returns exact site entries.")?
+        named_sites(path)?
     } else {
         return Ok(None);
     };

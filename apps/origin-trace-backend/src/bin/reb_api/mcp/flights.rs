@@ -156,10 +156,10 @@ struct Running<H> {
 pub(super) enum Cancelled<H> {
     /// It waited, or there is no such call: nothing is left to do.
     Settled,
-    /// It runs and may be dropped.
+    /// It only reads, so it may be dropped.
     Drop(H),
-    /// It changes the session, so it runs to its end and only its answer is
-    /// dropped.
+    /// It has effects, which go on without it, so it runs to its end and holds
+    /// the calls behind it until then. Only its answer is dropped.
     Finish(H),
 }
 
@@ -294,7 +294,7 @@ impl<H: Clone> Flights<H> {
             return Cancelled::Settled;
         };
         call.cancelled = true;
-        if call.lane.changes_session() {
+        if call.lane.has_effects() {
             Cancelled::Finish(call.handle.clone())
         } else {
             Cancelled::Drop(call.handle.clone())

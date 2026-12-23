@@ -9,6 +9,7 @@ use super::content::{
 use super::kept::shortened;
 use super::listing::binary_response;
 use super::paging::{MAX_PAGE_ROUNDS, Pages, narrowing};
+use super::polled::Poll;
 use super::results::{
     image_policy, inline, project_completed, project_document, project_image, project_part,
     sent_len, tool_message,
@@ -236,7 +237,7 @@ pub(super) async fn call_tool(
             Ok(document) => document,
             Err(error) => return tool_message(error.to_string(), true),
         };
-        let document = admitted_document(
+        let mut document = admitted_document(
             connection,
             document,
             &Boundary::new(
@@ -248,8 +249,11 @@ pub(super) async fn call_tool(
             ),
             name,
         );
+        if let Some(poll) = Poll::of(connection.backend(), name, &arguments["body"]) {
+            kept.polled.join(&poll, &mut document);
+        }
         // Such as a 202 that says work goes on: it is no page of anything.
-        if completed.status != 200 {
+        if completed.status != 200 && again {
             let call = CutCall {
                 arguments: None,
                 kept: None,

@@ -3,6 +3,7 @@
 //! out of the page, so the connection keeps the whole answer and reads the
 //! parts from it. What is kept is what the connection may read: content is
 //! withheld before an answer comes here.
+use super::polled::Polled;
 use super::summary::read_part;
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -29,21 +30,27 @@ struct Answers {
     kept: VecDeque<Answer>,
 }
 
-pub(super) struct Kept(Mutex<Answers>);
+pub(super) struct Kept {
+    answers: Mutex<Answers>,
+    pub(super) polled: Polled,
+}
 
 impl Kept {
     pub(super) const fn new() -> Self {
-        Self(Mutex::new(Answers {
-            named: 0,
-            kept: VecDeque::new(),
-        }))
+        Self {
+            answers: Mutex::new(Answers {
+                named: 0,
+                kept: VecDeque::new(),
+            }),
+            polled: Polled::new(),
+        }
     }
 
     /// Keeps an answer of `tool`. Returns its name, and the names of the ones
     /// that made room for it.
     pub(super) fn keep(&self, tool: &str, answer: &Value, room: Room) -> (String, Vec<String>) {
         let json = serde_json::to_vec(answer).unwrap_or_default();
-        let mut answers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
         answers.named += 1;
         let name = format!("kept{}", answers.named);
         answers.kept.push_back(Answer {
@@ -77,7 +84,7 @@ impl Kept {
             "A call with effects reads only the parts that its own cut answer names, such as kept1:/result@50. No request was sent",
         )?;
         let answer = {
-            let answers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
             let kept = answers.kept.iter().map(|answer| answer.name.as_str());
             let kept = kept.collect::<Vec<_>>().join(", ");
             let answer = answers

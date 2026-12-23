@@ -265,19 +265,24 @@ numbers and lists of these rules:
   debugger's `pause`, `stop` and `close`, and `session_action` `end`. So an agent
   can stop its own Console command, answer the dialog its click opened, or end
   its session, over the connection that waits.
-- `start_live_session` waits for every call before it. Calls sent after it, or
-  after `session_action` `end`, wait until that is answered.
+- `start_live_session` waits for the calls with effects before it, and for the
+  reads that have not started. A read in flight ends when the session it reads
+  ends. Calls sent after a start, or after `session_action` `end`, wait until
+  that is answered.
 - A call that still waits when its session ends is answered with that and is
   never sent, neither to the ended session nor to the next one.
 - While 256 calls wait (`waiting_calls`), or `message_limit_bytes` of them, the
   next message is read once one of them starts. No call is refused for being one
   too many.
 
-`notifications/cancelled` takes out a call that waits. A call in flight is left:
-it gets no answer, and its request is dropped. That undoes nothing. A Console
-command goes on in the page until `interrupt`, a cancelled `end` still ends the
-session, and a session whose start was cancelled is ended once it stands. A
-client that closes its side of the pipe still gets the answer of every call.
+`notifications/cancelled` takes out a call that waits. A call in flight gets no
+answer. If it only reads, its request is dropped. If it has effects, it goes on
+to its end and the calls behind it wait until then: a Console command runs until
+`interrupt`, and a cancelled `end` still ends the session. What a cancelled
+Console poll took out of the page comes with the next poll of that document, its
+count of dropped messages included. A session whose start was cancelled is ended
+once it stands. A client that closes its side of the pipe still gets the answer
+of every call.
 
 ### Pages and parts of a large answer
 
@@ -966,17 +971,18 @@ setting that goes on with it, and `stores.not_used` has those lines.
 
 `reb-api mcp --allow-session-start` requires `--allow-effects`. It lists
 `start_live_session`, `session_action` and the browser tools (the operations
-named in `x-reb-mcp.session_start.operations`, hidden otherwise) and starts
-even when its endpoint is missing or not live. These operations are accepted
-only for a session this connection started; a connection bound to the researcher's
-session gets a refusal without a request. Starting again first ends the
-session this connection started. Under `--require-live`, `session_action`
-`end` stays available when capture has expired or stopped.
+named in `x-reb-mcp.session_start.operations`, hidden otherwise) and starts even
+when its endpoint is missing or not live. These operations are accepted only for
+a session this connection started; a connection bound to the researcher's
+session gets a refusal without a request. Starting again ends the session this
+connection started, once the options of the new one are accepted: a misspelled
+option or a named file that is not there ends nothing. Under `--require-live`,
+`session_action` `end` stays available when capture has expired or stopped.
 Until a session is bound, every operation tool refuses without a request. A
 successful start rebinds the connection to that session's own
 `research-ui.endpoint` and exact `instance_id`; this is the only retargeting,
-and any other endpoint or instance change still retires the connection. After
-a successful `session_action` `end`, the connection is unbound again (or, without
+and any other endpoint or instance change still retires the connection. After a
+successful `session_action` `end`, the connection is unbound again (or, without
 `--allow-session-start`, retired).
 
 ### Browser use

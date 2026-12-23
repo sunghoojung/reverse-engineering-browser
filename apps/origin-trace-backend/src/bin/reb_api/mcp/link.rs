@@ -6,11 +6,12 @@ use super::arguments;
 use super::flights::{Call, ends_session, tool};
 use super::kept::Kept;
 use super::listing::binary_response;
+use super::polled::Poll;
 use super::results::tool_message;
 use super::schema::input_schema;
 use super::session::{
-    NOT_STARTED_HERE, Over, START_TOOL, Session, UNBOUND, end_started, is_gone, session_operations,
-    start_session,
+    NOT_STARTED_HERE, Over, START_TOOL, Session, StartOptions, UNBOUND, end_started, is_gone,
+    session_operations, start_options, start_session,
 };
 use super::transport::{rpc_error, rpc_result};
 use super::{Catalog, Connection, dispatch};
@@ -90,13 +91,12 @@ pub(super) struct CallTask {
 }
 
 pub(super) struct StartTask {
-    catalog: Arc<Catalog>,
     timeout: f64,
     /// The session this connection started before, which ends first.
     previous: Option<(String, Option<String>)>,
     cancelled: Arc<AtomicBool>,
     id: Value,
-    message: Value,
+    options: StartOptions,
 }
 
 /// What a call left behind.
@@ -105,6 +105,8 @@ pub(super) struct Done {
     outcome: Outcome,
     /// What the call was sent to, unless it was a start.
     sent: Option<Sent>,
+    /// The Console poll it was.
+    pub(super) polled: Option<Poll>,
 }
 
 struct Sent {
@@ -178,6 +180,18 @@ impl Link {
             }
         }
         if starts && tool == Some(START_TOOL) {
+            // Checked before the session it replaces is given up: a misspelled
+            // option starts nothing and must not end anything either.
+            let options = match start_options(&self.catalog.spec, &message["params"]) {
+                Ok(options) => options,
+                Err(mut refusal) => {
+                    if self.started_here {
+                        refusal.truncate(refusal.trim_end_matches('.').len());
+                        refusal.push_str(". The session this connection started goes on.");
+                    }
+                    return Admit::Answer(rpc_result(id, tool_message(refusal, true)));
+                }
+            };
             let previous = self
                 .started_here
                 .then(|| Some((self.base.clone()?, self.guard.instance_id.clone())))
@@ -187,12 +201,11 @@ impl Link {
                 self.unbound = UNBOUND.to_owned();
             }
             return Admit::Run(Task::Start(Box::new(StartTask {
-                catalog: self.catalog.clone(),
                 timeout: self.timeout,
                 previous,
                 cancelled,
                 id: id.clone(),
-                message: message.clone(),
+                options,
             })));
         }
         // The answer it reads on in is kept here, so it needs no session.
@@ -253,6 +266,7 @@ impl Link {
             mut response,
             outcome,
             sent,
+            polled: _,
         } = done;
         if let Some(sent) = &sent
             && sent.binding != self.binding
@@ -289,6 +303,11 @@ impl Link {
             Outcome::Ended => self.guard.retired = true,
         }
         (response, false)
+    }
+
+    /// The poll's answer was written, or nobody wanted it any more.
+    pub(super) fn polled(&self, poll: &Poll, written: bool) {
+        self.kept.polled.landed(poll, written);
     }
 
     /// The session this connection started is over: the calls before `since`
@@ -364,32 +383,56 @@ impl StartTask {
         if let Some((previous, instance)) = &self.previous {
             end_started(previous, instance.as_deref(), self.timeout).await;
         }
-        let (result, started) = start_session(&self.catalog.spec, &self.message["params"]).await;
+        let (result, started) = start_session(&self.options).await;
         #[cfg(unix)]
-        let outcome = match started {
-            // Nobody is told of this session, so it does not stay open.
-            Some(started) if self.cancelled.load(Ordering::Acquire) => {
-                end_started(&started.endpoint, Some(&started.instance_id), self.timeout).await;
-                Outcome::Same
-            }
-            Some(started) => Outcome::Started(Box::new(started)),
-            None => Outcome::Same,
-        };
+        let outcome = started.map_or(Outcome::Same, |started| Outcome::Started(Box::new(started)));
         #[cfg(not(unix))]
         let outcome = {
             let _ = started;
             Outcome::Same
         };
-        Done {
+        let mut done = Done {
             response: rpc_result(&self.id, result),
             outcome,
             sent: None,
+            polled: None,
+        };
+        if self.cancelled.load(Ordering::Acquire) {
+            done.abandon(self.timeout).await;
+        }
+        done
+    }
+}
+
+impl Done {
+    /// What a start leaves that brought this session up.
+    #[cfg(test)]
+    pub(super) fn of_start(started: origin_trace_backend::session_launch::Started) -> Self {
+        Self {
+            response: Value::Null,
+            outcome: Outcome::Started(Box::new(started)),
+            sent: None,
+            polled: None,
+        }
+    }
+
+    /// Nobody is told of the session this call started, so it does not stay
+    /// open.
+    pub(super) async fn abandon(&mut self, timeout: f64) {
+        #[cfg(unix)]
+        if let Outcome::Started(started) = &self.outcome {
+            end_started(&started.endpoint, Some(&started.instance_id), timeout).await;
+            self.outcome = Outcome::Same;
         }
     }
 }
 
 impl CallTask {
     async fn run(mut self) -> Done {
+        let polled = tool(&self.message).and_then(|tool| {
+            let body = &self.message["params"]["arguments"]["body"];
+            Poll::of(self.connection().backend(), tool, body)
+        });
         let (response, outcome) = match self.preflight().await {
             Some(refused) => refused,
             None => self.send().await,
@@ -402,6 +445,17 @@ impl CallTask {
                 binding: self.binding,
                 started_here: self.started_here,
             }),
+            polled,
+        }
+    }
+
+    fn connection(&self) -> Connection<'_> {
+        Connection {
+            base: self.base.as_deref().unwrap_or(""),
+            admission: self.admission,
+            timeout: self.timeout,
+            expected_instance: self.guard.instance_id.as_deref(),
+            kept: &self.kept,
         }
     }
 
@@ -463,13 +517,7 @@ impl CallTask {
         let mut response = dispatch(
             &self.catalog.spec,
             &self.catalog.ops,
-            Connection {
-                base: self.base.as_deref().unwrap_or(""),
-                admission: self.admission,
-                timeout: self.timeout,
-                expected_instance: self.guard.instance_id.as_deref(),
-                kept: &self.kept,
-            },
+            self.connection(),
             &mut true,
             &self.message,
         )

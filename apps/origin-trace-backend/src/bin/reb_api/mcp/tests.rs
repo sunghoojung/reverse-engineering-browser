@@ -116,16 +116,28 @@ fn serve_once_recording(body: serde_json::Value) -> (String, std::sync::mpsc::Re
 
 /// Answers one request per body in order, each on its own connection, and
 /// hands back every request line it received.
-fn serve_recording(bodies: Vec<serde_json::Value>) -> (String, std::sync::mpsc::Receiver<String>) {
+pub(super) fn serve_recording(
+    bodies: Vec<serde_json::Value>,
+) -> (String, std::sync::mpsc::Receiver<String>) {
+    serve_answers(bodies.into_iter().map(|body| (200, body)).collect())
+}
+
+/// The same, with a status for each answer.
+fn serve_answers(
+    answers: Vec<(u16, serde_json::Value)>,
+) -> (String, std::sync::mpsc::Receiver<String>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     // Written out before the first request, so that a large body does not use up
     // the client's timeout.
-    let bodies: Vec<String> = bodies.iter().map(ToString::to_string).collect();
+    let answers: Vec<(u16, String)> = answers
+        .iter()
+        .map(|(status, body)| (*status, body.to_string()))
+        .collect();
     std::thread::spawn(move || {
-        for body in bodies {
+        for (status, body) in answers {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = [0; 4096];
             let read = stream.read(&mut request).unwrap_or(0);
@@ -134,7 +146,7 @@ fn serve_recording(bodies: Vec<serde_json::Value>) -> (String, std::sync::mpsc::
             // A client that has read enough hangs up before the end of the body.
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
         }

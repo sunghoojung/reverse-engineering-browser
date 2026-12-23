@@ -33,6 +33,8 @@ mod link;
 mod listing;
 #[path = "mcp/paging.rs"]
 mod paging;
+#[path = "mcp/polled.rs"]
+mod polled;
 #[path = "mcp/results.rs"]
 mod results;
 #[path = "mcp/schema.rs"]
@@ -135,6 +137,13 @@ struct Connection<'a> {
     timeout: f64,
     expected_instance: Option<&'a str>,
     kept: &'a kept::Kept,
+}
+
+impl Connection<'_> {
+    /// The instance the connection is bound to, or its address.
+    fn backend(&self) -> &str {
+        self.expected_instance.unwrap_or(self.base)
+    }
 }
 
 /// The answer to one request, whichever session it is for.

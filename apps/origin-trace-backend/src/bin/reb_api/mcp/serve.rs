@@ -87,7 +87,7 @@ pub async fn serve(
                 }
             }
             Some(landed) = server.tasks.join_next_with_id(), if !server.tasks.is_empty() => {
-                if server.land(landed)? {
+                if server.land(landed).await? {
                     return server.retire().await;
                 }
             }
@@ -187,15 +187,24 @@ impl Server {
 
     /// Writes the answer of a call that ended. True when the connection can
     /// serve no call any more.
-    fn land(
+    async fn land(
         &mut self,
         landed: Result<(tokio::task::Id, Done), tokio::task::JoinError>,
     ) -> Result<bool, Failure> {
-        let (task, done) = match landed {
+        let (task, mut done) = match landed {
             Ok((task, done)) => (task, Ok(done)),
             Err(error) => (error.id(), Err(error)),
         };
         let id = self.flights.landed(|handle| handle.task.id() == task);
+        let mut polled = None;
+        if let Ok(done) = &mut done {
+            polled = done.polled.take();
+            if id.is_none() {
+                // Cancelled after the start had looked for that itself. The
+                // calls behind it wait here until its session is over.
+                done.abandon(self.timeout).await;
+            }
+        }
         let (answer, retired) = match done {
             Ok(done) => self.link.settle(done, self.flights.next_number()),
             Err(error) if error.is_cancelled() => return Ok(false),
@@ -213,6 +222,9 @@ impl Server {
         // A cancelled call gets no answer.
         if id.is_some() {
             write_message(&answer)?;
+        }
+        if let Some(poll) = &polled {
+            self.link.polled(poll, id.is_some());
         }
         Ok(retired)
     }
@@ -232,7 +244,7 @@ impl Server {
         while let Ok(Some(landed)) =
             tokio::time::timeout_at(deadline, self.tasks.join_next_with_id()).await
         {
-            self.land(landed)?;
+            self.land(landed).await?;
         }
         let (sent, waiting) = self.flights.abandon();
         for (ids, text) in [(sent, RETIRED_IN_FLIGHT), (waiting, RETIRED_WAITING)] {
@@ -246,3 +258,74 @@ impl Server {
 
 const RETIRED_IN_FLIGHT: &str = "This connection was retired before the answer came: its endpoint or backend instance changed. The call was sent, so check what it did before you repeat an action.";
 const RETIRED_WAITING: &str = "This connection was retired before this call was sent: its endpoint or backend instance changed. Reconnect the MCP server and reselect evidence before acting. No request was sent.";
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::super::tests::serve_recording;
+    use super::*;
+    use origin_trace_backend::session_launch::Started;
+    use serde_json::json;
+
+    /// A cancellation that comes after a start has looked for one, and before
+    /// its answer is written: the session is ended, not kept without a word.
+    #[tokio::test]
+    async fn a_start_cancelled_after_its_task_ended_leaves_no_session() {
+        let (endpoint, requests) = serve_recording(vec![json!({"ok": true})]);
+        let spec = crate::specification().unwrap();
+        let ops = crate::operations(&spec).unwrap();
+        let catalog = Arc::new(Catalog { spec, ops });
+        let admission = Admission::flags(true, false, true);
+        let guard = McpEndpointGuard {
+            endpoint_file: None,
+            require_live: false,
+            retired: false,
+            instance_id: None,
+        };
+        let mut server = Server {
+            link: Link::new(catalog.clone(), None, admission, 5.0, guard),
+            flights: Flights::new(Rules::of(&catalog.spec, 1_000).unwrap()),
+            catalog,
+            admission,
+            timeout: 5.0,
+            initialized: true,
+            tasks: JoinSet::new(),
+        };
+        let message = json!({"method": "tools/call", "params": {"name": "start_live_session"}});
+        server.flights.send(json!(1), message, true, 10);
+        let call = server.flights.next().unwrap();
+        let started = Started {
+            session_id: "7".to_owned(),
+            session_dir: "/sessions/7".into(),
+            endpoint,
+            endpoint_file: "/sessions/7/research-ui.endpoint".into(),
+            instance_id: "a1".to_owned(),
+            log_file: "/sessions/7.log".into(),
+            canonical_endpoint: false,
+            url_opened: None,
+            url_error: None,
+            page_state: None,
+            capture_observed: None,
+            js_invocation_sites_armed: None,
+            js_dispatch_sites_left_out: None,
+            stores: Value::Null,
+        };
+        let task = server.tasks.spawn(async { Done::of_start(started) });
+        let cancelled = Arc::new(AtomicBool::new(false));
+        server.flights.started(&call, Handle { task, cancelled });
+        let landed = server.tasks.join_next_with_id().await.unwrap();
+        server.cancel(&json!(1));
+        assert!(!server.land(landed).await.unwrap());
+        let ended = requests.try_iter().collect::<Vec<_>>();
+        assert_eq!(ended, ["POST /api/session/actions HTTP/1.1"]);
+        // The next call finds no session here.
+        server.flights.send(
+            json!(2),
+            json!({"method": "tools/call", "params": {"name": "get_health"}}),
+            false,
+            10,
+        );
+        let call = server.flights.next().unwrap();
+        let next = server.link.admit(&call, Arc::default(), 2);
+        assert!(matches!(next, Admit::Answer(_)));
+    }
+}

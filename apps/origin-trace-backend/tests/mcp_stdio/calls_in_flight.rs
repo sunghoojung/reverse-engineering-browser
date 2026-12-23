@@ -99,6 +99,11 @@ fn serve(stream: TcpStream, shared: &(Mutex<State>, Condvar), at_once: &[&str]) 
         let name = match body["ref"].as_str().or(body["source"].as_str()) {
             Some(name) => name.to_owned(),
             None => match body["action"].as_str() {
+                Some("runtime") => {
+                    let state = shared.0.lock().unwrap();
+                    let polls = state.came.iter().filter(|came| came.starts_with("poll"));
+                    format!("poll {}", polls.count() + 1)
+                }
                 Some(action) => action.to_owned(),
                 None => target.trim_start_matches("/api/").to_owned(),
             },
@@ -118,7 +123,12 @@ fn serve(stream: TcpStream, shared: &(Mutex<State>, Condvar), at_once: &[&str]) 
                 }
             }
         }
-        let answer = json!({"status": "ok", "ok": true, "query": {}, "call": name}).to_string();
+        let mut answer = json!({"status": "ok", "ok": true, "query": {}, "call": name});
+        if name.starts_with("poll") {
+            let messages = json!([{"level": "log", "text": name}]);
+            answer["runtime"] = json!({"messages": messages, "dropped": 1});
+        }
+        let answer = answer.to_string();
         let sent = write!(
             stream,
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
@@ -217,6 +227,57 @@ fn a_cancelled_call_is_left_without_an_answer() {
     assert!(!backend.came().contains(&"dropped".to_owned()));
 }
 
+/// The page goes on with a command whose call was cancelled, so what follows
+/// waits for it as before.
+#[test]
+fn a_cancelled_effect_holds_the_calls_after_it_until_it_ends() {
+    let backend = Held::start(&[]);
+    let mut mcp = backend.mcp();
+    let first = mcp.begin_tool("native_console_action", evaluate("first"));
+    let second = mcp.begin_tool("native_console_action", evaluate("second"));
+    backend.wait_came("first");
+    mcp.cancel(first);
+    // Read after the cancellation, so that it was taken in when this answers.
+    mcp.request("ping", json!({}));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(backend.came(), ["first"]);
+    backend.release("first");
+    backend.wait_came("second");
+    backend.release("second");
+    let answer = mcp.answer(second);
+    assert_eq!(answer["result"]["structuredContent"]["call"], "second");
+    let (answers, code) = mcp.finish();
+    assert_eq!((answers, code), (Vec::new(), Some(0)));
+}
+
+/// A poll takes its messages out of the page, so those of a cancelled one are
+/// given with the next.
+#[test]
+fn the_messages_of_a_cancelled_poll_are_not_lost() {
+    let backend = Held::start(&["poll 2", "poll 3"]);
+    let arguments = ["mcp", "--base-url", &backend.url, "--permission", "full"];
+    let mut mcp = Mcp::start_with(arguments.map(str::to_owned).to_vec());
+    let poll = json!({"body": {"action": "runtime", "session_id": "7", "target_id": "9",
+        "command": {"operation": "poll"}}});
+    let cancelled = mcp.begin_tool("native_console_action", poll.clone());
+    backend.wait_came("poll 1");
+    mcp.cancel(cancelled);
+    let next = mcp.begin_tool("native_console_action", poll.clone());
+    backend.release("poll 1");
+    let runtime = |texts: &[&str]| {
+        let message = |text: &&str| json!({"level": "log", "text": text});
+        let messages = texts.iter().map(message).collect::<Vec<_>>();
+        json!({"messages": messages, "dropped": texts.len()})
+    };
+    let answer = mcp.answer(next);
+    let answer = &answer["result"]["structuredContent"]["runtime"];
+    assert_eq!(*answer, runtime(&["poll 1", "poll 2"]));
+    let last = mcp.begin_tool("native_console_action", poll);
+    let answer = mcp.answer(last);
+    let answer = &answer["result"]["structuredContent"]["runtime"];
+    assert_eq!(*answer, runtime(&["poll 3"]));
+}
+
 /// More reads than run together are sent as others end, and a client that
 /// closes its side still gets every answer.
 #[test]
@@ -291,6 +352,51 @@ fn a_session_ends_while_its_calls_wait() {
     if fixture.session("4243").exists() {
         fixture.wait_ended("4243");
     }
+}
+
+/// A start ends the session before it, so what is wrong with it is said while
+/// that one still runs.
+#[cfg(unix)]
+#[test]
+fn a_start_that_is_refused_ends_no_session() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp_with(&["--permission", "full"]);
+    let start = |mcp: &mut Mcp, mut arguments: Value| {
+        arguments["timeout_seconds"] = json!(30);
+        mcp.request(
+            "tools/call",
+            json!({"name": "start_live_session", "arguments": arguments}),
+        )
+    };
+    let started = start(&mut mcp, json!({}));
+    let text = tool_text(&started);
+    assert_eq!(started["result"]["isError"], false, "{text}");
+    let absent = fixture.root.path().join("absent.json");
+    for (arguments, needle) in [
+        (json!({"localhost": true}), "Unknown argument: localhost"),
+        (json!({"duration_seconds": 59}), "duration_seconds"),
+        (json!({"shields_lists": "absent"}), "absent is not a folder"),
+        (
+            json!({"js_invocation_sites": absent}),
+            "js_invocation_sites is not a file",
+        ),
+    ] {
+        let refused = start(&mut mcp, arguments);
+        assert_eq!(refused["result"]["isError"], true);
+        let text = tool_text(&refused);
+        assert!(
+            text.contains(needle) && text.ends_with("The session this connection started goes on."),
+            "{text}"
+        );
+    }
+    let health = mcp.request("tools/call", json!({"name": "get_health"}));
+    assert_eq!(health["result"]["isError"], false, "{}", tool_text(&health));
+    assert!(!fixture.session("4242").join("ended").exists());
+    let started = start(&mut mcp, json!({}));
+    let text = tool_text(&started);
+    assert_eq!(started["result"]["isError"], false, "{text}");
+    fixture.wait_ended("4242");
+    assert!(!fixture.session("4243").join("ended").exists());
 }
 
 /// A session that ends while other clients wait in a read: each is told so at

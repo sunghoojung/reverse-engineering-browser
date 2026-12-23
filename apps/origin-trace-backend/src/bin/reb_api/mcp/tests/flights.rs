@@ -87,7 +87,9 @@ fn a_call_that_changes_the_session_holds_the_calls_after_it() {
     assert_eq!(start(&mut flights), ["evaluate", "wait", "end"]);
     land(&mut flights, 3);
     assert_eq!(start(&mut flights), ["context"]);
-    // A start is for the calls after it, so it waits for all before it.
+    // A start ends the session before it, so it waits for the effects sent
+    // before it and for the reads that have not started. A read that runs, as
+    // "wait" does all along, ends with its session.
     send(&mut flights, "start", "start_live_session", "");
     send(&mut flights, "health", "get_health", "");
     assert_eq!(start(&mut flights), Vec::<String>::new());
@@ -137,17 +139,24 @@ fn a_cancelled_call_gets_no_answer_and_frees_its_place() {
     send(&mut flights, "type", "browser_action", "type");
     assert_eq!(start(&mut flights), ["evaluate"]);
     assert_eq!(flights.cancel(&json!("click")), Cancelled::Settled);
-    assert_eq!(flights.cancel(&json!("evaluate")), Cancelled::Drop(0));
+    // What it does goes on, so the next one waits for its end all the same.
+    assert_eq!(flights.cancel(&json!("evaluate")), Cancelled::Finish(0));
     assert_eq!(flights.cancel(&json!("evaluate")), Cancelled::Settled);
     assert_eq!(flights.cancel(&json!("unknown")), Cancelled::Settled);
+    assert_eq!(start(&mut flights), Vec::<String>::new());
     assert_eq!(land(&mut flights, 0), None);
     assert_eq!(start(&mut flights), ["type"]);
     land(&mut flights, 2);
+    // A read leaves nothing behind.
+    send(&mut flights, "wait", "wait_for_events", "");
+    assert_eq!(start(&mut flights), ["wait"]);
+    assert_eq!(flights.cancel(&json!("wait")), Cancelled::Drop(3));
+    assert_eq!(land(&mut flights, 3), None);
     // A start cannot be left half done, so it runs to its end.
     send(&mut flights, "start", "start_live_session", "");
     assert_eq!(start(&mut flights), ["start"]);
-    assert_eq!(flights.cancel(&json!("start")), Cancelled::Finish(3));
-    assert_eq!(land(&mut flights, 3), None);
+    assert_eq!(flights.cancel(&json!("start")), Cancelled::Finish(4));
+    assert_eq!(land(&mut flights, 4), None);
     assert!(flights.is_idle());
 }
 

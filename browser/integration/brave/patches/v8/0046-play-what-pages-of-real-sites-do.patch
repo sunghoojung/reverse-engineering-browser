@@ -11,27 +11,113 @@ index 72cc8232..3a9e4349 100644
        "src/reb-replay/replayer-light.cc",
        "src/reb-replay/replayer-wasm.cc",
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index c1be9341..451afa21 100644
+index c1be9341..a2cc82c9 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
-@@ -334,6 +334,12 @@ void RebHostInputs::FlushGroup() {
+@@ -257,7 +257,10 @@ Handle<EphemeronHashTable> RebHostInputs::EntityTable() {
+ }
+ 
+ RebHostInputs::~RebHostInputs() {
+-  for (const Item& item : worklist_) GlobalHandles::Destroy(item.slot);
++  for (const Item& item : worklist_) {
++    GlobalHandles::Destroy(item.slot);
++    if (item.put != nullptr) GlobalHandles::Destroy(item.put);
++  }
+   buffers_.clear();
+   if (weak_map_ != nullptr) GlobalHandles::Destroy(weak_map_);
+ }
+@@ -332,8 +335,15 @@ void RebHostInputs::FlushGroup() {
+     worklist_.pop_front();
+     DefineEntity(item);
      GlobalHandles::Destroy(item.slot);
++    if (item.put != nullptr) GlobalHandles::Destroy(item.put);
    }
    WritePending();
 +  // The group is whole, so records of another kind may stand.
-+  std::vector<Words> levels;
-+  levels.swap(levels_);
-+  for (const Words& words : levels) {
-+    Append(reb_input::kRecordWrite, 6, words);
++  std::vector<std::pair<uint32_t, Words>> writes;
++  writes.swap(writes_after_);
++  for (const auto& [kind, words] : writes) {
++    Append(reb_input::kRecordWrite, kind, words);
 +  }
    items_ = 0;
  }
  
-@@ -994,6 +1000,37 @@ void RebHostInputs::DefineEntity(const Item& item) {
+@@ -418,10 +428,16 @@ bool RebHostInputs::DescribeWasmInput(Handle<JSReceiver> object, Words* extra) {
+ }
+ 
+ void RebHostInputs::QueueEntity(Handle<HeapObject> object, uint64_t number,
+-                                EntityKind kind, bool content) {
++                                EntityKind kind, bool content,
++                                Handle<OrderedHashSet> put) {
++  Address* held = nullptr;
++  // The page had an object that crosses from it: what is on it is no input.
++  if (content && !put.is_null()) {
++    held = isolate_->global_handles()->Create(*put).location();
++  }
+   worklist_.push_back(
+       {isolate_->global_handles()->Create(*object).location(), number, kind,
+-       content});
++       content, held});
+ }
+ 
+ // --- Places and scripts of a light stream ----------------------------------
+@@ -495,21 +511,29 @@ RebHostInputs::Identity RebHostInputs::EntityOf(Handle<HeapObject> object) {
+     registered_symbols_.emplace(std::move(key), identity.number);
+     return identity;
+   }
+-  Handle<EphemeronHashTable> table = EntityTable();
+-  Tagged<Object> found = table->Lookup(object);
+-  if (!IsTheHole(found)) {
++  Tagged<Object> found = EntityTable()->Lookup(object);
++  if (IsNumber(found)) {
+     const double packed = Object::NumberValue(found);
+     const uint64_t value = static_cast<uint64_t>(packed);
+     identity.kind = static_cast<EntityKind>(value >> 40);
+     identity.number = value & ((uint64_t{1} << 40) - 1);
+     return identity;
+   }
++  if (!IsTheHole(found)) {
++    identity.put = handle(Cast<OrderedHashSet>(found), isolate_);
++  }
+   identity.kind = Classify(object);
+   identity.number = next_entity_++;
+   identity.created = true;
+   const double packed = static_cast<double>(
+       (static_cast<uint64_t>(identity.kind) << 40) | identity.number);
+-  Handle<Object> value = isolate_->factory()->NewNumber(packed);
++  PutInEntityTable(object, isolate_->factory()->NewNumber(packed));
++  return identity;
++}
++
++void RebHostInputs::PutInEntityTable(Handle<HeapObject> object,
++                                     Handle<Object> value) {
++  Handle<EphemeronHashTable> table = EntityTable();
+   const int32_t hash = Object::GetOrCreateHash(*object, isolate_).value();
+   Handle<EphemeronHashTable> grown =
+       EphemeronHashTable::Put(isolate_, table, object, value, hash);
+@@ -526,7 +550,6 @@ RebHostInputs::Identity RebHostInputs::EntityOf(Handle<HeapObject> object) {
+     // Zap the old table: its entries were not recorded as slots.
+     EphemeronHashTable::FillEntriesWithHoles(old_table);
+   }
+-  return identity;
+ }
+ 
+ EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
+@@ -637,7 +660,7 @@ void RebHostInputs::AddCell(Handle<Object> value, Direction direction,
+     cells->push_back(reb_input::ObjectCell(identity.kind, identity.number));
+     if (identity.created) {
+       QueueEntity(Cast<HeapObject>(value), identity.number, identity.kind,
+-                  direction == Direction::kTowardsPage);
++                  direction == Direction::kTowardsPage, identity.put);
+     }
+     return;
+   }
+@@ -994,6 +1017,168 @@ void RebHostInputs::DefineEntity(const Item& item) {
        !Cast<JSArrayBuffer>(object)->was_detached()) {
      AddBuffer(Cast<JSArrayBuffer>(object), item.number);
    }
 +  AddIntegrityLevel(item, object);
++  AddPutBeforeCrossing(item, object);
 +}
 +
 +// The embedder froze or sealed |object| before it handed it over, as it does
@@ -60,82 +146,243 @@ index c1be9341..451afa21 100644
 +  };
 +  const bool frozen = is(FROZEN);
 +  if (!frozen && !is(SEALED)) return;
-+  levels_.push_back(
-+      {reb_input::ObjectCell(item.kind, item.number), Int(frozen ? 2 : 1)});
++  writes_after_.push_back(
++      {6, {reb_input::ObjectCell(item.kind, item.number), Int(frozen ? 2 : 1)}});
++}
++
++// What stands in the set of NotePutBeforeCrossing besides the names of
++// properties: undefined for the prototype, false for a seal, true for a
++// freeze. No property has one of these for its key.
++void RebHostInputs::NotePutBeforeCrossing(uint32_t kind, Handle<Object> target,
++                                          Handle<Object> key, int64_t flags) {
++  // What a replay puts on an object of its own making is in no recording.
++  if (RebReplayHooks* hooks = RebReplayHooks::Get();
++      V8_UNLIKELY(hooks) && hooks->Quiet()) {
++    return;
++  }
++  if (!IsJSObject(*target) || IsJSGlobalProxy(*target) ||
++      IsJSGlobalObject(*target)) {
++    return;
++  }
++  Handle<JSObject> object = Cast<JSObject>(target);
++  // A prototype is part of the shape of the global. Reading an object with an
++  // access check would run the embedder's callback.
++  if (object->map()->is_prototype_map() ||
++      object->map()->is_access_check_needed() ||
++      Classify(object) != EntityKind::kHostObject) {
++    return;
++  }
++  HandleScope scope(isolate_);
++  Handle<Object> what;
++  switch (kind) {
++    case 1:   // Set.
++    case 2:   // CreateDataProperty.
++    case 3:   // DefineOwnProperty, DefineProperty.
++    case 4:   // Delete.
++    case 15:  // SetAccessorProperty.
++    case 16:  // SetNativeDataProperty.
++    case 17:  // SetLazyDataProperty.
++      if (!IsName(*key) && !IsNumber(*key)) {
++        // Turning it into a name could run page code.
++        NoteLostCrossing();
++        return;
++      }
++      // Always a string or a symbol, as a replay names it that defines it.
++      what = IsNumber(*key)
++                 ? Handle<Object>(isolate_->factory()->NumberToString(key))
++                 : key;
++      break;
++    case 5:
++      what = isolate_->factory()->undefined_value();
++      break;
++    case 6:
++      what = handle(ReadOnlyRoots(isolate_).boolean_value(flags == 2), isolate_);
++      break;
++    default:
++      // A private property, which no page can read, or no host object's.
++      return;
++  }
++  Tagged<Object> found = EntityTable()->Lookup(object);
++  Handle<OrderedHashSet> put =
++      IsTheHole(found) ? isolate_->factory()->NewOrderedHashSet()
++                       : handle(Cast<OrderedHashSet>(found), isolate_);
++  if (!OrderedHashSet::Add(isolate_, put, what).ToHandle(&put)) {
++    ClearOwnException();
++    NoteLostCrossing();
++    return;
++  }
++  PutInEntityTable(object, put);
++}
++
++void RebHostInputs::AddPutBeforeCrossing(const Item& item,
++                                         Handle<HeapObject> object) {
++  if (item.put == nullptr) return;
++  Handle<JSObject> host = Cast<JSObject>(object);
++  if (host->map()->is_prototype_map() ||
++      host->map()->is_access_check_needed()) {
++    return;
++  }
++  Handle<OrderedHashSet> put(item.put);
++  const uint64_t target = reb_input::ObjectCell(item.kind, item.number);
++  int level = 0;
++  const int used = put->UsedCapacity();
++  for (int i = 0; i < used; ++i) {
++    HandleScope scope(isolate_);
++    Handle<Object> key(put->KeyAt(InternalIndex(i)), isolate_);
++    if (IsTrue(*key) || IsFalse(*key)) {
++      level = std::max(level, IsTrue(*key) ? 2 : 1);
++      continue;
++    }
++    Words words = {target};
++    if (IsUndefined(*key)) {
++      AddCell(handle(host->map()->prototype(), isolate_),
++              Direction::kTowardsPage, &words);
++      writes_after_.push_back({5, std::move(words)});
++      continue;
++    }
++    AddKey(key, &words);
++    LookupIterator it(isolate_, host, PropertyKey(isolate_, Cast<Name>(key)),
++                      host, LookupIterator::OWN_SKIP_INTERCEPTOR);
++    if (!it.IsFound()) {
++      writes_after_.push_back({4, std::move(words)});
++      continue;
++    }
++    const PropertyAttributes attributes = it.property_attributes();
++    if (it.state() == LookupIterator::ACCESSOR &&
++        IsAccessorPair(*it.GetAccessors())) {
++      DirectHandle<AccessorPair> pair = Cast<AccessorPair>(it.GetAccessors());
++      Handle<Object> getter(pair->getter(), isolate_);
++      Handle<Object> setter(pair->setter(), isolate_);
++      // A half that is still a template would have to be made here.
++      if (IsJSFunction(*getter) && (IsJSFunction(*setter) || IsNull(*setter))) {
++        AddCell(getter, Direction::kTowardsPage, &words);
++        AddCell(setter, Direction::kTowardsPage, &words);
++        words.push_back(Int(attributes & 7));
++        writes_after_.push_back({15, std::move(words)});
++        continue;
++      }
++    }
++    int64_t flags = (1 << 0) | (1 << 6) | (1 << 7) | (1 << 8);
++    if ((attributes & READ_ONLY) == 0) flags |= 1 << 3;
++    if ((attributes & DONT_ENUM) == 0) flags |= 1 << 4;
++    if ((attributes & DONT_DELETE) == 0) flags |= 1 << 5;
++    if (it.state() == LookupIterator::DATA) {
++      AddCell(it.GetDataValue(), Direction::kTowardsPage, &words);
++    } else {
++      // Callbacks of the embedder that V8 calls as a property is read.
++      words.push_back(NotKept(NotKeptReason::kAccessor, 0));
++    }
++    words.push_back(UndefinedCell());
++    words.push_back(UndefinedCell());
++    words.push_back(Int(flags));
++    writes_after_.push_back({3, std::move(words)});
++  }
++  if (level != 0) writes_after_.push_back({6, {target, Int(level)}});
  }
  
  // The elements of an array. Only the elements there are are visited: a run of
-@@ -1869,6 +1906,25 @@ bool RebHostInputs::IsEntity(Handle<Object> object) {
-   return !IsTheHole(EntityTable()->Lookup(Cast<HeapObject>(object)));
+@@ -1866,7 +2051,8 @@ bool RebHostInputs::IsEntity(Handle<Object> object) {
+   if (!IsHeapObject(*object)) return false;
+   if (!IsJSReceiver(*object) && !IsSymbol(*object)) return false;
+   if (IsSymbol(*object) && !Object::CanBeHeldWeakly(*object)) return true;
+-  return !IsTheHole(EntityTable()->Lookup(Cast<HeapObject>(object)));
++  // An object that did not cross can have an entry too (NotePutBeforeCrossing).
++  return IsNumber(EntityTable()->Lookup(Cast<HeapObject>(object)));
  }
  
-+// Whether a write to |target| is a record. What the embedder does to an object
-+// before it hands it over is in the content the first crossing writes, except
-+// for a host object, whose content no record holds: ImageData gets its `data`
-+// as a property of its own while its wrapper is made. A window and a prototype
-+// are left out: the embedder gives them hundreds of properties while it makes
-+// them, and the description of the global has those.
-+bool RebHostInputs::TakesWrites(uint32_t kind, Handle<Object> target) {
-+  constexpr uint32_t kSetPrivate = 7;
-+  if (IsEntity(target)) return true;
-+  if (RebReplayHooks* hooks = RebReplayHooks::Get();
-+      V8_UNLIKELY(hooks) && hooks->Quiet()) {
-+    return false;
-+  }
-+  return kind != kSetPrivate && IsJSObject(*target) &&
-+         !IsJSGlobalProxy(*target) && !IsJSGlobalObject(*target) &&
-+         !Cast<JSObject>(*target)->map()->is_prototype_map() &&
-+         Classify(Cast<HeapObject>(target)) == EntityKind::kHostObject;
-+}
-+
  bool RebHostInputs::RecordWrite(uint32_t kind, Handle<Object> target,
-                                 Handle<Object> key, Handle<Object> a,
-                                 Handle<Object> b, Handle<Object> c,
-@@ -1877,7 +1933,7 @@ bool RebHostInputs::RecordWrite(uint32_t kind, Handle<Object> target,
+@@ -1877,7 +2063,10 @@ bool RebHostInputs::RecordWrite(uint32_t kind, Handle<Object> target,
      NoteLostCrossing();
      return false;
    }
 -  if (!IsEntity(target)) return false;
-+  if (!TakesWrites(kind, target)) return false;
++  if (!IsEntity(target)) {
++    NotePutBeforeCrossing(kind, target, key, flags);
++    return false;
++  }
    HandleScope scope(isolate_);
    busy_ = true;
    Words words;
-@@ -1900,7 +1956,7 @@ bool RebHostInputs::RecordNativeProperty(uint32_t kind, Handle<Object> target,
+@@ -1900,7 +2089,10 @@ bool RebHostInputs::RecordNativeProperty(uint32_t kind, Handle<Object> target,
      NoteLostCrossing();
      return false;
    }
 -  if (!IsEntity(target)) return false;
-+  if (!TakesWrites(kind, target)) return false;
++  if (!IsEntity(target)) {
++    NotePutBeforeCrossing(kind, target, key, -1);
++    return false;
++  }
    HandleScope scope(isolate_);
    busy_ = true;
    Words words;
 diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
-index c89d2055..6c581155 100644
+index c89d2055..03e19938 100644
 --- a/src/execution/reb-host-inputs.h
 +++ b/src/execution/reb-host-inputs.h
-@@ -266,6 +266,8 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+@@ -43,6 +43,7 @@ class JSArrayBufferView;
+ class JSMap;
+ class JSReceiver;
+ class JSSet;
++class OrderedHashSet;
+ class RebRecorder;
+ class Script;
+ class SharedFunctionInfo;
+@@ -307,6 +308,8 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+     uint64_t number;
+     reb_input::EntityKind kind;
+     bool content;
++    // What the embedder put on it before, or null (NotePutBeforeCrossing).
++    Address* put;
+   };
+   // The bytes of a buffer, a view or a Wasm memory that a call may reach.
+   struct BufferSpan {
+@@ -318,13 +321,29 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+     uint64_t number = 0;
+     reb_input::EntityKind kind = reb_input::EntityKind::kOther;
+     bool created = false;
++    // For one that was created: what NotePutBeforeCrossing kept of it, or null.
++    Handle<OrderedHashSet> put;
+   };
  
-   // Whether |object| crossed before.
-   bool IsEntity(Handle<Object> object);
-+  // Whether a write of |kind| to |target| is a record.
-+  bool TakesWrites(uint32_t kind, Handle<Object> target);
- 
-   uint64_t entity_count() const { return next_entity_ - 1; }
-   // The numbers that tie the records of one input of the page together (the
-@@ -325,6 +327,7 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   Identity EntityOf(Handle<HeapObject> object);
+   Handle<EphemeronHashTable> EntityTable();
++  void PutInEntityTable(Handle<HeapObject> object, Handle<Object> value);
    reb_input::EntityKind Classify(Handle<HeapObject> object);
    uint64_t CallbackEntity(Address callback, uint32_t kind, Handle<Object> name);
    void DefineEntity(const Item& item);
 +  void AddIntegrityLevel(const Item& item, Handle<HeapObject> object);
++  // The embedder changed |target|, which has not crossed. The content its first
++  // crossing writes has the change, except for a host object, whose content no
++  // record holds: ImageData gets its `data` as a property of its own while its
++  // wrapper is made. Of such an object it is kept what was changed, not the
++  // value, and AddPutBeforeCrossing writes what is there when it crosses.
++  //
++  // It is no record at once, because the page may never get the object: the
++  // embedder also makes the objects of a window that way, and a replay finds
++  // those in the description of the global.
++  void NotePutBeforeCrossing(uint32_t kind, Handle<Object> target,
++                             Handle<Object> key, int64_t flags);
++  void AddPutBeforeCrossing(const Item& item, Handle<HeapObject> object);
    // The value of the `stack` accessor V8 gives every error, without running it.
    void AddErrorStack(Handle<JSReceiver> error, Words* cells);
    void StreamElements(Handle<JSArray> array, RebSlotsWriter* slots);
-@@ -408,6 +411,8 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+@@ -338,7 +357,8 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   bool HasExtraProperties(Handle<JSReceiver> object, bool skip_indices,
+                           uint32_t own_beyond);
+   void QueueEntity(Handle<HeapObject> object, uint64_t number,
+-                   reb_input::EntityKind kind, bool content);
++                   reb_input::EntityKind kind, bool content,
++                   Handle<OrderedHashSet> put = Handle<OrderedHashSet>());
+   void QueueRecord(uint8_t kind, uint64_t payload, Words words);
+   void WritePending();
+   void EnsureConfiguration();
+@@ -408,6 +428,9 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
    std::unordered_set<uint64_t> detached_;
    std::vector<PendingRecord> pending_;
    uint64_t pending_words_ = 0;
-+  // The host_write records of kind 6 that follow the group.
-+  std::vector<Words> levels_;
++  // The host_write records that follow the group, with their kinds: what an
++  // entity of it has that its own record does not say.
++  std::vector<std::pair<uint32_t, Words>> writes_after_;
    std::deque<Item> worklist_;
    // Appends to |extra| which Wasm module or instance |object| is, if the
    // stream has or will have its record.
@@ -1628,7 +1875,7 @@ index aaaf677e..3bc40577 100644
    bool quiet_ = false;
    std::map<std::pair<int, int>, uint64_t> callback_of_;
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
-index ff53abaf..ca34256e 100644
+index ff53abaf..5e79d552 100644
 --- a/src/reb-replay/session.cc
 +++ b/src/reb-replay/session.cc
 @@ -315,6 +315,14 @@ bool Session::CompilesWhileLoading() {
@@ -1646,6 +1893,26 @@ index ff53abaf..ca34256e 100644
  v8::Local<v8::Context> Session::NewRealm(uint64_t global) {
    auto found = realm_of_global_.find(global);
    return MakeRealm(found == realm_of_global_.end()
+@@ -800,9 +808,6 @@ void Session::ObserveCallPlace(const v8::NativeCallPlace& place) {
+   if (auto difference = light_->CheckPlace(place)) EndLight(*difference);
+ }
+ 
+-// The recorded page ran out of stack in optimized code, whose frames are
+-// smaller, or in the interpreter of another process. The replay has room below
+-// and is stopped with as many functions on the stack.
+ // Whether as many functions of the page are on the stack. Counting them takes a
+ // walk over all of it, and a page that runs out has a check of the stack at each
+ // of its thousands of calls, so they are only counted where they can be as many:
+@@ -822,6 +827,9 @@ bool Session::HasFunctions(uint64_t functions) {
+   return most_functions_ == functions;
+ }
+ 
++// The recorded page ran out of stack in optimized code, whose frames are
++// smaller, or in the interpreter of another process. The replay has room below
++// and is stopped with as many functions on the stack.
+ bool Session::OnLightStackCheck(Isolate* isolate, Tagged<Object>* result) {
+   if (ending_) return false;
+   Compare();
 @@ -953,12 +961,25 @@ v8::Local<v8::Value> Session::Make(const EntityRecord& entity) {
    v8::Local<v8::Context> current = isolate_->GetCurrentContext();
    for (const Realm& realm : realms_) {
@@ -1687,24 +1954,28 @@ index 1ff4e168..f86a32c9 100644
    void PassWasmCall(size_t record) override;
    v8::Local<v8::Context> NewRealm(uint64_t global) override;
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
-index aa09f371..eb57d320 100644
+index aa09f371..42fb6eb3 100644
 --- a/test/cctest/test-reb-host-inputs.cc
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -1740,6 +1740,133 @@ UNINITIALIZED_TEST(RebHostTemplateObjectsAndTheirAccessors) {
+@@ -1740,6 +1740,242 @@ UNINITIALIZED_TEST(RebHostTemplateObjectsAndTheirAccessors) {
  
  namespace {
  
++// An object of an interface of the embedder's.
++v8::Local<v8::Object> NewPixels(v8::Isolate* isolate) {
++  v8::Local<v8::FunctionTemplate> pixels = v8::FunctionTemplate::New(isolate);
++  pixels->SetClassName(Str(isolate, "Pixels"));
++  return pixels->InstanceTemplate()
++      ->NewInstance(isolate->GetCurrentContext())
++      .ToLocalChecked();
++}
++
 +// As an embedder does for the pixels of a canvas: the object gets its data as a
 +// property of its own before the page has the object.
 +void HostPixels(const Info& info) {
 +  v8::Isolate* isolate = info.GetIsolate();
 +  v8::Local<v8::Context> context = isolate->GetCurrentContext();
-+  v8::Local<v8::Object> pixels = context->Global()
-+                                     ->Get(context, Str(isolate, "Pixels"))
-+                                     .ToLocalChecked()
-+                                     .As<v8::Function>()
-+                                     ->NewInstance(context)
-+                                     .ToLocalChecked();
++  v8::Local<v8::Object> pixels = NewPixels(isolate);
 +  v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(isolate, 4);
 +  const uint8_t bytes[] = {7, 8, 9, 255};
 +  std::memcpy(buffer->Data(), bytes, sizeof(bytes));
@@ -1713,15 +1984,76 @@ index aa09f371..eb57d320 100644
 +                                v8::Uint8ClampedArray::New(buffer, 0, 4),
 +                                v8::ReadOnly)
 +            .FromJust());
++  for (int width : {1, 4}) {
++    CHECK(pixels
++              ->Set(context, Str(isolate, "width"),
++                    v8::Integer::New(isolate, width))
++              .FromJust());
++  }
 +  info.GetReturnValue().Set(pixels);
++}
++
++// An object of the embedder's that the page never gets.
++void HostOwnPixels(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Object> own = NewPixels(isolate);
++  CHECK(own->Set(context, Str(isolate, "own"), v8::Object::New(isolate))
++            .FromJust());
++  CHECK(own->SetPrototype(context, v8::Object::New(isolate)).FromJust());
++}
++
++void HostDepth(const Info& info) {
++  info.GetReturnValue().Set(v8::Integer::New(info.GetIsolate(), 24));
++}
++
++// Everything else the page can find on an object it is handed.
++void HostScreen(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Object> screen = NewPixels(isolate);
++  v8::Local<v8::Object> base = v8::Object::New(isolate);
++  CHECK(base->Set(context, Str(isolate, "from"), Str(isolate, "base"))
++            .FromJust());
++  CHECK(screen->SetPrototype(context, base).FromJust());
++  screen->SetAccessorProperty(
++      Str(isolate, "depth"),
++      v8::Function::New(context, HostDepth).ToLocalChecked(),
++      v8::Local<v8::Function>(), v8::DontEnum);
++  CHECK(screen->Set(context, 0, Str(isolate, "first")).FromJust());
++  CHECK(screen->Set(context, Str(isolate, "draft"), v8::True(isolate))
++            .FromJust());
++  CHECK(screen->Delete(context, Str(isolate, "draft")).FromJust());
++  CHECK(screen->SetIntegrityLevel(context, v8::IntegrityLevel::kSealed)
++            .FromJust());
++  info.GetReturnValue().Set(screen);
++}
++
++void HostLazyValue(v8::Local<v8::Name>,
++                   const v8::PropertyCallbackInfo<v8::Value>& info) {
++  info.GetReturnValue().Set(v8::Integer::New(info.GetIsolate(), 9));
++}
++
++void HostLazy(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Object> lazy = NewPixels(isolate);
++  CHECK(lazy->SetLazyDataProperty(context, Str(isolate, "later"), HostLazyValue)
++            .FromJust());
++  info.GetReturnValue().Set(lazy);
 +}
 +
 +void InstallPixels(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
 +  v8::Local<v8::FunctionTemplate> pixels = v8::FunctionTemplate::New(isolate);
 +  pixels->SetClassName(Str(isolate, "Pixels"));
 +  global->Set(isolate, "Pixels", pixels);
-+  global->Set(isolate, "hostPixels",
-+              v8::FunctionTemplate::New(isolate, HostPixels));
++  for (const auto& [name, callback] :
++       {std::pair<const char*, v8::FunctionCallback>{"hostPixels", HostPixels},
++        {"hostOwnPixels", HostOwnPixels},
++        {"hostScreen", HostScreen},
++        {"hostLazy", HostLazy}}) {
++    global->Set(isolate, name, v8::FunctionTemplate::New(isolate, callback));
++  }
 +}
 +
 +// Arrays as an embedder keeps them for an attribute, one of them in an object
@@ -1749,46 +2081,90 @@ index aa09f371..eb57d320 100644
 +
 +}  // namespace
 +
-+// No record holds the content of a host object, so what the embedder puts on
-+// one before it hands it over is a write like any other. Without it the stream
-+// reads as whole and lacks what the page read off the object.
++// No record holds the content of a host object, so what the embedder put on one
++// is written when the page gets it. Without that the stream reads as whole and
++// lacks what the page read off the object. An object the page never gets, as the
++// embedder has many while it makes a window, is in no record: a replay finds
++// none of them.
 +UNINITIALIZED_TEST(RebHostWritesToAHostObjectBeforeItCrosses) {
 +  RebHost host(true, nullptr, 1 << 14);
 +  CurrentHost current(&host);
 +  host.Open(CommonFunctions(), InstallPixels);
-+  {
-+    // What a window gets while the embedder makes it is no record.
-+    v8::Isolate::Scope isolate_scope(host.isolate());
-+    v8::HandleScope scope(host.isolate());
-+    v8::Context::Scope context_scope(host.context());
-+    CHECK(host.context()
-+              ->Global()
-+              ->Set(host.context(), Str(host.isolate(), "early"),
-+                    v8::Integer::New(host.isolate(), 1))
-+              .FromJust());
-+  }
-+  CHECK_EQ(std::string("7,8,9,255 false"),
-+           host.Run("var p = hostPixels(); var sum = 0;"
++  CHECK_EQ(std::string("7,8,9,255 false 4"),
++           host.Run("hostOwnPixels(); var p = hostPixels(); var sum = 0;"
 +                    " for (var i = 0; i < 4; i++) if (p.data[i] > 8) sum++;"
 +                    " [].join.call(p.data) + ' ' +"
-+                    " Object.getOwnPropertyDescriptor(p, 'data').writable"));
++                    " Object.getOwnPropertyDescriptor(p, 'data').writable +"
++                    " ' ' + p.width"));
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> writes =
++      OfKind(stream, reb::kRecordWrite);
++  // Each property once, as it was when the page got the object.
++  CHECK_EQ(2, writes.size());
++  const HostRecord& answer = *OfKind(stream, reb::kRecordReturn)[1];
++  const std::string pixels = ParseReturn(stream, answer).result;
++  for (const HostRecord* write : writes) {
++    CHECK_EQ(3, write->payload & 0xff);
++    CHECK_LT(write->at, answer.at);
++    CHECK_EQ(pixels, Cells(stream, *write)[0]);
++  }
++  CHECK_EQ(std::string("\"width\""), Cells(stream, *writes[1])[1]);
++  CHECK_EQ(std::string("4"), Cells(stream, *writes[1])[2]);
++  const std::vector<std::string> cells = Cells(stream, *writes[0]);
++  CHECK_EQ(std::string("o1."), pixels.substr(0, 3));
++  CHECK_EQ(std::string("\"data\""), cells[1]);
++  CHECK_EQ(std::string("o7."), cells[2].substr(0, 3));
++  // The bytes the page reads stand before the call returned.
++  CHECK_EQ(1, OfKind(stream, reb::kRecordBuffer).size());
++  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
++}
++
++namespace {
++
++// The kinds of host_write in the order they stand in, with the key of each.
++std::vector<std::string> WritesOf(const Stream& stream) {
++  std::vector<std::string> all;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordWrite)) {
++    const uint32_t kind = record->payload & 0xff;
++    const std::vector<std::string> cells = Cells(stream, *record);
++    all.push_back(std::to_string(kind) + (kind == 5 ? "" : " " + cells[1]));
++  }
++  return all;
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostEveryWriteToAHostObjectIsThereWhenItCrosses) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions(), InstallPixels);
++  CHECK_EQ(std::string("base,24,false,first,false,true"),
++           host.Run("var s = hostScreen();\n"
++                    "[s.from, s.depth, s.propertyIsEnumerable('depth'), s[0],"
++                    " 'draft' in s, Object.isSealed(s)].join()"));
++  const Stream stream = host.Decode();
++  const std::vector<std::string> expected = {
++      "5", "15 \"depth\"", "3 \"0\"", "4 \"draft\"", "6 1"};
++  CHECK(WritesOf(stream) == expected);
++  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
++}
++
++// A property that V8 asks the embedder for as the page reads it would need the
++// embedder's function to be described. The stream says that it does not hold it.
++UNINITIALIZED_TEST(RebHostALazyPropertyOfAnUncrossedObjectIsNotKept) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions(), InstallPixels);
++  CHECK_EQ(std::string("9"), host.Run("String(hostLazy().later)"));
 +  const Stream stream = host.Decode();
 +  const std::vector<const HostRecord*> writes =
 +      OfKind(stream, reb::kRecordWrite);
 +  CHECK_EQ(1, writes.size());
 +  CHECK_EQ(3, writes[0]->payload & 0xff);
-+  const std::vector<std::string> cells = Cells(stream, *writes[0]);
-+  const std::string pixels =
-+      ParseReturn(stream, *OfKind(stream, reb::kRecordReturn)[0]).result;
-+  CHECK_EQ(std::string("o1."), pixels.substr(0, 3));
-+  CHECK_EQ(pixels, cells[0]);
-+  CHECK_EQ(std::string("\"data\""), cells[1]);
-+  CHECK_EQ(std::string("o7."), cells[2].substr(0, 3));
-+  // The bytes the page reads stand before the call returned.
-+  CHECK_EQ(1, OfKind(stream, reb::kRecordBuffer).size());
-+  CHECK_LT(writes[0]->at, OfKind(stream, reb::kRecordReturn)[0]->at);
-+  CHECK(!HasLimitCell(stream));
-+  host.DumpRecording(__func__);
++  CHECK_EQ(static_cast<uint8_t>(reb::Tag::kNotKept),
++           reb::CellTag(writes[0]->words[2]));
 +}
 +
 +// The page can ask whether an object is frozen, and an array an embedder keeps
@@ -1824,7 +2200,7 @@ index aa09f371..eb57d320 100644
  // The text and the number of what it is given, as the embedder gets them for an
  // argument of an interface that takes a string or a number.
  void HostTextOfObject(const Info& info) {
-@@ -1825,7 +1952,7 @@ void InstallAllCollection(v8::Isolate* isolate,
+@@ -1825,7 +2061,7 @@ void InstallAllCollection(v8::Isolate* isolate,
  }  // namespace
  
  // The object of document.all says undefined of itself. It crosses as a host
@@ -1833,7 +2209,7 @@ index aa09f371..eb57d320 100644
  // (tools/check-native-replays.py): no description of a global tells it.
  UNINITIALIZED_TEST(RebHostAnUndetectableObjectCrossesByItsClass) {
    v8::Global<v8::FunctionTemplate> all_collection;
-@@ -3633,6 +3760,7 @@ void InstallReplayed(v8::Isolate* isolate,
+@@ -3633,6 +3869,7 @@ void InstallReplayed(v8::Isolate* isolate,
    global->Set(isolate, "Counter", counter);
    global->Set(isolate, "hostRemoteWindow", Replayed(isolate, ++number));
    global->Set(isolate, "hostTypeError", Replayed(isolate, ++number));
@@ -1841,7 +2217,7 @@ index aa09f371..eb57d320 100644
  }
  
  // Another site's window, of which only names can be asked: the embedder
-@@ -3658,6 +3786,41 @@ void HostRemoteWindow(const Info& info) {
+@@ -3658,6 +3895,41 @@ void HostRemoteWindow(const Info& info) {
        v8::Context::NewRemoteContext(isolate, window).ToLocalChecked());
  }
  
@@ -1883,7 +2259,7 @@ index aa09f371..eb57d320 100644
  // An error the browser makes, as a failed fetch does. With an argument it comes
  // with the text of its stack, as an error another agent posted does.
  void HostTypeError(const Info& info) {
-@@ -3702,6 +3865,7 @@ Outcome RunReal(const Scenario& scenario) {
+@@ -3702,6 +3974,7 @@ Outcome RunReal(const Scenario& scenario) {
    // Kept after the others, whose places the replay numbers them by.
    functions.push_back({"hostRemoteWindow", HostRemoteWindow});
    functions.push_back({"hostTypeError", HostTypeError});
@@ -1891,7 +2267,7 @@ index aa09f371..eb57d320 100644
    host.Open(functions, InstallCounter);
    {
      v8::Isolate::Scope isolate_scope(host.isolate());
-@@ -3963,6 +4127,11 @@ UNINITIALIZED_TEST(RebHostReplayOfHandwrittenScenarios) {
+@@ -3963,6 +4236,11 @@ UNINITIALIZED_TEST(RebHostReplayOfHandwrittenScenarios) {
         {"var w = hostRemoteWindow(); var out = [w.postMessage, w.chrome];\n"
          "out.push(w.postMessage + w.name); out.join()"},
         19});

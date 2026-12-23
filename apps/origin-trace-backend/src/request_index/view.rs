@@ -108,7 +108,10 @@ pub(crate) fn site(domain: &str) -> Option<String> {
     Some(labels[count.saturating_sub(keep)..].join("."))
 }
 
-const BODY_STATES: [&str; 13] = [
+/// Chromium's Opaque Response Blocking: a body the browser kept from the page.
+const BLOCKED_BY_ORB: &str = "blocked_by_orb";
+const ERR_BLOCKED_BY_ORB: i64 = -32;
+const BODY_STATES: [&str; 14] = [
     "captured",
     "captured_truncated",
     "partial",
@@ -122,6 +125,7 @@ const BODY_STATES: [&str; 13] = [
     "not_captured_transfer_refused",
     "not_captured_session_budget",
     "not_captured_disk_reserve",
+    BLOCKED_BY_ORB,
 ];
 /// Why a row's response body is or is not retained: its final response's
 /// newest `response_body` record, else why there is none. Port of
@@ -154,10 +158,11 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
     // A failure, an ended observation or an open request after a redirect is
     // that, not a redirect whose body was discarded.
     } else if failed {
-        if error == -3 {
-            "cancelled_before_response"
-        } else {
-            "failed_before_response"
+        match error {
+            -3 => "cancelled_before_response",
+            // Anything but a fetch of the page gets a network error for it.
+            ERR_BLOCKED_BY_ORB => BLOCKED_BY_ORB,
+            _ => "failed_before_response",
         }
     } else if interrupted {
         "interrupted"
@@ -180,6 +185,10 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
 /// body record how much was decoded. An answer Shields made itself is no such
 /// response. Port of `requestSizes`.
 pub(super) fn sizes(row: &Row) -> (Option<i64>, Option<i64>) {
+    // The browser reports zeros for a body it blocked, whatever the server sent.
+    if body_case(row).0 == BLOCKED_BY_ORB {
+        return (None, None);
+    }
     let (failed, interrupted, _, _) = outcome(row);
     let stopped = (failed || interrupted)
         && row.response.is_some()

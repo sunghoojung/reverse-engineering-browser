@@ -159,6 +159,7 @@ def compile_driver(build: Path) -> Path:
         str(fixture / "main.cc"),
         str(sources / "browser/native_network_capture_sink.cc"),
         str(sources / "browser/native_network_capture_answers.cc"),
+        str(sources / "browser/native_network_capture_blocked.cc"),
         str(sources / "browser/native_network_capture_preflights.cc"),
         str(sources / "common/native_network_headers_hook.cc"),
         str(sources / "common/native_navigation_initiator_hook.cc"),

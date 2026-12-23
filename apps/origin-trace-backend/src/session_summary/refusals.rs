@@ -9,6 +9,10 @@ use std::collections::HashMap;
 /// The bodies a record can say were kept, by the number `artifact_refs` stores.
 pub(super) const KEPT_BODIES: [(i64, &str); 2] = [(1, "request_body"), (2, "response_body")];
 pub(super) const DISK_RESERVE: &str = "not_captured_disk_reserve";
+/// A URL that names no server, such as a page's inline `data:` image. Its row
+/// keeps the length and the first 116 bytes on purpose, so it is an exclusion
+/// and no loss.
+pub(crate) const LONG_DATA_URL: &str = "not_retained_data_url";
 
 fn payload(event: &Value) -> Option<Vec<u8>> {
     event["payload"]
@@ -25,7 +29,7 @@ fn body_state(event: &Value) -> Option<(&'static str, Option<&'static str>)> {
     let bytes = payload(event).filter(|bytes| bytes.len() == 128)?;
     match event["type"].as_str()? {
         "request_body" => Some(("request_body", body_refusal(bytes[5]))),
-        "response_body" if (1..=3).contains(&bytes[0]) => {
+        "response_body" if (1..=4).contains(&bytes[0]) => {
             Some(("response_body", response_refusal(bytes[4])))
         }
         _ => None,
@@ -82,7 +86,7 @@ impl Refusals {
             (Some("network"), Some("request_target")) => {
                 if let Some(reason) = payload()
                     .filter(|b| b.len() == 128 && b[0] == 2)
-                    .and_then(|b| target_refusal(b[9]))
+                    .and_then(|b| target_refusal(b[8], b[9]))
                 {
                     *self.content.entry(("request_target", reason)).or_default() += 1;
                 }
@@ -163,9 +167,11 @@ fn body_refusal(state: u8) -> Option<&'static str> {
 }
 
 /// Version 2 request_target retention states that did not retain the full
-/// target. 4 appears only from a browser that had a session budget.
-fn target_refusal(retention: u8) -> Option<&'static str> {
+/// target. 4 appears only from a browser that had a session budget. Scheme 0
+/// is every scheme but HTTP(S) and WebSocket.
+fn target_refusal(scheme: u8, retention: u8) -> Option<&'static str> {
     Some(match retention {
+        5 if scheme == 0 => LONG_DATA_URL,
         2 => "not_retained_artifact_unavailable",
         3 => "not_retained_transfer_refused",
         4 => "not_retained_session_budget",

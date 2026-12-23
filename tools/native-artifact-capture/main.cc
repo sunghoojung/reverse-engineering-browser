@@ -323,6 +323,7 @@ std::shared_ptr<network::ResourceRequestBody> BodyOf(const std::string& text) {
 }
 
 #include "artifact_in_flight_test.h"
+#include "blocked_bodies_test.h"
 #include "emit_admission_test.h"
 #include "request_bodies_test.h"
 #include "request_body_reads_test.h"
@@ -435,6 +436,7 @@ void Corpus(reb::ArtifactReceiver& receiver, const std::filesystem::path& output
   RequestBodies(receiver, output);
   ResponseBodies(receiver, output);
   StreamPastExpiry();
+  BlockedBodies();
   ResponseBodySchedule(receiver, output);
   record_corpus = false;
   std::cout << "PASS actual sinks/receiver ACK: exact, missing ACK/creator, generated/runtime, "

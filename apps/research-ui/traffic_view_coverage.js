@@ -147,7 +147,7 @@ function trafficHeaderCoverage(requests, events = typeof state === 'object' ? st
 
 const TRAFFIC_NOT_RETAINED_LABELS = Object.freeze({not_captured_block_limit: 'too large',
   not_captured_artifact_unavailable: 'file storage was off', not_captured_transfer_refused: 'the queue was full',
-  not_captured_session_budget: 'past the limit of an older browser', not_captured_url: 'no HTTP(S) address'});
+  not_captured_session_budget: 'past the limit of an older browser', not_captured_url: 'no followed hop or no HTTP(S) address'});
 
 // "reason" for one reason, else "n reason, m reason".
 function trafficReasonList(reasons, labels) {

@@ -23,6 +23,7 @@
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h"
+#include "brave/components/reverse_engineering_browser/browser/native_artifact_url.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
 #include "brave/components/reverse_engineering_browser/browser/native_response_body_capture.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
@@ -184,22 +185,6 @@ std::string OriginOf(const GURL& url, const NativeRequestTarget& target) {
   spec.append(url.host());
   if (target.port != 0) {
     spec.append(":").append(std::to_string(target.port));
-  }
-  return spec;
-}
-
-// The whole URL, which fits an artifact URL as every URL Chromium carries
-// does, else the origin; empty unless HTTP(S).
-std::string ArtifactUrlOf(const GURL& url, const NativeRequestTarget& target) {
-  if (target.scheme != NativeRequestScheme::kHttp && target.scheme != NativeRequestScheme::kHttps) {
-    return {};
-  }
-  std::string spec = OriginOf(url, target);
-  if (spec.size() + target.target_length <= kNativeArtifactMaxUrlBytes) {
-    spec.append(url.path());
-    if (url.has_query()) {
-      spec.append("?").append(url.query());
-    }
   }
   return spec;
 }
@@ -793,7 +778,7 @@ void NativeNetworkCaptureSink::EmitRequestBody(const NativeProbeEmitter emitter,
     summary.flags |= kNativeRequestBodyRead;
   } else if (!NativeArtifactCaptureSink::Get().IsEnabled()) {
     summary.state = NativeRequestBodyState::kNotCapturedArtifactUnavailable;
-  } else if (std::string url = ArtifactUrlOf(request.url, TargetOf(request.url));
+  } else if (std::string url = NativeArtifactUrl(request.url);
              url.empty() || url.size() > kNativeArtifactMaxUrlBytes) {
     summary.state = NativeRequestBodyState::kNotCapturedUrl;
   } else {
@@ -1000,7 +985,7 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
   }
   // Provisional: the headers the page and browser set, before the network
   // stack adds Cookie, Host and the rest.
-  std::string url = ArtifactUrlOf(request.url, TargetOf(request.url));
+  std::string url = NativeArtifactUrl(request.url);
   NativeHeaderBlockSummary summary;
   summary.referrer_policy = ReferrerPolicyCode(request.referrer_policy);
   base::AutoLock lock(header_lock_);
@@ -1240,8 +1225,8 @@ void NativeNetworkCaptureSink::RecordRequestRedirected(
   }
   if (entry) {
     EndHeaderHop(*entry, response_head.emitted_extra_info);
-    entry->open = HeaderHop{event.header, entry->open.hop + 1,
-                            ArtifactUrlOf(redirect_info.new_url, TargetOf(redirect_info.new_url))};
+    entry->open =
+        HeaderHop{event.header, entry->open.hop + 1, NativeArtifactUrl(redirect_info.new_url)};
     entry->open_received = false;
   }
 }
@@ -1318,6 +1303,12 @@ std::uint64_t NativeNetworkCaptureSink::RecordResponseStarted(
                     ResponseLines(*headers));
   }
   if (entry) {
+    std::size_t line = 0;
+    std::string name;
+    std::string value;
+    entry->stripped_head = headers && !response_head.was_fetched_via_service_worker &&
+                           entry->open.url.starts_with("http") &&
+                           !headers->EnumerateHeaderLines(&line, &name, &value);
     EndHeaderHop(*entry, response_head.emitted_extra_info);
   }
   return sequence_number;
@@ -1375,6 +1366,7 @@ void NativeNetworkCaptureSink::RecordRequestCompleted(
              disposition.empty() ? (status.error_code == 0 ? "completed" : "failed") : disposition);
   emitter(event);
   if (capture_content_.load(std::memory_order_relaxed)) {
+    NoteBlockedBody(request_id, frame_id, status);
     NativeResponseBodyCapture::Get().OnCompleted(request_id, frame_id, status.error_code);
     ExpirePreflightsOf(request_id);
   }
@@ -1436,6 +1428,7 @@ void NativeNetworkCaptureSink::RecordNetworkHeaders(
       return;
     }
     entry.raw_response_due = false;
+    NoteRawResponse(entry, headers);
     // The headers the network stack received, before the response head crosses
     // Mojo: URLResponseHead's copy has no Set-Cookie, Set-Cookie2 or
     // Clear-Site-Data at the pin (HttpResponseHeaders::SerializeForMojoIpc).

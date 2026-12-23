@@ -257,6 +257,12 @@ class GURL {
   explicit GURL(std::string value) : value_(std::move(value)) {
     const std::string_view spec(value_);
     const auto scheme_end = spec.find("://");
+    // A URL with no server: a scheme and a path, such as data:.
+    if (const auto colon = spec.find(':'); colon < scheme_end) {
+      scheme_ = spec.substr(0, colon);
+      path_ = spec.substr(colon + 1);
+      return;
+    }
     if (scheme_end == std::string_view::npos) {
       return;
     }
@@ -338,6 +344,7 @@ struct URLLoaderCompletionStatus {
   int error_code = 0;
   base::ByteSize encoded_data_length;
   base::ByteSize decoded_body_length;
+  bool should_report_orb_blocking = false;
 };
 namespace mojom {
 class URLResponseHead {

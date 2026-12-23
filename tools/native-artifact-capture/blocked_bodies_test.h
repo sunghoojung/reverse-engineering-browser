@@ -1,0 +1,124 @@
+// protocol/native-network-v3.md "Bodies the browser blocked": a body Chromium's
+// ORB kept from the page, through the production network sink and response body
+// capture. The page gets an empty body and a head with no headers; the server's
+// own answer arrives as the raw response, on a pipe of its own.
+#pragma once
+
+struct BlockedBody {
+  // What the completion says; Chromium reports no block for an error status.
+  bool reported = true;
+  // The Content-Length of the server's own response, if it sent one.
+  std::optional<std::string> announced = "44";
+  // The raw response arrives after the loader's completion.
+  bool late = false;
+  int status = 200;
+};
+
+void BlockedBodies() {
+  ConfigureResponses();
+  NativeArtifactSocketClient::Get().transfers.clear();
+  auto& network = reb::NativeNetworkCaptureSink::Get();
+  auto& runner = *base::SequencedTaskRunner::GetCurrentDefault();
+  std::uint64_t next = 8200;
+  const auto fetch = [&](const BlockedBody& spec, const int sent = 0) {
+    const std::uint64_t id = ++next;
+    std::array<char, 24> header_id{};
+    std::snprintf(header_id.data(), header_id.size(), "reb-%016llx",
+                  static_cast<unsigned long long>(id));
+    const auto raw = [&](const reb::NativeNetworkHeadersKind kind) {
+      std::vector<network::mojom::HttpRawHeaderPairPtr> headers;
+      headers.push_back(network::mojom::HttpRawHeaderPair::New("X-Server", "one"));
+      if (spec.announced) {
+        headers.push_back(
+            network::mojom::HttpRawHeaderPair::New("content-Length", *spec.announced));
+      }
+      network.RecordNetworkHeaders(kind, header_id.data(), headers, {}, spec.status);
+    };
+    network::ResourceRequest request;
+    request.url = GURL("https://other.fixture.test/blocked/" + std::to_string(id));
+    network.RecordRequestStarted(id, 0, 0, 1, kFrame, 11, 12, request);
+    raw(reb::NativeNetworkHeadersKind::kRawRequest);
+    if (!spec.late) {
+      raw(reb::NativeNetworkHeadersKind::kRawResponse);
+    }
+    network::mojom::URLResponseHead head;
+    head.mime_type = "application/json";
+    head.headers->code = spec.status;
+    head.emitted_extra_info = true;
+    const auto creator = network.RecordResponseStarted(id, 0, 0, 1, kFrame, 11, 12, head);
+    const int pipe = next_pipe++;
+    static_cast<void>(NativeArtifactCaptureSink::Get().MaybeCaptureResponse(id, kFrame, creator,
+                                                                            request, head, {pipe}));
+    const auto before = events.size();
+    if (sent != 0) {
+      NativeArtifactBodyTee::Deliver(pipe, std::vector<std::uint8_t>(sent, 'b'));
+    }
+    NativeArtifactBodyTee::End(pipe, reb::NativeArtifactBodyEnd::kSourceClosed);
+    network::URLLoaderCompletionStatus status;
+    status.should_report_orb_blocking = spec.reported;
+    status.encoded_data_length = base::ByteSize(static_cast<std::uint64_t>(sent));
+    network.RecordRequestCompleted(id, 0, 0, 1, kFrame, 11, 12, status);
+    const auto bodies = [&] {
+      return std::ranges::count_if(events.begin() + static_cast<std::ptrdiff_t>(before),
+                                   events.end(), [](const NativeProbeEvent& event) {
+                                     return event.header.type == NativeProbeType::kResponseBody;
+                                   });
+    };
+    if (spec.late) {
+      Check(bodies() == 0, "The record waits for the size on the other pipe");
+      raw(reb::NativeNetworkHeadersKind::kRawResponse);
+    }
+    Check(bodies() == 1, "One body record for one response");
+    const auto& record = LastOf(NativeProbeType::kResponseBody);
+    Check(record.header.parent_event_id == creator && record.header.artifact_id == 0 || sent != 0,
+          "A blocked body is a child of its response and names no artifact");
+    return ResponseRecord(record);
+  };
+  using State = reb::ResponseBodyState;
+  const auto is = [](const reb::ResponseBodyPayload& payload, const State state,
+                     const std::uint64_t length) {
+    return StateOf(payload) == state && payload.body_length == length;
+  };
+  Check(is(fetch({}), State::kBlockedByOrb, 44), "The size the server announced is kept");
+  Check(is(fetch({.late = true}), State::kBlockedByOrb, 44),
+        "A raw response after the completion still gives the size");
+  Check(is(fetch({.announced = std::nullopt}), State::kBlockedByOrb, 0),
+        "A chunked answer announced no size");
+  Check(is(fetch({.announced = "4x"}), State::kBlockedByOrb, 0),
+        "A size that is no number is none");
+  Check(is(fetch({.reported = false, .status = 404}), State::kBlockedByOrb, 44),
+        "Chromium does not report the block of an error answer; its stripped head tells it");
+  Check(is(fetch({.reported = false, .announced = "0", .status = 404}), State::kEmpty, 0),
+        "A server that sent no byte sent an empty body");
+  Check(is(fetch({.reported = false}, 12), State::kCaptured, 12),
+        "A server that sent a body and no header of its own is not blocked");
+  // The raw response never comes: the wait of every body ends it.
+  runner.tasks.clear();
+  const auto before = events.size();
+  network::ResourceRequest request;
+  request.url = GURL("https://other.fixture.test/lost");
+  network.RecordRequestStarted(8300, 0, 0, 1, kFrame, 11, 12, request);
+  network::mojom::URLResponseHead head;
+  head.emitted_extra_info = true;
+  const auto creator = network.RecordResponseStarted(8300, 0, 0, 1, kFrame, 11, 12, head);
+  const int pipe = next_pipe++;
+  static_cast<void>(NativeArtifactCaptureSink::Get().MaybeCaptureResponse(8300, kFrame, creator,
+                                                                          request, head, {pipe}));
+  network::URLLoaderCompletionStatus status;
+  status.should_report_orb_blocking = true;
+  NativeArtifactBodyTee::End(pipe, reb::NativeArtifactBodyEnd::kSourceClosed);
+  network.RecordRequestCompleted(8300, 0, 0, 1, kFrame, 11, 12, status);
+  Check(std::none_of(events.begin() + static_cast<std::ptrdiff_t>(before), events.end(),
+                     [](const NativeProbeEvent& event) {
+                       return event.header.type == NativeProbeType::kResponseBody;
+                     }) &&
+            runner.tasks.size() == 1,
+        "The body waits for a raw response that is due");
+  runner.tasks.front().second();
+  Check(is(ResponseRecord(LastOf(NativeProbeType::kResponseBody)), State::kBlockedByOrb, 0),
+        "Without it the block is recorded with no size");
+  runner.tasks.clear();
+  ConfigureResponses();
+  NativeArtifactSocketClient::Get().transfers.clear();
+  std::cout << "PASS bodies ORB blocked: announced, late, chunked and unreported sizes\n";
+}

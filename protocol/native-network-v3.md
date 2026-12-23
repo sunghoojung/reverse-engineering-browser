@@ -62,6 +62,7 @@ stored v1 or v2 meaning. [SAFETY.md](../SAFETY.md) governs capture and export.
 | `memory_cache_reuse` payload version 2 | flag bit 2 `source_named` | Request scope and tabs |
 | `response_body` payload version 2 | flag bit 7 `snapshots_withheld` | Response bodies |
 | `response_body` payload version 3 | every body whole, media and fonts kept, state 13 `not_captured_disk_reserve` | Response bodies |
+| `response_body` payload version 4 | state 14 `blocked_by_orb` | [Bodies the browser blocked](#bodies-the-browser-blocked) |
 | `request_body` payload version 2 | every body read and hashed whole, flag bit 7 `credential_form`, state 13 `not_captured_disk_reserve` | Request body reads |
 | Chromium patch 0062 | `name-memory-cache-reuse-sources` | Request scope and tabs |
 | Chromium patch 0065 | `record-whole-memory-cache-targets` | Request scope and tabs |
@@ -463,7 +464,12 @@ URL. A child that fails, or that arrives outside a content capture, leaves a
 another process or session is dropped. A child the renderer could not send
 (no host on its thread) stays in the ring as `not_retained_artifact_unavailable`
 with its prefix. A target with no origin or longer than 2 MiB stays in the ring
-as `not_retained_url`, as the browser decides for its own.
+as `not_retained_url`, as the browser decides for its own. With scheme 0 that is
+no loss: a page can hold hundreds of inline `data:` images, whose bytes are in
+the document, style sheet or script that holds them, and each row keeps the
+length and the first 116 bytes. The session summary counts them as `long_data_urls`, severity `info`, and
+the verdict as an exclusion of that name
+([causes](capture-completeness-v1.md#causes)).
 
 ### Request owners and tabs
 
@@ -1271,13 +1277,13 @@ time is when the body ended or was snapshotted. Little endian:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
-| 0 | 2 | payload version, `3` (`1` and `2` in older captures) |
+| 0 | 2 | payload version, `4` (`1` to `3` in older captures) |
 | 2 | 2 | payload size, `128` |
 | 4 | 1 | state |
 | 5 | 1 | flags |
 | 6 | 1 | content type length, 0 to 64 |
 | 7 | 1 | coding count, 0 to 4 |
-| 8 | 8 | body length: decoded bytes that passed the tee, so far for `partial` |
+| 8 | 8 | body length: decoded bytes that passed the tee, so far for `partial`; for `blocked_by_orb` the size the server announced, 0 when it is not known |
 | 16 | 8 | captured length: bytes in the named artifact |
 | 24 | 4 | codings, one byte each in `Content-Encoding` order, zero after the count |
 | 28 | 2 | partial index: n for the n-th snapshot, else 0 |
@@ -1297,9 +1303,10 @@ time is when the body ended or was snapshotted. Little endian:
 | 8 `redirected` | A redirect hop; Chromium discards its body |
 | 9 `not_captured_type` | Before version 3 only: media or a font, not asked for |
 | 10 `not_captured_artifact_unavailable` | Artifact category off, receiver disconnected or session inactive |
-| 11 `not_captured_transfer_refused` | The in-flight pool refused the stream's opening metadata, or the tee or the artifact queue refused it |
+| 11 `not_captured_transfer_refused` | The in-flight pool refused the stream's opening metadata, or the tee or the artifact queue refused it. Older browsers also used it for a URL that is not HTTP(S), such as a `data:` document, whose body nothing refused |
 | 12 `not_captured_session_budget` | Before version 3 only: the session's response body budget was used |
-| 13 `not_captured_disk_reserve` | Version 3 only: the receiver refused it to keep its free-disk reserve ([disk reserve](../services/artifact-receiver/README.md#disk-reserve)) |
+| 13 `not_captured_disk_reserve` | From version 3: the receiver refused it to keep its free-disk reserve ([disk reserve](../services/artifact-receiver/README.md#disk-reserve)) |
+| 14 `blocked_by_orb` | From version 4: Chromium gave the page an empty body in place of the server's ([bodies the browser blocked](#bodies-the-browser-blocked)) |
 
 Flags: bit 0 `shared`, identical bytes were already retained in this
 configuration and `artifact_id` names that earlier artifact; bit 1 served from
@@ -1318,13 +1325,13 @@ Trace decoder (`make network-request-wire-check`):
 
 - `artifact_id` is nonzero, the digest nonzero and the captured length nonzero
   all together, or none of them. `shared` needs an artifact.
-- Captured length is at most body length. With L the body length in version
+- Captured length is at most body length. With L the body length from version
   3, or min(body length, 16 MiB) before it: state 1 has captured equal to a
   nonzero body length; state 2, before version 3 only, has a body over 16 MiB
   and captured 16 MiB; state 3 has a nonzero body and captured L; states 4 and
   5 have captured 0 or L; states 6 to 8, and state 9 before version 3, have
-  body length 0; states 10 and 11, state 12 before version 3 and state 13 in
-  version 3 have no artifact.
+  body length 0; states 10 and 11, state 12 before version 3, state 13 from
+  version 3 and state 14 from version 4 have no artifact.
 - Partial index is nonzero exactly for state 3. Bit 5 only with states 1, 2
   and 6. Bit 4 only with four codings. Coding bytes follow the coding count.
 - Content type: bit 6 if and only if the length is nonzero, normalized as in
@@ -1337,7 +1344,10 @@ execution context 0. Its `creator_event_id` is the `response_started` record,
 the same join as script artifacts: by `request_id` and creator, never by URL. A
 shared record's artifact keeps its first creator. The manifest URL is the
 request's scheme, host, explicit port, path and query, or its origin past
-2 MiB (url::kMaxURLChars; 8 KiB in earlier browsers); the MIME type is
+2 MiB (url::kMaxURLChars; 8 KiB in earlier browsers). Request bodies, header
+blocks and cookie lists are named the same way (`browser/native_artifact_url.h`).
+A `data:` URL is named by its media type alone, such as `data:text/html`,
+because the rest of it is the body. The MIME type is
 Chromium's, or `application/octet-stream`. The ACK becomes `artifact_captured`
 or `artifact_capture_failed` with the creator as `parent_event_id`. Script and
 Wasm responses keep kinds 1 and 2 and get no `response_body` record unless the
@@ -1370,6 +1380,39 @@ launcher passes for content sessions.
   names states 2, 9 and 12 as limits of the browser that recorded the
   session.
 
+### Bodies the browser blocked
+
+Opaque Response Blocking (ORB) is Chromium's rule that a page may not read
+some answers of another origin that it asked for without CORS, such as JSON
+through `fetch(url, {mode: "no-cors"})` or in an `<img>`. The network service
+decides it, and the bytes it withholds never reach the browser process, so
+they cannot be kept. What is recorded says that the browser did it, and what
+the server announced:
+
+- A `fetch` gets a response with no header, no size and an empty body, and its
+  loader ends without an error. Its `response_body` is state 14
+  `blocked_by_orb`, never `empty`. The block is read from the loader's
+  completion status (`should_report_orb_blocking`). Chromium sets it only for a
+  successful HTTP status, so for the others it is read from the response head,
+  which ORB alone leaves without one header line.
+- Its body length is the `Content-Length` of the server's own response, which
+  the DevTools observer reports before ORB strips it ([sources](#sources)).
+  That arrives on another pipe, so the record waits for it as long as a body
+  waits for its completion. 0 says that the size is not known: a chunked
+  answer, or no raw response. An announced size of 0 is an `empty` body, for
+  nothing was withheld.
+- Any other load, such as an image, fails with `net::ERR_BLOCKED_BY_ORB` (-32)
+  and no `response_started`. Its row's body case is `blocked_by_orb` too, from
+  the error code, also in sessions of older browsers.
+- The headers of both kinds are the server's own, in the `network`
+  `response_headers` block. Neither row has a size: the loader reports zeros.
+
+A blocked body is no loss of the capture, for the page did not get it either,
+so it does not count in `request_content_not_retained` or the completeness
+verdict. `get_session_summary` counts it in `response_bodies.cases`. Sessions
+recorded before version 4 say `empty` for a blocked `fetch`, and nothing in the
+record tells the two apart.
+
 ### Bodies the proxy never sees
 
 Some requests have no browser `response_started`, so they have no
@@ -1387,6 +1430,7 @@ this order:
 | `memory_cache` | Is a `memory_cache_reuse`: Blink answered from a resource it held and made no request |
 | `service_worker` | Ended with a renderer completion flagged `from_service_worker`, and [the worker's answer](#what-a-service-worker-answers) has no record |
 | `failed_before_response`, `cancelled_before_response` | Failed before any response, with `ERR_ABORTED` for the second, after a redirect or not |
+| `blocked_by_orb` | Failed before any response with `ERR_BLOCKED_BY_ORB` ([bodies the browser blocked](#bodies-the-browser-blocked)) |
 | `interrupted` | The proxy's observation ended first (`proxy_destroyed`, `redirect_handoff`) |
 | `end_lost` | A `service_worker_end_lost` gap names it |
 | `pending` | Has no response and no end yet, after a redirect or not |
@@ -1829,7 +1873,7 @@ transfer sizes and resource type zero, the parent's identity, and
 | 5 `not_captured_artifact_unavailable` | Artifact category off, receiver disconnected or session inactive |
 | 6 `not_captured_transfer_refused` | The bounded artifact queue refused it |
 | 7 `not_captured_session_budget` | Older browsers only: the configuration already held 64 MiB of header blocks. Current capture has no header budget and never emits it |
-| 8 `not_captured_url` | Not HTTP(S), or the request is untracked so its hop URL is unknown. Browsers that bounded artifact URLs at 8 KiB also used it for a longer URL; the bound is now url::kMaxURLChars (2 MiB), which every URL Chromium carries fits |
+| 8 `not_captured_url` | The request is untracked so its hop URL is unknown, or the URL is not valid. Older browsers also used it for every URL that is not HTTP(S). Browsers that bounded artifact URLs at 8 KiB also used it for a longer URL; the bound is now url::kMaxURLChars (2 MiB), which every URL Chromium carries fits |
 
 Rules, shared by the C++ core, the Python evidence validator, the Origin Trace
 decoder and the backend:
@@ -2477,7 +2521,7 @@ remember is sent.
   The name is what `script_cookie` records carry (byte 6), so it exists without
   the provider too. Worklets, the background loader thread and the pool
   thread synchronous XHR uses are never named.
-- Tables. A named thread's tables (410,864 bytes) and Blink's buffer for V8's
+- Tables. A named thread's tables (410,872 bytes) and Blink's buffer for V8's
   frames (1,056 frames of 16 bytes, 16,896 bytes) are allocated by its first
   call that needs them while capture is active: a walk (a request start, a
   schedule or post with script running, a navigation, a cookie write, a
@@ -2491,8 +2535,8 @@ remember is sent.
   outside `WorkerThread::lock_`; the call that makes the tables takes the
   registry lock once to register them. Nothing else allocates.
 - Workers. Every worker that walks gets its own tables, however many a page
-  starts, so their memory grows with the workers (427,760 bytes each with
-  Blink's buffer, 558,832 with promise stacks), beside the several MiB each
+  starts, so their memory grows with the workers (427,768 bytes each with
+  Blink's buffer, 558,840 with promise stacks), beside the several MiB each
   worker's own isolate and global scope already take. Earlier producers gave
   tables to at most 32 workers per renderer and recorded state 6 and a
   `request_stack_thread_limit` gap for the rest.
@@ -2718,7 +2762,7 @@ records.
   Draining routed refusals is two loads when none arrived; a drain that found
   some scans the 256-entry digest table and the 2,048-entry segment ring (and
   the registration ring) twice however many it applies.
-- Memory: 427,760 bytes per thread with tables (410,864 of tables, refusal
+- Memory: 427,768 bytes per thread with tables (410,872 of tables, refusal
   mailbox and recent posts, 16,896 of Blink's frame buffer), plus 131,072 for
   the registration ring with `--reb-promise-stacks`. Allocated by the thread's
   first walk or message receipt while capture is active, never when it is

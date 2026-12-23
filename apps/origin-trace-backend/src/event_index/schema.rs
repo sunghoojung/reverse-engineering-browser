@@ -16,8 +16,9 @@
 /// seventeenth the byte range of every line it leaves out, as the second
 /// layouts of the other two do. The eighteenth keeps the Wasm executions the
 /// sample windows refused, the nineteenth the requests a service worker
-/// answered and whether the answer was recorded.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/19";
+/// answered and whether the answer was recorded. The one after it tells a long
+/// URL that names no server from content that was lost.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/19+data-urls";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
 

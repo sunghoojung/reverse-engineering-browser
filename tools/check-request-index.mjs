@@ -103,7 +103,7 @@ assert(archiveCell && archiveCell.text === 'Finished' && archiveCell.title.start
 const cases = new Set(golden.rows.map(row => row.response_body.case));
 for (const kind of ['captured', 'not_modified', 'malformed', 'redirected', 'cancelled_before_response', 'service_worker',
   'memory_cache', 'failed_before_response', 'renderer_answered', 'pending', 'end_lost', 'no_record', 'partial',
-  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget', 'preflight']) {
+  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget', 'preflight', 'blocked_by_orb']) {
   assert(cases.has(kind), `the fixture has a ${kind} row`);
 }
 const named = golden.rows.find(row => row.memory_cache_source);

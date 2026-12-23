@@ -27,13 +27,15 @@ struct ResponseHead {
   std::int64_t declared = 0;
   bool service_worker = false;
   bool still_encoded = false;
+  std::string url{};
 };
 
 Response Respond(const std::uint64_t id, const ResponseHead& spec = {}) {
   auto& network = reb::NativeNetworkCaptureSink::Get();
   network::ResourceRequest request;
   request.resource_type = spec.resource_type;
-  request.url = GURL("https://api.fixture.test/r/" + std::to_string(id) + "?q=1");
+  request.url = GURL(spec.url.empty() ? "https://api.fixture.test/r/" + std::to_string(id) + "?q=1"
+                                      : spec.url);
   network.RecordRequestStarted(id, 0, 0, 1, kFrame, 11, 12, request);
   network::mojom::URLResponseHead head;
   head.mime_type = spec.mime;
@@ -56,6 +58,8 @@ Response Respond(const std::uint64_t id, const ResponseHead& spec = {}) {
 void Completed(const Response& response, const int error = 0) {
   network::URLLoaderCompletionStatus status;
   status.error_code = error;
+  // A server's answer is at least its status line.
+  status.encoded_data_length = base::ByteSize(64);
   reb::NativeNetworkCaptureSink::Get().RecordRequestCompleted(response.id, 0, 0, 1, kFrame, 11, 12,
                                                               status);
 }
@@ -325,6 +329,22 @@ void ResponseBodies(reb::ArtifactReceiver& receiver, const std::filesystem::path
   CheckRetained(font_record, font, woff2, "font");
   expect(font, font_record, url(710), "font/woff2");
   receive(font, font_record);
+  // The page in a data: URL is a body like any other. The artifact is named by
+  // the media type, because the rest of the URL is the body.
+  const auto framed = Bytes("<!doctype html><p>" + std::string(4096, 'f'));
+  const std::string framed_url =
+      "data:text/html;charset=utf-8,<!doctype html><p>" + std::string(4096, 'f');
+  const auto data = Respond(711, {.mime = "text/html", .resource_type = 1, .url = framed_url});
+  const auto data_record = Ended(data, framed);
+  Check(data.teed && StateOf(ResponseRecord(data_record)) == reb::ResponseBodyState::kCaptured,
+        "The body of a data: document is captured");
+  CheckRetained(data_record, data, framed, "data: document");
+  expect(data, data_record, "data:text/html;charset=utf-8", "text/html");
+  receive(data, data_record);
+  const auto broken = Respond(713, {.mime = "text/html", .url = "no scheme"});
+  Check(!broken.teed && StateOf(ResponseRecord(LastOf(NativeProbeType::kResponseBody))) ==
+                            reb::ResponseBodyState::kNotCapturedTransferRefused,
+        "A URL that is not valid names no artifact");
   expected << "\n]\n";
   Check(transfers.empty(), "Every corpus body was received");
   std::cout << "PASS response bodies: JSON, gzip HTML, brotli and service-worker JSON, fetched "

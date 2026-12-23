@@ -64,6 +64,14 @@ class NativeResponseBodyCapture final {
   void RecordNotKept(std::uint64_t creator_event_id,
                      const network::mojom::URLResponseHead& response_head,
                      NativeResponseBodyState state) noexcept;
+  // Before OnCompleted: Chromium's ORB gave the page an empty body in place of
+  // one of `announced` bytes, unknown when the server sent no Content-Length.
+  // `size_due` says that the server's headers are still on their way: the
+  // record waits for a second call, as it does for a completion.
+  void OnBlocked(std::uint64_t request_id,
+                 std::uint64_t frame_id,
+                 std::optional<std::uint64_t> announced,
+                 bool size_due) noexcept;
   // The loader's completion status; the source pipe closing alone is not.
   void OnCompleted(std::uint64_t request_id, std::uint64_t frame_id, int error_code) noexcept;
   void OnTransferCompleted(std::uint64_t artifact_id, bool accepted) noexcept;
@@ -107,6 +115,9 @@ class NativeResponseBodyCapture final {
     std::uint64_t copied = 0;
     bool tee_done = false;
     bool completion_known = false;
+    bool blocked = false;
+    bool size_due = false;
+    std::optional<std::uint64_t> announced;
     NativeArtifactBodyEnd end = NativeArtifactBodyEnd::kSourceClosed;
     int error_code = 0;
   };

@@ -16,6 +16,7 @@
 //! for that reason alone.
 use crate::count_text::plural;
 use crate::event_index::{Ends, ReportedStream, Totals};
+use crate::session_summary::{LONG_DATA_URL, long_data_url_meaning};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -349,6 +350,17 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
         );
     }
     for (category, reason, count) in inputs.content {
+        if reason == LONG_DATA_URL {
+            causes.push(
+                Cause::new(
+                    "long_data_urls",
+                    Certainty::Exclusion,
+                    long_data_url_meaning(*count),
+                )
+                .count(*count),
+            );
+            continue;
+        }
         causes.push(
             Cause::new(
                 "request_content_not_retained",

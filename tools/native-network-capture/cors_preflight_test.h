@@ -8,11 +8,11 @@ struct PreflightCalls final {
     asked.SetHeader("Access-Control-Request-Method", "PUT");
   }
   void Request(const std::string& asking) const {
-    reb::NotifyNativeCorsPreflight({.stage = reb::NativeCorsPreflight::Stage::kRequest,
-                                    .id = id,
-                                    .asking_id = asking,
-                                    .request = &info,
-                                    .request_headers = &asked});
+    reb::NativeCorsPreflight preflight = At(reb::NativeCorsPreflight::Stage::kRequest);
+    preflight.asking_id = asking;
+    preflight.request = &info;
+    preflight.request_headers = &asked;
+    reb::NotifyNativeCorsPreflight(preflight);
   }
   void Response(const int code) const {
     network::mojom::URLResponseHeadDevToolsInfo head;
@@ -20,13 +20,22 @@ struct PreflightCalls final {
     head.headers->code = code;
     head.encoded_data_length = 180;
     head.emitted_extra_info = true;
-    reb::NotifyNativeCorsPreflight(
-        {.stage = reb::NativeCorsPreflight::Stage::kResponse, .id = id, .response = &head});
+    reb::NativeCorsPreflight preflight = At(reb::NativeCorsPreflight::Stage::kResponse);
+    preflight.response = &head;
+    reb::NotifyNativeCorsPreflight(preflight);
   }
   void End(const int error) const {
     const network::URLLoaderCompletionStatus status(error);
-    reb::NotifyNativeCorsPreflight(
-        {.stage = reb::NativeCorsPreflight::Stage::kCompleted, .id = id, .status = &status});
+    reb::NativeCorsPreflight preflight = At(reb::NativeCorsPreflight::Stage::kCompleted);
+    preflight.status = &status;
+    reb::NotifyNativeCorsPreflight(preflight);
+  }
+  // GCC refuses a designated initializer that leaves a field out.
+  [[nodiscard]] reb::NativeCorsPreflight At(const reb::NativeCorsPreflight::Stage stage) const {
+    reb::NativeCorsPreflight preflight;
+    preflight.stage = stage;
+    preflight.id = id;
+    return preflight;
   }
   void RawRequest() const {
     reb::NotifyNativeNetworkHeaders(kRaw, id, Raw({{"origin", "https://shop.test"}}),

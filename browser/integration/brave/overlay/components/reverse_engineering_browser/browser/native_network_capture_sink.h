@@ -271,6 +271,11 @@ class NativeNetworkCaptureSink final {
     std::uint32_t hop = 0;
     std::string url;
   };
+  // What the server's own response to one hop says of its body.
+  struct RawAnswer final {
+    std::uint32_t hop = 0;
+    std::optional<std::uint64_t> length;
+  };
   // The DevTools pipe is not ordered with the loader pipe, so finished hops
   // whose heads say a raw request was emitted wait for it, oldest first.
   struct TrackedHeaders final {
@@ -281,6 +286,11 @@ class NativeNetworkCaptureSink final {
     // The hop of the latest raw request; its raw response follows on one pipe.
     std::optional<HeaderHop> raw_hop;
     bool raw_response_due = false;
+    std::optional<RawAnswer> raw_answer;
+    // The response head came with no header line, as ORB leaves one.
+    bool stripped_head = false;
+    // The frame of a body ORB blocked, while its raw response is still due.
+    std::optional<std::uint64_t> blocked_frame_id;
     // The loader pipe ended the request, whose blocks can still be on the other.
     bool ended = false;
     // What a CORS preflight sent for this request takes from it.
@@ -322,6 +332,16 @@ class NativeNetworkCaptureSink final {
                           NativeNetworkCookies cookies,
                           std::int32_t response_code);
   void EndHeaderHop(TrackedHeaders& tracked, bool emitted_extra_info);
+  // Keeps what the raw response of entry.raw_hop says of its body, for a block
+  // that comes or came with the completion (native_network_capture_blocked.cc).
+  // Requires header_lock_.
+  static void NoteRawResponse(TrackedHeaders& entry,
+                              const std::vector<network::mojom::HttpRawHeaderPairPtr>& headers);
+  // UI sequence, before the body capture learns of the completion: tells it
+  // when ORB blocked the body, and the size the server announced.
+  void NoteBlockedBody(std::uint64_t request_id,
+                       std::uint64_t frame_id,
+                       const network::URLLoaderCompletionStatus& status);
   // The request a block the network service sent under this ID belongs to, or
   // null. Requires header_lock_.
   [[nodiscard]] TrackedHeaders* HeadersOf(std::string_view devtools_request_id,

@@ -33,6 +33,8 @@
       // same rule (tools/check-request-index.mjs).
       function requestSizes(row) {
         const {transferSize, resourceSize, responseBody: body} = row;
+        // The browser reports zeros for a body it blocked (net::ERR_BLOCKED_BY_ORB is -32), whatever the server sent.
+        if (body?.state === 'blocked_by_orb' || (row.failed && !row.responseStarted && row.errorCode === -32)) return {transferSize: null, resourceSize: null};
         if (!(row.failed || row.interrupted) || !row.responseStarted || row.shields || transferSize !== 0 || resourceSize !== 0) {
           return {transferSize, resourceSize};
         }

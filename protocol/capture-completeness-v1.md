@@ -199,7 +199,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/18`) folds each record
+remains refused. The event index (`reb-event-index-v1/19+data-urls`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 
@@ -932,6 +932,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `artifact_ids_unaccounted` | loss | Events name artifact ids that no manifest entry holds and no failure event, receiver count or lost channel explains. |
 | `artifact_blobs_unreadable` | unproven | A stored file looked right to the plain read and could not be read when the contents were asked for. |
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records or repeat an artifact id, cannot be opened, or could not be read to its end in the time given. |
+| `long_data_urls` | exclusion | URLs with no server, such as the `data:` URL of an image inside a page, longer than the 116 bytes a row keeps. The row has the length and the start ([request targets](native-network-v2.md#request_target-type-23)). |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |
 | `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or does not say there was a recording and the folder holds a `recording/` folder or its report, or a light session's recording holds steps. |

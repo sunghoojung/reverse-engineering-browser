@@ -53411,7 +53411,7 @@
         "RequestRowPreflightPeer": {
           "type": "object",
           "additionalProperties": false,
-          "description": "The other row of a CORS preflight, named by its id for get_request_rows and Traffic.",
+          "description": "The other row of a CORS preflight, named by its id in get_requests and Traffic.",
           "required": [
             "id",
             "method",
@@ -53491,6 +53491,7 @@
                 "service_worker",
                 "failed_before_response",
                 "cancelled_before_response",
+                "blocked_by_orb",
                 "interrupted",
                 "end_lost",
                 "pending",
@@ -53512,7 +53513,7 @@
                 "null"
               ],
               "pattern": "^(0|[1-9][0-9]{0,19})$",
-              "description": "Decoded bytes that passed the tee, so far for a partial record."
+              "description": "Decoded bytes that passed the tee, so far for a partial record. For blocked_by_orb the size the server announced, 0 when it is not known."
             },
             "captured_length": {
               "type": [
@@ -54716,6 +54717,7 @@
                           "service_worker",
                           "failed_before_response",
                           "cancelled_before_response",
+                          "blocked_by_orb",
                           "interrupted",
                           "end_lost",
                           "pending",
@@ -54981,6 +54983,7 @@
                     "wasm_without_artifacts",
                     "artifact_capture_failed",
                     "request_content_not_retained",
+                    "long_data_urls",
                     "network_headers_unattributed",
                     "final_headers_missing",
                     "queue_drops",

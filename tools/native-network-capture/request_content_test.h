@@ -474,12 +474,13 @@ void RequestContent() {
   }
   artifacts.admission = reb::NativeRequestContentAdmission::kQueued;
   artifacts.read_admission = reb::NativeRequestContentAdmission::kQueued;
+  // A body is kept whatever the scheme of its URL.
   request.url = GURL("wss", "socket.test", "/stream");
   events.clear();
+  artifacts.read_calls.clear();
   start();
-  assert(AllValid() &&
-         Body(Last(reb::NativeProbeType::kRequestBody)).state ==
-             static_cast<std::uint8_t>(State::kNotCapturedUrl) &&
+  assert(AllValid() && artifacts.read_calls.size() == 1 &&
+         artifacts.read_calls[0].url == "wss://socket.test/stream" &&
          Target(Last(reb::NativeProbeType::kRequestTarget)).scheme ==
              static_cast<std::uint8_t>(reb::RequestScheme::kWss));
   // A body to a URL longer than any artifact URL keeps its origin; its target,
@@ -498,15 +499,26 @@ void RequestContent() {
          AllValid());
   request.url = GURL("ftp", "files.test", long_path);
   events.clear();
+  artifacts.read_calls.clear();
   start();
-  assert(AllValid() &&
-         Body(Last(reb::NativeProbeType::kRequestBody)).state ==
-             static_cast<std::uint8_t>(State::kNotCapturedUrl) &&
+  assert(AllValid() && artifacts.read_calls.size() == 1 &&
+         artifacts.read_calls[0].url == "ftp://files.test" &&
+         retention() == reb::RequestTargetRetention::kNotRetainedUrl);
+  // A data: URL is named by its media type and keeps the start of itself.
+  request.url = GURL("data", "", "text/plain;base64," + std::string(4096, 'A'));
+  events.clear();
+  artifacts.read_calls.clear();
+  start();
+  assert(AllValid() && artifacts.read_calls.size() == 1 &&
+         artifacts.read_calls[0].url == "data:text/plain;base64" &&
          retention() == reb::RequestTargetRetention::kNotRetainedUrl);
   request.url.valid_ = false;
   events.clear();
   start();
-  assert(AllValid() && Target(Last(reb::NativeProbeType::kRequestTarget)).target_length == 0);
+  assert(AllValid() &&
+         Body(Last(reb::NativeProbeType::kRequestBody)).state ==
+             static_cast<std::uint8_t>(State::kNotCapturedUrl) &&
+         Target(Last(reb::NativeProbeType::kRequestTarget)).target_length == 0);
 
   // Redirects in a content session carry their new target as a child.
   net::RedirectInfo redirect;

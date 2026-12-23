@@ -44,9 +44,9 @@ use meanings::{
     body_case_meaning, content_meaning, exclusion_meaning, failure_meaning, gap_meaning,
     refusal_meaning,
 };
-pub(crate) use meanings::{counts_windows, excluded_by_filter};
+pub(crate) use meanings::{counts_windows, excluded_by_filter, long_data_url_meaning};
 use refusals::Refusals;
-pub(crate) use refusals::{kept_body, names_disk_reserve};
+pub(crate) use refusals::{LONG_DATA_URL, kept_body, names_disk_reserve};
 use script_sources::ScriptSources;
 use stored::Stored;
 use worker_answers::WorkerAnswers;
@@ -391,11 +391,15 @@ pub fn build(
         checks.push(item);
     }
     for (category, reason, count) in &stored.content {
-        let mut item = check(
-            "request_content_not_retained",
-            "warning",
-            content_meaning(category, reason, *count),
-        );
+        let mut item = if reason == LONG_DATA_URL {
+            check("long_data_urls", "info", long_data_url_meaning(*count))
+        } else {
+            check(
+                "request_content_not_retained",
+                "warning",
+                content_meaning(category, reason, *count),
+            )
+        };
         item["category"] = json!(category);
         item["reason"] = json!(reason);
         item["count"] = json!(count.to_string());

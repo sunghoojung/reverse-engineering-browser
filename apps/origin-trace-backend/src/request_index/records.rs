@@ -414,13 +414,14 @@ pub(super) fn decode_response_body(event: &Value) -> Option<BodyRecord> {
     let well_typed = !typed
         || matches!((halves.next(), halves.next()), (Some(kind), Some(sub)) if token(kind) && token(sub));
     // Version 2 adds bit 7, snapshots withheld by a byte bound. Version 3
-    // keeps every body whole and every media type.
+    // keeps every body whole and every media type. Version 4 adds state 14, a
+    // body Chromium's ORB kept from the page.
     let version = u16_at(0);
     let limited = version < 3;
-    if !(1..=3).contains(&version)
+    if !(1..=4).contains(&version)
         || u16_at(2) != 128
         || u16_at(30) != 0
-        || !(1..=13).contains(&state)
+        || !(1..=14).contains(&state)
         || flags & !(if version == 1 { 0x7f } else { 0xff }) != 0
         || type_length > 64
         || typed != (type_length != 0)
@@ -464,6 +465,7 @@ pub(super) fn decode_response_body(event: &Value) -> Option<BodyRecord> {
         9 => limited && body == 0,
         12 => limited && !retained,
         13 => !limited && !retained,
+        14 => version >= 4 && !retained,
         _ => !retained,
     };
     valid.then(|| BodyRecord {

@@ -54,7 +54,7 @@ const context = createContext({
   }
 });
 runInContext(`${sourceSyntax}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload_model.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_response.js')}
-globalThis.api = {trafficResponseCapture, trafficResponseArtifact, trafficImageType, createTrafficResponse, createSourceLayoutWorker, createTrafficArtifactLookup,
+globalThis.api = {trafficResponseCapture, trafficResponseRows, trafficResponseArtifact, trafficImageType, createTrafficResponse, createSourceLayoutWorker, createTrafficArtifactLookup,
   responseBodyCase, trafficMemoryCacheSource, trafficServiceWorkerFetches};`, context);
 const {api} = context;
 const panel = document.getElementById('panel');
@@ -111,6 +111,7 @@ for (const [input, expected] of [
   [{redirected: true, interrupted: true, ...ended}, 'interrupted'], [{redirected: true, rank: 3, events: [{}]}, 'pending'],
   [{failed: true, errorCode: -105, ...ended}, 'failed_before_response'], [{failed: true, errorCode: -3, ...ended}, 'cancelled_before_response'],
   [{failed: true, fromServiceWorker: true, errorCode: -2, ...ended}, 'failed_before_response'],
+  [{failed: true, errorCode: -32, ...ended}, 'blocked_by_orb'],
   [{interrupted: true, ...ended}, 'interrupted'], [{endLost: true, rank: 1, events: [{}]}, 'end_lost'], [{rank: 1, events: [{}]}, 'pending'],
   [{...ended, browserObserved: false}, 'renderer_answered'], [{...ended, browserObserved: true}, 'no_response'],
   [{responseBody: {malformed: true}, events: [{}]}, 'malformed'], [{events: [], responseBodyIndex: {case: 'service_worker'}}, 'service_worker']]) {
@@ -119,10 +120,11 @@ for (const [input, expected] of [
 for (const [input, pattern] of [
   [{memoryCache: true, ...ended}, /^Reused from the memory cache: .*no request was made/],
   [{memoryCache: true, staticData: true, ...ended}, /data: URL or MHTML archive resource itself/],
-  [{fromServiceWorker: true, ...ended}, /^Served by a service worker: .*never sees/],
+  [{fromServiceWorker: true, ...ended}, /^Served by a service worker, and its answer was not recorded/],
   [{failed: true, fromServiceWorker: true, errorCode: -2, ...ended}, /service worker ended this request without a response \(net error -2\)/],
   [{failed: true, errorCode: -105, ...ended}, /^Failed before any response \(net error -105\)/],
   [{failed: true, errorCode: -3, ...ended}, /^Cancelled before any response/],
+  [{failed: true, errorCode: -32, ...ended}, /^Blocked by the browser \(net error -32\): .*gave the page a network error instead\. The body is not recorded/],
   [{redirected: true, ...ended}, /^Every response was a redirect, and the request ended without another/],
   [{redirected: true, failed: true, errorCode: -105, ...ended}, /^Failed before any response/],
   [{interrupted: true, ...ended}, /^Observation ended before any response/],
@@ -175,6 +177,16 @@ for (const [name, pattern] of Object.entries(states)) {
   assert.match(capture({responseBody: record(null, {state: name, partialIndex: 2, bodyLength: '9', capturedLength: '9'})}, true), pattern, name);
 }
 assert.match(capture({responseBody: record(null, {state: 'aborted', capturedLength: '0'})}, true), /before any byte/);
+// A body ORB kept from the page is no empty one: it says who withheld it, and the size the server announced.
+for (const [bodyLength, sentence, length] of [['44', /The server announced 44 bytes\./, "44 bytes, by the server's Content-Length"],
+  ['0', /The server announced no size\./, 'None']]) {
+  const blocked = record(null, {version: 4, state: 'blocked_by_orb', bodyLength, capturedLength: '0'});
+  const text = capture({responseBody: blocked}, true);
+  assert.match(text, /^Blocked by the browser: another origin sent this body/);
+  assert.match(text, sentence);
+  assert.doesNotMatch(text, /Empty body|0 bytes/);
+  assert.deepEqual([...api.trafficResponseRows(blocked).find(([label]) => label === 'Announced length')], ['Announced length', length, 'value']);
+}
 
 let withheldBytes = null;
 const snapshotBytesFor = () => withheldBytes ??= retain('data: w\n\n', 'text/event-stream');

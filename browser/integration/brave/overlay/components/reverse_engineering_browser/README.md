@@ -352,7 +352,10 @@ content capture: `browser/native_response_body_capture.cc` takes them from the
 same tee, joins each to its loader completion, retains it as a sensitive
 `response_body` artifact deduplicated by SHA-256, and writes a
 `response_body` record (type 33) for every outcome, from
-`common/native_network_response_body.h`. See
+`common/native_network_response_body.h`. A body that Chromium's Opaque Response
+Blocking kept from the page is told from an empty one in
+`browser/native_network_capture_blocked.cc`, with the size the server
+announced. See
 [Native network v3](../../../../../../protocol/native-network-v3.md) and
 [`SAFETY.md`](../../../../../../SAFETY.md).
 

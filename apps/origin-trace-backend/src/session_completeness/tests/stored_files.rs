@@ -367,6 +367,25 @@ fn headers_and_cookie_lists_on_no_request_are_a_loss() {
     );
 }
 
+/// A page's inline images are ordinary: their long URLs leave the session
+/// complete, with the exclusion named. Other content that was not kept is lost.
+#[test]
+fn long_data_urls_are_an_exclusion_beside_a_loss() {
+    let mut case = Case::complete();
+    let refused = |category: &str, reason: &str, count| (category.into(), reason.into(), count);
+    case.content = vec![refused("request_target", "not_retained_data_url", 5)];
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
+    assert_eq!(codes(&verdict, "exclusion"), ["long_data_urls"]);
+    assert_eq!(cause(&verdict, "long_data_urls")["count"], "5");
+    assert!(message(&verdict, "long_data_urls").starts_with("5 long URLs with no server"));
+    case.content
+        .push(refused("request_target", "not_retained_url", 1));
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(codes(&verdict, "loss"), ["request_content_not_retained"]);
+}
+
 /// Content a content session keeps is lost with the answer; elsewhere only a
 /// script's text would be, and nothing says there was one.
 #[test]

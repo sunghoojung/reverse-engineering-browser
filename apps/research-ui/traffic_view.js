@@ -78,7 +78,7 @@ function trafficBodyCapture(body) {
     not_captured_body_kind: `Not captured: the ${kind.toLowerCase()} parts were described, not read.`,
     not_captured_artifact_unavailable: 'Not captured: the artifact channel was unavailable.',
     not_captured_transfer_refused: 'Not captured: the bounded in-flight memory or artifact transfer queue refused it.',
-    not_captured_url: 'Not captured: the URL is not HTTP(S), or in older captures longer than 8 KiB.',
+    not_captured_url: 'Not captured: the URL is not valid. Older captures also used this for a URL that is not HTTP(S) or is longer than 8 KiB.',
     not_captured_session_budget: `Not captured: ${TRAFFIC_OLDER_BUDGET}.`,
     not_captured_credential_form: 'Not captured: password form submission. Bytes and digest are withheld.',
     not_captured_read_incomplete: 'Not captured: a file, blob or stream part was not read whole. It changed or failed, the upload was cancelled, or capture ended first.',
@@ -221,7 +221,7 @@ function createTrafficArtifactLookup({fetcher = (input, init) => fetch(input, in
 const TRAFFIC_TARGET_RETENTION = Object.freeze({
   not_retained_artifact_unavailable: 'the artifact channel was unavailable',
   not_retained_transfer_refused: 'the bounded in-flight memory or artifact transfer queue refused it',
-  not_retained_url: 'the URL has no HTTP(S) or WebSocket origin or exceeds the URL limit'
+  not_retained_url: 'the URL is past the 2 MiB URL limit'
 });
 function trafficRequestUrl(request, view) {
   if (request.hostOnly) return `${request.path} (${request.schemeOnly ? 'path' : 'host only; path and query'} not captured)`;
@@ -237,6 +237,10 @@ function trafficRequestUrl(request, view) {
   }
   if (retention === 'not_retained_session_budget') {
     return `${prefix}; the full target was not retained: ${TRAFFIC_OLDER_BUDGET})`;
+  }
+  // A URL with no server, such as data:, keeps its start on purpose.
+  if (retention === 'not_retained_url' && request.fullTarget.scheme === null) {
+    return `${prefix}; of a URL with no server the capture keeps the first 116 bytes)`;
   }
   return TRAFFIC_TARGET_RETENTION[retention] ? `${prefix}; the full target was not retained: ${TRAFFIC_TARGET_RETENTION[retention]})` : `${prefix})`;
 }

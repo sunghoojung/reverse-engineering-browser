@@ -283,6 +283,7 @@ struct URLLoaderCompletionStatus {
   int error_code = 0;
   base::ByteSize encoded_data_length;
   base::ByteSize decoded_body_length;
+  bool should_report_orb_blocking = false;
 };
 namespace mojom {
 class URLResponseHead {
@@ -441,6 +442,8 @@ class NativeResponseBodyCapture {
   void OnCompleted(std::uint64_t request_id, std::uint64_t frame_id, int error_code) {
     completions.push_back({request_id, frame_id, error_code});
   }
+  // Checked with the production capture in tools/native-artifact-capture.
+  void OnBlocked(std::uint64_t, std::uint64_t, std::optional<std::uint64_t>, bool) {}
   struct Completion {
     std::uint64_t request_id = 0, frame_id = 0;
     int error_code = 0;

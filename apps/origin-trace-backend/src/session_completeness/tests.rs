@@ -185,6 +185,7 @@ struct Case {
     exclusions: Vec<(LeftOut, u64)>,
     unattributed: Unattributed,
     worker_answers: WorkerAnswers,
+    content: Vec<(String, String, u64)>,
     /// The exclusion records, by (session, carrier, process).
     exclusion_records: ExclusionRecords,
     names: Option<ArtifactNames>,
@@ -207,6 +208,7 @@ impl Case {
             exclusions: Vec::new(),
             unattributed: Unattributed::default(),
             worker_answers: WorkerAnswers::default(),
+            content: Vec::new(),
             exclusion_records: ExclusionRecords::new(),
             names: None,
             index: index(),
@@ -249,7 +251,7 @@ impl Case {
             names: self.names.as_ref(),
             left_out: &[],
             failures: &[],
-            content: &[],
+            content: &self.content,
             index: &self.index,
             broker_connected: self.connected,
         })

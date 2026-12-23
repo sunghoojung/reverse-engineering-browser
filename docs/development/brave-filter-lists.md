@@ -39,8 +39,9 @@ else besides:
 
 Brave injects a few small wrappers without lists too, and they are marked the same
 way. The marks need a browser built with patch `0029`; the browser pinned before
-it stores all of this like the page's own. Redirects, removed parameters, hidden
-elements and blocked WebSockets are not marked
+it stores all of this like the page's own. A WebSocket the lists refused says so
+too, in a browser built with patch `0030`. Redirects, removed parameters and
+hidden elements are not marked
 ([what Shields did](../../protocol/native-network-v3.md#what-shields-did)).
 
 ## How to know what a session had

@@ -4,6 +4,7 @@
 // names the shortage once per one-second window, and br_table and
 // call_indirect keep the first refusals as overflow identities and count the
 // rest, so the records written depend on the window, not on the loop.
+#pragma once
 
 std::vector<NativeProbeEvent> backlog_events;
 reb::NativeProbeEmitStatus RecordBacklogEvent(const NativeProbeEvent& event,

@@ -123,7 +123,10 @@ refused, in the former header padding, so the size is unchanged; version 6 adds
 the page's word that it wrote its
 [last counts](../../../../../../protocol/native-stream-end-v1.md#the-last-counts),
 which the browser waits for before it closes the queues of a capture stopped by
-hand). The browser then
+hand). A record that a full ring refused and whose loss the drop count does not
+explain, such as a reason that is given once, is kept in
+`renderer/native_held_records.h` until the ring has room or the last counts are
+written. The browser then
 recovers the records published behind a slot whose writer died, counts each slot claimed and never published, and
 writes the stream's `capture_stream_end` record
 ([`protocol/native-stream-end-v1.md`](../../../../../../protocol/native-stream-end-v1.md)).
@@ -346,6 +349,13 @@ same tee, joins each to its loader completion, retains it as a sensitive
 `common/native_network_response_body.h`. See
 [Native network v3](../../../../../../protocol/native-network-v3.md) and
 [`SAFETY.md`](../../../../../../SAFETY.md).
+
+The messages of a WebSocket pass through `browser/native_websocket_relay.cc` on
+their way between the page and the network service, only while a session records
+them. `browser/native_websocket_capture.cc` writes them to a log per connection,
+stored in segments as `websocket_messages` artifacts. See the
+[integration guide](../../../README.md#websockets) and
+[Native WebSocket records](../../../../../../protocol/native-websocket-v1.md).
 
 Bounded VM investigation metadata uses `NativeVmFindingPayload` from
 `common/native_vm_finding.h` inside the existing event record. The record keeps

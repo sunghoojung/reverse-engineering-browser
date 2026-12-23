@@ -623,6 +623,9 @@ impl Inner {
                 "--use-mock-keychain",
                 "--reb-native-console",
             ])
+            // Keeps macOS from asking about windows of an earlier crash, over
+            // the page (scripts/live-session/browser.sh says why this form).
+            .args(["-ApplePersistenceIgnoreState", "<true/>"])
             .arg(format!(
                 "--reb-native-console-socket={}",
                 bridge.socket.display()

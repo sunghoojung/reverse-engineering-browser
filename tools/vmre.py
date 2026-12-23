@@ -26,6 +26,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from vmre_kit.mcp import LEVELS, ROOT, TARGET, Client, McpError  # noqa: E402
+from vmre_kit.opened import EVENTS, NotOpened, endpoint as endpoint_file, how  # noqa: E402
 from vmre_kit.rerun import Inputs  # noqa: E402
 from vmre_kit.session import NotAuthorized, Session  # noqa: E402
 from vmre_kit.verbs import VERBS, Failed, Options, run  # noqa: E402
@@ -35,7 +36,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("verb", choices=sorted(VERBS))
     where = parser.add_mutually_exclusive_group(required=True)
-    where.add_argument("--endpoint-file", metavar="FILE", help="the session's research-ui.endpoint")
+    where.add_argument("--endpoint-file", metavar="FILE", help="the session's research-ui.endpoint; tools/open-session.py gives a finished one")
     where.add_argument("--base-url", metavar="URL", help="the session's loopback address")
     parser.add_argument("--permission", choices=LEVELS, default="read-only", help="as for reb-api mcp (default read-only)")
     parser.add_argument("--authorized", action="append", default=[], metavar="HOST",
@@ -75,7 +76,16 @@ def main() -> int:
     if args.opcodes and not args.opcodes.is_file():
         print(f"UNAVAILABLE: no opcode table at {args.opcodes}", file=sys.stderr)
         return 2
-    endpoint = ["--endpoint-file", args.endpoint_file] if args.endpoint_file else ["--base-url", args.base_url]
+    folder = None
+    if args.endpoint_file:
+        try:
+            path = endpoint_file(args.endpoint_file)
+        except NotOpened as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 2
+        folder, endpoint = path.parent, ["--endpoint-file", str(path)]
+    else:
+        endpoint = ["--base-url", args.base_url]
     options = Options(args.recipes.resolve(), args.opcodes, args.characters, args.steps, args.programs, args.requests,
                       args.rows, args.seconds, args.confirm_page_code, args.carry, args.function, args.at, args.out,
                       args.confirm_offline_execution,
@@ -90,7 +100,8 @@ def main() -> int:
             except (Failed, NotAuthorized, ValueError) as error:
                 failed = error
     except McpError as error:
-        print(f"ERROR: {error}", file=sys.stderr)
+        ended = f"\nif that session has ended, {how(folder)}" if folder and (folder / EVENTS).is_file() else ""
+        print(f"ERROR: {error}{ended}", file=sys.stderr)
         return 2
     except (KeyError, TypeError, AttributeError, IndexError) as error:
         # The shape is wrong, so nothing printed so far is the whole answer.

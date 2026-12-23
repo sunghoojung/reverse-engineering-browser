@@ -124,7 +124,15 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
        (!header.frame_id || !header.parent_artifact_id || !header.creator_event_id)))
     return false;
   const bool sensitive = (header.flags & kArtifactFlagSensitive) != 0;
-  if ((header.kind == ArtifactKind::kResponseBody || header.kind == ArtifactKind::kCanvasDataUrl ||
+  // A log of WebSocket messages holds what they said only in a content session,
+  // so its flag says which it is instead of following from its kind.
+  const bool websocket = header.kind == ArtifactKind::kWebSocketMessages;
+  if (websocket != (header.capture_origin == ArtifactCaptureOrigin::kWebSocket) ||
+      (websocket && (header.execution_context_id != 0 || header.creator_event_id == 0))) {
+    return false;
+  }
+  if (!websocket &&
+      (header.kind == ArtifactKind::kResponseBody || header.kind == ArtifactKind::kCanvasDataUrl ||
        IsNetworkRequestArtifact(header.kind)) != sensitive) {
     return false;
   }
@@ -152,7 +160,7 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
       header.kind == ArtifactKind::kResponseBody || header.kind == ArtifactKind::kCanvasDataUrl ||
       header.kind == ArtifactKind::kBytecodeBuffer ||
       header.kind == ArtifactKind::kWasmGuestAdapter || IsNetworkRequestArtifact(header.kind) ||
-      header.kind == ArtifactKind::kStack;
+      header.kind == ArtifactKind::kStack || websocket;
   const bool valid_origin =
       header.capture_origin == ArtifactCaptureOrigin::kUnknown ||
       header.capture_origin == ArtifactCaptureOrigin::kNetworkResponse ||
@@ -173,9 +181,9 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
       header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyImported ||
       header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyDeserialized ||
       header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyValidate ||
-      header.capture_origin == ArtifactCaptureOrigin::kShieldsInjected;
+      header.capture_origin == ArtifactCaptureOrigin::kShieldsInjected || websocket;
   const bool compatible_origin =
-      header.capture_origin == ArtifactCaptureOrigin::kNetworkRequest ||
+      websocket || header.capture_origin == ArtifactCaptureOrigin::kNetworkRequest ||
       header.capture_origin == ArtifactCaptureOrigin::kUnknown ||
       header.capture_origin == ArtifactCaptureOrigin::kNetworkResponse ||
       (header.kind == ArtifactKind::kJavaScript &&
@@ -203,7 +211,7 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
         header.kind == ArtifactKind::kWasmGuestAdapter) &&
        header.capture_origin == ArtifactCaptureOrigin::kNativeWasmGuest);
   const bool runtime_has_context =
-      header.capture_origin == ArtifactCaptureOrigin::kUnknown ||
+      websocket || header.capture_origin == ArtifactCaptureOrigin::kUnknown ||
       header.capture_origin == ArtifactCaptureOrigin::kNetworkResponse ||
       header.capture_origin == ArtifactCaptureOrigin::kCanvasToDataUrl ||
       header.capture_origin == ArtifactCaptureOrigin::kNetworkRequest ||
@@ -241,6 +249,8 @@ const char* ArtifactKindName(const ArtifactKind kind) noexcept {
       return "stack";
     case ArtifactKind::kWasmError:
       return "wasm_error";
+    case ArtifactKind::kWebSocketMessages:
+      return "websocket_messages";
     case ArtifactKind::kUnknown:
       return "unknown";
   }
@@ -269,6 +279,8 @@ const char* ArtifactCaptureOriginName(const ArtifactCaptureOrigin origin) noexce
       return "compiled_script";
     case ArtifactCaptureOrigin::kShieldsInjected:
       return "shields_injected";
+    case ArtifactCaptureOrigin::kWebSocket:
+      return "websocket";
     case ArtifactCaptureOrigin::kNativeWasmGuest:
       return "native_wasm_guest";
     case ArtifactCaptureOrigin::kNetworkRequest:

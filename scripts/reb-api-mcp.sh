@@ -38,6 +38,13 @@ die() {
   exit 2
 }
 
+# A finished session keeps its records and loses its endpoint file. One command
+# puts that file back at the same place.
+opens_again() {
+  printf 'python3 %q %q opens a finished session again; leave it running' \
+    "${repository_root}/tools/open-session.py" "$1"
+}
+
 usage() {
   cat <<'EOF'
 Usage: reb-api-mcp.sh [--endpoint-file FILE | --session-dir DIR | --session-id ID | --base-url URL] [options]
@@ -60,7 +67,9 @@ the client shows the disconnect; it never retargets a call.
 
 A single session, the newest directory, or a native
 handshake URL with a query is not chosen for you. `--session-id` reads
-`<sessions-root>/<id>/research-ui.endpoint`. Packaged sessions normally live
+`<sessions-root>/<id>/research-ui.endpoint`. That file goes when the session
+ends: `python3 tools/open-session.py <session folder>` opens a finished session
+again, until Ctrl+C, and puts the file back. Packaged sessions normally live
 under ~/Library/Application Support/Origin Trace/sessions/live. A checkout
 `make live` session uses build/sessions/live unless REB_LIVE_SESSION_ROOT is
 set. If both roots exist, pass --sessions-root.
@@ -152,6 +161,9 @@ require_endpoint_file() {
   local file=$1
   local size content
   if [[ ! -e "$file" ]]; then
+    if [[ -f "$(dirname "$file")/events.jsonl" ]]; then
+      die "The session in $(dirname "$file") has ended, so it has no endpoint file. $(opens_again "$(dirname "$file")"). No other session was selected."
+    fi
     die "Endpoint file does not exist: ${file}. No other session was selected."
   fi
   if [[ ! -f "$file" ]]; then
@@ -532,7 +544,7 @@ run_list() {
   printf 'No session was selected. Pass --session-id with one id below.\n' >&2
   rows="$(list_session_rows "$root")"
   if [[ -z "$rows" ]]; then
-    die "No selectable session was found under ${root}."
+    die "No selectable session was found under ${root}. $(opens_again SESSION_FOLDER)."
   fi
   printf '%s\n' "$rows"
 }
@@ -548,7 +560,7 @@ run_choose() {
   root="$(resolve_sessions_root)"
   rows="$(list_session_rows "$root")"
   if [[ -z "$rows" ]]; then
-    die "No selectable session was found under ${root}. No session was selected."
+    die "No selectable session was found under ${root}. $(opens_again SESSION_FOLDER). No session was selected."
   fi
   printf 'Type a session id from this list. Enter alone selects nothing.\n' >&2
   printf '%s\n' "$rows" >&2

@@ -22,6 +22,7 @@ from native_artifact_capture_check.drivers import ROOT, check_transport, compile
 from native_artifact_capture_check.services import (check_broker_stop, check_receiver_recovery,
                                                     check_receiver_socket, check_receiver_stop)
 from native_artifact_capture_check.stores import check_analysis, check_schedule_table, check_stores
+from native_artifact_capture_check import websocket_fixture
 
 
 def main() -> None:
@@ -33,9 +34,16 @@ def main() -> None:
     parser.add_argument(
         "--output", type=Path, help="New corpus directory; refuses an existing path"
     )
+    parser.add_argument(
+        "--write-websocket-fixture",
+        action="store_true",
+        help="Rebuild tools/fixtures/native-websocket and stop",
+    )
     args = parser.parse_args()
     if bool(args.receiver) != bool(args.broker):
         parser.error("--receiver and --broker must be supplied together")
+    if args.write_websocket_fixture and not args.receiver:
+        parser.error("--write-websocket-fixture requires --receiver and --broker")
     if args.analyzer and not args.receiver:
         parser.error("--analyzer requires --receiver and --broker")
     if args.backend and not args.analyzer:
@@ -46,6 +54,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="reb-native-artifact-") as temporary:
         build = Path(temporary)
         driver = compile_driver(build)
+        if args.write_websocket_fixture:
+            websocket_fixture.check(str(driver), args.receiver, args.broker, build, write=True)
+            return
         output = args.output.resolve() if args.output else build / "corpus"
         output.mkdir(parents=True, exist_ok=False)
         run(
@@ -108,10 +119,13 @@ def main() -> None:
             check_broker_stop(args.broker)
             check_receiver_recovery(args.receiver)
             check_transport(args.receiver)
+            websocket_fixture.check(
+                str(driver), args.receiver, args.broker, build / "websocket", write=False
+            )
         else:
             print(
-                "SKIPPED production service stdio replay, receiver socket/stop/recovery and socket "
-                "writer transport: --receiver/--broker not supplied"
+                "SKIPPED production service stdio replay, receiver socket/stop/recovery, socket "
+                "writer transport and the WebSocket fixture: --receiver/--broker not supplied"
             )
         if args.analyzer:
             run(

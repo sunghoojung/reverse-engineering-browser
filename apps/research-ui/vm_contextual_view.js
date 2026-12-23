@@ -21,7 +21,7 @@ function mountVmContextual(root, model = vmContextual, evidenceModel = vmContext
   }
   filter.addEventListener('input', () => { page = 0; draw(); });
   const reveal = button('Reveal selected context', () => select(selected, true, true));
-  root.addEventListener('vm-workspace-query', event => { const rows=filtered(),index=rows.findIndex(item=>item.id===selected); Object.assign(event.detail,{search:true,previous:rows.length>0&&(index<0||index>0),next:rows.length>0&&(index<0||index<rows.length-1)}); });
+  root.addEventListener('vm-workspace-query', event => { const rows=filtered(),index=rows.findIndex(item=>item.id===selected); Object.assign(event.detail,{search:!!report,previous:rows.length>0&&(index<0||index>0),next:rows.length>0&&(index<0||index<rows.length-1)}); });
   root.addEventListener('vm-workspace-search', () => filter.focus());
   for (const [event, direction] of [['vm-workspace-next',1],['vm-workspace-previous',-1]]) root.addEventListener(event, () => {
     const rows = filtered(), index = rows.findIndex(instruction => instruction.id === selected), next = index < 0 ? (direction > 0 ? 0 : rows.length - 1) : index + direction;
@@ -49,7 +49,8 @@ function mountVmContextual(root, model = vmContextual, evidenceModel = vmContext
   }
   function draw() {
     listing.replaceChildren(); detail.replaceChildren(); diagnostics.replaceChildren(); detailPanels = {};
-    summary.textContent = report ? `${report.identity.build_id} · ${countText(report.coverage.instruction_count, 'decoded context')} · ${countText(report.coverage.undecoded_bytes, 'undecoded byte')} · ${countText(report.diagnostics.length, 'stopped context')}` : 'Import a build definition and hash-bound image. Evidence is optional. No imported code runs here.';
+    summary.textContent = report ? `${report.identity.build_id} · ${countText(report.coverage.instruction_count, 'decoded context')} · ${countText(report.coverage.undecoded_bytes, 'undecoded byte')} · ${countText(report.diagnostics.length, 'stopped context')}` : 'Nothing here for the selected finding yet. Choose a build definition and its image, two JSON files you write; runtime evidence is optional and no code runs.';
+    root.setAttribute('data-empty', String(!report));
     reveal.disabled = !selected;
     if (!report) { listing.append(node('h2','PC + decoder state'),node('p','Analyze a definition and image to list decoder contexts.')); detail.append(node('h2','Selected context'),node('p','Select a decoded context to inspect its declared operations and supplied evidence.')); return; }
     listing.append(node('h2','PC + decoder state'));

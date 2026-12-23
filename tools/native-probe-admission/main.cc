@@ -868,14 +868,15 @@ void RuntimeSourceFeed() {
   assert(queue.DroppedCount() == 1);
   assert(Drain(queue) == reb::kNativeProbeQueueCapacity);
   assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, past, false));
+  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, past + 1U, false));
+  assert(Drain(queue) == 0);
+  // A known negative is distinct from a script the table had no room for. The
+  // reason that met a full ring follows the next record the ring takes.
+  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, 256, false));
+  assert(payload(Pop(queue)) == "runtime_buffer_no_vm_signal");
   const auto missed = One(queue);
   assert(missed.header.type == reb::NativeProbeType::kArtifactCaptureFailed);
   assert(payload(missed) == "runtime_script_classification_limit");
-  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, past + 1U, false));
-  assert(Drain(queue) == 0);
-  // A known negative is distinct from a script the table had no room for.
-  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, 256, false));
-  assert(payload(One(queue)) == "runtime_buffer_no_vm_signal");
 
   Configure(queue, 79);  // Reusing a session still replaces the generation.
   const auto reset = sink.RuntimeCaptureGeneration();
@@ -2750,6 +2751,7 @@ void NativeWasmExecutionOutcomes() {
 #include "compiled_script_tests.h"
 #include "debugger_observation_tests.h"
 #include "guest_sampler_tests.h"
+#include "held_record_tests.h"
 #include "js_dispatch_stress_tests.h"
 #include "js_dispatch_tests.h"
 #include "js_invocation_tests.h"
@@ -2935,6 +2937,18 @@ int main(int argc, char** argv) {
   Run<&MemoryCacheReuses>();
   Run<&ScriptCookieAccess>();
   Run<&ScriptCookieReadNames>();
+  Run<&CookieRemaindersReachAStoppedQueue>();
+  Run<&CookieRemaindersAreWrittenBeforeTheTimeLimit>();
+  Run<&CookieRemaindersNeverWaitForThePage>();
+  Run<&CookieRemaindersWaitForRoom>();
+  Run<&CookieRemaindersOfARunningPage>();
+  Run<&HeldReasonsOfAnEndedThreadAreWritten>();
+  Run<&HeldReasonsFollowTheNextRecord>();
+  Run<&HeldReasonsThatAreBeingWritten>();
+  Run<&HeldReasonsBelongToOneSession>();
+  Run<&HeldReasonsPastTheirSlots>();
+  Run<&EveryReasonGivenOnceIsHeld>();
+  Run<&TheLastOmittedCountIsHeld>();
   Run<&CanvasCreatorAdmission>();
   Run<&RuntimeCreatorAdmission>();
   Run<&RuntimeScriptProvenance>();

@@ -484,8 +484,10 @@ fn worker_and_message_segments_resolve_in_their_own_scope() {
         ASYNC_NOT_SHOWN.iter().any(|line| line.contains("worklet"))
             && ASYNC_NOT_SHOWN
                 .iter()
-                .any(|line| line.contains("promise reaction in a worker"))
-            && ASYNC_NOT_SHOWN.iter().any(|line| line.contains("builtin")),
+                .any(|line| line.contains("promise callback in a worker"))
+            && ASYNC_NOT_SHOWN
+                .iter()
+                .any(|line| line.contains("built-ins")),
         "version 3 states what it cannot show"
     );
     // An artifact naming another isolate does not belong to this record.

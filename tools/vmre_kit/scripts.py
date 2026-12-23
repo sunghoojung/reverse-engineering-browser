@@ -111,22 +111,24 @@ class _Thread:
 
 
 def _called(session: Session, site: Site, found: list[Site], limit: int, script: Script | None) -> Machine:
-    runs, places, names, own = [], {}, {}, {}
+    runs, places, names, own, began = [], {}, {}, {}, {}
     for other in same(found, site):
         thread, here = _Thread(session, other, script), {}
         order, whole = sites.choices(session, other, limit)
-        for handler in dict.fromkeys(handler for handler, _ in order):
+        first = {handler: step for handler, _, step in reversed(order)}
+        for handler in dict.fromkeys(handler for handler, *_ in order):
             place = thread.place(handler) if handler.startswith("js:") else None
             here[handler] = names.setdefault((id(place[0]), place[1]), handler) if place else handler
             if place:
                 places.setdefault(here[handler], place)
                 own.setdefault(here[handler], (thread, handler))
-        runs.append(Run(f"stream {thread.stream}", [Step(here[handler], depth) for handler, depth in order], whole))
+                began.setdefault(here[handler], (thread.stream, first[handler], handler))
+        runs.append(Run(f"stream {thread.stream}", [Step(here[handler], depth) for handler, depth, _ in order], whole))
     chained = _chained(site, found)
     if chained:
         session.miss("part of the program", "its handlers choose the next one themselves, so each of these places holds a part of the "
                      "order: " + ", ".join(f"--function js:{one.function} --at {one.offset}" for one in [site, *chained]))
-    machine = Machine(site, [], runs, holes=_incomplete(site, runs))
+    machine = Machine(site, [], runs, holes=_incomplete(site, runs), began=began)
     _functions(machine, script, places)
     _helpers(machine, own, {(id(text), start) for text, start, _ in places.values()})
     return machine
@@ -190,7 +192,7 @@ def _branched(session: Session, site: Site, found: list[Site], limit: int, scrip
     runs = []
     for other in same(found, site):
         order, whole = sites.choices(session, other, limit)
-        runs.append(Run(f"stream {other.stream['stream']}", [Step(key(handler), depth) for handler, depth in order], whole))
+        runs.append(Run(f"stream {other.stream['stream']}", [Step(key(handler), depth) for handler, depth, _ in order], whole))
     machine = Machine(site, [], runs, "arms", holes=_incomplete(site, runs))
     _arms(machine, script, arms, {key(handler): arm for handler, arm in chosen.items()})
     return machine

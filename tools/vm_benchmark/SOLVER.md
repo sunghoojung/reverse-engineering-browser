@@ -19,7 +19,7 @@ Beside them are `agent-swarm-playbook.md` (how to work) and `vmre.md` (the
 MCP or as commands:
 
 ```sh
-python3 {KIT}/open_session.py {KIT}/<case>/session      # prints an endpoint file; leave it running
+python3 {KIT}/tools/open-session.py {KIT}/<case>/session      # prints an endpoint file; leave it running
 {KIT}/apps/origin-trace-backend/target/debug/reb-api mcp --endpoint-file FILE --allow-effects --allow-content
 {KIT}/apps/origin-trace-backend/target/debug/reb-api call get_artifacts --endpoint-file FILE --param limit=60
 python3 {KIT}/tools/vmre.py scan --endpoint-file FILE --permission full

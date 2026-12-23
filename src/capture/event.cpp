@@ -15,6 +15,7 @@
 #include "reb/tab_link.hpp"
 #include "reb/wasm_dispatch.hpp"
 #include "reb/wasm_guest.hpp"
+#include "reb/websocket.hpp"
 
 #include <algorithm>
 #include <array>
@@ -112,6 +113,10 @@ bool IsKnownType(const EventType type) noexcept {
     case EventType::kMemoryCacheReuse:
     case EventType::kBrokerRefusal:
     case EventType::kCaptureStreamEnd:
+    case EventType::kWebSocketRecorder:
+    case EventType::kWebSocketOpened:
+    case EventType::kWebSocketMessages:
+    case EventType::kWebSocketClosed:
     case EventType::kDebuggerAttached:
     case EventType::kDebuggerPaused:
     case EventType::kDebuggerResumed:
@@ -254,6 +259,9 @@ bool TypedPayloadValid(const EventRecord& event) noexcept {
   if (event.header.type == EventType::kMemoryCacheReuse && !IsValidMemoryCacheReuseEvent(event))
     return false;
   if (event.header.type == EventType::kCaptureStreamEnd && !IsValidCaptureStreamEnd(event))
+    return false;
+  if (event.header.type >= EventType::kWebSocketRecorder &&
+      event.header.type <= EventType::kWebSocketClosed && !IsValidWebSocketEvent(event))
     return false;
   return true;
 }
@@ -662,6 +670,14 @@ std::string_view EventTypeName(const EventType type) noexcept {
       return "broker_refusal";
     case EventType::kCaptureStreamEnd:
       return "capture_stream_end";
+    case EventType::kWebSocketRecorder:
+      return "websocket_recorder";
+    case EventType::kWebSocketOpened:
+      return "websocket_opened";
+    case EventType::kWebSocketMessages:
+      return "websocket_messages";
+    case EventType::kWebSocketClosed:
+      return "websocket_closed";
     case EventType::kDebuggerAttached:
       return "debugger_attached";
     case EventType::kDebuggerPaused:

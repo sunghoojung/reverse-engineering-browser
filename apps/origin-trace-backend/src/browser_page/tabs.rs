@@ -189,6 +189,48 @@ pub struct Sight {
     pub loaded: Option<bool>,
 }
 
+impl Sight {
+    /// Whether the tab went somewhere between the two reads: it has another
+    /// address or one of the browser's own pages, or it had finished loading
+    /// and loads again.
+    pub fn moved(&self, now: &Self) -> bool {
+        let elsewhere = now.url != self.url
+            && (now.url.is_some()
+                || matches!(now.state, PageState::BrowserPage | PageState::NetworkError));
+        elsewhere || self.loaded == Some(true) && now.loaded == Some(false)
+    }
+}
+
+/// What followed a press of Back, Forward or Reload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Followed {
+    Navigation,
+    /// The page asks before it is left.
+    Asked,
+    Nothing,
+}
+
+/// Adds to a history command's result what followed it. The menu takes a
+/// press under a window's box or for a page that ignores it as well, so the
+/// press alone says nothing.
+pub fn note_followed(result: &mut Value, before: Option<&Sight>, followed: Followed) {
+    result["confirmed"] = json!(followed == Followed::Navigation);
+    let own = before.is_none_or(|before| before.state == PageState::BrowserPage);
+    let reason = match followed {
+        Followed::Navigation => return,
+        Followed::Asked => {
+            "The menu item was pressed, and the page asks before it is left. dialog names it: answer it with browser_action answer_dialog, where accept true goes on."
+        }
+        Followed::Nothing if own && result["action"] == "reload" => {
+            "The menu item was pressed. The tab shows one of the browser's own pages, whose loads are not recorded, so whether it loaded again is not known."
+        }
+        Followed::Nothing => {
+            "The menu item was pressed, and no navigation followed: the tab shows the same address, and no page was requested. If the result names a dialog, that can hold the browser. Look with get_browser_snapshot before you go on."
+        }
+    };
+    result["unconfirmed"] = json!(reason);
+}
+
 /// One entry of the tab list: a tab, or a popup window.
 pub struct Entry<N> {
     pub title: String,

@@ -92,16 +92,18 @@ class NativeNetworkCaptureSink final {
                   std::uint64_t expires_at_monotonic_ns,
                   bool capture_content = false) noexcept;
 
-  void RecordRequestStarted(std::uint64_t request_id,
-                            std::int32_t initiator_request_id,
-                            std::uint32_t initiator_process_id,
-                            std::uint32_t tab_id,
-                            std::uint64_t frame_id,
-                            std::uint64_t browser_context_id_high,
-                            std::uint64_t browser_context_id_low,
-                            const network::ResourceRequest& request,
-                            NativeLoaderKind loader_kind = NativeLoaderKind::kNotRecorded,
-                            const NativeBrowserRequestOwner& owner = {}) noexcept;
+  // Returns the start record, whose sequence number is 0 when none was written.
+  NativeProbeHeader RecordRequestStarted(
+      std::uint64_t request_id,
+      std::int32_t initiator_request_id,
+      std::uint32_t initiator_process_id,
+      std::uint32_t tab_id,
+      std::uint64_t frame_id,
+      std::uint64_t browser_context_id_high,
+      std::uint64_t browser_context_id_low,
+      const network::ResourceRequest& request,
+      NativeLoaderKind loader_kind = NativeLoaderKind::kNotRecorded,
+      const NativeBrowserRequestOwner& owner = {}) noexcept;
   // Content sessions only, after RecordRequestStarted: a request without a
   // DevTools ID gets `reb-<request_id>`, so the network service reports the
   // headers it sends (protocol/native-network-v3.md). No request byte changes.
@@ -145,7 +147,8 @@ class NativeNetworkCaptureSink final {
       std::uint64_t browser_context_id_low,
       const network::mojom::URLResponseHead& response_head,
       bool synthetic = false,
-      const net::HttpResponseHeaders* network_headers = nullptr) noexcept;
+      const net::HttpResponseHeaders* network_headers = nullptr,
+      bool has_body = true) noexcept;
   void RecordRequestCompleted(std::uint64_t request_id,
                               std::int32_t initiator_request_id,
                               std::uint32_t initiator_process_id,
@@ -163,6 +166,10 @@ class NativeNetworkCaptureSink final {
                             const std::vector<network::mojom::HttpRawHeaderPairPtr>& headers,
                             NativeNetworkCookies cookies = {},
                             std::int32_t response_code = 0) noexcept;
+  // What an artifact of `url` is named: the whole URL without credentials and
+  // fragment, or its origin when `whole` is false or it does not fit. Empty
+  // unless the scheme is HTTP(S) or WS(S).
+  [[nodiscard]] static std::string ArtifactUrl(const GURL& url, bool whole);
   // Keeps a navigation's renderer stack by DevTools ID until its request starts.
   bool NoteNavigationInitiator(std::string_view devtools_request_id,
                                std::uint32_t renderer_process_id,

@@ -175,6 +175,10 @@ they cannot hold.
 
 Each gap below is written once per thread and configuration. The per-thread
 counts take about 1.1 KiB, allocated at a thread's first armed dispatch or gap.
+A gap that a full ring refuses is held with its own thread, frame and time, and
+follows the next record of the process that the ring takes, or is written
+[before the ring closes](native-stream-end-v1.md#the-last-counts). Its thread may
+have ended by then.
 
 | Loss | Visible as |
 | --- | --- |

@@ -79,7 +79,8 @@ void ServiceWorkerAnswers() {
   // A browser that stops reading, before a chunk or while one waits for it,
   // does not hold the page's stream.
   const auto copied = [&] {
-    reb::NativeServiceWorkerAnswer next{.has_body = true};
+    reb::NativeServiceWorkerAnswer next;
+    next.has_body = true;
     page = reb::CopyNativeServiceWorkerStream(stream(), next);
     return next;
   };
@@ -105,7 +106,8 @@ void ServiceWorkerAnswers() {
   page = stream();
   auto kept = std::move(page);
   mojo::test_pipes_exhausted = true;
-  reb::NativeServiceWorkerAnswer none{.has_body = true};
+  reb::NativeServiceWorkerAnswer none;
+  none.has_body = true;
   page = reb::CopyNativeServiceWorkerStream(std::move(kept), none);
   assert(page.is_valid() && !none.body.is_valid());
   assert(!reb::OpenNativeServiceWorkerBody(none).is_valid());

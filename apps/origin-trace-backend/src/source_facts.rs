@@ -535,6 +535,8 @@ impl Report {
                 "candidates_of": page.candidates_of,
             },
             "offset": page.offset,
+            "next_offset": (total > page.offset.saturating_add(page.limit))
+                .then_some(page.offset + page.limit),
             "total": total,
             "rows": rows,
             "bindings": bindings,

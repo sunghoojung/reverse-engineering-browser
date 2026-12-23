@@ -11,6 +11,7 @@ mod body_fixtures;
 mod fixtures;
 mod queries;
 mod rows;
+mod stopped;
 
 struct Store {
     events: Vec<Value>,
@@ -96,6 +97,8 @@ fn request_index_ui_parity_golden() {
     push_stack_rows(&mut store);
     renderer_answered(&mut store);
     response_bodies(&mut store);
+    stopped::stopped(&mut store);
+    stopped::saved(&mut store);
     // A request a watch rule matched: the match is a child of its row.
     let initiated = store.push(
         41,
@@ -179,6 +182,8 @@ fn request_index_ui_parity_golden() {
         "q=get%20-cdn&invert=1&hide_internal=1",
         "failed=1",
         "third_party=1",
+        "third_party=1&failed=1",
+        "q=-larger-than:1",
         "hide_internal=1",
         "from_ns=5000000&to_ns=12000000",
         "q=example&from_ns=20000000&hide_internal=1",
@@ -197,7 +202,14 @@ fn request_index_ui_parity_golden() {
     let mut events = store.events.clone();
     crate::event_query::annotate_events(&mut events);
     crate::debugger_observation::annotate(&mut events);
-    let golden = json!({"events": events, "rows": document["requests"].take(),
+    // Rows that name their loader kind, as every current capture does.
+    let tabs = document["facets"]["tabs"].as_array().unwrap();
+    let pages: Vec<_> = tabs
+        .iter()
+        .filter(|tab| ["13", "14", "15"].contains(&tab["tab_id"].as_str().unwrap()))
+        .map(|tab| json!([tab["tab_id"], tab["page"]]))
+        .collect();
+    let golden = json!({"pages": pages, "events": events, "rows": document["requests"].take(),
         "orders": orders.into_iter().collect::<serde_json::Map<_, _>>(),
         "searches": searches.into_iter().collect::<serde_json::Map<_, _>>(),
         "filters": filters.into_iter().collect::<serde_json::Map<_, _>>()});

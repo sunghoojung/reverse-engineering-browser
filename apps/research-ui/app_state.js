@@ -73,6 +73,8 @@
         sourceWasmFind: null,
         // A line asked for on another page, scrolled to once it mounts.
         sourcePagedReveal: null,
+        // The reader's place, kept until the page of a layout that shows it is read.
+        sourcePlace: null,
         // The Find counting over the selected document, and the hex page shown last.
         sourceFind: null,
         sourceHexPage: null,

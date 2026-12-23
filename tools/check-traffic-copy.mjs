@@ -17,7 +17,7 @@ const server = createServer((request, response) => {
   const chunks = [];
   request.on('data', chunk => chunks.push(chunk));
   request.on('end', () => {
-    received.push({method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks)});
+    received.push({method: request.method, url: request.url, headers: request.headers, raw: request.rawHeaders, body: Buffer.concat(chunks)});
     response.end('ok');
   });
 });
@@ -108,6 +108,21 @@ const literal = {_reb: {hop: 0}, request: {method: 'GET', url: `${origin}/list?i
   await shell(trafficCurl(literal));
   assert.deepEqual(received.map(sent => [sent.url, sent.headers['x-empty']]), [['/list?ids[]=1&set={a,b}', '']]);
 }
+
+// A request may send a header more than once, in any casing. curl sends each
+// line again; fetch joins the values of one name, as its own Headers do.
+const repeated = {_reb: {hop: 0}, request: {method: 'GET', url: `${origin}/repeated`, headers: [header('X-Tag', 'one'), header('Accept', '*/*'),
+  header('x-tag', 'two, three'), header('X-Tag', 'one'), header('Cookie', 'a=1'), header('Cookie', 'b=2')]}};
+{
+  const [viaCurl, viaFetch] = await run(repeated);
+  const lines = (sent, name) => sent.raw.flatMap((field, index) => index % 2 === 0 && field.toLowerCase() === name ? [sent.raw[index + 1]] : []);
+  assert.deepEqual(lines(viaCurl, 'x-tag'), ['one', 'two, three', 'one'], 'curl sends every line of a repeated header');
+  assert.deepEqual(lines(viaCurl, 'cookie'), ['a=1', 'b=2']);
+  assert.equal(viaFetch.headers['x-tag'], 'one, two, three, one', 'fetch sends every value of a repeated header, in order');
+  assert.equal(viaFetch.headers.cookie, 'a=1; b=2');
+}
+assert.equal(trafficFetch(get), `fetch("${origin}/plain", {\n  "method": "GET",\n  "headers": [\n    ["Accept", "*/*"]\n  ]\n});`);
+assert.match(trafficFetch({request: {method: 'GET', url: origin, headers: []}}), /"headers": \[\]\n/);
 
 // Bytes that are not text go through the shell's base64 decoder into stdin.
 const bytes = Buffer.from([0, 1, 2, 255, 254, 10, 13, 39, 34]);

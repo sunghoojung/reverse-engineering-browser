@@ -287,6 +287,8 @@ fn filtering_and_paging_over_a_large_selection_hold_only_one_window() {
     let rows = later["pages"]["in"]["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 64);
     assert_eq!(rows[0]["ids"]["sequence_number"], "10001");
+    assert_eq!(later["pages"]["in"]["returned"], 64);
+    assert_eq!(later["pages"]["in"]["next_offset"], 10_064);
     assert_eq!(later["counts"]["in"]["total"], LINKS);
     let filtered = page(
         &fixture,
@@ -366,6 +368,9 @@ fn assert_pages_are_slices(fixture: &Fixture, raw: &str) {
                     let expected: Vec<Value> =
                         list(key).iter().skip(offset).take(limit).cloned().collect();
                     assert_eq!(answered["returned"], expected.len(), "{raw} {key}");
+                    let next = offset + expected.len();
+                    let next = (next < list(key).len()).then_some(next);
+                    assert_eq!(answered["next_offset"], json!(next), "{raw} {key}");
                     assert_eq!(answered["rows"], Value::Array(expected), "{raw} {key}");
                 }
             }
@@ -461,12 +466,47 @@ fn a_page_its_deadline_cut_short_says_so() {
     assert_eq!(cut["pages"]["out"]["returned"], 1);
     assert_eq!(cut["coverage"]["status"], "partial");
     assert_eq!(cut["coverage"]["reason"], "scan-deadline");
+    // Its next page begins at the row it lacks.
+    assert_eq!(whole["pages"]["out"]["next_offset"], Value::Null);
+    assert_eq!(cut["pages"]["out"]["next_offset"], 1);
     // The next answer is not marked by the one that ran out of time.
     assert_eq!(read(Instant::now() + SCAN_DEADLINE), whole);
     // Nor is it held to the totals of a first page that did.
     cursors.clear();
     assert_ne!(read(Instant::now())["counts"], whole["counts"]);
     assert_eq!(read(Instant::now() + SCAN_DEADLINE), whole);
+}
+
+#[test]
+fn a_list_its_deadline_left_uncounted_is_still_walked_to_its_end() {
+    let mut events: Vec<Value> = (1..=5_000)
+        .map(|sequence| event(sequence, json!({"request_id": "6"})))
+        .collect();
+    for sequence in [1, 5, 4_900] {
+        events[sequence as usize - 1] = event(sequence, json!({"request_id": "5"}));
+    }
+    let fixture = fixture(&events, &[]);
+    let cursors = Cursors::default();
+    let mut deadline = Instant::now();
+    let mut next = json!(0);
+    let mut walked = Vec::new();
+    while let Some(offset) = next.as_u64() {
+        let query = query(&format!(
+            "kind=request&session_id=7&process_id=42&sequence_number=1&request_id=5&limit=1&offset={offset}"
+        ));
+        let cancel = AtomicBool::new(false);
+        let answer = run_until(deadline, &query, &fixture.stores, &cursors, None, &cancel).unwrap();
+        assert_eq!(answer["counts"]["out"]["matching"], 1);
+        let page = &answer["pages"]["out"];
+        walked.extend(page["rows"].as_array().unwrap().clone());
+        next = page["next_offset"].clone();
+        deadline = Instant::now() + SCAN_DEADLINE;
+    }
+    let walked: Vec<_> = walked
+        .iter()
+        .map(|row| row["ids"]["sequence_number"].as_str().unwrap())
+        .collect();
+    assert_eq!(walked, ["5", "4900"]);
 }
 
 #[test]

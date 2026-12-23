@@ -3,8 +3,9 @@
 //! each child module holds one part of the projection.
 // Child modules call several of these as `super::name`.
 use super::{
-    ExchangeRequest, Operation, bounded_http_error, exchange, ignored_filters, missing_parameter,
-    read_only_eligible, reference_target, resolve, schema_validator,
+    CompletedExchange, ExchangeRequest, MEMORY_RESPONSE_BYTES, Operation, bounded_http_error,
+    exchange, ignored_filters, missing_parameter, read_only_eligible, reference_target, resolve,
+    schema_validator,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

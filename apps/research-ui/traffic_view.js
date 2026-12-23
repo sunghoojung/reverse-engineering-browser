@@ -279,16 +279,14 @@ function trafficBytesLabel(bytes) {
   return `${value < 100 ? value.toFixed(1) : Math.round(value)} ${unit}`;
 }
 
-// Transferred is the terminal record's encoded_data_length, resource its decoded_body_length.
+// Transferred is the terminal record's encoded_data_length, resource its
+// decoded_body_length. A request stopped after its response began has no
+// transferred length, and as its resource what had arrived (requestSizes).
 function trafficSizeCell(request) {
   const exact = value => `${value.toLocaleString('en-US')} ${value === 1 ? 'byte' : 'bytes'}`;
-  let transfer = Number.isSafeInteger(request?.transferSize) ? request.transferSize : null;
-  let resource = Number.isSafeInteger(request?.resourceSize) ? request.resourceSize : null;
-  // A cancelled request ends with zero lengths whatever had arrived, so its
-  // retained body, when it has one, says how much did.
-  const arrived = request?.failed && !transfer && !resource
-    ? Number(request.responseBodyIndex?.captured_length ?? request.responseBody?.capturedLength ?? 0) : 0;
-  if (arrived > 0) [transfer, resource] = [null, arrived];
+  const transfer = Number.isSafeInteger(request?.transferSize) ? request.transferSize : null;
+  const resource = Number.isSafeInteger(request?.resourceSize) ? request.resourceSize : null;
+  const stopped = transfer === null && Boolean(request?.failed || request?.interrupted);
   const served = request?.memoryCache ? '(memory cache)' : request?.fromServiceWorker ? '(service worker)'
     : request?.fromCache ? '(disk cache)' : null;
   const notes = {'(memory cache)': request?.staticData
@@ -296,10 +294,10 @@ function trafficSizeCell(request) {
     : 'Served from the memory cache: Blink reused a resource it held, so no request was made.',
   '(service worker)': 'Served by a service worker.', '(disk cache)': 'Served from the HTTP cache.'};
   const lines = [served ? notes[served] : '',
-    arrived > 0 ? 'Transferred: not recorded, because the request ended early.'
+    stopped ? 'Transferred: not recorded, because the request ended early.'
       : transfer === null ? 'Transferred: no completion record.' : `Transferred: ${exact(transfer)}.`,
-    arrived > 0 ? `Resource: ${exact(arrived)} arrived before it did.`
-      : resource === null ? 'Resource: not recorded.' : `Resource: ${exact(resource)}.`].filter(Boolean);
+    resource === null ? 'Resource: not recorded.'
+      : stopped ? `Resource: ${exact(resource)} arrived before it did.` : `Resource: ${exact(resource)}.`].filter(Boolean);
   return {transfer: served ?? (transfer === null ? '—' : trafficBytesLabel(transfer)), served: Boolean(served),
     resource: resource === null ? '' : trafficBytesLabel(resource), title: lines.join('\n')};
 }
@@ -328,10 +326,12 @@ function trafficInitiatorFrame(request) {
     `${frame.function_name ? ` in ${frame.function_name}` : ''}. The Initiator tab shows the call stack.`};
 }
 
-// Every net error with its code, as NAME-CODE: the list chrome://network-errors
-// shows in Chromium 156, and ABORTED, which that page leaves out.
+// Every net error with its code, as NAME-CODE: net/base/net_error_list.h of
+// Chromium 157.0.8103.79, the version browser/config pins, and the one Brave adds
+// to it, -10004. A new pin needs that version's list
+// (tools/origin-trace-debugger-check/traffic-requests.mjs).
 const TRAFFIC_NET_ERRORS = new Map(`
-  FAILED-2 ABORTED-3 INVALID_ARGUMENT-4 INVALID_HANDLE-5 FILE_NOT_FOUND-6 TIMED_OUT-7 FILE_TOO_BIG-8 UNEXPECTED-9 ACCESS_DENIED-10 NOT_IMPLEMENTED-11
+  IO_PENDING-1 FAILED-2 ABORTED-3 INVALID_ARGUMENT-4 INVALID_HANDLE-5 FILE_NOT_FOUND-6 TIMED_OUT-7 FILE_TOO_BIG-8 UNEXPECTED-9 ACCESS_DENIED-10 NOT_IMPLEMENTED-11
   INSUFFICIENT_RESOURCES-12 OUT_OF_MEMORY-13 UPLOAD_FILE_CHANGED-14 SOCKET_NOT_CONNECTED-15 FILE_EXISTS-16 FILE_PATH_TOO_LONG-17 FILE_NO_SPACE-18
   FILE_VIRUS_INFECTED-19 BLOCKED_BY_CLIENT-20 NETWORK_CHANGED-21 BLOCKED_BY_ADMINISTRATOR-22 SOCKET_IS_CONNECTED-23
   UPLOAD_STREAM_REWIND_NOT_SUPPORTED-25 CONTEXT_SHUT_DOWN-26 BLOCKED_BY_RESPONSE-27 CLEARTEXT_NOT_PERMITTED-29 BLOCKED_BY_CSP-30 BLOCKED_BY_ORB-32
@@ -384,6 +384,7 @@ const TRAFFIC_NET_ERRORS = new Map(`
   DNS_SECURE_PROBE_RECORD_INVALID-814 DNS_CACHE_INVALIDATION_IN_PROGRESS-815 DNS_FORMAT_ERROR-816 DNS_SERVER_FAILURE-817 DNS_NOT_IMPLEMENTED-818
   DNS_REFUSED-819 DNS_OTHER_FAILURE-820 DNS_DIRECT_ONLY-821 BLOB_INVALID_CONSTRUCTION_ARGUMENTS-900 BLOB_OUT_OF_MEMORY-901 BLOB_FILE_WRITE_FAILED-902
   BLOB_SOURCE_DIED_IN_TRANSIT-903 BLOB_DEREFERENCED_WHILE_BUILDING-904 BLOB_REFERENCED_BLOB_BROKEN-905 BLOB_REFERENCED_FILE_UNAVAILABLE-906
+  ENS_OFFCHAIN_LOOKUP_NOT_SELECTED-10004
 `.trim().split(/\s+/).map(entry => [entry.slice(entry.lastIndexOf('-')), entry.slice(0, entry.lastIndexOf('-'))]));
 // What the usual ones mean. Any other reads as its own name in words.
 const TRAFFIC_NET_ERROR_WORDS = Object.freeze({'-2': 'the network stack gave no specific reason', '-3': 'the request was cancelled',

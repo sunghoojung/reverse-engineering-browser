@@ -68,6 +68,53 @@
         "omitted_results": {"type": "integer", "minimum": 0}
       },
       "description": "Optional view metadata outside the stored document digest, present in producer 1.11.0 and later when a read asks for view=findings. results then lists only failed results and those with a candidate or likely-vm tier, and omitted_results counts the tier-none results left out. The full document, or the selection without the view, lists them. summary still counts every result of the document or selection."
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "offset",
+        "limit",
+        "totals",
+        "next_offset"
+      ],
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "totals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "results"
+          ],
+          "properties": {
+            "results": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The results of the whole selection or view."
+            }
+          }
+        },
+        "next_offset": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "The offset of the next page, null once the last result is listed."
+        }
+      },
+      "description": "Optional page metadata outside the stored document digest, present when a read asks for offset or limit. results then holds that page of the selected or viewed results; summary still counts every one of them."
+    },
+    "store_changed": {
+      "const": true,
+      "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are. Outside the stored document digest."
     }
   },
   "$defs": {

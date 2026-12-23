@@ -150,6 +150,16 @@ async fn a_folder_that_takes_no_file_is_named_and_the_evidence_stays() {
     assert_eq!(answer["code"], "storage_failed", "{answer}");
     mode(&artifacts, 0o700);
     assert_eq!(server.get("/api/analysis/vm").await.status(), 200);
+    // A derived document no file can replace does not take the analysis along.
+    let derived = artifacts.join("analysis/vm-opcode-workspace-v2.json");
+    std::fs::remove_file(&derived).unwrap();
+    std::fs::create_dir_all(derived.join("kept")).unwrap();
+    server.file("events.jsonl", &jsonl(&[metadata_event(1)]));
+    assert_eq!(server.get("/api/analysis/vm").await.status(), 200);
+    let route = "/api/analysis/vm/opcodes";
+    let error = failed(&server, route, route, "storage_failed").await;
+    assert!(error.contains("workspace is unavailable: "), "{error}");
+    assert!(error.contains("Move it aside"), "{error}");
 
     let names = json!({"action":"set_wasm_annotations","sha256":artifact["sha256"],
         "entries":[{"function":0,"name":"start"}]});

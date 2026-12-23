@@ -609,3 +609,43 @@ async fn health_names_the_oldest_unanswered_call_while_every_slot_is_held() {
             "streaming":0,"oldest_streaming":null})
     );
 }
+
+/// A call that waits for the VM analysis on purpose takes no reader slot: more
+/// of them than there are slots all say how far it is while every slot is held,
+/// and once it runs it is one read, however many wait for it.
+#[tokio::test]
+async fn waiting_for_the_vm_analysis_takes_no_reader_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let mut options = Options::parse_from(["origin-trace-backend"]);
+    options.store = root.path().join("events.jsonl");
+    options.artifacts = root.path().join("artifacts");
+    options.api_collection = root.path().join("collection.json");
+    options.local_analyst = root.path().join("analyst.json");
+    options.analyst_runner = Some(std::env::current_exe().unwrap());
+    let app = App::new(options, 80).await;
+    let slots = app.io.clone().acquire_many_owned(4).await.unwrap();
+    let ask = |wait: &str| {
+        let request = Request::builder()
+            .uri(format!("/api/analysis/vm/opcodes?wait_ms={wait}"))
+            .header("host", "127.0.0.1")
+            .body(Body::empty())
+            .unwrap();
+        let app = app.clone();
+        tokio::spawn(async move { handle(State(app), request).await.status() })
+    };
+    let waiting: Vec<_> = (0..8).map(|_| ask("100")).collect();
+    for call in waiting {
+        let status = tokio::time::timeout(Duration::from_secs(30), call).await;
+        assert_eq!(status.expect("a bounded wait ends").unwrap(), 202);
+    }
+    let waiting: Vec<_> = (0..8).map(|_| ask("60000")).collect();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(slots);
+    // One slot is the analysis; none of the calls that wait for it has another.
+    assert!(app.io.available_permits() >= 3);
+    for call in waiting {
+        assert_eq!(call.await.unwrap(), 200);
+    }
+    assert_eq!(app.io.available_permits(), 4);
+    app.stop().await;
+}

@@ -28,37 +28,31 @@ impl Server {
         Self::start_on(0)
     }
     pub(crate) fn start_on(port: u16) -> Self {
-        Self::start_config(port, None, None)
+        Self::start_config(port, None, &[])
     }
     /// A backend that serves the pausing debugger through this peer socket.
     pub(crate) fn start_with_debugger(socket: &std::path::Path) -> Self {
-        Self::start_config(0, None, Some(socket))
+        Self::start_with_args(&[
+            "--native-debugger-socket".into(),
+            socket.display().to_string(),
+        ])
+    }
+    /// A backend that parses JavaScript with this worker.
+    pub(crate) fn start_with_worker(worker: &std::path::Path) -> Self {
+        Self::start_with_args(&["--deobfuscator".to_owned(), worker.display().to_string()])
+    }
+    pub(crate) fn start_with_args(arguments: &[String]) -> Self {
+        Self::start_config(0, None, arguments)
     }
     pub(crate) fn start_config(
         port: u16,
         active_endpoint: Option<&std::path::Path>,
-        debugger_socket: Option<&std::path::Path>,
-    ) -> Self {
-        let command = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
-        Self::launch(command, port, active_endpoint, debugger_socket)
-    }
-    /// A backend that parses JavaScript with this worker.
-    pub(crate) fn start_with_worker(worker: &std::path::Path) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
-        command.arg("--deobfuscator").arg(worker);
-        Self::launch(command, 0, None, None)
-    }
-    fn launch(
-        mut command: Command,
-        port: u16,
-        active_endpoint: Option<&std::path::Path>,
-        debugger_socket: Option<&std::path::Path>,
+        arguments: &[String],
     ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let endpoint = root.path().join("endpoint");
-        if let Some(socket) = debugger_socket {
-            command.arg("--native-debugger-socket").arg(socket);
-        }
+        let mut command = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
+        command.args(arguments);
         if let Some(active_endpoint) = active_endpoint {
             command
                 .arg("--active-endpoint-file")

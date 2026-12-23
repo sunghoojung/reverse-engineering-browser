@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     error::{Error, Result, check_cancelled},
+    list_page::ListPage,
     wasm,
     wasm_annotations::Names,
 };
@@ -84,6 +85,7 @@ pub(crate) fn function_graph_to<O: Out>(
     id: &str,
     function: u32,
     analyst: Option<&Names>,
+    page: Option<ListPage>,
     cancelled: &AtomicBool,
     open: impl FnOnce() -> O,
 ) -> Result<O> {
@@ -150,6 +152,7 @@ pub(crate) fn function_graph_to<O: Out>(
                     imported_tags,
                     body: &body,
                     members: &members,
+                    page,
                 };
                 return graph.write(cancelled, open);
             }
@@ -197,6 +200,8 @@ struct Function<'a> {
     imported_tags: u32,
     body: &'a wasmparser::FunctionBody<'a>,
     members: &'a [(&'static str, Value)],
+    /// The blocks, edges and rows the document lists; all without one.
+    page: Option<ListPage>,
 }
 
 impl Function<'_> {
@@ -250,9 +255,15 @@ impl Function<'_> {
             graph.edges.len(),
             serde_json::to_string(&EDGE_KINDS).expect("JSON strings"),
         );
+        let shown = |position: usize| self.page.is_none_or(|page| page.holds(position));
+        let first_shown = self.page.map_or(0, |page| page.offset);
         let mut first_row = 0u32;
         for (block, (&leader, &rows)) in graph.leaders.iter().zip(&row_counts).enumerate() {
-            if block > 0 {
+            if !shown(block) {
+                first_row += rows;
+                continue;
+            }
+            if block > first_shown {
                 w.text.push(',');
             }
             let next = graph.leaders.get(block + 1).copied();
@@ -271,7 +282,10 @@ impl Function<'_> {
         }
         w.text.push_str("],\"edges\":[");
         for (position, (from, to, kind, label)) in graph.edges.iter().enumerate() {
-            if position > 0 {
+            if !shown(position) {
+                continue;
+            }
+            if position > first_shown {
                 w.text.push(',');
             }
             let _ = write!(
@@ -293,7 +307,13 @@ impl Function<'_> {
             }
         }
         w.text.push_str("],\"rows\":\"");
+        let mut position = 0usize;
         let written = each_row(self.body, &decoded, &graph, true, |_, offset, text| {
+            position += 1;
+            // The answer has begun, so only its reader leaving stops it.
+            if !shown(position - 1) {
+                return true;
+            }
             let _ = write!(w.text, "{offset:x} ");
             escape_into(&mut w.text, text);
             w.text.push_str("\\n");
@@ -307,6 +327,14 @@ impl Function<'_> {
             "\",\"row_count\":{first_row},\"omissions\":{},\"limits\":{{\"max_body_bytes\":{MAX_BODY_BYTES}}},\"notice\":\"Declared static control flow. Reachable here is not observed execution, and a complete drawing is not a proof.\"",
             serde_json::to_string(&omissions).expect("JSON strings"),
         );
+        if let Some(page) = self.page {
+            let totals = [
+                ("blocks", blocks),
+                ("edges", graph.edges.len()),
+                ("rows", first_row as usize),
+            ];
+            let _ = write!(w.text, ",\"page\":{}", page.describe(&totals));
+        }
         for (key, value) in self.members {
             w.text.push(',');
             w.text

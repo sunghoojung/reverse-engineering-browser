@@ -1215,8 +1215,9 @@ stream of them lost a word. Six hold every input, one of them with a dedicated
 worker, whose stream followed these rules. The seventh compiles Wasm: its
 promises were settled with a `WebAssembly.Module` and an `Instance`, which
 version 2 cannot name, so it reads as not holding every input. Version 3 names
-them; it has run in V8's own tests and in no browser yet. No replay has played
-a stream of a browser. The measurements below are from V8's own tests.
+them; it has run in V8's own tests and in no browser yet. All seven have been
+[replayed](../docs/product/replay-tool-v1.md#a-light-recording). The measurements
+below are from V8's own tests.
 
 A light stream is what V8 writes with `--js-flags=--reb-recording-inputs`, which
 a session gets from `light_recording`. It holds what came into the page's code
@@ -1317,8 +1318,11 @@ cannot see them happen in optimized code:
   terminated;
 - racing accesses to memory shared with another thread. The stream marks the
   moment the memory is shared (`host_read` kind 7) and the claim ends there;
-- workers have streams of their own by the same rules, but no test has replayed
-  one.
+- where a microtask of the embedder ends: `task_end` is not in a light stream. A
+  replay takes what the embedder did as part of it until page code runs that was
+  behind it in the queue.
+
+Workers have streams of their own by the same rules.
 
 **What a page can still time.** A call of the embedder takes longer while it is
 recorded, and more so with the size of the values that cross and of the buffers the

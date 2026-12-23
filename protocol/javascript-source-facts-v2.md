@@ -70,7 +70,8 @@ region, plus:
 - `table`: `scopes`, `bindings`, `callables`, `regions`, `operations` or
   `frontiers`
 - `offset` (default 0) and `limit` (1 to 1,000, default 100) select the page;
-  `total` counts every row the filter selects, not only the page
+  `total` counts every row the filter selects, not only the page, and
+  `next_offset` starts the next one, null at the last row
 - `binding_id` and `kind` filter operations: those whose admitted lexical
   target names that binding, exact or as one of several duplicate-declaration
   candidates, and those of one operation kind

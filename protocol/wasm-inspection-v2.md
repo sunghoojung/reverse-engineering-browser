@@ -213,7 +213,11 @@ section, then exports. It reads section framing and decodes no instruction.
 `wasm-block-graph-v1` for one defined function, using the same decoder as
 inspection. The native app forwards both routes to its bundled backend, and
 `origin-trace-wasm --functions` and `--graph-function N` print the same
-documents. The OpenAPI schema defines both documents. Any other query
+documents. The OpenAPI schema defines both documents. Both take `offset` and
+`limit` for one page: `page` gives each list's total and `next_offset`, null
+when every list has ended, and the graph applies them to its blocks, edges and
+rows alike, so indexes into a list count from the start of the whole list.
+Without them the document is whole. Any other query
 parameter is refused, and an imported or undefined index returns 404. A function
 is decoded only when requested; nothing retains a whole-module graph.
 

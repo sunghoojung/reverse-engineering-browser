@@ -25,6 +25,10 @@ pub(crate) fn refused(path: &Path, done: &str, error: std::io::Error) -> Error {
             "permission denied. Give your user write access to the file and its folder, then repeat the call."
                 .to_owned()
         }
+        ErrorKind::IsADirectory | ErrorKind::NotADirectory => {
+            "a folder is where the file goes, or a file where its folder is. Move it aside, then repeat the call."
+                .to_owned()
+        }
         _ => format!("{error}. Repeat the call."),
     };
     Error::storage(format!(

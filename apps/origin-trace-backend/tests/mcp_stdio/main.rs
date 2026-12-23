@@ -6,6 +6,7 @@ mod agent_sessions;
 mod annotations_at_scale;
 mod content_boundary;
 mod debugger_observations;
+mod large_session;
 mod live_endpoint;
 mod native_debugger;
 mod openapi_projection;

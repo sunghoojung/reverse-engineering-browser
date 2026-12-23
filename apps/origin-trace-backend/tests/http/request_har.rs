@@ -285,6 +285,16 @@ async fn request_har_carries_every_retained_body_and_names_the_rest() {
     assert_eq!(reasons(entry, "response_body"), ["source_artifact_missing"]);
     assert!(entry["response"]["content"]["comment"].is_string());
 
+    // Pages of rows that miss parts are not complete either, and still hold
+    // every row between them.
+    let (mut paged, mut next) = (Vec::new(), Some(0));
+    while let Some(offset) = next {
+        let page = archive(&server, &format!("offset={offset}&limit=3")).await;
+        paged.extend(page["entries"].as_array().unwrap().clone());
+        next = page["_reb"]["page"]["next_offset"].as_u64();
+    }
+    assert_eq!(&json!(paged), &log["entries"]);
+
     // The log counts each part and reason, and is not complete.
     let summary = &log["_reb"];
     assert_eq!(summary["complete"], false);
@@ -510,4 +520,66 @@ async fn exports_whose_clients_stop_reading_leave_their_places_to_others() {
     for export in stopped {
         assert!(export.bytes().await.unwrap() == whole);
     }
+}
+
+/// HAR readers drop or misread an entry whose `httpVersion` they do not know:
+/// it holds one in the form HAR 1.2 shows, and `_reb.protocol` only what was
+/// captured. Empty is what browsers write when nothing says the version.
+#[tokio::test]
+async fn an_entry_names_an_http_version_a_har_reader_knows() {
+    let mut store = Store::default();
+    // Byte 8 is the scheme: 1 is http, 2 https.
+    let target = |scheme: u8| {
+        let mut out = vec![0u8; 128];
+        (out[0], out[2], out[4], out[8], out[12]) = (2, 128, 1, scheme, b'/');
+        out
+    };
+    let mut answered = |request: u64, scheme: u8, mime: &[u8]| {
+        let start = store.start(request, "GET", 0);
+        store.event(request, "request_target", start, &target(scheme), json!({}));
+        store.finish(request, start, mime, 0, b"");
+    };
+    answered(17, 2, b"text/html; protocol=h2");
+    answered(18, 2, b"text/html; protocol=h3");
+    answered(19, 1, b"text/html; protocol=http/1.1");
+    // Chromium writes `unknown` where nothing was negotiated.
+    answered(20, 1, b"text/html; protocol=unknown");
+    answered(21, 2, b"text/html; protocol=unknown");
+    for (request, scheme) in [(22, 1), (23, 2)] {
+        let start = store.start(request, "GET", 0);
+        store.event(request, "request_target", start, &target(scheme), json!({}));
+        let set = json!({"error_code": -102});
+        store.event(request, "request_failed", start, b"", set);
+    }
+    // A redirect's record has no protocol: https may have spoken any.
+    let start = store.start(24, "GET", 0);
+    store.event(24, "request_target", start, &target(2), json!({}));
+    let set = json!({"status_code": 302});
+    let hop = store.event(24, "request_redirected", start, b"GET example.test", set);
+    store.event(24, "request_target", hop, &target(2), json!({}));
+    store.finish(24, hop, b"text/html; protocol=h2", 0, b"");
+
+    let server = Server::start().await;
+    store.write(&server);
+    let log = archive(&server, "").await;
+    let named = |request: u64| -> Vec<(Value, Value, Value)> {
+        entries(&log, request)
+            .iter()
+            .map(|entry| {
+                let version = |side: &str| entry[side]["httpVersion"].clone();
+                let protocol = entry["_reb"]["protocol"].clone();
+                (version("request"), version("response"), protocol)
+            })
+            .collect()
+    };
+    let same = |version: &str, protocol: Value| (json!(version), json!(version), protocol);
+    assert_eq!(named(17), [same("HTTP/2", json!("h2"))]);
+    assert_eq!(named(18), [same("HTTP/3", json!("h3"))]);
+    assert_eq!(named(19), [same("HTTP/1.1", json!("http/1.1"))]);
+    assert_eq!(named(20), [same("HTTP/1.1", Value::Null)]);
+    assert_eq!(named(21), [same("HTTP/1.1", Value::Null)]);
+    assert_eq!(named(22), [same("HTTP/1.1", Value::Null)]);
+    assert_eq!(named(23), [same("", Value::Null)]);
+    let redirected = [same("", Value::Null), same("HTTP/2", json!("h2"))];
+    assert_eq!(named(24), redirected);
 }

@@ -339,18 +339,8 @@
       // The status bar follows the caret and the selection in the mounted source text.
       function syncSourceSelection() {
         const editor = state.sourceEditorView, selection = globalThis.getSelection?.();
-        const point = (node, offset) => {
-          const text = (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.('.source-text');
-          if (!editor || !text || !elements.sourceCode.contains(text)) return null;
-          const prefix = document.createRange();
-          prefix.setStart(text, 0);
-          prefix.setEnd(node, offset);
-          const row = text.closest('.source-line'), line = Number(row.dataset.localLine);
-          const column = Number(row.dataset.columnStart ?? 0) + prefix.toString().length, start = sourceDocumentOffset(editor.index, line);
-          return start === null ? null : {line, column, offset: start + column};
-        };
-        const anchor = selection?.rangeCount ? point(selection.anchorNode, selection.anchorOffset) : null;
-        const focus = anchor ? point(selection.focusNode, selection.focusOffset) : null;
+        const anchor = selection?.rangeCount ? sourceTextPoint(editor, selection.anchorNode, selection.anchorOffset) : null;
+        const focus = anchor ? sourceTextPoint(editor, selection.focusNode, selection.focusOffset) : null;
         const length = focus ? Math.abs(focus.offset - anchor.offset) : 0;
         elements.sourceSelection.hidden = !length;
         elements.sourceSelection.textContent = length ? `${length} selected` : '';
@@ -474,6 +464,11 @@
         if (source) state.sourceFormatChoices.set(sourceIdentity(source), state.sourceFormatted);
         if (state.sourceFormatted) sourceFormatClient.forget(source);
         renderSources();
+      });
+      elements.sourceCode.addEventListener('keydown', sourceGutterKeydown);
+      elements.sourceCode.addEventListener('focusin', event => {
+        const gutter = event.target.closest?.('.source-gutter');
+        if (gutter) setSourceGutterStop(Number(gutter.closest('.source-line').dataset.localLine));
       });
       // A click selects the formatted token, whose characters are its raw range; the status bar then names that range.
       elements.sourceCode.addEventListener('click', event => {

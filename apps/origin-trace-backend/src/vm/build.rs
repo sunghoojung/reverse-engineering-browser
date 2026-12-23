@@ -2,7 +2,7 @@
 //! analyzes each artifact through the content cache, and assembles the
 //! analysis, opcode workspace and host links.
 use super::{
-    Documents,
+    Documents, Phase, Progress,
     artifact::{
         Analyzed, CONTENT_CACHE, Results, analyze_content, artifact_result,
         retain_handlerless_javascript_as_candidate, work_limited,
@@ -17,10 +17,14 @@ use std::{
     path::Path,
 };
 
-pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documents> {
+pub(super) fn build_documents(
+    root: &Path,
+    event_store: &Path,
+    progress: &Progress,
+) -> Result<Documents> {
     let capture_provenance = capture_mode::Provenance::read(root)?;
     let manifest_path = root.join("manifest.jsonl");
-    let manifest = input::manifest(&manifest_path, &capture_provenance)?;
+    let manifest = input::manifest(&manifest_path, &capture_provenance, progress)?;
     // An unreadable site file is the session summary's to report.
     let armed = js_dispatch_quiet::Armed::load(event_store, root)
         .ok()
@@ -29,6 +33,7 @@ pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documen
         event_store,
         &capture_provenance,
         &manifest.creators,
+        progress,
         armed.as_ref(),
     )?;
     let quiet = armed.map(|armed| {
@@ -89,7 +94,9 @@ pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documen
     // oldest content leaves first, so memory stays bounded when they do not.
     let mut contents = HashMap::<[String; 4], Analyzed>::new();
     let mut content_order = std::collections::VecDeque::new();
+    progress.start(Phase::Artifacts, manifest.analyzed);
     input::analyzed_artifacts(&manifest_path, manifest.length, |artifact| {
+        progress.advance(1);
         if !["javascript", "wasm"].contains(&artifact["kind"].as_str().unwrap_or("")) {
             return Ok(());
         }
@@ -235,6 +242,7 @@ pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documen
         }
         results.push(result)
     })?;
+    progress.start(Phase::Documents, 3);
     let native_js_sources = native_js_sources.into_inner();
     let mut omissions = omissions;
     // An operational worker failure is retryable, never derived evidence.
@@ -296,13 +304,16 @@ pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documen
     }
     let document = json!({"contract_version":1,"document_kind":"vm-analysis","producer":current_producer(),"profile_digest":digest(&profile)?,"profile":profile,"inputs":{"artifact_manifest_digest":manifest.digest,"event_store_digest":event_input.digest,"capture_provenance_digest":capture_provenance.digest},"capture_mode":capture_mode,"input_coverage":{"complete":omissions.is_empty(),"omissions":omissions},"summary":{"analyzed_artifacts":results.analyzed,"candidate_count":results.candidates,"likely_vm_count":results.likely_vm,"failed_count":results.failed,"mixed_count":mixed.len()},"mixed_findings":mixed});
     let document = results.spool.finish(document)?;
+    progress.advance(1);
     let opcode_workspace = crate::vm_opcode::document(document.head(), opcode_workspaces);
+    progress.advance(1);
     let host_links = opcode_workspace
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|workspace| {
             crate::vm_host_links::document(workspace, &artifacts, &events, &runtime_context)
         });
+    progress.advance(1);
     Ok(Documents {
         analysis: document,
         opcode_workspace,

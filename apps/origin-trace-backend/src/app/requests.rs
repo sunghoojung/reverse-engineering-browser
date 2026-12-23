@@ -7,7 +7,9 @@ use super::{App, CancelOnDrop, Query, streamed};
 use crate::{
     backend_map,
     error::{Error, Result},
-    event_query, evidence, request_cookies, request_har, request_headers, request_index,
+    event_query, evidence,
+    list_page::ListPage,
+    request_cookies, request_har, request_headers, request_index,
     request_stack::InitiatorFrames,
     validation,
 };
@@ -278,6 +280,7 @@ impl App {
                             store: &options.store,
                             artifacts: &options.artifacts,
                             credentials: request_headers::Credentials::Returned,
+                            page: None,
                             source_bodies: false,
                         },
                         |row, entries| {
@@ -464,7 +467,11 @@ impl App {
     ) -> Result<Response> {
         let etag;
         let value = {
-            q.only(&["session_id", "name", "credential_values"], &[])?;
+            q.only(
+                &["session_id", "name", "credential_values"],
+                &["offset", "limit"],
+            )?;
+            let page = q.page()?;
             let session = q.required("session_id")?.to_owned();
             q.number("session_id", None, 64, true)?;
             let credentials = q.credentials()?;
@@ -481,7 +488,7 @@ impl App {
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(
-                    "provenance:{}:{session}:{name}:{progress}:{}",
+                    "provenance:{}:{session}:{name}:{progress}:{}:{page:?}",
                     evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
                     credentials.name()
                 ),
@@ -547,6 +554,9 @@ impl App {
                 };
                 let drops = gaps.drops(&options.store, &session)?;
                 let mut document = fold.finish(&drops, &identities, &select);
+                if let Some(page) = page {
+                    page.cut(&mut document, &["set_by", "script", "sent_with"]);
+                }
                 document["coverage"] =
                     event_query::Coverage::located(indexed_to, store_end, caught_up, unreadable)
                         .to_json();
@@ -615,6 +625,7 @@ impl App {
         &self,
         query: request_index::RequestQuery,
         credentials: request_headers::Credentials,
+        page: Option<ListPage>,
     ) -> Result<Response> {
         let permit = self.exports.clone().try_acquire_owned().map_err(|_| {
             Error::new(
@@ -647,6 +658,7 @@ impl App {
                         store: &options.store,
                         artifacts: &options.artifacts,
                         credentials,
+                        page,
                         source_bodies: true,
                     },
                 );

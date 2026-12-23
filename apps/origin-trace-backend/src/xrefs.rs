@@ -414,12 +414,17 @@ fn document(query: &XrefQuery, entry: &Entry, rows: Rows) -> Value {
         if !query.directions.contains(&direction) {
             continue;
         }
+        let next = query.offset + rows.len() as u64;
+        // A full page of a list the deadline left uncounted can have more.
+        let more = entry.counts[direction.index()].matching > next
+            || (!entry.counted_all && rows.len() == query.limit);
         pages.insert(
             direction.key().to_owned(),
             json!({
                 "offset": query.offset,
                 "limit": query.limit,
                 "returned": rows.len(),
+                "next_offset": more.then_some(next),
                 "rows": rows,
             }),
         );

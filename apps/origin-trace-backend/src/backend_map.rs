@@ -479,10 +479,8 @@ impl Map {
                     .unwrap_or("GET")
                     .to_owned(),
                 status: response["status"].as_u64().unwrap_or(0),
-                protocol: response["httpVersion"]
-                    .as_str()
-                    .unwrap_or("")
-                    .to_ascii_lowercase(),
+                // Not `httpVersion`, which also names one the capture did not.
+                protocol: reb["protocol"].as_str().unwrap_or("").to_ascii_lowercase(),
                 mime,
                 address,
                 providers,

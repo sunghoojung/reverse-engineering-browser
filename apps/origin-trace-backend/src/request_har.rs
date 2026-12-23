@@ -25,6 +25,7 @@ use crate::artifact_lookup;
 use crate::error::{Error, Result};
 use crate::event_query::{self, EventFilter, RecordRange};
 use crate::gap_tally::GapTally;
+use crate::list_page::ListPage;
 use crate::request_headers::{self, Credentials, Drops};
 use crate::request_index::{self, SharedIndex};
 
@@ -34,7 +35,7 @@ mod stored;
 mod tests;
 
 use bodies::Gap;
-use stored::Entry;
+use stored::{Entry, bytes_within};
 
 const FORMAT: &str = "reb-request-har-v1";
 /// Rows read from the index under one lock, so a long export never holds it.
@@ -171,10 +172,9 @@ fn entries(
                     .rev()
                     .find(|block| block["source"] == "network" && block["headers"].is_array())
                     .or_else(|| {
-                        response
-                            .iter()
-                            .rev()
-                            .find(|block| block["source"] == "browser" && block["headers"].is_array())
+                        response.iter().rev().find(|block| {
+                            block["source"] == "browser" && block["headers"].is_array()
+                        })
                     })
             });
             let request_headers = har_headers(sent);
@@ -226,7 +226,8 @@ fn entries(
                 absent,
             ));
             // The final hop of a request that never got a response has none.
-            if !final_hop || !row["response_body"]["response_started"].is_null() {
+            let answered = !row["response_body"]["response_started"].is_null();
+            if !final_hop || answered {
                 let blocks = side(hop_blocks, "response");
                 gaps.extend(bodies::header_gaps(
                     "response_headers",
@@ -240,10 +241,13 @@ fn entries(
             ] {
                 gaps.extend(withheld(part, headers));
             }
+            // A redirect's record names no protocol of its own.
+            let protocol = final_hop.then(|| row["protocol"].as_str()).flatten();
+            let version = http_version(protocol, &url, final_hop && answered);
             let mut har_request = json!({
                 "method": hop_method,
                 "url": url,
-                "httpVersion": if final_hop { row["protocol"].as_str().unwrap_or("") } else { "" },
+                "httpVersion": version,
                 "cookies": cookies(&request_headers, "cookie"),
                 "headers": request_headers,
                 "queryString": query_string(&urls[index].0),
@@ -255,12 +259,7 @@ fn entries(
             // and one that changed it to GET dropped it.
             let resent = index == 0 || !matches!(hop_method.as_str(), "GET" | "HEAD");
             let body = resent.then(|| {
-                bodies::request_body(
-                    body_record(records, &hops[0]),
-                    &hop_method,
-                    artifacts,
-                    root,
-                )
+                bodies::request_body(body_record(records, &hops[0]), &hop_method, artifacts, root)
             });
             let body_state = body.as_ref().map_or("no_body", |body| body.state);
             let body_artifact = body.as_ref().and_then(|body| body.artifact.clone());
@@ -274,19 +273,20 @@ fn entries(
             });
             let mut response_body = None;
             let (content, body_case, response_artifact) = if final_hop {
-                let body =
-                    bodies::response_body(row, &hop_method, artifacts, root, source_bodies);
+                let body = bodies::response_body(row, &hop_method, artifacts, root, source_bodies);
                 let content = content(row, &body);
                 gaps.extend(body.gaps);
                 response_body = body.stored;
                 (content, row["response_body"]["case"].clone(), body.artifact)
             } else {
                 // The network stack discards a redirect's body unread.
-                (json!({"size": 0, "mimeType": ""}), json!("redirected"), None)
+                (
+                    json!({"size": 0, "mimeType": ""}),
+                    json!("redirected"),
+                    None,
+                )
             };
-            let redirect_url = next
-                .map(|_| urls[index + 1].0.clone())
-                .unwrap_or_default();
+            let redirect_url = next.map(|_| urls[index + 1].0.clone()).unwrap_or_default();
             let mut entry = json!({
                 "startedDateTime": iso_date(start),
                 "time": wait + receive,
@@ -294,7 +294,7 @@ fn entries(
                 "response": {
                     "status": status,
                     "statusText": "",
-                    "httpVersion": if final_hop { row["protocol"].as_str().unwrap_or("") } else { "" },
+                    "httpVersion": version,
                     "cookies": cookies(&response_headers, "set-cookie"),
                     "headers": response_headers,
                     "content": content,
@@ -316,6 +316,7 @@ fn entries(
                     "from_cache": final_hop && row["from_cache"] == true,
                     "from_service_worker": final_hop && row["from_service_worker"] == true,
                     "monotonic_time_ns": start.to_string(),
+                    "protocol": protocol,
                     "url_complete": url_complete,
                     "request_headers": block_state(sent, hop_blocks, "request"),
                     "response_headers": block_state(received, hop_blocks, "response"),
@@ -474,7 +475,10 @@ fn unlinked(
         .as_str()
         .and_then(|duration| duration.parse::<u64>().ok())
         .map_or(0.0, milliseconds);
-    let mut har_request = json!({"method": row["method"], "url": url, "httpVersion": "", "cookies": [], "headers": [],
+    let protocol = row["protocol"].as_str();
+    let answered = !row["response_body"]["response_started"].is_null();
+    let version = http_version(protocol, &url, answered);
+    let mut har_request = json!({"method": row["method"], "url": url, "httpVersion": version, "cookies": [], "headers": [],
         "queryString": query_string(&url), "headersSize": -1, "bodySize": request.size});
     if let Some(data) = request.post_data {
         har_request["postData"] = data;
@@ -483,13 +487,13 @@ fn unlinked(
         "startedDateTime": iso_date(start),
         "time": time,
         "request": har_request,
-        "response": {"status": row["status"].as_u64().unwrap_or(0), "statusText": "", "httpVersion": "",
+        "response": {"status": row["status"].as_u64().unwrap_or(0), "statusText": "", "httpVersion": version,
             "cookies": [], "headers": [], "content": content(row, &response),
             "redirectURL": "", "headersSize": -1, "bodySize": -1},
         "cache": {},
         "timings": {"send": 0, "wait": time, "receive": 0},
         "_reb": {"row_id": row["id"], "hop": 0, "hops": 0, "outcome": "unlinked",
-            "monotonic_time_ns": start.to_string(), "url_complete": url_gap.is_none(),
+            "monotonic_time_ns": start.to_string(), "protocol": protocol, "url_complete": url_gap.is_none(),
             "memory_cache": row["memory_cache"], "target_kind": row["target_kind"],
             "request_body": request.state, "request_body_artifact_id": request.artifact,
             "response_body": case, "response_body_artifact_id": response.artifact,
@@ -500,6 +504,33 @@ fn unlinked(
         request_body: request.stored,
         response_body: response.stored,
     }
+}
+
+/// The `httpVersion` of an entry, in the form HAR 1.2 shows and Firefox writes,
+/// which readers know where they drop or misread `h2`. A response names what TLS
+/// or QUIC negotiated. Chromium speaks only HTTP/1.x without a negotiation, so a
+/// response that names nothing, and any request to an `http:` URL, is
+/// `HTTP/1.1`: the capture has no status line, so an HTTP/1.0 answer reads the
+/// same, and `_reb.protocol` is null. It is empty, as browsers write it, when
+/// nothing says which version was spoken.
+fn http_version(protocol: Option<&str>, url: &str, answered: bool) -> String {
+    let unnegotiated = match url.split_once("://") {
+        Some(("http" | "ws", _)) => true,
+        Some(("https" | "wss", _)) => answered,
+        // A host without its scheme, from a session that kept no targets.
+        None => answered && !url.starts_with("data:"),
+        Some(_) => false,
+    };
+    match protocol {
+        Some("http/1.0") => "HTTP/1.0",
+        Some("http/1.1") => "HTTP/1.1",
+        Some("h2") => "HTTP/2",
+        Some("h3") => "HTTP/3",
+        Some(name) => name,
+        None if unnegotiated => "HTTP/1.1",
+        None => "",
+    }
+    .to_owned()
 }
 
 /// The URL a row shows, with a target past 116 bytes read from the artifact
@@ -804,19 +835,31 @@ pub struct Export<'a> {
     pub store: &'a Path,
     pub artifacts: &'a Path,
     pub credentials: Credentials,
+    /// The rows an answer in pages holds; every row without one.
+    pub page: Option<ListPage>,
     /// Whether a script or Wasm response is read from its source artifact. The
     /// backend map reads each distinct script itself, once.
     pub source_bodies: bool,
 }
 
-/// Writes the whole archive of `rows`, in their order, with one row's records
-/// and one piece of a body in memory at a time. The archive is valid JSON
-/// however it ends: a failure after the first byte closes it with
+/// A page ends before the row that would take its entries past this, unless
+/// that is its first row: rows differ by their bodies from hundreds of bytes
+/// to megabytes, so a row count alone does not bound an answer.
+const PAGE_BYTES: usize = 116 * 1024;
+
+/// Writes the archive of `rows`, or of one page of them, in their order, with
+/// one row's records and one piece of a body in memory at a time. The archive
+/// is valid JSON however it ends: a failure after the first byte closes it with
 /// `_reb.complete` false and the error, since the status line has already been
 /// sent. `_reb.complete` is also false when an entry misses something, counted
 /// by part and reason in `_reb.missing`, or when the index had not read the
 /// whole store or found records in it that it could not read.
 pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
+    let total = rows.len();
+    let rows = match export.page {
+        Some(page) => &rows[page.range(total)],
+        None => rows,
+    };
     let header = json!({"name": "Origin Trace", "version": env!("CARGO_PKG_VERSION")});
     let opening = format!(
         "{{\"log\":{{\"version\":\"1.2\",\"creator\":{header},\"comment\":{},\"pages\":[],\"entries\":[",
@@ -826,6 +869,7 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
         return;
     }
     let mut written = 0u64;
+    let (mut taken, mut taken_bytes) = (0usize, 0usize);
     let mut outcomes: HashMap<&'static str, u64> = HashMap::new();
     let mut missing: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut incomplete = 0u64;
@@ -836,7 +880,16 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
                 .requests
                 .with(|index| index.export_documents(batch))?;
             for row in &documents {
-                for entry in row_entries(row, &mut drops, export)? {
+                let entries = row_entries(row, &mut drops, export)?;
+                if export.page.is_some() {
+                    match bytes_within(&entries, PAGE_BYTES - taken_bytes) {
+                        Some(bytes) => taken_bytes += bytes,
+                        None if taken > 0 => return Ok(true),
+                        // The first row is written at any size and is alone.
+                        None => taken_bytes = PAGE_BYTES,
+                    }
+                }
+                for entry in entries {
                     let labels = &entry.document["_reb"];
                     let outcome = match labels["outcome"].as_str() {
                         Some("redirect") => "redirect",
@@ -870,6 +923,7 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
                     }
                     entry.check()?;
                 }
+                taken += 1;
             }
         }
         Ok(true)
@@ -887,12 +941,20 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
             |((part, reason), entries)| json!({"part": part, "reason": reason, "entries": entries}),
         )
         .collect();
-    let closing = json!({
-        "format": FORMAT, "complete": complete, "error": error, "rows": rows.len(),
+    let mut closing = json!({
+        "format": FORMAT, "complete": complete, "error": error,
+        "rows": if export.page.is_some() { taken } else { rows.len() },
         "entries": written, "outcomes": outcomes, "index": index,
         "incomplete_entries": incomplete, "missing": missing,
         "credential_values": export.credentials.name(),
     });
+    if let Some(page) = export.page {
+        // A row that failed is named by the error, so the next page is past it.
+        // An archive that only misses parts is not complete either, and has no
+        // error: all of its rows are here.
+        let next = page.offset + taken + usize::from(closing["error"].is_string());
+        closing["page"] = page.describe_to(next, &[("rows", total)]);
+    }
     if sink.write(format!("],\"_reb\":{closing}}}}}").as_bytes()) {
         sink.flush();
     }

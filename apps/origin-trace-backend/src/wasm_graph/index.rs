@@ -3,6 +3,7 @@
 use super::{Artifact, MAX_NAME_BYTES, artifact, bad};
 use crate::{
     error::{Error, Result, check_cancelled},
+    list_page::ListPage,
     wasm_annotations::Names,
     wasm_names,
 };
@@ -45,6 +46,14 @@ impl Functions {
             .get(function.checked_sub(self.imported)? as usize)?;
         Some((row.start, row.end))
     }
+    /// The defined function whose body holds module byte `byte`.
+    pub(crate) fn at(&self, byte: usize) -> Option<u32> {
+        let position = self
+            .rows
+            .partition_point(|row| row.start <= byte)
+            .checked_sub(1)?;
+        (byte < self.rows[position].end).then(|| self.imported + position as u32)
+    }
     /// The module's own names: the name section's, else an export's.
     pub(crate) fn module_names(&self) -> std::collections::HashMap<u32, &str> {
         self.exports
@@ -56,11 +65,14 @@ impl Functions {
 }
 
 /// The function list with the researcher names of this module's functions as
-/// an `analyst_names` member beside the name-section `names`.
+/// an `analyst_names` member beside the name-section `names`. A page lists its
+/// functions with their names; the names of imported functions, which have no
+/// row here, come with the first page.
 pub(crate) fn function_index_named(
     root: &Path,
     id: &str,
     analyst: Option<&Names>,
+    page: Option<ListPage>,
     cancelled: &AtomicBool,
 ) -> Result<String> {
     let functions = functions(root, id, cancelled)?;
@@ -74,7 +86,8 @@ pub(crate) fn function_index_named(
         exports,
         omissions,
     } = functions;
-    let mut out = String::with_capacity(rows.len() * 24 + 1024);
+    let shown = page.map_or(0..rows.len(), |page| page.range(rows.len()));
+    let mut out = String::with_capacity(shown.len() * 24 + 1024);
     out.push_str("{\"schema\":\"wasm-function-index-v1\",\"artifact_id\":");
     out.push_str(&serde_json::to_string(&artifact.artifact_id).expect("JSON value"));
     out.push_str(",\"sha256\":");
@@ -91,9 +104,8 @@ pub(crate) fn function_index_named(
         types.len(),
         rows.len()
     );
-    let mut first = true;
-    for (position, row) in rows.iter().enumerate() {
-        if !std::mem::take(&mut first) {
+    for (position, row) in rows.iter().enumerate().take(shown.end).skip(shown.start) {
+        if position > shown.start {
             out.push(',');
         }
         let _ = write!(
@@ -113,9 +125,17 @@ pub(crate) fn function_index_named(
     merged.sort_by_key(|(index, _)| *index);
     let mut last = None;
     let mut wrote = 0usize;
+    let on_page = |index: u32| {
+        let position = (index as usize).checked_sub(imported as usize);
+        // A name past the last function belongs to no row; the last page has it.
+        page.is_none()
+            || position.map_or(shown.start == 0, |position| {
+                shown.contains(&position) || (position >= rows.len() && shown.end == rows.len())
+            })
+    };
     for (position, (index, text)) in merged.iter().enumerate() {
         // Later entries are the name section's for the same index.
-        if last == Some(*index) {
+        if last == Some(*index) || !on_page(*index) {
             continue;
         }
         let next_same = merged.get(position + 1).is_some_and(|(i, _)| i == index);
@@ -135,9 +155,17 @@ pub(crate) fn function_index_named(
         );
         last = Some(*index);
     }
+    out.push(']');
+    if let Some(page) = page {
+        let _ = write!(
+            out,
+            ",\"page\":{}",
+            page.describe(&[("functions", rows.len())])
+        );
+    }
     let _ = write!(
         out,
-        "],\"omissions\":{},\"limits\":{{\"max_name_bytes\":{MAX_NAME_BYTES}}},\"notice\":\"Static function list. Graphs are computed one function at a time.\"}}",
+        ",\"omissions\":{},\"limits\":{{\"max_name_bytes\":{MAX_NAME_BYTES}}},\"notice\":\"Static function list. Graphs are computed one function at a time.\"}}",
         serde_json::to_string(&omissions).expect("JSON strings"),
     );
     Ok(match (analyst, artifact.sha256.as_str()) {

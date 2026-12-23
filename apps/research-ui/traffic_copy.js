@@ -82,20 +82,17 @@ function trafficCurl(entry) {
 }
 
 function trafficFetch(entry) {
-  const request = entry.request, body = trafficCopyBody(entry);
-  const headers = {};
-  for (const header of trafficCopyHeaders(entry)) headers[header.name] = header.value;
-  const init = {method: request.method, headers};
-  const lines = JSON.stringify(init, null, 2).split('\n');
+  const request = entry.request, body = trafficCopyBody(entry), quote = value => JSON.stringify(value);
+  // Pairs, one line for each header sent: an object holds one value for a name,
+  // and a request may repeat one.
+  const headers = trafficCopyHeaders(entry).map(({name, value}) => `\n    [${quote(name)}, ${quote(value)}]`);
+  const init = [`"method": ${quote(request.method)}`, `"headers": [${headers.join(',')}${headers.length ? '\n  ' : ''}]`];
   if (body) {
-    const text = body.text === undefined ? null : JSON.stringify(body.text);
     // fetch would type a string body as text/plain; bytes stay untyped as captured.
-    const value = text === null ? `Uint8Array.from(atob(${JSON.stringify(body.base64)}), c => c.charCodeAt(0))`
-      : trafficCopyTyped(entry) ? text : `new TextEncoder().encode(${text})`;
-    lines.splice(-1, 0, `  "body": ${value}`);
-    lines[lines.length - 3] += ',';
+    init.push(`"body": ${body.text === undefined ? `Uint8Array.from(atob(${quote(body.base64)}), c => c.charCodeAt(0))`
+      : trafficCopyTyped(entry) ? quote(body.text) : `new TextEncoder().encode(${quote(body.text)})`}`);
   }
-  return `fetch(${JSON.stringify(request.url)}, ${lines.join('\n')});`;
+  return `fetch(${quote(request.url)}, {\n${init.map(line => `  ${line}`).join(',\n')}\n});`;
 }
 
 // WebKit lets a page write the clipboard only inside the user's action. A

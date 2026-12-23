@@ -224,3 +224,26 @@ impl Serialize for Filled<'_> {
         map.end()
     }
 }
+
+/// The bytes `entries` take in the archive, or None once they pass `most`: a
+/// body is read no further than it takes to know that it is over.
+pub(super) fn bytes_within(entries: &[Entry], most: usize) -> Option<usize> {
+    struct Left(usize);
+    impl io::Write for Left {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let left = self.0.checked_sub(bytes.len());
+            self.0 = left.ok_or(io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut left = Left(most);
+    for entry in entries {
+        serde_json::to_writer(&mut left, entry).ok()?;
+        // The comma before the next one.
+        left.0 = left.0.checked_sub(1)?;
+    }
+    Some(most - left.0)
+}

@@ -1,21 +1,12 @@
-//! HTTP results as MCP tool results: inline JSON, the structural summary, a
-//! 304 status object, a bounded error, or an image checked against its policy.
-use super::content::Boundary;
-use super::summary::{structural_summary, summary_text};
+//! HTTP results as MCP tool results: inline JSON, the start of an answer too
+//! large to inline, a 304 status object, a bounded error, or an image checked
+//! against its policy.
+use super::summary::{CutCall, compact_len, result_text, structural_summary};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// How a result is brought within the inline limit.
-#[derive(Clone, Copy)]
-pub(super) struct Inline<'a> {
-    pub limit: usize,
-    pub string_chars: usize,
-    /// The rules a structural summary applies first, or `None` when the
-    /// document already went through them.
-    pub withhold: Option<&'a Boundary<'a>>,
-    /// The query parameters a caller lowers to be answered in full.
-    pub lower: &'a [&'a str],
-}
+/// Where an answer says which page of its operation it is.
+pub(super) const PAGE_KEY: &str = "mcp_page";
 
 /// `x-reb-mcp.image_results` for one operation: the result field that holds
 /// the image, the media types it may have and its largest decoded size.
@@ -59,16 +50,13 @@ fn image_signature(media_type: &str) -> Option<&'static [u8]> {
 /// of the result follows as JSON text. The image is checked against the
 /// policy first; anything else is refused rather than inlined, so this never
 /// becomes a path for other binary content.
-pub(super) fn project_image(bytes: &[u8], policy: &ImagePolicy, limit: usize) -> Value {
+pub(super) fn project_image(mut value: Value, policy: &ImagePolicy, limit: usize) -> Value {
     use base64::Engine;
     let refused = |reason: &str| {
         tool_message(
             format!("The image result was not returned: {reason}. Nothing else was read"),
             true,
         )
-    };
-    let Ok(mut value) = serde_json::from_slice::<Value>(bytes) else {
-        return refused("the result is not JSON");
     };
     let Some(image) = value.get_mut(&policy.field).and_then(Value::as_object_mut) else {
         return refused("the result has no image");
@@ -139,85 +127,63 @@ fn not_modified_result(headers: &BTreeMap<String, String>) -> Value {
     result
 }
 
-pub(super) fn project_completed(
-    spec: &Value,
-    status: u16,
-    headers: &BTreeMap<String, String>,
-    bytes: &[u8],
-    unreadable: bool,
-    inline: Inline<'_>,
-) -> Value {
-    if status == 304 {
-        return not_modified_result(headers);
+/// A result that is not a document: a 304 status object or a bounded error.
+pub(super) fn project_completed(spec: &Value, completed: &super::CompletedExchange) -> Value {
+    if completed.status == 304 {
+        return not_modified_result(&completed.headers);
     }
-    if unreadable || !(200..300).contains(&status) {
-        let error = super::bounded_http_error(spec, status, bytes);
-        return tool_message(error.to_string(), true);
-    }
-    project_success_body(bytes, inline)
+    let error = super::bounded_http_error(spec, completed.status, &completed.bytes);
+    tool_message(error.to_string(), true)
 }
 
-pub(super) fn project_success_body(bytes: &[u8], inline: Inline<'_>) -> Value {
-    let Inline {
-        limit,
-        string_chars,
-        withhold,
-        lower,
-    } = inline;
-    let value: Value = match serde_json::from_slice(bytes) {
-        Ok(value) => value,
-        Err(error) => {
-            if bytes.len() > limit {
-                return tool_message(
-                    json!({
-                        "error": "response exceeds the OpenAPI MCP inline limit",
-                        "bytes": bytes.len(),
-                        "limit": limit
-                    })
-                    .to_string(),
-                    true,
-                );
-            }
-            return tool_message(error.to_string(), true);
-        }
-    };
-    let pretty = serde_json::to_string_pretty(&value).unwrap_or_default();
-    if bytes.len() <= limit && pretty.len() <= limit {
-        let mut result = tool_message(pretty, false);
-        add_incomplete(&mut result, &value);
-        if value.is_object() {
-            result["structuredContent"] = value;
-        }
-        return result;
+/// A JSON value as a tool result, whose caller has checked that it fits.
+pub(super) fn inline(value: Value, limit: usize) -> Value {
+    let mut result = tool_message(result_text(&value, limit), false);
+    if value.is_object() {
+        result["structuredContent"] = value;
     }
-    let value = withhold.map_or_else(|| value.clone(), |boundary| boundary.withhold(&value));
-    let summary = structural_summary(bytes, limit, string_chars, lower, &value);
-    let text = summary_text(&summary, limit);
-    if text.len() > limit || text.is_empty() {
-        return tool_message(
-            json!({
-                "error": "response exceeds the OpenAPI MCP inline limit",
-                "bytes": bytes.len(),
-                "limit": limit
-            })
-            .to_string(),
-            true,
-        );
-    }
-    let mut result = tool_message(text, false);
-    add_incomplete(&mut result, &value);
-    result["structuredContent"] = summary;
     result
+}
+
+/// A document: inlined whole with its `mcp_page` when it fits the limit, else
+/// cut to its start.
+pub(super) fn project_document(document: Value, limit: usize, call: &CutCall<'_>) -> Value {
+    let sentence = document["incomplete"].as_str().map(str::to_owned);
+    let mut result = whole_or_cut(document, limit, call);
+    add_incomplete(&mut result, sentence.as_deref());
+    result
+}
+
+/// One part of a document, which is as incomplete as the document it is of.
+pub(super) fn project_part(part: Value, document: &Value, limit: usize) -> Value {
+    let mut result = inline(part, limit);
+    add_incomplete(&mut result, document["incomplete"].as_str());
+    result
+}
+
+fn whole_or_cut(mut document: Value, limit: usize, call: &CutCall<'_>) -> Value {
+    let paged = match (&call.page, document.as_object_mut()) {
+        (Some(page), Some(fields)) => {
+            fields.insert(PAGE_KEY.to_owned(), page.clone());
+            true
+        }
+        _ => false,
+    };
+    if compact_len(&document) <= limit {
+        return inline(document, limit);
+    }
+    // A cut answer says it once, beside the document.
+    if paged && let Some(fields) = document.as_object_mut() {
+        fields.remove(PAGE_KEY);
+    }
+    inline(structural_summary(limit, &document, call), limit)
 }
 
 /// An answer the backend marks `incomplete`, such as a request index that was
 /// behind its store, says so again as its own text block after the document,
-/// where it is not one key among the rows or lost in a structural summary.
-fn add_incomplete(result: &mut Value, value: &Value) {
-    let Some(sentence) = value["incomplete"].as_str() else {
-        return;
-    };
-    if let Some(content) = result["content"].as_array_mut() {
+/// where it is not one key among the rows.
+fn add_incomplete(result: &mut Value, sentence: Option<&str>) {
+    if let (Some(sentence), Some(content)) = (sentence, result["content"].as_array_mut()) {
         content.push(json!({"type": "text", "text": format!("Incomplete answer. {sentence}")}));
     }
 }

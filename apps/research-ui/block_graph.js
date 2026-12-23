@@ -138,7 +138,35 @@ async function readWasmFunctionIndex(artifactId, signal) {
     throw Error('The function index returned an invalid document.');
   const named = doc.names.filter(entry => Array.isArray(entry) && Number.isSafeInteger(entry[0]) && typeof entry[1] === 'string');
   return {index: doc.functions.map(row => row[0]), size: new Map(doc.functions.map(row => [row[0], row[2] - row[1]])), names: new Map(named),
-    status: doc.status, omissions: doc.omissions ?? []};
+    holding: byte => doc.functions.find(row => byte >= row[1] && byte < row[2])?.[0], status: doc.status, omissions: doc.omissions ?? []};
+}
+
+/** What Graph and Readable open on, and why, in words the view shows. The
+ * function that holds the byte selected in the module's rows comes first; the
+ * one the other view showed stays while no other byte is selected, since those
+ * views move the rows themselves; the largest is the last resort.
+ * `selectedByte(source)` answers {byte, line, beside}, `beside` for a byte one
+ * of the two views moved the rows to, or null. The rows get shorter beside a
+ * view, so `showRow(line)` keeps the selected one on screen. */
+function createWasmFunctionChoice(selectedByte, showRow = () => {}) {
+  let shown = null;
+  const key = source => `${source.artifact_id}:${source.sha256}`;
+  return {
+    shown(source, index, view) { shown = {key: key(source), index, view, byte: selectedByte(source)?.byte ?? null}; },
+    open(source, functions) {
+      const selected = selectedByte(source), byte = selected?.byte ?? null;
+      if (shown?.key === key(source) && (!selected || selected.beside || byte === shown.byte) && functions.index.includes(shown.index)) {
+        return {index: shown.index, byte: null, why: `shown last in ${shown.view}`};
+      }
+      const holding = byte === null ? undefined : functions.holding?.(byte);
+      if (holding !== undefined) {
+        showRow(selected.line);
+        return {index: holding, byte, why: `holds byte 0x${byte.toString(16)}`};
+      }
+      const largest = functions.index.reduce((best, index) => (functions.size.get(index) > functions.size.get(best) ? index : best), functions.index[0]);
+      return {index: largest, byte: null, why: byte === null ? 'largest function' : `largest function; none holds byte 0x${byte.toString(16)}`};
+    }
+  };
 }
 
 /** One function's basic blocks (wasm-block-graph-v1), decoded and laid out

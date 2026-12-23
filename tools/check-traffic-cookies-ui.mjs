@@ -10,11 +10,11 @@ import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {runInContext, createContext} from 'node:vm';
 import {setImmediate as nextTurn} from 'node:timers/promises';
-import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {chromiumNamesSource, evidenceModelsSource} from './evidence-models-source.mjs';
 
 const require = createRequire(import.meta.url);
 const {parseHTML} = require('./ui-startup-deps/node_modules/linkedom');
-const source = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
+const source = chromiumNamesSource + (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
   .map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   await readFile(new URL('../apps/research-ui/traffic_cookies.js', import.meta.url), 'utf8');
 const models = evidenceModelsSource();
@@ -92,7 +92,7 @@ const sentCookies = [
   {strings: ['pref', 'dark', 'echo.test', '/settings', '', ''], exclusions: 1n << 5n, sameSite: 4, priority: 3}];
 const receivedCookies = [
   {strings: ['track', '1', 'echo.test', '/', '', 'track=1; SameSite=None'], exclusions: 1n << 8n, sameSite: 2, flags: 0x01},
-  {strings: ['', '', '', '', '', 'bad\u0001=1'], exclusions: 1n << 24n, flags: 0}];
+  {strings: ['', '', '', '', '', 'bad\u0001=1'], exclusions: 1n << 23n, flags: 0}];
 
 // The list parser accepts the exact layout and refuses anything else.
 const sample = new Uint8Array(list('sent', sentCookies));
@@ -104,6 +104,13 @@ assert.equal(parsed[0].crossSite, true);
 assert.equal(parsed[0].sameSite, 'Lax');
 assert.equal(parsed[0].expiry, 1700000000000);
 assert.deepEqual([...parsed[1].exclusions], ['samesite_strict']);
+{
+  // Bits as the pinned net/cookies/cookie_inclusion_status.h counts them.
+  const [refused] = api.trafficCookieList(new Uint8Array(list('received', [
+    {strings: ['', '', '', '', '', 'bad\u0001=1'], exclusions: 1n << 23n | 1n << 40n, warnings: 1n << 3n | 1n << 8n, flags: 0}])), 'received', 1);
+  assert.deepEqual([...refused.exclusions], ['disallowed_character', 'bit_40']);
+  assert.deepEqual([...refused.warnings], ['secure_access_granted_non_cryptographic', 'port_mismatch']);
+}
 assert.equal(api.trafficCookieList(sample, 'sent', 3), null);
 assert.equal(api.trafficCookieList(sample, 'received', 2), null);
 assert.equal(api.trafficCookieList(sample.slice(0, -1), 'sent', 2), null);
@@ -176,6 +183,21 @@ const rows = [...received.querySelectorAll('tbody tr')];
 assert.match(rows[0].querySelector('.traffic-cookie-col-blocked').title, /This Set-Cookie was blocked because it is SameSite=None without Secure/);
 assert.equal(rows[1].querySelector('.traffic-cookie-col-name').textContent, '(unparsed)');
 assert.equal(rows[1].querySelector('.traffic-cookie-col-value').textContent, 'bad\u0001=1');
+// A table wider than its pane says how many columns are outside it, and where.
+{
+  const wrap = received.querySelector('.traffic-cookie-table-wrap'), hint = received.querySelector('.traffic-cookie-more');
+  assert.equal(hint.hidden, true, 'nothing is outside before the table is measured');
+  [...received.querySelectorAll('th')].forEach((cell, index) => Object.defineProperties(cell, {
+    offsetLeft: {configurable: true, value: index * 100}, offsetWidth: {configurable: true, value: 100}}));
+  wrap.clientWidth = 520;
+  for (const [scrolled, text] of [[0, '8 more columns \u2192'], [200, '\u2190 2 more columns \u00b7 6 more columns \u2192'], [880, '\u2190 9 more columns']]) {
+    wrap.scrollLeft = scrolled;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    assert.equal(hint.textContent, text); assert.equal(hint.hidden, false);
+  }
+  wrap.clientWidth = 1400; wrap.scrollLeft = 0; wrap.dispatchEvent(new window.Event('scroll'));
+  assert.equal(hint.hidden, true);
+}
 // Sorting toggles direction and is announced.
 const byName = () => [...panel.querySelectorAll('details')][2].querySelector('button[data-column="name"]');
 byName().dispatchEvent(new window.Event('click'));
@@ -194,6 +216,15 @@ const before = renders;
 api.renderTrafficCookies(panel, request, rerender, ui);
 await settle();
 assert.equal(renders, before, 'an unchanged view does not rerender');
+// The reasons are named here, so a session of another Chromium version says it here.
+const anotherVersion = /browser is of another Chromium version than the names of the reasons here/;
+assert.doesNotMatch(panel.textContent, anotherVersion);
+context.state.chromiumNamesDiffer = true;
+api.renderTrafficCookies(panel, request, rerender, ui);
+assert.match(panel.textContent, anotherVersion);
+context.state.chromiumNamesDiffer = false;
+api.renderTrafficCookies(panel, request, rerender, ui);
+assert.doesNotMatch(panel.textContent, anotherVersion);
 
 // Provenance: the response that set it, the script that wrote it, the requests that sent it.
 const sid = [...panel.querySelectorAll('.traffic-cookie-name')].find(node => node.textContent === 'sid');

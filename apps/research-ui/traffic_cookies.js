@@ -11,19 +11,6 @@ const trafficCookieViews = new Map();
 const trafficCookieProvenanceReads = new Map();
 const trafficCookieOptions = {showFiltered: false, sort: new Map(), provenance: null, opener: null, focusKey: null};
 
-const trafficCookieExclusions = ['unknown_error', 'http_only', 'secure_only', 'domain_mismatch', 'not_on_path',
-  'samesite_strict', 'samesite_lax', 'samesite_unspecified_treated_as_lax', 'samesite_none_insecure', 'user_preferences',
-  'failure_to_store', 'noncookieable_scheme', 'overwrite_secure', 'overwrite_http_only', 'invalid_domain', 'invalid_prefix',
-  'invalid_partitioned', 'name_value_pair_exceeds_max_size', 'attribute_value_exceeds_max_size', 'domain_non_ascii',
-  'third_party_blocked_within_first_party_set', 'port_mismatch', 'scheme_mismatch', 'shadowing_domain',
-  'disallowed_character', 'third_party_phaseout', 'no_cookie_content', 'anonymous_context', 'invalid_path',
-  'ambiguous_serialization'];
-const trafficCookieWarnings = ['samesite_unspecified_cross_site_context', 'samesite_none_insecure',
-  'samesite_unspecified_lax_allow_unsafe', 'strict_lax_downgrade_strict_samesite', 'strict_cross_downgrade_strict_samesite',
-  'strict_cross_downgrade_lax_samesite', 'lax_cross_downgrade_strict_samesite', 'lax_cross_downgrade_lax_samesite',
-  'secure_access_granted_non_cryptographic', 'cross_site_redirect_downgrade_changes_inclusion',
-  'attribute_value_exceeds_max_size', 'domain_non_ascii', 'port_mismatch', 'scheme_mismatch',
-  'tentatively_allowing_secure_source_scheme', 'shadowing_domain', 'third_party_phaseout'];
 const trafficCookieReasonText = {
   http_only: 'it is HttpOnly', secure_only: 'it is Secure and the connection was not',
   domain_mismatch: 'its domain does not match', not_on_path: 'its path does not match',
@@ -37,8 +24,8 @@ const trafficCookieReasonText = {
   name_value_pair_exceeds_max_size: 'its name and value exceed 4096 bytes', port_mismatch: 'its port does not match',
   scheme_mismatch: 'its scheme does not match'
 };
+// The probe's own codes; every other number is named by evidence_models_chromium.js.
 const trafficCookieSameSite = [null, 'Unspecified', 'None', 'Lax', 'Strict'];
-const trafficCookiePriority = [null, 'Low', 'Medium', 'High'];
 const trafficCookieStateNotes = {
   empty: 'No cookies.',
   not_captured_block_limit: 'Longer than its record can describe (4 GiB), or than the 2 MiB list limit of the browser that recorded this session, so only its counts and size were recorded.',
@@ -51,7 +38,7 @@ const trafficCookieStateNotes = {
 function trafficCookieReasons(bits, names) {
   const out = [];
   for (let bit = 0n; bits >> bit; bit += 1n) {
-    if ((bits >> bit) & 1n) out.push(names[Number(bit)] ?? `bit_${bit}`);
+    if ((bits >> bit) & 1n) out.push(names[bit] ?? `bit_${bit}`);
   }
   return out;
 }
@@ -77,11 +64,11 @@ function trafficCookieList(bytes, direction, count) {
     }
     const flags = bytes[offset + 24];
     const cookie = {
-      exclusions: trafficCookieReasons(view.getBigUint64(offset, true), trafficCookieExclusions),
-      warnings: trafficCookieReasons(view.getBigUint64(offset + 8, true), trafficCookieWarnings),
+      exclusions: trafficCookieReasons(view.getBigUint64(offset, true), chromiumNames.cookie_exclusions),
+      warnings: trafficCookieReasons(view.getBigUint64(offset + 8, true), chromiumNames.cookie_warnings),
       expiry: Number(view.getBigInt64(offset + 16, true)), parsed: Boolean(flags & 1), httpOnly: Boolean(flags & 2),
       secure: Boolean(flags & 4), partitioned: Boolean(flags & 8), crossSite: Boolean(flags & 16),
-      sameSite: trafficCookieSameSite[bytes[offset + 25]] ?? null, priority: trafficCookiePriority[bytes[offset + 26]] ?? null,
+      sameSite: trafficCookieSameSite[bytes[offset + 25]] ?? null, priority: chromiumNames.cookie_priorities[bytes[offset + 26] - 1] ?? null,
       sourcePort: view.getInt32(offset + 32, true), valueBytes: strings[1],
       name: decoder.decode(strings[0]), value: decoder.decode(strings[1]), domain: decoder.decode(strings[2]),
       path: decoder.decode(strings[3]), partitionSite: decoder.decode(strings[4]), line: decoder.decode(strings[5])
@@ -109,8 +96,7 @@ async function trafficCookieHex(bytes) {
 function trafficCookieView(list, rerender) {
   if (!['captured', 'captured_shared'].includes(list.state)) return null;
   if (typeof location === 'object' && location.protocol === 'file:') return {status: 'unavailable'};
-  const refusal = (typeof state === 'object' ? state.events ?? [] : []).find(event =>
-    event.type === 'artifact_capture_failed' && event.artifact_id === list.artifactId && event.session_id === list.sessionId);
+  const refusal = (typeof state === 'object' ? state.events ?? [] : []).find(event => trafficArtifactRefused(event, list));
   if (refusal) return {status: 'refused', reason: typeof decodePayload === 'function' ? decodePayload(refusal) : ''};
   const key = `${list.sessionId}:${list.artifactId}:${list.sha256}`;
   const view = trafficCookieViews.get(key);
@@ -236,6 +222,7 @@ function trafficCookieTable(id, title, cookies, {received, onProvenance}) {
     });
   }
   const columns = trafficCookieColumns.filter(column => column[0] !== 'blocked' || rows.some(cookie => cookie.blocked));
+  const box = trafficNode('div', 'traffic-cookie-table-box');
   const wrap = trafficNode('div', 'traffic-cookie-table-wrap');
   const table = trafficNode('table', 'traffic-cookie-table');
   table.setAttribute('aria-label', title);
@@ -275,7 +262,8 @@ function trafficCookieTable(id, title, cookies, {received, onProvenance}) {
         cell.append(open);
       } else {
         cell.textContent = text;
-        if (key === 'value' || key === 'blocked') cell.title = key === 'blocked' ? trafficCookieBlockedText(cookie, received) : text;
+        // A long value is cut with an ellipsis; its tooltip has the whole of it.
+        if (text) cell.title = key === 'blocked' ? trafficCookieBlockedText(cookie, received) : text;
       }
       row.append(cell);
     }
@@ -289,8 +277,28 @@ function trafficCookieTable(id, title, cookies, {received, onProvenance}) {
     body.append(row);
   }
   table.append(thead, body);
-  wrap.append(table, status);
-  return wrap;
+  wrap.append(table);
+  const hint = trafficNode('p', 'traffic-cookie-more');
+  hint.hidden = true;
+  // Assistive technology reads the whole table, wherever it is scrolled.
+  hint.setAttribute('aria-hidden', 'true');
+  const measure = () => trafficCookieHiddenColumns(wrap, head, hint);
+  wrap.addEventListener('scroll', measure, {passive: true});
+  if (typeof ResizeObserver === 'function') new ResizeObserver(measure).observe(wrap);
+  box.append(hint, wrap, status);
+  return box;
+}
+
+// How many columns are outside the scrolled table, and on which side. The name
+// column stays in place, and a scroll bar may not show at all.
+function trafficCookieHiddenColumns(wrap, head, hint) {
+  const [name, ...columns] = [...head.children].filter(cell => cell.scope === 'col');
+  const start = wrap.scrollLeft + name.offsetWidth, end = wrap.scrollLeft + wrap.clientWidth;
+  const left = columns.filter(cell => cell.offsetLeft < start - 1).length;
+  const right = columns.filter(cell => cell.offsetLeft + cell.offsetWidth > end + 1).length;
+  const counted = count => `${count} more ${count === 1 ? 'column' : 'columns'}`;
+  hint.hidden = left + right === 0;
+  hint.textContent = [left ? `\u2190 ${counted(left)}` : '', right ? `${counted(right)} \u2192` : ''].filter(Boolean).join(' · ');
 }
 
 function trafficCookieSection(id, title, list, rerender, {received, onProvenance}) {
@@ -301,11 +309,13 @@ function trafficCookieSection(id, title, list, rerender, {received, onProvenance
   const summary = trafficNode('summary', '', title);
   summary.append(trafficNode('span', 'traffic-headers-count', String(list.cookieCount)));
   details.append(summary);
+  const differs = typeof state === 'object' && state.chromiumNamesDiffer === true;
   const notes = [trafficCookieStateNotes[list.state] ?? '',
-    list.state === 'captured_shared' ? 'Identical to an earlier list of this session, retained once.' : ''].filter(Boolean);
+    list.state === 'captured_shared' ? 'Identical to an earlier list of this session, retained once.' : '',
+    differs ? 'This session\'s browser is of another Chromium version than the names of the reasons here, so a reason can be wrong.' : ''].filter(Boolean);
   if (notes.length) details.append(trafficNode('p', 'traffic-headers-note', notes.join(' ')));
   const view = trafficCookieView(list, rerender);
-  let key = `${id}|${list.sequenceNumber}|${view?.status ?? list.state}`;
+  let key = `${id}|${list.sequenceNumber}|${view?.status ?? list.state}${differs ? '|names' : ''}`;
   if (view && view.status !== 'ready') {
     details.append(trafficNode('p', 'traffic-headers-note', view.status === 'loading' ? 'Loading retained cookies…'
       : view.status === 'refused' ? `The artifact receiver refused this list${view.reason ? `: ${view.reason}` : ''}.`

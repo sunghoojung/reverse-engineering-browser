@@ -39,7 +39,7 @@ else
 $(error REB_RUST_TEST_RUNNER must be cargo or nextest, not $(REB_RUST_TEST_RUNNER))
 endif
 
-check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check vm-benchmark-check
+check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check websocket-wire-check dispatch-shape-check all native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check vm-benchmark-check
 	$(RUST_SUITE) apps/origin-trace-backend/Cargo.toml
 	$(if $(RUST_DOCTESTS),$(RUST_DOCTESTS) apps/origin-trace-backend/Cargo.toml)
 	$(RUST_SUITE) apps/deobfuscator-worker/Cargo.toml
@@ -209,6 +209,7 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-wasm-diff-ui.mjs
 	node tools/check-traffic-payload-ui.mjs
 	node tools/check-traffic-response-ui.mjs
+	node tools/check-traffic-messages-ui.mjs
 	node tools/check-wasm-readable-ui.mjs
 	node tools/check-traffic-headers-ui.mjs
 	node tools/check-traffic-cookies-ui.mjs
@@ -300,6 +301,11 @@ network-scope-wire-check: $(NETWORK_SCOPE_TEST)
 tab-link-wire-check: $(TAB_LINK_TEST)
 	REB_TAB_LINK_TEST="$(abspath $(TAB_LINK_TEST))" node tools/check-tab-link-wire.mjs
 
+# C++ WebSocket record verdicts against the Python validator and the UI.
+.PHONY: websocket-wire-check
+websocket-wire-check: $(WEBSOCKET_TEST)
+	REB_WEBSOCKET_TEST="$(abspath $(WEBSOCKET_TEST))" node tools/check-websocket-wire.mjs
+
 .PHONY: request-stack-wire-check
 request-stack-wire-check: $(REQUEST_STACK_TEST) $(UI_STARTUP_DEPS)
 	REB_REQUEST_STACK_TEST="$(abspath $(REQUEST_STACK_TEST))" node tools/check-request-stack-wire.mjs
@@ -387,6 +393,7 @@ python-check: vm-lab-check
 	python3 tools/check-cookie-import-terminal.py
 	python3 tools/check-header-observer-patch.py
 	python3 tools/check-project-headers.py
+	python3 tools/update-chromium-names.py --check
 	python3 tools/check-live-acceptance-test.py
 	python3 tools/check-twin-runs-test.py
 	python3 tools/check-first-real-recording.py
@@ -450,6 +457,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-marker-fuzz.mjs
 	node tools/check-global-shape.mjs
 	python3 tools/check-replay-recording.py
+	python3 tools/check-replay-values.py
 	node tools/check-cookie-import.mjs
 	node tools/check-owned-vm-integration.mjs
 	node tools/check-owned-vm-debugger-ui.mjs

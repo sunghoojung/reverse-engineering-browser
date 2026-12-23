@@ -49,6 +49,8 @@ function backendMapCoverage(map) {
   const parts = [backendMapCount(c.rows, 'request'),
     `${backendMapCount(c.entries, 'hop')}, ${n(c.entries_with_response_headers)} with response headers`,
     `${backendMapCount(c.response_bodies_read, 'response body', 'response bodies')} read`];
+  // A map without a WebSocket host must not read as a site without one.
+  if (c.rows && c.index?.websockets_recorded === false) parts.push('WebSockets not recorded');
   let kind = 'ready';
   let note = '';
   if (!c.rows) {
@@ -155,9 +157,12 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
       return button('backend-map-evidence', `${label ? `${label} ` : ''}script artifact ${place.artifact_id}`,
         () => openArtifact(place.artifact_id), `Open artifact ${place.artifact_id} in Sources (SHA-256 ${place.sha256})`);
     }
-    const where = name ? `row ${name}` : `row ${place.row_id} · hop ${place.hop}${place.header ? ` · ${place.header}` : ''}`;
-    return button('backend-map-evidence', label ? `${label} ${where}` : where, () => openRow(place.row_id),
+    const node = button('backend-map-evidence', '', () => openRow(place.row_id),
       `Open ${place.row_id} in Traffic (${place.request_id ? `request ${place.request_id}, ` : ''}hop ${place.hop}${place.header ? `, ${place.header}` : ''}, at ${place.time_ns} ns)`);
+    const where = name ? `row ${name}` : `row ${place.row_id} · hop ${place.hop}${place.header ? ` · ${place.header}` : ''}`;
+    node.textContent = label ? `${label} ${where}` : where;
+    setData(node, 'rowId', place.row_id);
+    return node;
   }
 
   function technologyRow(technology) {
@@ -305,7 +310,12 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
       const bodyRows = element('tbody');
       // Rows of one session leave its long number to the citation's tooltip.
       const sessions = new Set(host.routes.map(route => route.first?.row_id?.split(':')[0]).filter(Boolean));
-      const rowName = id => (sessions.size === 1 && id.includes(':') ? id.slice(id.indexOf(':') + 1) : id);
+      // One line in its column: the first and last part of a long identity, whose
+      // browser context between them is in the tooltip.
+      const rowName = id => {
+        const parts = (sessions.size === 1 && id.includes(':') ? id.slice(id.indexOf(':') + 1) : id).split(':');
+        return parts.length > 3 ? `${parts[0]}:…:${parts.at(-1)}` : parts.join(':');
+      };
       for (const route of host.routes) {
         const tr = element('tr');
         setData(tr, 'style', route.api_style);

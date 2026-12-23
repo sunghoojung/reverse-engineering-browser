@@ -212,8 +212,46 @@ assert.deepEqual(chips(), ['All tabs 3', 'Tab 31 1', 'Tab 305 1', 'Unattributed 
 assert.deepEqual(rows().map(row => row.querySelector('.signal-event-meta').textContent.split(' · ')[1]), ['Unattributed', 'Tab 305', 'Tab 31']);
 rows()[1].click();
 assert.match(text('#signal-detail'), /Browser tabTab 305/);
+// A tab Traffic has requests of has Traffic's name here, and its ID in the tooltip.
+const start = {...event(9, 'network', 'request_started', ''), tab_id: 31, loader_kind: 1};
+context.namedRequest = {id: 'page', method: 'GET', path: 'http://shop.test/cart', mainFrame: true, tabIds: ['31'], events: [start], event: start, firstTimestamp: 1n};
+run('state.requests = [namedRequest]');
+render();
+assert.deepEqual(chips(), ['All tabs 3', 'shop.test 1', 'Tab 305 1', 'Unattributed 1']);
+assert.equal(window.document.querySelectorAll('.signal-tab-scope')[1].title, 'shop.test/cart · tab id 31');
+assert.match(window.document.querySelectorAll('.signal-tab-scope')[2].title, /^Browser tab ID 305\. Traffic has no request of this tab\.$/);
+assert.deepEqual(rows().map(row => row.querySelector('.signal-event-meta').textContent.split(' · ')[1]), ['Unattributed', 'Tab 305', 'shop.test']);
+run("state.requestTabId = 'all'; renderRequestScopes()");
+assert.equal($('#request-tab-scopes').children[1].children[0].textContent, 'shop.test', 'Traffic and Fingerprinting give a tab one name');
 run('state.requests = []');
-console.log('PASS chips, rows and details name a tab by the same browser tab ID');
+console.log('PASS chips, rows and details name a tab as Traffic does, and by its browser tab ID where Traffic has no request of it');
+
+// Stop and Clear show only while they can act; one that goes away hands over the keyboard.
+const shownActions = () => ['stop-capture', 'clear-events'].filter(id => !$(`#signal-${id}`).hidden);
+assert.deepEqual(shownActions(), [], 'A stored session has nothing to stop or clear');
+run("Object.assign(state, {captureControlsAvailable: true, captureStopped: false, broker: 'connected', sessionMode: 'live'})");
+render();
+assert.deepEqual(shownActions(), ['stop-capture']);
+$('#signal-stop-capture').focus();
+run("state.captureAction = 'stop'"); render();
+assert.deepEqual([shownActions(), $('#signal-stop-capture').disabled], [['stop-capture'], true], 'A stop that runs stays in place');
+run('state.captureAction = null; state.captureStopped = true'); render();
+assert.deepEqual(shownActions(), ['clear-events']);
+run("Object.assign(state, {captureControlsAvailable: false, captureStopped: false, broker: 'unavailable', sessionMode: 'idle'})"); render();
+assert.deepEqual(shownActions(), []);
+
+// With nothing recorded one message says so, in place of empty counts, tabs and panels.
+openSession([]); run("state.broker = 'connected'"); render();
+assert.equal($('#screen-signals').dataset.empty, 'true');
+assert.equal($('#signal-scopebar').hidden, true);
+assert.match(text('#signal-notice'), /^No page has used a fingerprinting surface yet\./);
+run("Object.assign(state, {captureControlsAvailable: true, broker: 'connected', sessionMode: 'live'})"); render();
+assert.equal($('#signal-scopebar').hidden, false, 'A live session with nothing recorded can still be stopped');
+run("Object.assign(state, {captureControlsAvailable: false, broker: 'unavailable', sessionMode: 'idle'})");
+openSession([event(1, 'storage', 'api_call', 'Storage.setItem')]); render();
+assert.equal($('#screen-signals').dataset.empty, 'false');
+assert.equal(text('#signal-render-summary'), '', 'The canvas list alone says that there is no readback');
+console.log('PASS Stop and Clear show only while they can act, and an empty session is said once');
 
 // A read that fails leaves the absence unproven, and says that.
 openSession(later);
@@ -276,17 +314,36 @@ assert.equal(selected(), 40, 'Before the workspace, the best score');
 const workspaces = {...template, workspaces: [workspace(1751, 'b'), workspace(1754, 'b', {native_wasm_observation_count: 970, native_wasm_indirect_observation_count: 852}),
   workspace(1755, 'b', {native_guest_sample_count: 6479}), workspace(40, 'c')]};
 vm({vmOpcodeWorkspace: workspaces, vmOpcodeWorkspaceStatus: 'ready'});
-assert.deepEqual(vmRows().map(artifactOf), [1755, 1754, 40, 1751], 'Guest samples, any samples, then the score order');
+assert.deepEqual(vmRows().map(artifactOf), [1755, 40], 'One row for each file: guest samples first, then the score order');
+assert.equal(text('#vm-count'), '2');
 assert.equal(selected(), 1755, 'The default moves to the entry whose samples arrived');
 const [first, second] = vmRows();
-assert.equal(first.querySelector('.vm-row-meta').textContent, 'artifact 1755 · 6,479 guest samples');
-assert.equal(second.querySelector('.vm-row-meta').textContent, 'artifact 1754 · 970 br_table samples, 852 call_indirect samples');
-assert.equal(first.querySelector('.vm-kind').textContent, 'Code analysis · vm.wasm');
-assert.equal(first.title, 'artifact 1755 · 6,479 guest samples · https://site.test/vm.wasm');
-assert.match(vmRows()[3].title, /^artifact 1751 · no runtime samples · /);
+assert.equal(first.querySelector('.vm-row-title').textContent, 'vm.wasm');
+assert.equal(first.querySelector('.vm-row-meta').textContent, 'artifact 1755 · 3 copies · 6,479 guest samples');
+assert.equal(first.querySelector('.vm-kind').textContent, 'Likely VM · score 95');
+assert.equal(first.title, 'vm.wasm · artifact 1755 · 3 copies · 6,479 guest samples · https://site.test/vm.wasm');
+assert.equal(second.title, 'other.wasm · artifact 40 · no runtime samples · https://site.test/other.wasm');
+
+// The DOM model has no focus of its own; a removed element loses it here too.
+let focused = null;
+window.HTMLElement.prototype.focus = function () { focused = this; };
+Object.defineProperty(window.document, 'activeElement', {configurable: true, get: () => focused?.isConnected ? focused : window.document.body});
+
+// Every copy stays one choice away, best sampled first.
+const copies = () => $('.vm-copy-picker select');
+const chooseCopy = artifact => {
+  copies().value = [...copies().children].find(option => option.textContent.includes(`artifact ${artifact}`)).value;
+  copies().dispatchEvent(new window.Event('change'));
+};
+assert.deepEqual([...copies().children].map(option => option.textContent), ['1 of 3 · artifact 1755 · 6,479 guest samples',
+  '2 of 3 · artifact 1754 · 970 br_table samples, 852 call_indirect samples', '3 of 3 · artifact 1751']);
+chooseCopy(1751);
+assert.equal(selected(), 1751, 'The row follows the chosen copy');
+assert.deepEqual(vmRows().map(artifactOf), [1751, 40]);
+assert.match(vmRows()[0].title, /artifact 1751 · 3 copies · no runtime samples/);
+assert(window.document.activeElement === copies(), 'The keyboard stays on the choice');
 
 // The instance without samples names the ones that have them, and opens them.
-vmRows()[3].click();
 const sibling = $('.vm-sibling-samples');
 assert.match(sibling.textContent, /^No runtime samples were retained for this artifact\. The same bytes have samples as artifact 1755 \(6,479 guest samples\), artifact 1754 /);
 assert.doesNotMatch(text('#vm-detail'), /reb-native-vm-fixture|missing sampler/);
@@ -296,11 +353,87 @@ assert.equal(selected(), 1751, 'A chosen entry stays chosen');
 assert.equal(selected(), 1755);
 assert.equal($('.vm-sibling-samples'), null);
 // Without a sampled sibling the notice says what is missing, and no more.
-vmRows()[2].click();
+vmRows()[1].click();
 assert.equal($('.vm-sibling-samples'), null);
+assert(copies() === null, 'A file loaded once has no copies to choose from');
 assert.match(text('#vm-detail'), /Static only\. No dispatch sample names this interpreter\. No host call has a guest position\./, 'The notice says what the backend says');
 assert.doesNotMatch(text('#vm-detail'), /reb-native-vm-fixture|missing sampler/);
-console.log('PASS VM entries with runtime samples come first and are the default; the others name them; every entry shows its artifact');
+console.log('PASS VM entries with runtime samples come first and are the default; copies of one file share a row and stay selectable; the others name them');
+
+// Weak findings are counted and folded behind the reason, never dropped.
+const candidate = (artifact, letter, score, extra = {}) => ({...finding(artifact, letter, score), tier: 'vm-candidate', vm_threshold: 60, required_family_count: 3, ...extra});
+const mixed = [finding(40, 'c', 99), candidate(50, 'd', 55), candidate(51, 'd', 55), candidate(60, 'e', 35)];
+const weakToggle = () => $('.vm-weak-toggle');
+const showFindings = (results, values = {}) => {
+  context.findingsFixture = analysis(results);
+  vm({vmAnalysisDocument: context.findingsFixture, vmFindings: run('vmFindingsFromAnalysis(findingsFixture)'), selectedVmFindingId: null, vmDefaultFindingId: null,
+    vmWeakShown: null, vmOpcodeWorkspace: {...template, workspaces: [workspace(40, 'c')]}, artifacts: [40, 50, 51, 60].map(id => ({artifact_id: String(id),
+      session_id: '7', kind: 'javascript', capture_origin: 'network_response', url: `https://site.test/${id}.js`, sha256: sha('c'), byte_size: 100})), ...values});
+};
+showFindings(mixed);
+assert.deepEqual(vmRows().map(artifactOf), [40]);
+assert.equal(text('#vm-count'), '1 strong · 2 weak');
+assert.equal(weakToggle().textContent, '2 weak findingsScore under 60, no runtime samples');
+assert.equal(weakToggle().title, '2 files with weak signs of a VM, loaded 3 times');
+assert.equal(weakToggle().getAttribute('aria-expanded'), 'false');
+weakToggle().click();
+assert.deepEqual(vmRows().map(artifactOf), [40, 50, 60]);
+assert.equal(weakToggle().getAttribute('aria-expanded'), 'true');
+assert(window.document.activeElement === weakToggle(), 'The keyboard stays on the toggle');
+assert.equal(selected(), 40, 'Opening the fold selects nothing else');
+assert.deepEqual(vmRows().map(row => row.getAttribute('tabindex')), ['0', '0', '-1'], 'Tab goes from the toggle into the weak findings');
+vmRows()[1].click();
+assert.equal($('.vm-finding-why').textContent, 'Weak: score 55, and a likely VM needs 60. No runtime samples.');
+assert.equal($('.vm-finding-provenance').open, true, 'Without handlers the evidence is what there is');
+vm({vmOpcodeWorkspace: {...template, workspaces: [workspace(40, 'c')], document_digest: sha('f')}});
+assert.equal(selected(), 50, 'A weak finding stays selected');
+weakToggle().click();
+assert.deepEqual(vmRows().map(artifactOf), [40]);
+assert.equal(selected(), 40, 'Folding lets go of a weak finding');
+
+// A sample shows one running, whatever its score.
+showFindings(mixed, {vmOpcodeWorkspace: {...template, workspaces: [workspace(40, 'c'), workspace(60, 'e', {native_guest_sample_count: 12})]}});
+assert.deepEqual(vmRows().map(row => row.querySelector('.vm-kind').textContent), ['Seen running · score 35', 'Likely VM · score 99']);
+assert.equal(text('#vm-count'), '2 strong · 1 weak');
+
+// Only weak ones: the pane says so, and one press lists them.
+showFindings(mixed.slice(1));
+assert.equal(vmRows().length, 0);
+assert.equal(text('#vm-count'), '0 strong · 2 weak');
+assert.match(text('#vm-detail'), /^No likely VM in this session2 files \(loaded 3 times\) share some features with a VM, as ordinary code can\. A likely VM scores 60 or more; these do not, and no runtime samples show one running\./);
+$('.vm-only-weak button').click();
+assert.deepEqual(vmRows().map(artifactOf), [50, 60]);
+assert(window.document.activeElement === vmRows()[0], 'The keyboard goes to the first one');
+// A high score alone is not enough, and the reason says what is missing.
+showFindings([candidate(60, 'e', 70)], {vmWeakShown: true, selectedVmFindingId: null});
+vmRows()[0].click();
+assert.equal($('.vm-finding-why').textContent, 'Weak: it shows 1 kind of evidence, and a likely VM needs 3. No runtime samples.');
+assert.equal(weakToggle().textContent, '1 weak findingToo little evidence for a likely VM, no runtime samples');
+console.log('PASS weak VM findings are counted, folded behind the reason and one press away');
+
+// A panel with nothing for the finding is not offered, and the first one that
+// holds something opens.
+showFindings(mixed);
+const panels = [...window.document.querySelectorAll('.vm-workbench-tabs button')];
+const offered = panels.filter(button => button.dataset.empty !== 'true');
+assert.deepEqual(panels.filter(button => button.dataset.empty === 'true').map(button => button.title), Array(panels.length - offered.length).fill('Nothing here for this finding'));
+assert(offered.length > 0 && offered.length < panels.length);
+assert.deepEqual(panels.filter(button => button.getAttribute('aria-pressed') === 'true').map(button => button.textContent), [offered[0].textContent]);
+console.log('PASS the VM dock opens on a panel that holds something');
+
+// A tab that needs files of its own says so in one line, and what fills it.
+for (const [tab, root, dead] of [['execution', '#vm-semantics-workflow', null], ['static', '#vm-static-workspace', null], ['contextual', '#vm-contextual-workspace', null],
+  ['packs', '#vm-packs-workspace', '.vm-tool-results'], ['ledger', '#vm-ledger-workspace', '.vm-tool-results']]) {
+  $(`#vm-show-${tab}`).click();
+  const lines = [...$(root).querySelectorAll('p')].map(line => line.textContent).filter(line => line.startsWith('Nothing here for the selected finding yet. '));
+  assert.equal(lines.length, 1, tab);
+  if (dead) assert.equal($(`${root} ${dead}`).hidden, true, `${tab} has no results pane yet`);
+  else assert.equal($(root).getAttribute('data-empty'), 'true', `${tab} hides its empty panes`);
+  const capabilities = {search: true, previous: true, next: true};
+  $(root).dispatchEvent(new window.CustomEvent('vm-workspace-query', {detail: capabilities}));
+  if (!dead) assert.deepEqual({...capabilities}, {search: false, previous: false, next: false}, `${tab} offers no search over nothing`);
+}
+console.log('PASS VM tabs without their files say so in one line');
 
 page.release();
 assert.deepEqual(page.asyncErrors, []);

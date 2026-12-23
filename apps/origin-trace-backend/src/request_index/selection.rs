@@ -13,10 +13,32 @@ use super::{
 use crate::{
     error::{Error, Result},
     index_db::{self, SqlResult},
+    websocket::{document, records::Recorder, store},
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+/// Which connection a read is about.
+pub(crate) struct SocketQuery {
+    pub(crate) session: String,
+    pub(crate) request: String,
+    pub(crate) process: Option<u32>,
+}
+
+/// A connection as the index holds it. Its messages are read without the index.
+pub(crate) struct Socket {
+    pub(crate) row: Value,
+    /// None when only the renderer's request is stored.
+    pub(crate) connection: Option<store::Connection>,
+    pub(crate) parts: Vec<store::Part>,
+    pub(crate) recorder: Option<Recorder>,
+    /// Changes with every record the index reads.
+    pub(crate) marker: String,
+    /// Which store the index read; a cleared one is another.
+    pub(crate) epoch: String,
+    pub(crate) index: Value,
+}
 
 impl RequestIndex {
     pub(super) fn select(&mut self, query: &RequestQuery, through: usize) -> Result<Summary> {
@@ -127,6 +149,140 @@ impl RequestIndex {
         Ok(self.document_of(ordinal)?.0)
     }
 
+    /// The connection of a WebSocket's row, by the request its records carry.
+    fn connection(&self, row: &Row) -> Result<Option<store::Connection>> {
+        let Some(root) = root(row).filter(|_| row.resource == "socket") else {
+            return Ok(None);
+        };
+        let key = store::Key {
+            session: root.session.parse().unwrap_or(0),
+            process: u64::from(root.process),
+            request: root.request.parse().unwrap_or(0),
+        };
+        store::load(self.db(), key)
+    }
+
+    fn socket(&self, row: &Row) -> Result<Value> {
+        Ok(match self.connection(row)? {
+            None => Value::Null,
+            Some(connection) => {
+                let loss = store::loss(self.db(), &connection, &HashSet::new())?;
+                document::connection(&connection, &loss)
+            }
+        })
+    }
+
+    /// The connection of a WebSocket's row document and the parts of its log.
+    pub(crate) fn connection_log(
+        &mut self,
+        document: &Value,
+    ) -> Result<Option<(store::Connection, Vec<store::Part>)>> {
+        let root = &document["root"];
+        let number = |value: &Value| value.as_str().and_then(|text| text.parse().ok());
+        let (Some(session), Some(process), Some(request)) = (
+            number(&root["session_id"]),
+            root["process_id"].as_u64(),
+            number(&root["request_id"]),
+        ) else {
+            return Ok(None);
+        };
+        let key = store::Key {
+            session,
+            process,
+            request,
+        };
+        let Some(connection) = store::load(self.db(), key)? else {
+            return Ok(None);
+        };
+        let parts = store::parts(self.db(), &connection)?;
+        Ok(Some((connection, parts)))
+    }
+
+    /// The connection a request is of, with its row and the parts of its log.
+    /// Either ID names it: the browser's, or the one the page's process gave.
+    pub(crate) fn websocket(&mut self, wanted: &SocketQuery) -> Result<Socket> {
+        self.read()?;
+        let mut statement = self
+            .db()
+            .prepare_cached(
+                "SELECT r.ordinal, r.resource FROM rows r WHERE r.ordinal IN
+                     (SELECT m.ordinal FROM members m WHERE m.request = ?1
+                          AND m.session = ?2 AND (?3 IS NULL OR m.process = ?3))
+                 ORDER BY r.resource != 'socket', r.ordinal",
+            )
+            .sql()?;
+        let found = collect(statement.query_map(
+            params![wanted.request, wanted.session, wanted.process],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        ))?;
+        drop(statement);
+        let sockets = found.iter().filter(|(_, kind)| kind == "socket").count();
+        let ordinal = match (sockets, found.first()) {
+            (1, Some((ordinal, _))) => *ordinal,
+            (0, Some(_)) => {
+                return Err(Error::bad(format!(
+                    "Request {} is no WebSocket. List them with get_requests and type=socket",
+                    wanted.request
+                )));
+            }
+            (0, None) => {
+                let behind = if self.is_caught_up() {
+                    ""
+                } else {
+                    ". Indexing is still under way, so read again"
+                };
+                return Err(Error::new(
+                    404,
+                    format!("The session has no request {}{behind}", wanted.request),
+                ));
+            }
+            _ => {
+                return Err(Error::bad(format!(
+                    "{sockets} processes have a WebSocket with request {}. Add process_id",
+                    wanted.request
+                )));
+            }
+        };
+        let (row, state) = self.document_of(ordinal)?;
+        let connection = self.connection(&state)?;
+        let parts = match &connection {
+            Some(connection) => store::parts(self.db(), connection)?,
+            None => Vec::new(),
+        };
+        let (indexed_to, store_end) = self.extent();
+        Ok(Socket {
+            row,
+            connection,
+            parts,
+            recorder: store::recorder(self.db())?,
+            marker: self.progress_marker(),
+            epoch: self.position().map_or_else(String::new, |(epoch, _)| epoch),
+            index: json!({"indexed_end": indexed_to.to_string(), "store_end": store_end.to_string(),
+                "complete": self.is_caught_up()}),
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connection_facts(&self) -> Result<store::Facts> {
+        store::facts(self.db())
+    }
+
+    /// Adds to each match a search found in a message log the request of its
+    /// connection, which is what the reads of its messages take.
+    pub(crate) fn name_connections(&mut self, matches: &mut [Value]) -> Result<()> {
+        self.read()?;
+        let number = |value: &Value| value.as_str().and_then(|text| text.parse().ok());
+        for found in matches.iter_mut().filter(|m| m["websocket"].is_object()) {
+            let owner = match (number(&found["session_id"]), number(&found["artifact_id"])) {
+                (Some(session), Some(artifact)) => store::owner(self.db(), session, artifact)?,
+                _ => None,
+            };
+            found["websocket"]["process_id"] = json!(owner.map(|key| key.process));
+            found["websocket"]["request_id"] = json!(owner.map(|key| key.request.to_string()));
+        }
+        Ok(())
+    }
+
     fn document_of(&self, ordinal: i64) -> Result<(Value, Row)> {
         let db = self.db();
         let row = load(db, ordinal)?;
@@ -188,6 +344,7 @@ impl RequestIndex {
         document["race_network"] = json!(row.worker_answer.is_some() && row.browser);
         document["end_lost"] = json!(row.end_lost);
         document["response_body"] = body_document(&row);
+        document["socket"] = self.socket(&row)?;
         // The reused response's own row, when this session recorded it.
         document["memory_cache_source"] = match &row.memory_cache_source {
             None => Value::Null,
@@ -397,6 +554,7 @@ impl RequestIndex {
             "epoch": position.epoch, "indexed_end": position.indexed_to.to_string(),
             "store_end": position.file_end.to_string(), "complete": self.is_caught_up(),
             "malformed_records": self.malformed_records(&position), "through": through,
+            "websockets_recorded": store::recorder(self.db())?.is_some(),
         });
         Ok((ordinals, index))
     }

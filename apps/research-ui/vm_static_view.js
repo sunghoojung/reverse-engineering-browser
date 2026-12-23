@@ -257,7 +257,11 @@ function mountVmStatic(root, modelOrOptions = vmStatic, options = {}) {
     analyze.textContent = analyzing ? 'Analyzing…' : 'Analyze';
     for (const kind of ['definition', 'image']) inputStatus[kind].textContent = pending[kind] ? 'Reading…' : inputs[kind] ? 'Loaded' : 'Not loaded';
     sourceSummary.textContent = report ? `${report.definition.definition_id} / ${report.image.image_id} · ${report.coverage.decoded_bytes}/${countText(report.coverage.total_bytes, 'byte')} decoded · ${report.coverage.undecoded_bytes ? 'Unsupported bytes remain' : 'Declared semantics remain unverified'} · No code runs here.` :
-      `${inputs.definition ? 'Definition ready' : 'Definition required'} · ${inputs.image ? 'Bytecode ready' : 'Bytecode required'} · Local static analysis only`;
+      inputs.definition && inputs.image ? 'Both files are ready. Choose Analyze to decode them here; no code runs.' :
+      `Nothing here for the selected finding yet. ${inputs.definition ? 'Now choose the bytecode JSON.' : inputs.image ? 'Now choose the definition JSON.'
+        : 'Choose a VM definition and its bytecode, two JSON files you write, or open the owned example.'}`;
+    // Without an analysis the panes hold nothing, so one line stands for them.
+    root.setAttribute('data-empty', String(!report));
     if (report && report.coverage.stop_reason !== 'end') sourceSummary.textContent += ` · stopped: ${report.coverage.stop_reason}`;
   };
   function invalidate() { analysisSerial++; analyzing = false; report = null; selected = null; page = graphPage = auditPage = diagnosticPage = 0; auditText = ''; renderListing(); renderDetails(); blockGraph?.refresh(); }
@@ -303,7 +307,7 @@ function mountVmStatic(root, modelOrOptions = vmStatic, options = {}) {
     invalidate(); notice.textContent = 'Owned authored example loaded. Choose Analyze to decode its declared loop and branch. This is not captured execution.'; update();
   });
   toolbar.append(analyze, demo, clear);
-  const graphToggle = button('Graph', () => blockGraph?.toggle()); graphToggle.setAttribute('aria-pressed', 'false'); graphToggle.setAttribute('aria-label', 'Show basic-block graph for this bytecode');
+  const graphToggle = button('Graph', () => blockGraph?.toggle()); graphToggle.setAttribute('aria-pressed', 'false'); graphToggle.setAttribute('data-vm-static-action', 'graph'); graphToggle.setAttribute('aria-label', 'Show basic-block graph for this bytecode');
   const graphHost = node('section', '', 'vm-static-graph'); graphHost.setAttribute('aria-label', 'Basic-block graph');
   const blockGraph = typeof createVmBlockGraph === 'function' ? createVmBlockGraph({host: graphHost, button: graphToggle, getReport: () => report,
     getObservedPath: () => hostOptions.getObservedPath?.() ?? null, onReveal: offset => {
@@ -334,7 +338,7 @@ function mountVmStatic(root, modelOrOptions = vmStatic, options = {}) {
     const visible = matches(), index = visible.findIndex(row => row.offset === selected);
     return visible[index < 0 ? direction > 0 ? 0 : visible.length - 1 : index + direction];
   };
-  root.addEventListener('vm-workspace-query', event => Object.assign(event.detail, {search: true, previous: !!adjacent(-1), next: !!adjacent(1)}));
+  root.addEventListener('vm-workspace-query', event => Object.assign(event.detail, {search: !!report, previous: !!adjacent(-1), next: !!adjacent(1)}));
   root.addEventListener('vm-workspace-search', () => { setPanel('listing'); filter.focus(); });
   for (const [action, direction] of [['previous', -1], ['next', 1]]) root.addEventListener(`vm-workspace-${action}`, () => {
     const row = adjacent(direction); if (!row) return;

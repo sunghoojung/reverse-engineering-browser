@@ -42,8 +42,8 @@
       async function loadArtifactContent(artifact, {retry = false, canvasOwner = null} = {}) {
         if (artifact?.kind === 'canvas_data_url' && (!canvasOwner ||
             state.canvasPreviewOwners?.get(sourceIdentity(artifact)) !== canvasOwner || !canvasGalleryVisible() || state.artifactReceiverError)) return;
-        // Request content, header blocks, cookie lists and stacks are read only by their Traffic views.
-        if (['request_body', 'request_target', 'request_headers', 'response_headers', 'cookie_list', 'stack'].includes(artifact?.kind)) return;
+        // Request content, header blocks, cookie lists, stacks and WebSocket logs are read only by their Traffic views.
+        if (['request_body', 'request_target', 'request_headers', 'response_headers', 'cookie_list', 'stack', 'websocket_messages'].includes(artifact?.kind)) return;
         if (!sourceIsCurrent(artifact) || sourcePreviewLoaded(artifact) || artifact.loading || (artifact.loadError && !retry)) return;
         const identity = sourceIdentity(artifact);
         const controller = new AbortController();
@@ -219,7 +219,7 @@
         if (!isSourceArtifact(artifact)) {
           state.sourceNoticeKind = 'warning';
           state.sourceNotice = artifact.kind !== 'canvas_data_url'
-            ? `${{request_body: 'Request bodies are', request_target: 'Full request targets are', cookie_list: 'Cookie lists are'}[artifact.kind] ?? 'Header blocks are'} shown with their request in Traffic. No source was opened.`
+            ? `${{request_body: 'Request bodies are', request_target: 'Full request targets are', cookie_list: 'Cookie lists are', websocket_messages: 'WebSocket messages are'}[artifact.kind] ?? 'Header blocks are'} shown with their request in Traffic. No source was opened.`
             : 'Canvas images are shown in Fingerprinting. No source was opened.';
           renderSourceHealth();
           return false;

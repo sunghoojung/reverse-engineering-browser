@@ -67,7 +67,7 @@ constexpr std::uint32_t kClosedSlotYields = 256;
 // them again. Short against the quit's bound, and one sleep is the whole cost.
 constexpr base::TimeDelta kQuitPollInterval = base::Milliseconds(2);
 // How long a quit waits for the page processes' last counts. They need about
-// 10 ms; a process that cannot answer in this time loses only its counts.
+// 10 ms; a process that cannot answer in this time loses only what it held.
 constexpr base::TimeDelta kLastCountsTimeout = base::Milliseconds(250);
 // A burst wakes the writer thousands of times a second; the control files
 // change a few times a session.

@@ -1,0 +1,462 @@
+diff --git a/content/browser/renderer_host/media/peer_connection_tracker_host.cc b/content/browser/renderer_host/media/peer_connection_tracker_host.cc
+index 4e1744c..6ffedeb 100644
+--- a/content/browser/renderer_host/media/peer_connection_tracker_host.cc
++++ b/content/browser/renderer_host/media/peer_connection_tracker_host.cc
+@@ -15,6 +15,8 @@
+ #include "base/no_destructor.h"
+ #include "base/observer_list.h"
+ #include "base/power_monitor/power_monitor.h"
++#include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
++#include "brave/components/reverse_engineering_browser/common/native_websocket_hook.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -124,6 +126,11 @@ void PeerConnectionTrackerHost::AddPeerConnection(
+   const std::string& url =
+       (info->url == std::nullopt) ? std::string() : *info->url;
+ 
++  if (RenderFrameHost* frame = RenderFrameHost::FromID(frame_id_)) {
++    reb::NoteNativeUnrecordedConnection(frame->GetBrowserContext(),
++                                        reb::kNativeWebRtcConnectionExclusion);
++  }
++
+   peer_connection_lids_.insert(info->lid);
+   for (auto& observer : GetObserverList()) {
+     observer.OnPeerConnectionAdded(frame_id_, info->lid, peer_pid_, url,
+diff --git a/content/browser/service_worker/service_worker_host.cc b/content/browser/service_worker/service_worker_host.cc
+index 883ad2c..e66c4ba 100644
+--- a/content/browser/service_worker/service_worker_host.cc
++++ b/content/browser/service_worker/service_worker_host.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/memory/ptr_util.h"
++#include "brave/components/reverse_engineering_browser/common/native_factory_owner_hook.h"
+ #include "content/browser/broadcast_channel/broadcast_channel_provider.h"
+ #include "content/browser/broadcast_channel/broadcast_channel_service.h"
+ #include "content/browser/buckets/bucket_manager.h"
+@@ -106,6 +107,10 @@ void ServiceWorkerHost::CreateWebSocketConnector(
+     mojo::PendingReceiver<blink::mojom::WebSocketConnector> receiver) {
+   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
+ 
++  // Names the worker whose sockets the connector opens.
++  reb::ScopedNativeFactoryOwner native_owner(
++      {.service_worker_version_id = version_->version_id(),
++       .cause = reb::NativeFactoryOwnerCause::kServiceWorker});
+   const blink::StorageKey& storage_key = version_->key();
+   mojo::MakeSelfOwnedReceiver(
+       std::make_unique<WebSocketConnectorImpl>(
+diff --git a/content/browser/websockets/websocket_connector_impl.cc b/content/browser/websockets/websocket_connector_impl.cc
+index 5cf108a..498ca96 100644
+--- a/content/browser/websockets/websocket_connector_impl.cc
++++ b/content/browser/websockets/websocket_connector_impl.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/command_line.h"
+ #include "base/not_fatal_until.h"
++#include "brave/components/reverse_engineering_browser/common/native_websocket_hook.h"
+ #include "content/browser/devtools/devtools_instrumentation.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/public/browser/browser_thread.h"
+@@ -84,7 +85,8 @@ WebSocketConnectorImpl::WebSocketConnectorImpl(
+       client_security_state_(std::move(client_security_state)),
+       storage_access_api_status_(storage_access_api_status),
+       network_restrictions_id_(network_restrictions_id),
+-      devtools_worker_token_(std::move(devtools_worker_token)) {
++      devtools_worker_token_(std::move(devtools_worker_token)),
++      native_owner_(reb::CurrentNativeFactoryOwner()) {
+   CHECK(!network_restrictions_id.is_empty(), base::NotFatalUntil::M165);
+ }
+ 
+@@ -97,7 +99,8 @@ void WebSocketConnectorImpl::Connect(
+     mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
+         handshake_client,
+     const std::optional<base::UnguessableToken>& throttling_profile_id,
+-    network::mojom::IPAddressSpace target_address_space) {
++    network::mojom::IPAddressSpace target_address_space,
++    int32_t request_id) {
+   CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI),
+         base::NotFatalUntil::M159);
+ 
+@@ -133,6 +136,30 @@ void WebSocketConnectorImpl::Connect(
+     }
+   }
+ 
++  mojo::PendingRemote<network::mojom::WebSocketObserver> observer;
++  if (reb::NativeWebSocketsObserved()) {
++    reb::NativeWebSocketAttempt attempt;
++    attempt.context = process->GetBrowserContext();
++    attempt.frame = frame;
++    attempt.render_process_id = process->GetID().GetUnsafeValue();
++    if (frame_id_.frame_routing_id != IPC::mojom::kRoutingIdNone) {
++      attempt.owner = devtools_worker_token_
++                          ? reb::NativeWebSocketOwner::kDedicatedWorker
++                          : reb::NativeWebSocketOwner::kDocument;
++    } else {
++      attempt.owner = native_owner_.service_worker_version_id >= 0
++                          ? reb::NativeWebSocketOwner::kServiceWorker
++                          : reb::NativeWebSocketOwner::kSharedWorker;
++    }
++    attempt.origin = &origin_;
++    attempt.url = &url;
++    attempt.requested_protocols = &requested_protocols;
++    attempt.user_agent = user_agent ? &*user_agent : nullptr;
++    attempt.renderer_request_id = request_id;
++    reb::ScopedNativeFactoryOwner owner(native_owner_);
++    observer = reb::ObserveNativeWebSocket(attempt, handshake_client);
++  }
++
+   content::ContentBrowserClient::WebSocketOptions options =
+       GetContentClient()->browser()->GetWebSocketOptions(frame);
+ 
+@@ -141,7 +168,8 @@ void WebSocketConnectorImpl::Connect(
+       storage_access_api_status_, isolation_info_, frame_id_,
+       devtools_worker_token_, origin_, client_security_state_->Clone(),
+       options.options, std::move(throttling_profile_id),
+-      network_restrictions_id_, target_address_space, target_network);
++      network_restrictions_id_, target_address_space, target_network,
++      std::move(observer));
+ 
+   if (GetContentClient()->browser()->WillInterceptWebSocket(frame)) {
+     GetContentClient()->browser()->CreateWebSocketWithFrameId(
+@@ -182,6 +210,7 @@ void WebSocketConnectorImpl::ConnectCalledByContentBrowserClient(
+     const base::UnguessableToken& network_restrictions_id,
+     network::mojom::IPAddressSpace target_address_space,
+     net::handles::NetworkHandle target_network,
++    mojo::PendingRemote<network::mojom::WebSocketObserver> observer,
+     const GURL& url,
+     std::vector<network::mojom::HttpHeaderPtr> additional_headers,
+     mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
+@@ -231,7 +260,7 @@ void WebSocketConnectorImpl::ConnectCalledByContentBrowserClient(
+       target_network == net::handles::kInvalidNetworkHandle
+           ? std::nullopt
+           : std::make_optional(target_network),
+-      /*observer=*/mojo::NullRemote());
++      std::move(observer));
+ }
+ 
+ }  // namespace content
+diff --git a/content/browser/websockets/websocket_connector_impl.h b/content/browser/websockets/websocket_connector_impl.h
+index 96bd51a..e4762e0 100644
+--- a/content/browser/websockets/websocket_connector_impl.h
++++ b/content/browser/websockets/websocket_connector_impl.h
+@@ -10,6 +10,7 @@
+ #include <vector>
+ 
+ #include "base/unguessable_token.h"
++#include "brave/components/reverse_engineering_browser/common/native_factory_owner_hook.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/weak_document_ptr.h"
+@@ -20,6 +21,7 @@
+ #include "services/network/public/mojom/ip_address_space.mojom.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+ #include "services/network/public/mojom/websocket.mojom.h"
++#include "services/network/public/mojom/websocket_observer.mojom.h"
+ #include "third_party/blink/public/mojom/websockets/websocket_connector.mojom.h"
+ #include "url/origin.h"
+ 
+@@ -56,7 +58,8 @@ class WebSocketConnectorImpl final : public blink::mojom::WebSocketConnector {
+       mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
+           handshake_client,
+       const std::optional<base::UnguessableToken>& throttling_profile_id,
+-      network::mojom::IPAddressSpace target_address_space) override;
++      network::mojom::IPAddressSpace target_address_space,
++      int32_t request_id) override;
+ 
+  private:
+   static void ConnectCalledByContentBrowserClient(
+@@ -72,6 +75,7 @@ class WebSocketConnectorImpl final : public blink::mojom::WebSocketConnector {
+       const base::UnguessableToken& network_restrictions_id,
+       network::mojom::IPAddressSpace target_address_space,
+       net::handles::NetworkHandle target_network,
++      mojo::PendingRemote<network::mojom::WebSocketObserver> observer,
+       const GURL& url,
+       std::vector<network::mojom::HttpHeaderPtr> additional_headers,
+       mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
+@@ -89,6 +93,9 @@ class WebSocketConnectorImpl final : public blink::mojom::WebSocketConnector {
+   const net::StorageAccessApiStatus storage_access_api_status_;
+   const base::UnguessableToken network_restrictions_id_;
+   const std::optional<base::UnguessableToken> devtools_worker_token_;
++  // Which service worker this connector was made for, as named to the browser's
++  // recorder.
++  const reb::NativeFactoryOwner native_owner_;
+ };
+ 
+ }  // namespace content
+diff --git a/content/browser/webtransport/web_transport_connector_impl.cc b/content/browser/webtransport/web_transport_connector_impl.cc
+index 91b2cc9..b4af0d8 100644
+--- a/content/browser/webtransport/web_transport_connector_impl.cc
++++ b/content/browser/webtransport/web_transport_connector_impl.cc
+@@ -6,6 +6,8 @@
+ 
+ #include "base/not_fatal_until.h"
+ #include "base/strings/stringprintf.h"
++#include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
++#include "brave/components/reverse_engineering_browser/common/native_websocket_hook.h"
+ #include "content/browser/devtools/devtools_instrumentation.h"
+ #include "content/browser/renderer_host/render_frame_host_impl.h"
+ #include "content/browser/webtransport/web_transport_throttle_context.h"
+@@ -209,6 +211,9 @@ void WebTransportConnectorImpl::Connect(
+     return;
+   }
+ 
++  reb::NoteNativeUnrecordedConnection(process->GetBrowserContext(),
++                                      reb::kNativeWebTransportExclusion);
++
+   if (throttle_context_) {
+     auto result = throttle_context_->PerformThrottle(base::BindOnce(
+         &WebTransportConnectorImpl::OnThrottleDone, weak_factory_.GetWeakPtr(),
+diff --git a/third_party/blink/public/mojom/websockets/websocket_connector.mojom b/third_party/blink/public/mojom/websockets/websocket_connector.mojom
+index 7437a65..fc5ba38 100644
+--- a/third_party/blink/public/mojom/websockets/websocket_connector.mojom
++++ b/third_party/blink/public/mojom/websockets/websocket_connector.mojom
+@@ -21,12 +21,14 @@ interface WebSocketConnector {
+   // to detect mojo connection errors on |handshake_client| until the connection
+   // is established. See network_context.mojom for details.
+   // |target_address_space| specifies the target IP address space for Local
+-  // Network Access (LNA) checks.
++  // Network Access (LNA) checks. |request_id| is the ID under which the
++  // renderer recorded this connection, or 0 when it did not.
+   Connect(url.mojom.Url url,
+           array<string> requested_protocols,
+           string? user_agent,
+           pending_remote<network.mojom.WebSocketHandshakeClient> handshake_client,
+           mojo_base.mojom.UnguessableToken? throttling_profile_id,
+-          network.mojom.IPAddressSpace target_address_space);
++          network.mojom.IPAddressSpace target_address_space,
++          int32 request_id);
+ 
+ };
+diff --git a/third_party/blink/renderer/modules/websockets/BUILD.gn b/third_party/blink/renderer/modules/websockets/BUILD.gn
+index 551d4ca..dfdfd4d 100644
+--- a/third_party/blink/renderer/modules/websockets/BUILD.gn
++++ b/third_party/blink/renderer/modules/websockets/BUILD.gn
+@@ -27,5 +27,8 @@ blink_modules_sources("websockets") {
+     "websocket_stream.h",
+   ]
+ 
+-  deps = [ "//services/network/public/mojom:websocket_mojom" ]
++  deps = [
++    "//brave/components/reverse_engineering_browser:renderer_sink",
++    "//services/network/public/mojom:websocket_mojom",
++  ]
+ }
+diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
+index 2703401..c550cd8 100644
+--- a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
++++ b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
+@@ -49,6 +49,9 @@
+ #include "base/strings/string_view_util.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/types/strong_alias.h"
++#include "brave/components/reverse_engineering_browser/common/native_websocket.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_websocket_blink.h"
++#include "net/base/net_errors.h"
+ #include "services/network/public/mojom/ip_address_space.mojom-blink.h"
+ #include "third_party/blink/public/common/switches.h"
+ #include "third_party/blink/public/mojom/websockets/websocket_connector.mojom-blink.h"
+@@ -290,8 +293,13 @@ bool WebSocketChannelImpl::Connect(
+     network::mojom::blink::IPAddressSpace target_address_space) {
+   DVLOG(1) << this << " Connect()";
+ 
++  const reb::NativeRendererRequest reb_start =
++      reb::websocket_blink::RecordStart(*execution_context_, url);
++
+   if (GetBaseFetchContext()->ShouldBlockWebSocketByMixedContentCheck(
+           url, target_address_space)) {
++    reb::websocket_blink::RecordRefusal(
++        reb_start, url, net::ERR_BLOCKED_BY_CLIENT, "mixed_content");
+     has_initiated_opening_handshake_ = false;
+     return false;
+   }
+@@ -339,6 +347,12 @@ bool WebSocketChannelImpl::Connect(
+   // failure blocks the worker thread which should be avoided. Note that
+   // returning "true" just indicates that this was not a mixed content error.
+   if (ShouldDisallowConnection(url)) {
++    // Brave's limit on the sockets of one site refuses here too.
++    reb::websocket_blink::RecordRefusal(
++        reb_start, url,
++        reb_refused_by_filter_ ? net::ERR_BLOCKED_BY_CLIENT
++                               : net::ERR_INSUFFICIENT_RESOURCES,
++        reb_refused_by_filter_ ? "subresource_filter" : "too_many_sockets");
+     execution_context_->GetTaskRunner(TaskType::kNetworking)
+         ->PostTask(FROM_HERE,
+                    BindOnce(&WebSocketChannelImpl::TearDownFailedConnection,
+@@ -351,6 +365,8 @@ bool WebSocketChannelImpl::Connect(
+   // are throttled by the network service.
+   if (connection_count_tracker_handle_.IncrementAndCheckStatus() ==
+       ConnectionCountTrackerHandle::CountStatus::kShouldNotConnect) {
++    reb::websocket_blink::RecordRefusal(
++        reb_start, url, net::ERR_INSUFFICIENT_RESOURCES, "too_many_sockets");
+     String message = StrCat({"WebSocket connection to '", url.GetString(),
+                              "' failed: Insufficient resources"});
+     execution_context_->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
+@@ -377,7 +393,7 @@ bool WebSocketChannelImpl::Connect(
+       handshake_client_receiver_.BindNewPipeAndPassRemote(
+           execution_context_->GetTaskRunner(TaskType::kWebSocket)),
+       /*throttling_profile_id=*/devtools_throttling_token,
+-      target_address_space);
++      target_address_space, reb::websocket_blink::RequestId(reb_start));
+   handshake_client_receiver_.set_disconnect_with_reason_handler(
+       blink::BindOnce(&WebSocketChannelImpl::OnConnectionError,
+                       WrapWeakPersistent(this), FROM_HERE));
+@@ -480,6 +496,7 @@ void WebSocketChannelImpl::Fail(const String& reason,
+                                 mojom::ConsoleMessageLevel level,
+                                 SourceLocation* location) {
+   DVLOG(1) << this << " Fail(" << reason << ")";
++  NoteRebEnd(reb::kNativeWebSocketPageCloseReason);
+   probe::DidReceiveWebSocketMessageError(execution_context_, identifier_,
+                                          reason);
+   const String message = StrCat(
+@@ -528,6 +545,7 @@ void WebSocketChannelImpl::CancelHandshake() {
+   // got the message yet.
+   // TODO(ricea): Plumb it through to the network stack to fix the race
+   // condition.
++  NoteRebEnd(reb::kNativeWebSocketPageCloseReason);
+   Disconnect();
+ }
+ 
+@@ -949,6 +967,7 @@ void WebSocketChannelImpl::OnCompletion(
+   }
+   DCHECK_EQ(GetState(), State::kConnecting);
+   if (console_message) {
++    NoteRebEnd(reb::kNativeWebSocketThrottleReason);
+     FailAsError(*console_message);
+     return;
+   }
+@@ -1014,7 +1033,15 @@ bool WebSocketChannelImpl::ShouldDisallowConnection(const KURL& url) {
+       GetBaseFetchContext()->GetSubresourceFilter();
+   if (!subresource_filter)
+     return false;
+-  return !subresource_filter->AllowWebSocketConnection(url);
++  reb_refused_by_filter_ = !subresource_filter->AllowWebSocketConnection(url);
++  return reb_refused_by_filter_;
++}
++
++void WebSocketChannelImpl::NoteRebEnd(uint32_t reason) {
++  if (reb_end_reason_ == 0 && GetState() == State::kConnecting &&
++      reb::NativeProbeSink::Get().IsCaptureArmed()) {
++    reb_end_reason_ = reason;
++  }
+ }
+ 
+ BaseFetchContext* WebSocketChannelImpl::GetBaseFetchContext() const {
+@@ -1278,6 +1305,17 @@ void WebSocketChannelImpl::Dispose() {
+   websocket_.reset();
+   readable_watcher_.Cancel();
+   writable_watcher_.Cancel();
++  if (reb_end_reason_ != 0) {
++    // Tells the browser's recorder that the page ended this, where a pipe that
++    // just closes means that the page itself is gone.
++    if (handshake_client_receiver_.is_bound()) {
++      handshake_client_receiver_.ResetWithReason(reb_end_reason_,
++                                                 std::string());
++    }
++    if (client_receiver_.is_bound()) {
++      client_receiver_.ResetWithReason(reb_end_reason_, std::string());
++    }
++  }
+   handshake_client_receiver_.reset();
+   client_receiver_.reset();
+   identifier_ = 0;
+diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.h b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.h
+index 5f7a661..d8ebec7 100644
+--- a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.h
++++ b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.h
+@@ -365,6 +365,11 @@ class MODULES_EXPORT WebSocketChannelImpl
+   void TearDownFailedConnection();
+   bool ShouldDisallowConnection(const KURL&);
+ 
++  // Keeps why the page gives up a connection that is not open yet, for the
++  // browser's recorder. The first reason counts, and none is kept outside a
++  // capture.
++  void NoteRebEnd(uint32_t reason);
++
+   BaseFetchContext* GetBaseFetchContext() const;
+ 
+   // Called when |readable_| becomes readable.
+@@ -397,6 +402,9 @@ class MODULES_EXPORT WebSocketChannelImpl
+   bool receiving_message_type_is_text_ = false;
+   bool received_text_is_all_ascii_ = true;
+   bool throttle_passed_ = false;
++  // ShouldDisallowConnection() refused for the page's subresource filter.
++  bool reb_refused_by_filter_ = false;
++  uint32_t reb_end_reason_ = 0;
+   bool has_initiated_opening_handshake_ = false;
+   size_t sent_size_of_top_message_ = 0;
+   FrameScheduler::SchedulingAffectingFeatureHandle
+diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel_impl_test.cc b/third_party/blink/renderer/modules/websockets/websocket_channel_impl_test.cc
+index 9962a65..6978b8d 100644
+--- a/third_party/blink/renderer/modules/websockets/websocket_channel_impl_test.cc
++++ b/third_party/blink/renderer/modules/websockets/websocket_channel_impl_test.cc
+@@ -219,7 +219,8 @@ class WebSocketChannelImplTest : public WebSocketChannelImplTestBase {
+         mojo::PendingRemote<network::mojom::blink::WebSocketHandshakeClient>
+             handshake_client,
+         const std::optional<base::UnguessableToken>& throttling_profile_id,
+-        network::mojom::blink::IPAddressSpace target_address_space) override {
++        network::mojom::blink::IPAddressSpace target_address_space,
++        int32_t request_id) override {
+       connect_args_.push_back(ConnectArgs(url, requested_protocols, user_agent,
+                                           std::move(handshake_client)));
+     }
+@@ -1742,7 +1743,8 @@ class MockWebSocketConnector : public mojom::blink::WebSocketConnector {
+        const String&,
+        mojo::PendingRemote<network::mojom::blink::WebSocketHandshakeClient>,
+        const std::optional<base::UnguessableToken>&,
+-       network::mojom::blink::IPAddressSpace));
++       network::mojom::blink::IPAddressSpace,
++       int32_t));
+ };
+ 
+ // This can't use WebSocketChannelImplTest because it requires multiple
+@@ -1779,7 +1781,7 @@ TEST_F(WebSocketChannelImplMultipleTest, ConnectionLimit) {
+           Unused, Unused, Unused,
+           mojo::PendingRemote<network::mojom::blink::WebSocketHandshakeClient>
+               handshake_client,
+-          Unused,
++          Unused, Unused,
+           Unused) { handshake_clients.Add(std::move(handshake_client)); };
+ 
+   auto failure_handshake_throttle =
+@@ -1794,7 +1796,7 @@ TEST_F(WebSocketChannelImplMultipleTest, ConnectionLimit) {
+ 
+   {
+     InSequence s;
+-    EXPECT_CALL(connector_, Connect(_, _, _, _, _, _))
++    EXPECT_CALL(connector_, Connect(_, _, _, _, _, _, _))
+         .Times(WebSocketChannelImpl::kMaxWebSocketsPerRenderProcess)
+         .WillRepeatedly(handshake_client_add_action);
+ 
+@@ -1810,7 +1812,7 @@ TEST_F(WebSocketChannelImplMultipleTest, ConnectionLimit) {
+     EXPECT_CALL(checkpoint, Call(2));
+ 
+     EXPECT_CALL(*successful_handshake_throttle, ThrottleHandshake(_, _, _, _));
+-    EXPECT_CALL(connector_, Connect(_, _, _, _, _, _))
++    EXPECT_CALL(connector_, Connect(_, _, _, _, _, _, _))
+         .WillOnce(handshake_client_add_action);
+     EXPECT_CALL(*successful_handshake_throttle, Destructor());
+   }
+diff --git a/third_party/blink/renderer/modules/websockets/websocket_common.cc b/third_party/blink/renderer/modules/websockets/websocket_common.cc
+index 7c76463..d757e3d 100644
+--- a/third_party/blink/renderer/modules/websockets/websocket_common.cc
++++ b/third_party/blink/renderer/modules/websockets/websocket_common.cc
+@@ -7,6 +7,8 @@
+ #include <stddef.h>
+ 
+ #include "base/metrics/histogram_macros.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_websocket_blink.h"
++#include "net/base/net_errors.h"
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
+ #include "services/network/public/mojom/ip_address_space.mojom-blink.h"
+ #include "third_party/blink/public/common/security_context/insecure_request_policy.h"
+@@ -100,6 +102,9 @@ WebSocketCommon::ConnectResult WebSocketCommon::Connect(
+   if (!execution_context->GetContentSecurityPolicyForCurrentWorld()
+            ->AllowConnectToSource(url_, url_, RedirectStatus::kNoRedirect)) {
+     state_ = kClosed;
++    reb::websocket_blink::RecordRefusal(
++        reb::websocket_blink::RecordStart(*execution_context, url_), url_,
++        net::ERR_BLOCKED_BY_CSP, "content_security_policy");
+ 
+     return ConnectResult::kAsyncError;
+   }

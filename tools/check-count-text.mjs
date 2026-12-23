@@ -31,7 +31,8 @@ const allowed = new Set(['${window} events', '${window} evidence events', '${cou
   '${read.label} records', '${step.event.sequence_number} records', '${coverage.parent_depth_limit} parent steps',
   "${segment.kind === 'microtask' ? 32 : 256} frames", '${link.count} clients', '${link.count} tabs', '${model.limits.catalog.toLocaleString()} sources',
   "${files(coverage.with_lone_surrogates_count, 'file holds', 'files hold')} lone surrogates", '${bytes(totals.sizes.resources)} resources',
-  '${kind.toLowerCase()} parts', '${name} cells', '${label} pages']);
+  '${kind.toLowerCase()} parts', '${name} cells', '${label} pages',
+  '${kind} headers']);
 const ui = new URL('../apps/research-ui/', import.meta.url), found = [];
 for (const name of readdirSync(ui).filter(name => name.endsWith('.js'))) {
   const source = readFileSync(new URL(name, ui), 'utf8');

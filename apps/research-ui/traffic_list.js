@@ -56,6 +56,7 @@
         if (!indexed) return;
         if (indexed.endLost) markTrafficEndLost(request);
         if (indexed.shields) request.shields = indexed.shields;
+        if (indexed.socket) request.socket = indexed.socket;
         // A watch match's rule, where no decode came with the record (the
         // stored-evidence window's own event window carries none).
         if (indexed.watch && (!request.watch || request.watch.ruleRead === false)) request.watch = indexed.watch;
@@ -86,7 +87,7 @@
       // redraws the strip and the inspector, as the table already follows it.
       function trafficIndexFactsKey(request) {
         return request ? JSON.stringify([request.endLost, request.status, request.indexChecked, request.tabIds, request.tabLink,
-          request.extensionId, request.tabReason, request.shields, request.responseBodyIndex, request.memoryCacheSourceRow, request.watch]) : null;
+          request.extensionId, request.tabReason, request.shields, request.responseBodyIndex, request.memoryCacheSourceRow, request.watch, request.socket]) : null;
       }
 
       // Each index answer, first or later, reaches the rows retained for
@@ -141,6 +142,65 @@
             : state.requestTabId === 'unresolved' ? unresolved : groups.find(group => group.id === state.requestTabId)?.count ?? 0};
       }
 
+      // What Traffic calls each browser tab, by tab ID ({label, full, menu}). Every
+      // screen that names a tab asks here, so a tab has one name in the app.
+      const trafficTabNames = groups => new Map(RebRequestTabs.tabNames(groups, requestDomain, trafficShortName)
+        .map((names, index) => [groups[index].id, names]));
+
+      // The names over the whole session once the request index answered, over the
+      // newest requests before that. Kept until either changes.
+      let namedTabs = {source: null, names: new Map()};
+      function browserTabNames() {
+        const source = (trafficIndexActive() ? state.trafficIndex.answer() : null) ?? state.requests;
+        if (namedTabs.source !== source) {
+          namedTabs = {source, names: trafficTabNames((source.document ? trafficIndexScopes(source.document) : trafficLocalScopes()).groups)};
+        }
+        return namedTabs.names;
+      }
+
+      // A strip of tab chips, one per scope {id, label, count, title, menu}. Chips
+      // stay the same elements across polls, so focus and hover do.
+      function renderTabChips(strip, scopes, selectedId, className, select) {
+        const old = new Map([...strip.children].map(button => [button.dataset.scopeId, button]));
+        const focused = strip.contains(document.activeElement) ? document.activeElement : null;
+        const chips = scopes.map(scope => {
+          let button = old.get(scope.id);
+          if (!button) {
+            button = document.createElement('button');
+            button.type = 'button';
+            button.className = className;
+            button.dataset.scopeId = scope.id;
+            button.setAttribute('role', 'tab');
+            button.append(document.createElement('strong'), document.createElement('span'));
+            button.addEventListener('click', () => {
+              select(scope.id);
+              strip.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
+            });
+            button.addEventListener('keydown', event => {
+              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const tabs = [...strip.children], current = tabs.indexOf(button);
+              const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+                : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+              tabs[next].click();
+            });
+          }
+          button.setAttribute('aria-selected', String(selectedId === scope.id));
+          button.tabIndex = selectedId === scope.id ? 0 : -1;
+          if (button.children[0].textContent !== scope.label) button.children[0].textContent = scope.label;
+          if (button.children[1].textContent !== scope.count) button.children[1].textContent = scope.count;
+          button.title = scope.title;
+          button.dataset.menuLabel = scope.menu ?? scope.label;
+          return button;
+        });
+        chips.forEach((chip, index) => {
+          if (strip.children[index] !== chip) strip.insertBefore(chip, strip.children[index] ?? null);
+        });
+        while (strip.children.length > chips.length) strip.lastElementChild.remove();
+        fitTabChips(strip);
+        if (focused && document.activeElement !== focused) (chips.includes(focused) ? focused : chips[0])?.focus({preventScroll: true});
+      }
+
       // `countsKnown` is false until anything has been read; zero would misstate the session.
       function renderRequestScopes(scopes = trafficLocalScopes(), countsKnown = true) {
         const groups = scopes.groups;
@@ -148,54 +208,17 @@
         if (state.requestTabId !== 'all' && !availableTabs.has(state.requestTabId) &&
             !(state.requestTabId === 'unresolved' && (scopes.unresolved === undefined
               ? state.requests.some(request => !requestTabsOf(request).length) : scopes.unresolved > 0))) state.requestTabId = 'all';
-        const oldScopes = new Map([...elements.requestTabScopes.children].map(button => [button.dataset.scopeId, button]));
-        const focusedScope = elements.requestTabScopes.contains(document.activeElement) ? document.activeElement : null;
-        const names = RebRequestTabs.tabNames(groups, requestDomain, trafficShortName);
-        const buttons = [{id: 'all', label: 'All tabs', count: scopes.total}, ...groups.map((group, index) => {
-          return {id: group.id, ...names[index], count: group.count, domains: group.domains};
-        })].map(scope => {
-          let button = oldScopes.get(scope.id);
-          const created = !button;
-          if (!button) {
-            button = document.createElement('button');
-            button.type = 'button';
-            button.className = 'request-tab-scope';
-            button.dataset.scopeId = scope.id;
-            button.append(document.createElement('strong'), document.createElement('span'));
-          }
-          button.setAttribute('role', 'tab');
-          button.setAttribute('aria-selected', String(state.requestTabId === scope.id));
-          button.tabIndex = state.requestTabId === scope.id ? 0 : -1;
-          if (button.children[0].textContent !== scope.label) button.children[0].textContent = scope.label;
-          const count = countsKnown ? String(scope.count) : '';
-          if (button.children[1].textContent !== count) button.children[1].textContent = count;
-          button.title = scope.id === 'all' ? 'Show requests from every captured browser tab, each once'
-            : scope.id.startsWith('extension:') ? `Extension ${scope.id.slice(10)} · ${scope.domains.join(', ')}`
-              : `${scope.full} · ${scope.domains.join(', ')} · tab id ${scope.id}`;
-          button.dataset.menuLabel = scope.menu ?? scope.label;
-          if (created) button.addEventListener('click', () => {
-            state.requestTabId = scope.id;
-            state.requestDomain = 'all';
-            renderRequests();
-            elements.requestTabScopes.querySelector('[aria-selected="true"]')?.focus();
-          });
-          if (created) button.addEventListener('keydown', event => {
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-            event.preventDefault();
-            const tabs = [...elements.requestTabScopes.querySelectorAll('.request-tab-scope')];
-            const current = tabs.indexOf(button);
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-              : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-            tabs[next].click();
-          });
-          return button;
+        const names = trafficTabNames(groups);
+        renderTabChips(elements.requestTabScopes, [
+          {id: 'all', label: 'All tabs', count: countsKnown ? String(scopes.total) : '', title: 'Show requests from every captured browser tab, each once'},
+          ...groups.map(group => ({id: group.id, ...names.get(group.id), count: countsKnown ? String(group.count) : '',
+            title: group.id.startsWith('extension:') ? `Extension ${group.id.slice(10)} · ${group.domains.join(', ')}`
+              : `${names.get(group.id).full} · ${group.domains.join(', ')} · tab id ${group.id}`}))
+        ], state.requestTabId, 'request-tab-scope', id => {
+          state.requestTabId = id;
+          state.requestDomain = 'all';
+          renderRequests();
         });
-        buttons.forEach((button, index) => {
-          if (elements.requestTabScopes.children[index] !== button) elements.requestTabScopes.insertBefore(button, elements.requestTabScopes.children[index] ?? null);
-        });
-        while (elements.requestTabScopes.children.length > buttons.length) elements.requestTabScopes.lastElementChild.remove();
-        fitRequestTabScopes();
-        if (focusedScope && document.activeElement !== focusedScope) (buttons.includes(focusedScope) ? focusedScope : buttons[0])?.focus({preventScroll: true});
 
         const domains = scopes.domains.map(([domain]) => domain);
         if (state.requestDomain !== 'all' && !domains.includes(state.requestDomain)) state.requestDomain = 'all';
@@ -219,13 +242,13 @@
       // its width are hidden and listed in the "+N tabs" menu after it, which
       // selects them; the selected chip always stays in the strip. Widths are
       // read only when the chips or the selection change, or the row resizes.
-      function fitRequestTabScopes(force = false) {
-        const strip = elements.requestTabScopes, more = strip?.nextElementSibling;
+      function fitTabChips(strip, force = false) {
+        const more = strip?.nextElementSibling;
         if (!more?.classList?.contains('request-tab-more')) return;
         const chips = [...strip.children];
         const key = JSON.stringify(chips.map(chip => [chip.dataset.scopeId, chip.dataset.menuLabel, chip.textContent, chip.getAttribute('aria-selected')]));
         if (!more.fitObserver && typeof ResizeObserver === 'function') {
-          more.fitObserver = new ResizeObserver(() => fitRequestTabScopes(true));
+          more.fitObserver = new ResizeObserver(() => fitTabChips(strip, true));
           more.fitObserver.observe(strip.parentElement);
         }
         if (!more.fitWired) {
@@ -406,6 +429,8 @@
           .then(response => response.ok ? response.json() : null)
           .then(summary => {
             if (!Array.isArray(summary?.checks)) throw new Error('No session summary');
+            // The Cookies tab names Chromium's numbers itself and says when they may be named wrongly.
+            state.chromiumNamesDiffer = summary.checks.some(check => check?.code === 'chromium_names_of_another_version');
             const next = {counts: {}, marker, stale: false,
               bounded: summary.events?.scope !== 'store'};
             for (const entry of TRAFFIC_NOT_KEPT) {
@@ -559,9 +584,18 @@
         renderNetworkNotice();
       }
 
+      // Why an empty list of WebSockets does not mean that none was opened.
+      function trafficSocketsUnrecorded() {
+        const recorded = state.trafficIndex?.answer()?.document.connections?.recorded;
+        return recorded ? null : recorded === false ? 'This browser did not record WebSockets, so an empty list does not mean that no page opened one.'
+          : 'Whether this browser recorded WebSockets is not read yet.';
+      }
+
       // Why no row shows: the filters, or a session without requests. Only a
       // session still capturing can add one.
       function trafficEmptyText(total) {
+        const unrecorded = state.requestType === 'socket' && state.sessionMode !== 'demo' ? trafficSocketsUnrecorded() : null;
+        if (unrecorded) return unrecorded;
         if (total > 0) return `No requests match ${new Intl.ListFormat('en').format(trafficActiveFilters())}.`;
         if (state.sessionMode === 'demo') return 'No developer evidence is available.';
         if (state.sessionMode !== 'live') return state.events.length ? 'This session has no recorded requests.' : 'No capture session is running.';

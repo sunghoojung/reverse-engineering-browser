@@ -39,6 +39,15 @@ token and expects the verdict to be gone.
 `node tools/check-count-text.mjs` tests the count words and refuses a count in
 any UI script that is written with a fixed plural.
 
+`python3 tools/update-chromium-names.py --write --source <src>` takes the names
+of the Chromium enum values the browser records by number (cookie exclusion and
+warning reasons, net errors, resource types, referrer policies, CSP directives)
+from the pinned Chromium tree into
+`apps/research-ui/evidence_models_chromium.js`, the one copy the page loads and
+the backend compiles in. `--download` reads the pinned files from GitHub
+instead. `--check` is part of `make lint` and fails once the pin moves, and
+`make brave-probe-check` compares the names with the tree it compiles.
+
 Run `python3 tools/validate-evidence-store.py path/to/events.jsonl` to validate
 normalized protocol v2 or v3 evidence, including runtime fingerprint operations
 and artifact capture success or failure records. Validation checks record shape,
@@ -74,7 +83,8 @@ no-overwrite local file. Both create the existing reimportable ledger contract.
 
 The CDP Traffic, debugger and browser capture comparison workflows were removed
 with their make targets. Native event transport tests and offline UI model tests
-remain in the normal gates; `make rendered-ui-check` drives the packaged app. Full live-browser acceptance requires a rebuilt
+remain in the normal gates; `make webkit-layout-check` checks layout in an offscreen
+WebKit view and `make rendered-ui-check` drives the packaged app. Full live-browser acceptance requires a rebuilt
 instrumented Brave and is not established by these offline checks.
 
 ## Live acceptance
@@ -102,6 +112,7 @@ holds:
 | `workers` | Two sessions, the second with `--js-dispatch-sites` for the interpreters the first one stored | #674: dedicated workers from every kind of source, two workers of one script, a terminated one, a shared and a service worker and two worklets each write their own dispatch records |
 | `accounts` | Wasm sampling with a time limit the session reaches | #672: kept, identity and omitted counts add up to the steps the page made; #660: the broker's stop record counts named gaps apart from queue drops |
 | `recorded` | `--complete-recording`, ended by quitting Brave | Two tabs with a worker, a Wasm module and a request each: every stream whole, the functions that ran and the step of the request read back |
+| `sockets` | Two sessions: a content one that reaches its time limit, and one without content | [WebSockets](../protocol/native-websocket-v1.md) on a server of our own, from a page, a dedicated, a shared and a service worker, and as a `WebSocketStream`: text, binary, an empty message, 3 MiB, 2,000 small ones, with and without compression; refused, never answered, closed by either side, dropped, gone with its frame, refused by the page's policy, and still open at the limit. Every message in order with its size on the wire, who ended each and how, and the handshake's headers |
 | `pausing` | `--native-debugger` | #434: a conditional breakpoint with its scopes, step and resume, and a requested pause beside a busy iframe named as requested |
 
 It drives each page with `session_action` `open_url` (a trusted click opens the
@@ -153,7 +164,9 @@ tests the scorer and the corpus.
 `twin-runs.py LOW HIGH --control LOW2` compares two stored sessions of one page
 and says whether they differ in ways capture should not cause.
 `check-twin-runs.py` measures, with an owned page and a real Brave, what each
-capture configuration costs a page that times itself. See
+capture configuration costs a page that times itself. `measure-dom-cost.py` times
+single calls from a page into the browser among 100, 2,000 and 40,000 elements, and
+larger work, and compares two builds of the browser. See
 [twin runs](twin_runs/README.md).
 
 ## The first real recording
@@ -161,6 +174,13 @@ capture configuration costs a page that times itself. See
 `first-real-recording.py` records owned pages completely and, given a
 `reb-replay`, replays them, then prints what held for each. See the
 [live check](../docs/development/complete-recording-live-check.md#start-with-one-command).
+
+## Values of a replay
+
+`replay-recording.py --values RECIPE` writes what stands at the places of a recipe to
+`values.jsonl` beside the replay. `replay_values.py REPLAY_FOLDER` prints the same lines
+for a replay that is there already, from its `states.bin`. See
+[the replay tool](../docs/product/replay-tool-v1.md#values).
 
 ## Shape of a page's global
 

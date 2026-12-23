@@ -377,8 +377,11 @@ Write down, from the `replay.json` in the folder of the page's main thread:
    With `matched_incomplete`, `recording_lacks` says why. With `left` or `refused`, note the `why`, `word` and `place`. That
    sentence is the finding: it names the first thing a real page needs that the
    tool lacks. How far it came is `compared_words` of `recording.words`.
-2. `flag_hash`: when the two differ, the browser ran V8 with flags the replay did
-   not have. Pass them with `--v8-flags`.
+2. `flag_hash`: the two differ in a replay that matched too, because the program
+   sets V8 switches of its own, and a browser that records light has others than one
+   that records everything. So a difference alone says nothing. When a replay `left`
+   and one of the browser's V8 flags would explain the place, pass that flag with
+   `--v8-flags` and play it again.
 3. `global.problems` and `callbacks_with_more_than_one_function`.
 4. The same page with its script reduced to one line. If that is refused too, the
    cause is the global or the start of the page and not the program.

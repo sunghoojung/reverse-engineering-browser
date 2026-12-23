@@ -3,7 +3,7 @@ import XCTest
 // Phrases of controls that belonged to removed CDP features. Native evidence
 // must not advertise them anywhere in the shipped UI.
 let removedFeaturePhrases = [
-  "WebSocket", "Breakpoint", "breakpoint", "Paused frame", "paused frame", "Call stack", "Live scripts",
+  "Breakpoint", "breakpoint", "Paused frame", "paused frame", "Call stack", "Live scripts",
   "Cookie import", "Import cookies", "Element screenshot", "Marker execution", "Run marker", "Local override",
   "Find in Memory", "Runtime hook", "Resume", "Step over", "Step into", "API catalog", "Passive security report", "Capture actions",
   "Include headers and bodies", "Use selected as baseline", "Clear baseline", "Field trace", "Live Debugger",
@@ -345,6 +345,38 @@ extension OriginTraceRenderedUITests {
     if let savedFile { try await removeAnalystFile(seed, id: savedFile) }
   }
 
+  // The VM header ends where its tabs end at every workspace width. WebKit kept
+  // the height the header had at the last width on about half of these changes
+  // while the screen's rows were `auto`, so the capture notice covered the
+  // second line of tabs, or one line of tabs had an empty line under it.
+  @MainActor
+  func test47bVmHeaderFollowsItsTabs() async throws {
+    for size in [("normal", 1180, 679), ("wide", 1600, 900)] as [(name: String, width: CGFloat, height: CGFloat)] {
+      let ui = try await prepare(size)
+      try await show(ui, "vm")
+      try await ui.waitUntil("document.querySelectorAll('#vm-list .vm-row').length > 0", "\(size.name): VM findings did not load")
+      let result = try await ui.script("""
+        const frame = () => new Promise(done => { requestAnimationFrame(() => done()); setTimeout(done, 100); });
+        const divider = document.querySelector('#pane-divider-xrefs'), toggle = document.querySelector('#xrefs-toggle');
+        const press = (key, shiftKey = false) => divider.dispatchEvent(new KeyboardEvent('keydown', {key, shiftKey, bubbles: true, cancelable: true}));
+        const wrong = [], lines = new Set();
+        for (let turn = 0; turn < 12; turn += 1) {
+          for (const change of [() => toggle.click(), () => { for (let step = 0; step < 12; step += 1) press('ArrowLeft', true); },
+            () => press('Home'), () => toggle.click()]) {
+            change(); await frame(); await frame();
+            const head = document.querySelector('#screen-vm > .screen-head').getBoundingClientRect();
+            const tabs = document.querySelector('#screen-vm .vm-workspace-switch').getBoundingClientRect();
+            lines.add(Math.round(tabs.height));
+            if (Math.abs(head.bottom - tabs.bottom) > 2) wrong.push(`${Math.round(head.width)} px wide: the header ends at ${head.bottom}, its tabs at ${tabs.bottom}`);
+          }
+        }
+        return {wrong, lines: lines.size};
+        """) as? [String: Any]
+      XCTAssertEqual(result?["wrong"] as? [String], [], "\(size.name): the VM header has the height of its tabs")
+      XCTAssertGreaterThan(result?["lines"] as? Int ?? 0, 1, "\(size.name): the tabs took one line and two")
+    }
+  }
+
   // The CI normal window is 1180x679, shorter than the app's default, and the
   // Console opens at its default height there (#594). Every screen keeps its
   // controls reachable, by scrolling where it is short. Evidence opens from a
@@ -581,7 +613,7 @@ extension OriginTraceRenderedUITests {
         try await ui.click("#debugger-sidebar .debugger-sidebar-close")
       }
     }
-    for id in ["websocket-inspector", "runtime-hook-traffic", "request-memory-pivot", "screen-memory", "screen-experiments",
+    for id in ["runtime-hook-traffic", "request-memory-pivot", "screen-memory", "screen-experiments",
       "open-api-catalog", "api-catalog", "passive-security", "traffic-capture-export", "request-search-scope",
       "inspector-tab-compare", "traffic-comparison",
       "screen-field-provenance", "decoder-field-origin"] {

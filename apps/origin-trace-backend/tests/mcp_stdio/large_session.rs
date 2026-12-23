@@ -13,8 +13,13 @@ use std::{
 const LIMIT: usize = 131_072;
 const REQUESTS: u64 = 800;
 const COOKIE_WRITES: u64 = 600;
-/// The one more is a write of another cookie, which names a deep call stack.
-const EVENTS: usize = (2 * REQUESTS + COOKIE_WRITES + 1) as usize;
+/// The one more is a write of another cookie, which names a deep call stack,
+/// and the last six are of the WebSocket.
+const EVENTS: usize = (2 * REQUESTS + COOKIE_WRITES + 1 + 6) as usize;
+/// The connection, and the messages it received: many small, one long.
+const SOCKET: u64 = (1 << 48) + 1;
+const MESSAGES: usize = 3_000;
+const LONG_MESSAGE: usize = 400_000;
 /// Small scripts the interpreter script created.
 const COPIES: usize = 600;
 /// Artifacts the reads name: the script, two Wasm builds and a source map.
@@ -22,7 +27,7 @@ const SCRIPT: &str = "9001";
 const BUILD: &str = "9002";
 const NEXT_BUILD: &str = "9003";
 const MAP: &str = "9004";
-const ARTIFACTS: usize = COPIES + 5;
+const ARTIFACTS: usize = COPIES + 6;
 const FUNCTIONS: usize = 2_000;
 /// Blocks in function 0, so that its graph alone outgrows one answer.
 const BLOCKS: usize = 500;
@@ -121,6 +126,81 @@ fn cookie_write(name: &[u8; 3], value: &str, stack: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
+/// The log of the WebSocket (protocol/native-websocket-v1.md) and what its
+/// record says of it: `MESSAGES` short texts, then a long one.
+fn socket_log() -> (Vec<u8>, [u8; 128], u64) {
+    let mut log = b"REBWSLOG\x01\0\x20\0".to_vec();
+    log.resize(32, 0);
+    let mut bytes = 0;
+    for number in 0..=MESSAGES {
+        let text = if number < MESSAGES {
+            format!("message {number}")
+        } else {
+            "0123456789".repeat(LONG_MESSAGE / 10)
+        };
+        log.extend([1, 2, 1, 0b111, 0, 0, 0, 0]);
+        for field in [number as u64, 2_300_000, text.len() as u64] {
+            log.extend(field.to_le_bytes());
+        }
+        log.extend(text.as_bytes());
+        bytes += text.len() as u64;
+    }
+    let count = MESSAGES as u32 + 1;
+    let mut segment = [0u8; 128];
+    segment[..6].copy_from_slice(&[1, 0, 128, 0, 1, 1]);
+    segment[12..16].copy_from_slice(&count.to_le_bytes());
+    segment[48..52].copy_from_slice(&count.to_le_bytes());
+    segment[52..56].copy_from_slice(&count.to_le_bytes());
+    segment[56..64].copy_from_slice(&bytes.to_le_bytes());
+    segment[64..72].copy_from_slice(&(log.len() as u64).to_le_bytes());
+    segment[72..80].copy_from_slice(&2_300_000u64.to_le_bytes());
+    segment[96..].copy_from_slice(&Sha256::digest(&log));
+    (log, segment, bytes)
+}
+
+/// The six records of the WebSocket, from `sequence` on. `log` names its artifact.
+fn socket_events(mut sequence: u64, log: &str, segment: &[u8], bytes: u64) -> Vec<Value> {
+    let mut recorder = [0u8; 80];
+    recorder[..6].copy_from_slice(&[1, 0, 80, 0, 1, 0b111]);
+    let mut opened = [0u8; 128];
+    opened[..8].copy_from_slice(&[1, 0, 128, 0, 0, 0, 101, 0]);
+    let mut closed = [0u8; 128];
+    closed[..8].copy_from_slice(&[1, 0, 128, 0, 2, 0b111, 232, 3]);
+    (closed[12], closed[16]) = (101, 1);
+    closed[56..64].copy_from_slice(&(MESSAGES as u64 + 1).to_le_bytes());
+    closed[64..72].copy_from_slice(&bytes.to_le_bytes());
+    let start = (sequence + 1).to_string();
+    [
+        ("websocket_recorder", 0, &recorder[..]),
+        ("request_started", SOCKET, b"GET feed.example.test"),
+        ("websocket_opened", SOCKET, &opened),
+        ("websocket_messages", SOCKET, segment),
+        ("websocket_closed", SOCKET, &closed),
+        ("request_completed", SOCKET, b""),
+    ]
+    .map(|(kind, request, payload)| {
+        let mut record = event(sequence, kind, request, payload);
+        record["resource_type"] = json!(0);
+        match kind {
+            "websocket_recorder" => {}
+            "request_started" => {
+                record["resource_type"] = json!(6);
+                (record["loader_kind"], record["scheme_class"]) = (json!(12), json!(4));
+            }
+            _ => record["parent_event_id"] = json!(start),
+        }
+        if kind == "websocket_messages" {
+            record["artifact_id"] = json!(log);
+        }
+        if kind == "request_completed" {
+            record["status_code"] = json!(101);
+        }
+        sequence += 1;
+        record
+    })
+    .to_vec()
+}
+
 fn store(server: &Server) {
     let root = server._root.path();
     let artifacts = root.join("artifacts");
@@ -190,6 +270,20 @@ fn store(server: &Server) {
             .map(|record| format!("{record}\n"))
             .collect::<String>()
     };
+    let (log, segment, bytes) = socket_log();
+    let first = EVENTS as u64 - 5;
+    let mut record = blob(
+        "9006",
+        "websocket_messages",
+        "application/x-reb-websocket-log",
+        "wss://feed.example.test/ticks",
+        &log,
+    );
+    record["capture_origin"] = json!("websocket");
+    record["execution_context_id"] = json!("0");
+    record["sensitive"] = json!(true);
+    record["creator_event_id"] = json!((first + 1).to_string());
+    manifest.push(record);
     std::fs::write(artifacts.join("manifest.jsonl"), lines(&manifest)).unwrap();
     let mut events = Vec::with_capacity(EVENTS);
     for request in 1..=REQUESTS {
@@ -206,6 +300,7 @@ fn store(server: &Server) {
         let sequence = events.len() as u64 + 1;
         events.push(event(sequence, "script_cookie", 0, &payload));
     }
+    events.extend(socket_events(first, "9006", &segment, bytes));
     std::fs::write(root.join("events.jsonl"), lines(&events)).unwrap();
 }
 
@@ -297,6 +392,13 @@ fn ask(name: &str) -> Option<Value> {
         "get_wasm_module_diff" => {
             json!({"artifact_id": BUILD, "compare_artifact_id": NEXT_BUILD})
         }
+        "get_websocket" | "get_websocket_messages" => {
+            json!({"session_id": "1", "request_id": SOCKET.to_string()})
+        }
+        "get_websocket_message" => {
+            json!({"session_id": "1", "request_id": SOCKET.to_string(),
+                "direction": "received", "number": MESSAGES.to_string()})
+        }
         "get_xrefs" => json!({"kind": "artifact", "session_id": "1", "artifact_id": SCRIPT}),
         "search_artifact_text" => json!({"q": "function"}),
         "search_wasm_inspection" => json!({"artifact_id": BUILD, "q": "local"}),
@@ -340,6 +442,7 @@ fn ask(name: &str) -> Option<Value> {
         | "get_recording_site_executions"
         | "get_recording_dispatchers"
         | "get_recording_function_source"
+        | "get_recording_values"
         | "locate_recording_event" => return None,
         // The browser of a live session.
         "get_browser_tabs" | "get_browser_snapshot" | "get_browser_screenshot" => {
@@ -376,8 +479,9 @@ fn lists(name: &str) -> &'static [(&'static str, Total)] {
     match name {
         "get_events" | "wait_for_events" => &[("/events", Is(EVENTS))],
         "get_artifacts" => &[("/artifacts", Is(ARTIFACTS))],
-        "get_requests" => &[("/requests", Is(REQUESTS as usize))],
-        "export_requests_har" => &[("/log/entries", Is(REQUESTS as usize))],
+        "get_requests" => &[("/requests", Is(REQUESTS as usize + 1))],
+        "export_requests_har" => &[("/log/entries", Is(REQUESTS as usize + 1))],
+        "get_websocket_messages" => &[("/messages", Is(MESSAGES + 1))],
         "get_flow_graph" => &[
             ("/nodes", Said("/node_count")),
             ("/edges", Said("/edge_count")),
@@ -406,7 +510,7 @@ fn lists(name: &str) -> &'static [(&'static str, Total)] {
 
 /// Reads this store makes larger than one answer, so that a smaller store
 /// cannot pass here without a second page. The second list is of full access.
-const LARGE: [&str; 14] = [
+const LARGE: [&str; 15] = [
     "get_artifacts",
     "get_backend_map",
     "get_cookie_provenance",
@@ -418,17 +522,19 @@ const LARGE: [&str; 14] = [
     "get_wasm_functions",
     "get_wasm_module_diff",
     "get_wasm_value_flow",
+    "get_websocket_messages",
     "get_xrefs",
     "inspect_wasm",
     "wait_for_events",
 ];
-const LARGE_AT_FULL: [&str; 9] = [
+const LARGE_AT_FULL: [&str; 10] = [
     "export_requests_har",
     "get_artifact_text",
     "get_deobfuscation",
     "get_source_format",
     "get_vm_analysis",
     "get_wasm_pseudocode",
+    "get_websocket_message",
     "list_source_fact_rows",
     "search_artifact_text",
     "search_wasm_inspection",
@@ -494,9 +600,10 @@ impl Reader {
     fn whole(&mut self, tool: &str, arguments: &Value, value: &Value) -> Value {
         match value {
             Value::Object(fields) => {
-                if let Some(part) = fields.get("part").and_then(Value::as_str) {
-                    let pointer = part.rsplit_once('@').unwrap().0.to_owned();
-                    return self.part(tool, arguments, &pointer);
+                // The missing parts of a HAR entry have a name of their own in `part`.
+                let part = fields.get("part").and_then(Value::as_str);
+                if let Some((pointer, _)) = part.and_then(|part| part.rsplit_once('@')) {
+                    return self.part(tool, arguments, pointer);
                 }
                 for cut in ["rows", "entries", "text"] {
                     let held = ["count", "keys", "bytes"]

@@ -46,7 +46,7 @@ function wasmReadableSummary(doc) {
   return parts.join(' · ');
 }
 
-function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffset, initialFunction}) {
+function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffset, choice = createWasmFunctionChoice(() => null)}) {
   host.hidden = true;
   host.classList.add('wasm-readable');
   const header = document.createElement('div'); header.className = 'wasm-readable-header';
@@ -89,6 +89,8 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
   host.replaceChildren(header, status, list, pager);
 
   let source = null, isOpen = false, screenVisible = true, functions = null, functionIndex = null, offset = 0, current = null, selected = -1, abort = null, generation = 0;
+  /* The function nobody named, and why it is the one listed; another one drops it. */
+  let chosen = null;
   const cache = new Map();
   const isWasmSource = candidate => candidate?.kind === 'wasm' && candidate?.source_type === 'artifact';
   const key = (index, start) => `${source?.artifact_id}:${source?.sha256}:${index}:${start}`;
@@ -104,7 +106,7 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
     const {doc, lines} = current;
     title.textContent = `${doc.name} (func ${doc.function_index})`;
     paintAnalyst();
-    stats.textContent = wasmReadableSummary(doc);
+    stats.textContent = [chosen?.index === doc.function_index ? chosen.why : '', wasmReadableSummary(doc)].filter(Boolean).join(' · ');
     for (const line of lines) {
       const row = document.createElement('div');
       row.className = `wasm-readable-line wasm-readable-kind-${line.kind}`;
@@ -219,6 +221,7 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
   async function load(index, start = 0, wanted = null) {
     if (!source || !isOpen || !Number.isSafeInteger(index) || index < 0) return;
     functionIndex = index; input.value = String(index);
+    if (chosen?.index !== index) chosen = null;
     const owned = claim();
     try {
       let result = await read(index, start);
@@ -230,13 +233,21 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
       }
       if (!owned()) return;
       offset = start; current = result; selected = -1; renderLines();
-      if (result.lines.length) select(wanted === null ? 0 : Math.min(result.lines.length - 1, Math.max(0, wanted - start)));
+      choice.shown(source, index, 'Readable');
+      const held = wanted === null && chosen?.byte != null ? result.lines.findIndex(line => onLine(line, chosen.byte)) : -1;
+      if (result.lines.length) select(wanted === null ? Math.max(0, held) : Math.min(result.lines.length - 1, Math.max(0, wanted - start)));
     } catch (error) {
       if (!owned() || error.name === 'AbortError') return;
       current = null; list.replaceChildren(); write.disabled = true; researcher()?.unmark?.(list); title.textContent = `func ${index}`; stats.textContent = ''; comment.hidden = true; paintAnalyst();
       pager.hidden = true;
       setStatus(error instanceof TypeError ? 'The evidence service is unreachable. Check that the session is still running.' : error.message, 'error');
     }
+  }
+  /** The function to open on; the one listed before keeps its window. */
+  function show() {
+    const next = choice.open(source, functions), kept = next.index === functionIndex && next.byte === null ? offset : 0;
+    chosen = next;
+    load(next.index, kept);
   }
   async function start() {
     const owned = claim();
@@ -245,9 +256,7 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
       functions = await readWasmFunctionIndex(source.artifact_id, abort.signal);
       if (!owned()) return;
       if (!functions.index.length) { setStatus(functions.omissions[0] || 'This module declares no function bodies.'); return; }
-      const wanted = initialFunction?.();
-      const largest = functions.index.reduce((best, candidate) => (functions.size.get(candidate) > functions.size.get(best) ? candidate : best), functions.index[0]);
-      load(functions.index.includes(wanted) ? wanted : largest);
+      show();
     } catch (error) {
       if (owned() && error.name !== 'AbortError') setStatus(graphReadMessage(error), 'error');
     }
@@ -283,7 +292,7 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
 
   function open() {
     isOpen = true; host.hidden = false; editor.setAttribute('data-readable', 'true'); button.setAttribute('aria-pressed', 'true');
-    if (functions && functionIndex !== null) load(functionIndex, offset); else start();
+    if (functions?.index.length) show(); else start();
   }
   function close() {
     isOpen = false; host.hidden = true; editor.removeAttribute('data-readable'); button.setAttribute('aria-pressed', 'false');

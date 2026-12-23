@@ -140,6 +140,7 @@
           (event.type !== 'js_dispatch_observation' || decodeNativeJsObservation(event) !== null) &&
           (event.type !== 'memory_cache_reuse' || decodeMemoryCacheReuse(event) !== null) &&
           (event.type !== 'broker_refusal' || decodeBrokerRefusal(event) !== null) &&
+          (!webSocketRecordTypes.has(event.type) || decodeWebSocketRecord(event) !== null) &&
           (!event.type.startsWith('js_invocation_') || decodeNativeJsInvocation(event) !== null) &&
           (!['wasm_guest_dispatch','wasm_guest_invocation'].includes(event.type) || decodeNativeGuestRecord(event) !== null);
       }
@@ -221,6 +222,9 @@
               .includes(artifact.capture_origin) &&
               (artifact.kind !== 'javascript' || artifact.execution_context_id === '0')) ||
             ((artifact.kind === 'stack') !== (artifact.capture_origin === 'request_stack')) ||
+            ((artifact.kind === 'websocket_messages') !== (artifact.capture_origin === 'websocket')) ||
+            (artifact.kind === 'websocket_messages' &&
+              (artifact.execution_context_id !== '0' || artifact.creator_event_id === '0')) ||
             (artifact.capture_origin.startsWith('webassembly_') &&
               (!['wasm', 'wasm_error'].includes(artifact.kind) || artifact.execution_context_id === '0')) ||
             // The error text of a refused module belongs to its compiled script record.
@@ -239,8 +243,10 @@
           isSafeIntegerInRange(artifact.byte_size, 0, Number.MAX_SAFE_INTEGER) &&
           typeof artifact.sha256 === 'string' && /^[0-9a-f]{64}$/.test(artifact.sha256) &&
           typeof artifact.sensitive === 'boolean' &&
-          artifact.sensitive === (['response_body', 'canvas_data_url'].includes(artifact.kind) ||
-            networkRequestArtifactKinds.has(artifact.kind));
+          // A WebSocket log is sensitive only when it holds what the messages said.
+          (artifact.kind === 'websocket_messages' ||
+            artifact.sensitive === (['response_body', 'canvas_data_url'].includes(artifact.kind) ||
+              networkRequestArtifactKinds.has(artifact.kind)));
       }
 
       function isArtifactResponse(body) {

@@ -37,7 +37,8 @@ async fn session_summary_counts_frames_and_explains_gaps() {
             "capture_not_live",
             "wasm_without_artifacts",
             "sequence_gaps",
-            "named_gap"
+            "named_gap",
+            "connections_not_recorded"
         ]
     );
     assert_eq!(summary["checks"][3]["reason"], "native_guest_sample_limit");

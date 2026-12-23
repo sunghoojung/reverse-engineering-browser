@@ -36,9 +36,8 @@
       function requestContentView(record, kind, after = '0') {
         if (location.protocol === 'file:') return {status: 'unavailable'};
         // The receiver's refusal joins the creator record exactly, as its parent.
-        const refusal = state.events.find(event => event.type === 'artifact_capture_failed' &&
-          event.artifact_id === record.artifactId && event.parent_event_id === record.sequenceNumber &&
-          event.session_id === record.sessionId && event.process_id === record.processId);
+        const refusal = state.events.find(event => trafficArtifactRefused(event, record) &&
+          event.parent_event_id === record.sequenceNumber && event.process_id === record.processId);
         if (refusal) return {status: 'refused', reason: decodePayload(refusal)};
         let artifact = requestContentArtifact(record, kind);
         if (!artifact) {
@@ -158,6 +157,7 @@
       // views do not re-render the inspector on every poll.
       function refreshSelectedRequestBody() {
         const selected = state.requests.find(request => request.id === state.selectedRequestId);
+        if (selected && ['messages', 'general'].includes(state.inspectorTab)) trafficMessages.refresh(selected);
         if (selected && ['response', 'preview'].includes(state.inspectorTab)) {
           trafficResponse.render(document.querySelector('#response-inspector'), selected, state.inspectorTab);
           return;
@@ -185,10 +185,34 @@
           row.className = 'field-row'; row.dataset.type = detail.type;
           const key = document.createElement('span'); key.className = 'field-key'; key.textContent = detail.key;
           const value = document.createElement('span'); value.className = 'field-value'; value.textContent = String(detail.value);
+          if (detail.title) value.title = detail.title;
           const type = document.createElement('span'); type.className = 'field-type'; type.textContent = detail.type;
           row.append(key, value, type);
           return row;
         });
+      }
+      // The lifecycle records of a request, in words.
+      const REQUEST_STEP_NAMES = Object.freeze({request_initiated: 'Requested', memory_cache_reuse: 'Reused from the memory cache',
+        request_started: 'Request started', request_redirected: 'Redirected', response_started: 'Response started',
+        response_completed: 'Completed', request_completed: 'Completed', request_failed: 'Failed'});
+      // Each recorded step and when it came after the first one, in ms. The
+      // tooltip keeps the record's own name and its time on the capture clock.
+      function requestTimingDetails(request) {
+        const at = (time, name, type, label = REQUEST_STEP_NAMES[name] ?? name) => ({key: label, value: formatMilliseconds(time - first),
+          type, title: `${name} · ${time} ns on the capture clock`});
+        const first = request.firstTimestamp, timed = typeof first === 'bigint', ended = request.time !== 'pending';
+        const events = (timed ? request.events ?? [] : []).map((event, index) => ({event, index, time: integerValue(event, 'monotonic_time_ns')}))
+          .sort((left, right) => left.time < right.time ? -1 : left.time > right.time ? 1 : left.index - right.index);
+        // A row known only from the request index has no records here, but their times.
+        const steps = events.length ? events.map(({event, time}) => at(time, event.type, browserContextToken(event) ? 'browser' : 'renderer',
+          event.type === 'request_failed' && request.interrupted && !request.failed ? 'Observation ended' : undefined))
+          : !timed ? [] : [at(first, 'request_started', 'time'),
+            ...(typeof request.responseTimestamp === 'bigint' ? [at(request.responseTimestamp, 'response_started', 'time')] : []),
+            ...(ended ? [at(request.lastTimestamp, request.operation, 'time')] : [])];
+        return [...steps,
+          {key: 'Duration', value: ended ? request.time : 'Not known: no end was recorded', type: ended ? 'total' : 'unavailable',
+            title: ended && timed ? `${request.lastTimestamp - first} ns` : undefined},
+          {key: 'Phases', value: 'DNS, connection, TLS, waiting and download times were not captured.', type: 'unavailable'}];
       }
       // get_request_stack positions are one-based; Sources reveals zero-based ones.
       function openResolvedFrame(resolution) {
@@ -197,10 +221,27 @@
         if (selectArtifact(resolution.artifact_id, line, {column}) !== false) showScreen('sources');
       }
 
+      // A WebSocket has messages in place of a body and a response. The tab a
+      // reader left for them comes back with the next request that has it.
+      function followInspectorTabs(request) {
+        const socket = request?.type === 'socket', bodies = ['payload', 'preview', 'response'];
+        if (request && socket && bodies.includes(state.inspectorTab)) {
+          state.inspectorBodyTab = state.inspectorTab;
+          state.inspectorTab = 'messages';
+        } else if (request && !socket && state.inspectorTab === 'messages') {
+          state.inspectorTab = state.inspectorBodyTab ?? 'general';
+        }
+        document.querySelectorAll('.inspector-tab').forEach(tab => {
+          tab.hidden = tab.dataset.inspectorTab === 'messages' ? !socket : socket && bodies.includes(tab.dataset.inspectorTab);
+        });
+      }
+
       function renderInspector() {
         evidencePackagePanel.sync();
+        const request = state.requests.find(candidate => candidate.id === state.selectedRequestId);
         // History and notebook entries can name inspector tabs that no longer exist.
         if (![...document.querySelectorAll('.inspector-tab')].some(tab => tab.dataset.inspectorTab === state.inspectorTab)) state.inspectorTab = 'general';
+        followInspectorTabs(request);
         document.querySelector('#request-package-entry').hidden = state.inspectorTab !== 'evidence';
         document.querySelectorAll('.inspector-tab').forEach(tab => {
           const selected = tab.dataset.inspectorTab === state.inspectorTab;
@@ -209,7 +250,6 @@
         });
         const exchangeInspector = document.querySelector('#exchange-inspector');
         const showingGeneral = state.inspectorTab === 'general' || state.selectedRequestId === null;
-        const request = state.requests.find(candidate => candidate.id === state.selectedRequestId);
         updateSelectionSummary(request);
 
         const trafficGrid = document.querySelector('.traffic-grid');
@@ -223,8 +263,7 @@
         exchangeInspector.hidden = !showingGeneral;
         exchangeInspector.setAttribute('aria-labelledby', `inspector-tab-${state.inspectorTab}`);
         const evidenceToggle = document.querySelector('#request-evidence-toggle');
-        evidenceToggle.textContent = state.inspectorTab === 'evidence' ? 'General' : 'Evidence';
-        evidenceToggle.setAttribute('aria-expanded', String(state.inspectorTab === 'evidence'));
+        evidenceToggle.setAttribute('aria-pressed', String(state.inspectorTab === 'evidence'));
         evidenceToggle.disabled = !request;
         elements.requestCollectionPivot.disabled = !request;
         elements.requestInspector.hidden = showingGeneral;
@@ -237,6 +276,14 @@
         cookiesInspector.hidden = showingGeneral || state.inspectorTab !== 'cookies';
         const payloadInspector = document.querySelector('#payload-inspector');
         payloadInspector.hidden = showingGeneral || state.inspectorTab !== 'payload';
+        const messagesInspector = document.querySelector('#messages-inspector');
+        messagesInspector.hidden = showingGeneral || state.inspectorTab !== 'messages';
+        if (!messagesInspector.hidden) {
+          elements.requestInspector.hidden = true;
+          document.querySelector('.detail-pane').classList.add('showing-exchange');
+          trafficMessages.render(messagesInspector, request);
+          return;
+        }
         if (!responseInspector.hidden) {
           responseInspector.setAttribute('aria-labelledby', `inspector-tab-${state.inspectorTab}`);
           elements.requestInspector.hidden = true;
@@ -266,6 +313,7 @@
           state.requestBodyViewKey = requestContentViewKey(request);
           renderTrafficDetails(exchangeInspector, request, state.trafficSelectionNotice, requestTargetView(request),
             typeof trafficIndexUnchecked === 'function' && trafficIndexUnchecked(request));
+          trafficMessages.renderFacts(exchangeInspector, request);
           return;
         }
         elements.requestInspector.setAttribute('aria-labelledby', `inspector-tab-${state.inspectorTab}`);
@@ -375,15 +423,7 @@
           elements.fieldTabs.hidden = true;
           elements.traceDock.hidden = true;
           if (request?.origin === 'live') {
-            renderInspectorDetails([
-              { key: 'First event', value: request.firstTimestamp, type: 'ns' },
-              { key: 'Last event', value: request.lastTimestamp, type: 'ns' },
-              // Exact here; the Traffic column shows it compact.
-              { key: 'Duration', value: request.time === 'pending' ? trafficTimeLabel(request.time) : String(request.time), type: 'time' },
-              { key: 'Lifecycle', value: request.operation, type: 'state' },
-              { key: 'Events', value: request.events.length, type: 'count' },
-              { key: 'Phase breakdown', value: 'DNS, connection, TLS, waiting and download phases were not captured.', type: 'unavailable' }
-            ]);
+            renderInspectorDetails(requestTimingDetails(request));
           } else if (request) {
             renderInspectorDetails([
               { key: 'Duration', value: trafficTimeLabel(request.time), type: 'time' },

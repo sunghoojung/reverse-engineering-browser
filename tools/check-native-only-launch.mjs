@@ -1280,7 +1280,7 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   // The capture configuration records what the browser's own code says about the captures that
   // need its support, so the completeness verdict names a browser that lacks one instead of
   // reading the capture as recorded (Chromium ignores a switch it does not define).
-  const supportOf = async () => {
+  const configurationOf = async () => {
     // A session folder is named for its process, so the newest configuration is the last launch's.
     let newest = null;
     for (const name of (await readdir(at('sessions'))).filter(name => /^[0-9]+$/.test(name))) {
@@ -1288,12 +1288,15 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
       const written = await stat(file).then(info => info.mtimeMs, () => null);
       if (written !== null && (!newest || written >= newest.written)) newest = {file, written};
     }
-    return JSON.parse(await readFile(newest.file, 'utf8')).support;
+    return JSON.parse(await readFile(newest.file, 'utf8'));
   };
+  const supportOf = async () => (await configurationOf()).support;
   const bothSwitches = ['reb-capture-request-content', 'reb-capture-canvas-images'];
   const supported = await braveApp({framework: [...bothSwitches, ...allNames]});
   await launchWith(supported.executable, switches.packaged);
-  const onEverywhere = await supportOf();
+  const {support: onEverywhere, browser_version: browserVersion} = await configurationOf();
+  // The version of the framework the executable names, not of the newest one beside it.
+  assert.equal(browserVersion, version);
   assert.deepEqual([onEverywhere.request_content, onEverywhere.canvas_images, onEverywhere.wasm_dispatch,
     onEverywhere.wasm_call_indirect], ['on', 'on', 'on', 'on'], JSON.stringify(onEverywhere));
   await launchWith(none.executable, switches.none);
@@ -1307,13 +1310,14 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   // A browser that cannot be inspected is not read as one that has the switch.
   const uninspectable = await braveApp({frameworks: false});
   await launchWith(uninspectable.executable, switches.none);
-  const unknown = await supportOf();
+  const {support: unknown, browser_version: unknownVersion} = await configurationOf();
+  assert.equal(unknownVersion, null, 'a version that cannot be read is not guessed');
   assert.deepEqual([unknown.request_content, unknown.canvas_images], ['unknown', 'unknown'], JSON.stringify(unknown));
   // A capture that was not asked for is not looked for.
   await launchWith(none.executable, {REB_CAPTURE_REQUEST_CONTENT:'0', REB_CAPTURE_CANVAS_IMAGES:'0'});
   const notAsked = await supportOf();
   assert.deepEqual([notAsked.request_content, notAsked.canvas_images], ['off', 'off'], JSON.stringify(notAsked));
-  console.log('PASS the capture configuration records whether the browser has the switches request bodies and canvas images need: on, browser_unsupported, unknown, or off when not asked');
+  console.log('PASS the capture configuration records the browser\'s version, and whether the browser has the switches request bodies and canvas images need: on, browser_unsupported, unknown, or off when not asked');
 
   // A refusal decided by the first scan still waits for every other reader.
   await writeFile(mode.slow, '');

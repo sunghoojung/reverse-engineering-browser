@@ -21,6 +21,7 @@ import {rendererAnsweredRequests, serviceWorkerRegistrantRequest, syntheticReque
 import {bodyCaseRequests, requestBodyRequests} from './evidence-fixture/request-bodies.mjs';
 import {WORKER_STACK_PROCESSES, workerStackRequest} from './evidence-fixture/worker-request-stack.mjs';
 import {debuggerObservations} from './evidence-fixture/debugger-observations.mjs';
+import {SOCKET_PROCESSES, webSocketConnections} from './evidence-fixture/websocket.mjs';
 export {HOSTILE_URL, HOSTILE_URL_MARKER, HOSTILE_SOURCE_URL, HOSTILE_SOURCE_MARKER, HOSTILE_BYTECODE_MARKUP, SYNTHETIC_REQUEST_COUNT,
   NAMED_GAP_REASONS, SOURCE_LINE_COUNT, REQUEST_BODY_HOST, REQUEST_BODY_TARGET, REQUEST_BODY_MARKER, METADATA_BODY_HOST, RESPONSE_BODY_HOST,
   BUDGET_HOST, BUDGET_TARGET, DISK_RESERVE_HOST, MEMORY_CACHE_HOST, MEMORY_CACHE_TARGET, SERVICE_WORKER_FAILED_HOST,
@@ -146,6 +147,7 @@ export async function buildEvidence({root, sessions, guestStore, dispatchStore, 
   const observed = await goldenEvidence(artifacts, observedStore);
   assert(observed.events.filter(event => event.type === 'wasm_guest_invocation').length === 2, 'observed store holds outer and inner activations');
   const debuggerRecords = await debuggerObservations(network, artifacts);
+  const sockets = await webSocketConnections(network, artifacts);
   // REB_RENDERED_UI_LARGE_SOURCES names a directory holding bundle.js and
   // module.wasm for a timing and memory measurement of real-size sources
   // (artifacts 950 and 951). They are read at test time and never committed.
@@ -158,16 +160,18 @@ export async function buildEvidence({root, sessions, guestStore, dispatchStore, 
       capture_origin: 'webassembly_compile', kind: 'wasm', execution_context_id: '1', mime_type: 'application/wasm', url: 'https://large.test/module.wasm'},
     await readFile(join(largeDirectory, 'module.wasm'))),
   ] : [];
-  const manifest = [...demoArtifacts, ...large, source, bytecode, parseFailure, glue, sourceMap, mapped, graphWasm, ...graphShapes, namedWasm, offlineRunner, identified, readable, ...diffBuilds, valueFlowWasm, ...withBodies.artifacts, ...bodyCases.artifacts, ...workerStack.artifacts, ...guest.artifacts, ...physical.artifacts, ...observed.artifacts, ...debuggerRecords.artifacts];
+  const manifest = [...demoArtifacts, ...sockets.artifacts, ...large, source, bytecode, parseFailure, glue, sourceMap, mapped, graphWasm, ...graphShapes, namedWasm, offlineRunner, identified, readable, ...diffBuilds, valueFlowWasm, ...withBodies.artifacts, ...bodyCases.artifacts, ...workerStack.artifacts, ...guest.artifacts, ...physical.artifacts, ...observed.artifacts, ...debuggerRecords.artifacts];
   const retained = [...demoEvents, ...requests, ...guest.events, ...physical.events, ...observed.events];
   for (const process of WORKER_STACK_PROCESSES) {
     assert.equal(retained.filter(event => event.process_id === process).length,
       workerStack.events.filter(event => event.process_id === process).length, 'worker stack renderers must be their own');
   }
+  assert(![...retained, ...debuggerRecords.events].some(event => Object.values(SOCKET_PROCESSES).includes(event.process_id)), 'the socket streams must be their own');
   const vm = demoEvents.find(event => event.category === 'vm');
   assert(vm, 'demo store must contain a native vm event');
-  // The debugger renderer's records come first, so its requests list last in Traffic.
-  const events = [...debuggerRecords.events, ...retained, ...namedBudgetGaps(vm, [...debuggerRecords.events, ...retained])];
+  // The debugger renderer's and the sockets' records come first, so their requests list last in Traffic.
+  const events = [...sockets.events, ...debuggerRecords.events, ...retained];
+  events.push(...namedBudgetGaps(vm, events));
   await writeFile(join(artifacts, 'manifest.jsonl'), manifest.map(record => JSON.stringify(record) + '\n').join(''));
   await writeFile(join(root, 'events.jsonl'), events.map(event => JSON.stringify(event) + '\n').join(''));
   return {

@@ -42,7 +42,9 @@ answer changed so that no branch differs, the replay ran to the end and the
 difference was found where the script's result goes back to the embedder. So:
 
 - a replay's values are proved only when the whole stream matched, not while it
-  runs, and a reader has to say which of the two it is;
+  runs, and a reader has to say which of the two it is: the first line of
+  [`values.jsonl`](replay-tool-v1.md#the-lines) has the verdict, and each state whether
+  all before it agreed;
 - a changed input that alters no decision and no output is not found by a replay.
   The digests of the stored chunk files are what protect against that.
 
@@ -50,21 +52,25 @@ difference was found where the script's result goes back to the embedder. So:
 
 A breakpoint is set at the dispatch when the script is compiled, through V8's own
 debug interface, which is what DevTools uses. V8 puts it in a copy of the
-bytecode, so the source is not edited and the stream does not change. The test
-finds the dispatch by its text; a product would take its source position from the
-recording. Two readers were compared and agree (a third, which needs no names, came
-[later](replay-tool-v1.md#following-a-dispatcher)):
+bytecode, so the source is not edited and the stream does not change. The rest of V8
+must not learn of it: with a debugger that it knows, `await` and promises run another
+way, and the stream does change.
 
-| Per dispatch, x64 | Time |
+The first tests had two readers, for names alone. Patch `0048` added one that
+[follows a dispatcher](replay-tool-v1.md#following-a-dispatcher) without names, and since
+`0052` it is the only one: a recipe with names gets the same reading, from those
+variables on.
+
+| Per dispatch | Processor time |
 | --- | --- |
-| replay with no reader | 0.24 µs |
-| pause, nothing read | 5.6 µs |
-| pause, read by the registers and context slots found once at the first pause | 8.1 µs |
-| pause, read through the debugger's scope objects | 16.0 µs |
+| replay with no reader | 0.3 µs |
+| pause, nothing read | 1.6 µs |
+| pause, and six small values read and written to `states.bin` | 1.9 µs |
+| the line of `values.jsonl`, made by the launcher afterwards | 17 µs |
 
-These are single runs of a build with V8's checks on, for six small values written
-as text. At 8.1 µs, a million dispatches take about 8 seconds and a hundred
-million about 14 minutes. Most of the cost is the pause. A replay-only observer
+These are of one stack machine of 17,250 dispatches on an Apple M-series Mac, the middle
+of five runs. So a million dispatches take two seconds more in the replay, and 17 for
+their lines. Most of the cost in the replay is the pause. A replay-only observer
 inside the interpreter would avoid it, at the price of new V8 code; it is worth
 building only when a real recording is too slow. Stopping at a chosen range of
 steps needs no new V8 code.
@@ -77,21 +83,21 @@ that the stream records, and it could run a getter of the page.
 
 - *Values that no name holds.* In `switch (code[pc++])` the opcode is a temporary
   when the pause comes; `code` and `pc` are readable and give it. A variable V8
-  gave no place, because nothing uses it, does not exist to be read.
+  gave no place, because nothing uses it, does not exist to be read, and says so.
 - *Variables of functions that have returned and that no closure captured.* Those
   a closure captured are readable from code that can reach them, as in the second
   guest. State held only by another closure needs a walk from that function, which
   [following a dispatcher](replay-tool-v1.md#following-a-dispatcher) does.
 - *Places between statements.* JavaScript can pause at statements, calls and
   returns, not at every bytecode. Wasm can pause at every instruction.
-- *Values an optimizing compiler removed*: this does not arise, because a replay,
-  like the recording, runs only the interpreter and Liftoff.
+- *Values an optimizing compiler removed*: this does not arise, because a replay
+  runs only the interpreter and Liftoff.
 
 **Wasm** needs three things JavaScript does not: the module must be compiled for
 debugging, locals come by number because names are rarely there, and the reader
 must know where in linear memory the guest keeps its stack. The recording's own
-Liftoff instructions stayed in the debugging code. Globals, tables, the operand
-stack and more than one memory were not tested.
+Liftoff instructions stayed in the debugging code. Globals are read whatever their type
+is. Tables, the operand stack and more than one memory were not tested.
 
 ## What was not shown
 

@@ -62,7 +62,9 @@ const map = (extra = {}) => ({
   hosts: [
     host('app.test', {document: true, role: 'document', technologies: ['vercel'], cors: {exposed: ['x-total-count'], allowed: [], requested: []},
       routes: [{method: 'GET', template: '/api/users/{int}', count: 2, api_style: 'json', statuses: {'2xx': 2}, mime_types: {},
-        query_keys: ['expand'], matched_paths: ['/api/users/[id]'], first: place('S1:B4')}]}),
+        query_keys: ['expand'], matched_paths: ['/api/users/[id]'], first: place('S1:B4')},
+      {method: 'GET', template: '/', count: 1, api_style: 'document', statuses: {'2xx': 1}, mime_types: {},
+        query_keys: [], matched_paths: [], first: place('S1:P80956:C10488606933710412748:10182229687636978021:B310')}]}),
     host('js.stripe.test', {party: 'third_party', site: 'stripe.test', role: 'static', technologies: ['nginx']}),
   ],
   declared_hosts: [{host: 'ws.pusher.test', party: 'third_party', wildcard: false, contacted: false, sources: ['csp:connect-src'],
@@ -119,6 +121,13 @@ panel.setVisible(true);
 await settle();
 assert.match(notice().textContent, /No requests are captured yet/);
 assert.match(text('.backend-map-stack-list'), /No signal matched\. Absence is not evidence/);
+panel.setVisible(false);
+
+// A session of a browser that did not record WebSockets says so.
+answer = () => json(200, map({coverage: coverage({index: {websockets_recorded: false}})}), {etag: '"no-sockets"'});
+panel.setVisible(true);
+await settle();
+assert.match(text('.backend-map-status'), /WebSockets not recorded/);
 panel.setVisible(false);
 
 // Metadata only: no URLs and no headers, and an index still folding.
@@ -203,6 +212,12 @@ assert.equal(cited.textContent, 'row B4');
 assert.match(cited.getAttribute('aria-label') ?? cited.title, /^Open S1:B4 in Traffic/);
 cited.click();
 assert.deepEqual(opened, ['S1:B1', 'S1:B4']);
+// A browser record's long identity keeps one line; the tooltip and the click have all of it.
+const browserRow = root.querySelectorAll('.backend-map-routes tbody tr')[1].querySelector('.backend-map-evidence');
+assert.equal(browserRow.textContent, 'row P80956:…:B310');
+assert.match(browserRow.title, /^Open S1:P80956:C10488606933710412748:10182229687636978021:B310 in Traffic/);
+browserRow.click();
+assert.equal(opened.pop(), 'S1:P80956:C10488606933710412748:10182229687636978021:B310');
 root.querySelector('.backend-map-item[data-declared="true"]').click();
 assert.match(text('.backend-map-host-detail'), /Named by csp:connect-src/);
 assert.match(text('.backend-map-host-detail'), /no request to it was captured/);

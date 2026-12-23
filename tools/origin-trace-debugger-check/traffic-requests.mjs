@@ -69,11 +69,6 @@ assert.match(details.textContent, /host only; path and query not captured/);
     "", {status: "ready", complete: true, url: "https://api.hcaptcha.test", text: "/checksiteconfig?v=1&full"});
   assert.match(bodyDetails.textContent, /https:\/\/api\.hcaptcha\.test\/checksiteconfig\?v=1&full/);
   assert.doesNotMatch(bodyDetails.textContent, /Request URL truncated/);
-  // The net error names are the list of the Chromium version the browser is
-  // built from: a new pin needs that version's net/base/net_error_list.h.
-  const pinned = (await readFile(join(root, "browser/config/chromium.rev"), "utf8")).trim();
-  const listed = /net_error_list\.h of\n\/\/ Chromium ([0-9.]+),/.exec(await readFile(join(root, "apps/research-ui/traffic_view.js"), "utf8"))?.[1];
-  assert.equal(listed, pinned, "traffic_view.js names the Chromium version its net errors come from: take the pinned version's list");
   assert.equal(trafficUI.trafficNetError(-10004), "ens offchain lookup not selected · net::ERR_ENS_OFFCHAIN_LOOKUP_NOT_SELECTED (-10004)");
   // Why a request failed is in words with its net error, not a bare code, and
   // a stored native row does not call itself live.
@@ -374,18 +369,18 @@ const summaryState = {selectedRequestId: "current", requests: [uiRequest("curren
   trafficDetailOpen: true, trafficSelectionNotice: null};
 const summaryElements = {};
 for (const name of ["selectedMethod", "selectedStatus", "selectedUrl", "requestCopyUrl", "requestCollectionPivot", "requestInspector", "requestFilter"]) summaryElements[name] = new TrafficFixtureNode();
-const summaryNodes = new Map(["#exchange-inspector", "#response-inspector", "#headers-inspector", "#cookies-inspector", "#payload-inspector", ".traffic-grid", ".detail-pane", "#request-evidence-toggle", "#request-package-entry"].map(key => [key, new TrafficFixtureNode()]));
+const summaryNodes = new Map(["#exchange-inspector", "#response-inspector", "#headers-inspector", "#cookies-inspector", "#payload-inspector", "#messages-inspector", ".traffic-grid", ".detail-pane", "#request-evidence-toggle", "#request-package-entry"].map(key => [key, new TrafficFixtureNode()]));
 let renderedSummaryRequest, renderedHeadersRequest, renderedCookiesRequest;
 const summaryTabs = ["general", "headers", "payload", "cookies"].map(name => Object.assign(new TrafficFixtureNode("button"), {dataset: {inspectorTab: name}}));
 const summaryInspector = runInNewContext(
   appSection("      function updateSelectionSummary(", "      function selectRequest(") +
-  appSection("      function renderInspector()", "      function renderEvidence()") + ";renderInspector", {
+  appSection("      function followInspectorTabs(", "      function renderEvidence()") + ";renderInspector", {
     state: summaryState, elements: summaryElements, evidencePackagePanel: {sync() {}}, trafficCaptureExport: {sync() {}}, passiveSecurityPanel: {sync() {}}, capturedClientWorkflow: {sync() {}},
     document: {querySelectorAll: selector => selector === ".inspector-tab" ? summaryTabs : [], querySelector: selector => summaryNodes.get(selector)},
     renderTrafficDetails: (_container, request) => {renderedSummaryRequest = request;}, renderTrafficPayload() {},
     renderTrafficHeaders: (container, request) => {assert.equal(container, summaryNodes.get("#headers-inspector")); renderedHeadersRequest = request;},
     renderTrafficCookies: (container, request, _rerender, context) => {assert.equal(container, summaryNodes.get("#cookies-inspector")); renderedCookiesRequest = [request, context];},
-    openTrafficRow: () => {}, openResolvedFrame: () => {},
+    openTrafficRow: () => {}, openResolvedFrame: () => {}, trafficMessages: {render() {}, renderFacts() {}},
     // Body loading is outside this slice; its states are checked with traffic_view.js and check-traffic-payload-ui.mjs.
     requestBodyView: () => null, requestTargetView: () => null, requestContentViewKey: () => '', requestFullUrl: () => null,
   });
@@ -612,7 +607,7 @@ console.log("PASS selected strip and inspector share current pending/response/fa
 const stickyInspectorState={inspectorTab:'evidence',fieldTab:'body',requests:[],selectedRequestId:null};
 const explicitEvidenceTab=new TrafficFixtureNode('button');explicitEvidenceTab.dataset.inspectorTab='evidence';
 const evidenceShortcut=new TrafficFixtureNode('button');
-runInNewContext(appSection("      document.querySelectorAll('.inspector-tab').forEach(button => button.addEventListener('click'", "      enableTabKeyboardNavigation('.inspector-tab');"), {
+runInNewContext(appSection("      const showInspectorTab = tab => {", "      enableTabKeyboardNavigation('.inspector-tab');"), {
   state:stickyInspectorState,document:{querySelectorAll:()=>[explicitEvidenceTab],querySelector:()=>evidenceShortcut},
   renderInspector(){},renderEvidence(){},refreshRequestSignalProfile(){}
 });

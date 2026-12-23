@@ -199,6 +199,31 @@ void CheckManifestRollback() {
   std::filesystem::remove_all(store);
 }
 
+// A canvas readback names the record that made it and no execution context. A
+// receiver that starts again over a store with one reads every record it wrote.
+void CheckCanvasReopens() {
+  const std::filesystem::path store =
+      std::filesystem::temp_directory_path() / ("reb-artifact-canvas-" + std::to_string(getpid()));
+  std::filesystem::remove_all(store);
+  using Status = reb::ArtifactReceiveStatus;
+  auto limits = Limits();
+  limits.allow_sensitive = true;
+  const std::string image = "data:image/png;base64,AA==";
+  {
+    reb::ArtifactReceiver receiver(store, limits);
+    Expect(Receive(receiver, Frame(1, image, true)) == Status::kAccepted, "canvas accepted");
+  }
+  try {
+    reb::ArtifactReceiver reopened(store, limits);
+    Expect(Receive(reopened, Frame(1, image, true)) == Status::kConflict &&
+               Receive(reopened, Frame(2, "two();")) == Status::kAccepted,
+           "a store with a canvas image goes on after a restart");
+  } catch (const std::exception& error) {
+    Expect(false, error.what());
+  }
+  std::filesystem::remove_all(store);
+}
+
 std::string Open(const std::uint64_t artifact_id, const bool request_body = false) {
   std::string frame = Frame(artifact_id, "");
   reb::ArtifactHeader header;
@@ -551,6 +576,7 @@ extern "C" int fsync(const int descriptor) {
 int main() {
   CheckFraming();
   CheckManifestRollback();
+  CheckCanvasReopens();
   CheckStreams();
   if (failures != 0) {
     return 1;
@@ -665,6 +691,43 @@ int main() {
   if (reb::IsValidArtifactHeader(module)) {
     std::cerr << "Wasm error text accepted with a script origin\n";
     return 1;
+  }
+  // A segment of a WebSocket's message log names the connection it belongs to
+  // and no script context; it holds payloads only when it is sensitive.
+  reb::ArtifactHeader log;
+  log.kind = reb::ArtifactKind::kWebSocketMessages;
+  log.capture_origin = reb::ArtifactCaptureOrigin::kWebSocket;
+  log.session_id = 1;
+  log.artifact_id = 2;
+  log.content_size = 64;
+  log.url_size = 18;
+  log.mime_type_size = 31;
+  log.creator_event_id = 9;
+  for (const std::uint16_t flags : {std::uint16_t{0}, reb::kArtifactFlagSensitive}) {
+    log.flags = flags;
+    if (!reb::IsValidArtifactHeader(log)) {
+      std::cerr << "WebSocket log rejected\n";
+      return 1;
+    }
+  }
+  if (std::string_view(reb::ArtifactKindName(log.kind)) != "websocket_messages" ||
+      std::string_view(reb::ArtifactCaptureOriginName(log.capture_origin)) != "websocket") {
+    std::cerr << "WebSocket log names changed\n";
+    return 1;
+  }
+  auto stray = log;
+  stray.creator_event_id = 0;
+  auto scripted = log;
+  scripted.execution_context_id = 3;
+  auto foreign = log;
+  foreign.capture_origin = reb::ArtifactCaptureOrigin::kNetworkResponse;
+  auto body = log;
+  body.kind = reb::ArtifactKind::kResponseBody;
+  for (const auto& refused : {stray, scripted, foreign, body}) {
+    if (reb::IsValidArtifactHeader(refused)) {
+      std::cerr << "WebSocket log accepted with a foreign field\n";
+      return 1;
+    }
   }
   return 0;
 }

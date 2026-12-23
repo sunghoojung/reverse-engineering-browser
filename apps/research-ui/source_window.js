@@ -294,6 +294,27 @@
         elements.sourceWindowLine.max = String(index.lineCount);
       }
 
+      // The byte of a module its hex or Inspect rows are at: the caret or the
+      // start of a selection, else the byte or row the rows were moved to. Null
+      // in a file that was only opened. `beside`: Graph or Readable moved them.
+      function sourceSelectedByte(source) {
+        const editor = state.sourceEditorView, moved = state.sourceByte, caret = state.sourceCaret;
+        if (!editor || editor.identity !== sourceIdentity(source)) return null;
+        const {line, column} = editor.window, {hex, wasm} = editor.view;
+        const set = caret?.editor === editor && caret.from === [line, column].join() && (caret.line !== line || caret.column !== column) ? caret : null;
+        if (!set && moved?.identity === editor.identity && moved.representation === editor.representation && moved.line === line) return {byte: moved.byte, line, beside: moved.beside};
+        if (!set && !line && !column) return null;
+        const at = set ?? {line, column};
+        const byte = hex ? sourceHexColumnByte(hex, at.line, at.column) ?? hex.row(at.line) : wasm?.row(at.line)?.byte_offset ?? null;
+        return byte === null ? null : {byte, line: at.line, beside: false};
+      }
+
+      // Remembers the exact byte a move to its row was for.
+      function noteSourceByte(line, byte, beside) {
+        const editor = state.sourceEditorView;
+        state.sourceByte = editor && {identity: editor.identity, representation: editor.representation, line, byte, beside};
+      }
+
       /** Shows an offset in the disassembly or hex pane beside a graph; only `focus: false` leaves the focus where it is. */
       function revealGraphByteOffset(offset, {focus = true} = {}) {
         if (state.sourceEditorView?.view.wasm) {
@@ -302,6 +323,7 @@
         }
         const line = Math.floor(offset / 16);
         moveSourceWindow(line, 0, {focus});
+        noteSourceByte(line, offset, true);
         const row = elements.sourceCode.querySelector(`[data-local-line="${line}"]`);
         if (row) { row.scrollIntoView({block: 'center'}); row.setAttribute('data-graph-reveal', 'true'); }
       }
@@ -315,6 +337,7 @@
         if (line === null || !source || sourceIdentity(selectedSource()) !== sourceIdentity(source) || !state.sourceEditorView?.view.wasm) return false;
         state.sourcePagedReveal = {identity: sourceIdentity(source), line, graph};
         moveSourceWindow(line, 0, {focus});
+        noteSourceByte(line, offset, graph);
         revealPagedLine();
         return true;
       }

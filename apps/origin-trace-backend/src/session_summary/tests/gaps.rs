@@ -10,6 +10,8 @@ fn filtered_wasm_gap_is_a_policy_exclusion() {
     // One worker's isolate can run out while the documents and the other
     // workers of its process go on.
     assert!(gap_meaning("native_js_dispatch_ids_exhausted").starts_with("One V8 isolate used"));
+    // One gap stands for however many reads one process held.
+    assert!(gap_meaning("native_script_cookie_reads_unwritten").contains("processes, not reads"));
     let malformed = gap_meaning("native_wasm_dispatch_limit_or_invalid");
     assert!(malformed.contains("malformed"));
     assert!(!malformed.contains("sampling budget"));
@@ -29,6 +31,37 @@ fn scope_gaps_are_named_incompleteness_not_drops() {
         assert!(!meaning.contains("dropped"), "{reason}: {meaning}");
     }
     assert!(gap_meaning("native_wasm_dispatch_budget_incomplete").contains("budget"));
+}
+
+/// A record whose module or adapter the browser cannot settle is refused. One
+/// whose parent is not known is stored, without the parent.
+#[test]
+fn a_link_that_failed_says_whether_the_record_is_kept() {
+    for reason in [
+        "native_wasm_dispatch_module_unbound",
+        "native_wasm_indirect_module_unbound",
+        "native_wasm_execution_module_unbound",
+        "native_wasm_execution_module_unresolved",
+        "native_guest_module_unbound",
+        "native_guest_adapter_mismatch",
+        "native_guest_module_mismatch",
+    ] {
+        let meaning = gap_meaning(reason);
+        assert!(meaning.contains("not kept"), "{reason}: {meaning}");
+        assert!(!meaning.contains("recorded"), "{reason}: {meaning}");
+    }
+    for reason in [
+        "native_guest_parent_unresolved",
+        "native_guest_host_parent_lost",
+        "native_guest_host_parent_budget",
+        "native_guest_host_parent_omitted",
+    ] {
+        let meaning = gap_meaning(reason);
+        assert!(
+            meaning.ends_with("recorded without that link."),
+            "{reason}: {meaning}"
+        );
+    }
 }
 
 #[test]
@@ -101,7 +134,7 @@ fn a_sample_policy_exclusion_is_a_note_apart_from_the_losses() {
     let completeness = &summary["completeness"];
     assert_eq!(
         completeness["exclusions"],
-        json!(["sample_policy_excluded"])
+        json!(["connections_not_recorded", "sample_policy_excluded"])
     );
     assert_eq!(completeness["losses"], json!(["named_gap"]));
 }

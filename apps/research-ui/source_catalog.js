@@ -17,7 +17,7 @@
       // as a source file. The error text of a refused Wasm module is listed with its
       // compiled script record, not as a source.
       function isSourceArtifact(artifact) {
-        return Boolean(artifact) && !['canvas_data_url', 'request_body', 'request_target', 'request_headers', 'response_headers', 'cookie_list', 'stack', 'wasm_error'].includes(artifact.kind);
+        return Boolean(artifact) && !['canvas_data_url', 'request_body', 'request_target', 'request_headers', 'response_headers', 'cookie_list', 'stack', 'wasm_error', 'websocket_messages'].includes(artifact.kind);
       }
 
       function sourceIsCurrent(source) {
@@ -135,6 +135,23 @@
         return matches.length === 1 ? matches[0] : null;
       }
 
+      // The browser tab of each frame, by frame ID, from the requests loaded here; a
+      // frame whose requests came from several tabs has none. The same Map is given
+      // back until a tab changes, so new requests alone never rebuild the tree.
+      let sourceFrames = {requests: null, tabs: new Map()};
+      function sourceFrameTabs() {
+        if (sourceFrames.requests === state.requests) return sourceFrames.tabs;
+        const tabs = new Map();
+        for (const request of state.requests ?? []) for (const event of request.events ?? []) {
+          if (!(event.tab_id > 0)) continue;
+          const frame = String(event.frame_id), tab = String(event.tab_id);
+          tabs.set(frame, tabs.has(frame) && tabs.get(frame) !== tab ? null : tab);
+        }
+        const same = tabs.size === sourceFrames.tabs.size && [...tabs].every(([frame, tab]) => sourceFrames.tabs.get(frame) === tab);
+        sourceFrames = {requests: state.requests, tabs: same ? sourceFrames.tabs : tabs};
+        return sourceFrames.tabs;
+      }
+
       function renderSourceTree(refresh = true) {
         sourceTreeView.render(refresh);
       }
@@ -226,7 +243,7 @@
           name.title = tab.title;
           const suffix = document.createElement('span');
           suffix.className = 'source-tab-suffix';
-          suffix.textContent = shared.get(label) > 1 ? source.artifact_id : '';
+          suffix.textContent = shared.get(label) > 1 ? `#${source.artifact_id}` : '';
           const close = document.createElement('span');
           close.className = 'source-tab-close';
           close.textContent = '×';

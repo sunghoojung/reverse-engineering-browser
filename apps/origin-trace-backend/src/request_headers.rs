@@ -10,6 +10,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::chromium_names::{self, NAMES};
 use crate::error::Code;
 use crate::evidence;
 
@@ -81,18 +82,6 @@ pub(crate) const STATES: [&str; 9] = [
     "not_captured_transfer_refused",
     "not_captured_session_budget",
     "not_captured_url",
-];
-// net::ReferrerPolicy + 1, as Fetch policy names.
-const POLICIES: [&str; 9] = [
-    "",
-    "no-referrer-when-downgrade",
-    "strict-origin-when-cross-origin",
-    "origin-when-cross-origin",
-    "unsafe-url",
-    "origin",
-    "same-origin",
-    "strict-origin",
-    "no-referrer",
 ];
 
 struct Block {
@@ -343,7 +332,10 @@ fn describe(
         value["referrer_policy"] = if block.policy == 0 {
             Value::Null
         } else {
-            json!(POLICIES[block.policy as usize])
+            json!(chromium_names::name(
+                &NAMES.referrer_policies,
+                i64::from(block.policy) - 1
+            ))
         };
     }
     if !matches!(block.state, 1 | 2) {

@@ -266,7 +266,9 @@
       .analyst-snapshot span { display: block; color: var(--faint); font: 10px var(--mono); text-transform: none; }
       .analyst-snapshot strong { display: block; margin-top: 4px; font: 11px var(--mono); }
 
-      #screen-tools:not([hidden]) { display: grid; grid-template-rows: 60px auto minmax(0, 1fr); }
+      /* The notice's row is max-content, not auto: WebKit keeps an auto row at its
+         old height when a new width wraps or unwraps the text in it. */
+      #screen-tools:not([hidden]) { display: grid; grid-template-rows: 60px max-content minmax(0, 1fr); }
       .tools-notice { min-height: 34px; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-size: 11px; }
       .tools-notice::before { content: ""; width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--green); }
       .tools-notice[data-kind="loading"]::before, .tools-notice[data-kind="running"]::before { background: var(--accent); }
@@ -278,9 +280,11 @@
       .tools-tab:hover, .tools-tab:focus { color: var(--text); background: var(--panel-2); }
       .tools-tab[aria-selected="true"] { background: transparent; color: var(--text); box-shadow: inset 0 -2px var(--accent); }
       .tools-panel { min-width: 0; min-height: 0; overflow: auto; }
-      .decoder-grid { min-width: 0; min-height: 100%; display: grid; grid-template-columns: minmax(360px, 1fr) minmax(320px, 1fr); }
-      .decoder-column { min-width: 0; min-height: 0; overflow: auto; border-right: 1px solid var(--line); background: var(--panel); }
-      .decoder-column:last-child { border-right: 0; }
+      /* A flex row: in a grid at least as high as its panel, WebKit keeps the row's
+         old height when the cards wrap at a new width. */
+      .decoder-grid { min-width: 0; min-height: 100%; display: flex; }
+      .decoder-column { flex: 1 1 0; min-width: 360px; min-height: 0; overflow: auto; border-right: 1px solid var(--line); background: var(--panel); }
+      .decoder-column:last-child { min-width: 320px; border-right: 0; }
       .decoder-card { margin: 0; border-bottom: 1px solid var(--line); background: var(--panel); }
       .decoder-card > header { background: var(--panel-2); display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
       .decoder-card > header > div:first-child { min-width: 0; flex: 1; }
@@ -290,6 +294,8 @@
       .decoder-form label { display: grid; gap: 4px; color: var(--faint); font: 11px var(--sans); text-transform: none; }
       .decoder-form input, .decoder-form textarea, .decoder-form select { width: 100%; min-height: 32px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); font: 11px/1.45 var(--mono); text-transform: none; }
       .decoder-form textarea { min-height: 100px; resize: vertical; tab-size: 2; }
+      .decoder-run-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+      .decoder-source-effect { align-self: center; color: var(--muted); font: 11px/1.5 var(--sans); }
       .decoder-form-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, .55fr); gap: 8px; }
       .decoder-actions { display: flex; flex-wrap: wrap; gap: 8px; }
       .decoder-actions button { min-height: 30px; }
@@ -339,7 +345,7 @@
       .jwt-json pre { max-height: 250px; margin: 0; padding: 8px; overflow: auto; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font: 10px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
       .memory-readonly { margin-left: auto; padding: 3px 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--green); font: 600 10px var(--mono); text-transform: none; }
 
-      #screen-vm:not([hidden]) { display: grid; grid-template-rows: 60px auto minmax(0, 1fr); }
+      #screen-vm:not([hidden]) { display: grid; }
       #screen-vm > .screen-head { grid-row: 1; }
       .vm-session-status { min-width: 0; flex: 0 1 280px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
       .vm-session-chip { flex: 0 0 auto; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--accent); font: 600 10px var(--mono); text-transform: none; }

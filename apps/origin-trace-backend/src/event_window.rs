@@ -356,6 +356,10 @@ fn is_network(event: &Value) -> bool {
                     | "navigation_initiator_link"
                     | "request_watch_match"
                     | "memory_cache_reuse"
+                    | "websocket_recorder"
+                    | "websocket_opened"
+                    | "websocket_messages"
+                    | "websocket_closed"
             )
         )
 }

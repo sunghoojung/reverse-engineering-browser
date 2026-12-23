@@ -465,7 +465,16 @@ void TestLightInputs() {
   // The same mark in a stream of steps decides nothing.
   std::vector<std::uint64_t> full = Begin(7);
   Append(full, {Header(0x33, 1, 1), not_kept(4)});
-  Check(judge(full).complete(), "a full stream is judged by its steps");
+  const VerifyReport steps = judge(full);
+  Check(steps.complete(), "a full stream is judged by its steps");
+  // Its report still names the value that is not in the recording.
+  const std::string said = FormatReport(steps);
+  Check(said.find("whole, conditions 1 to 4 hold, NOT every input held\n"
+                  "    not held: 1 accessor in host_return, first at word") != std::string::npos &&
+            said.find("  1 of 1 streams are whole\n") != std::string::npos &&
+            said.find("inputs not held in 1 of the streams with steps") != std::string::npos &&
+            said.find("result: COMPLETE (conditions 1 to 4 hold;") != std::string::npos,
+        "the text report of a whole stream names what it does not hold");
 
   for (const auto& [name, records] :
        std::initializer_list<std::pair<const char*, std::vector<std::uint64_t>>>{

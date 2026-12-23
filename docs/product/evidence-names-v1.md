@@ -152,12 +152,12 @@ provider. Request, source and handler names are not joined into any read.
 
 Rename sits in the Traffic request header (pencil), the Sources toolbar and the
 VM Selected handler pane. F2 renames the focused or selected request, source
-(tree row or tab) or handler (listing or Symbol Tree row), except in text fields
+(tree row or tab) or handler (a row of the listing or of Handlers), except in text fields
 and modal dialogs. The inline editor saves on Enter, cancels on Escape or when
 focus leaves it, and clears on an empty name. Names appear as proportional
 italic text in the researcher-name color: first in the Traffic row's name cell
 and request header, in the Sources tree and file tab, and in the VM listing,
-Symbol Tree and Selected handler. Traffic search and the handler filter match
+Handlers and Selected handler. Traffic search and the handler filter match
 names too. Names are always inserted as text.
 
 Wasm functions are renamed from Sources Inspect (the pencil on a function,
@@ -180,7 +180,7 @@ whether the palette loads before or after it; without a palette this is a no-op.
 prefers to pull it. Searching matches names and the raw detail. A result opens
 the exact current item through the UI's own paths: live requests through the
 investigation navigation, demo requests as a row click, sources by exact artifact
-identity and handlers through their Symbol Tree entry. Absent or ambiguous items
+identity and handlers through their entry in Handlers. Absent or ambiguous items
 are not listed.
 
 ## Acceptance

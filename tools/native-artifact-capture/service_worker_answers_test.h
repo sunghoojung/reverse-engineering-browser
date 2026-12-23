@@ -277,9 +277,9 @@ void ServiceWorkerAnswers() {
   Check(events.size() == settled + 1, "An end after that changes nothing");
 
   // So is one whose end was let go for 1,024 newer ones no answer was read for.
-  const auto newer = [&](const std::uint32_t first, const std::uint32_t ends) {
+  const auto newer = [&](const std::uint32_t from, const std::uint32_t ends) {
     for (std::uint32_t i = 0; i < ends; ++i) {
-      end(first + i, 0);
+      end(from + i, 0);
       host->EventsAvailable();
     }
   };

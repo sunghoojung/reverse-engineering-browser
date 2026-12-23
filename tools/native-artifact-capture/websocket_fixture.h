@@ -333,7 +333,7 @@ class SocketFixture {
     Handshake(socket, 403);
     Socket::Capture().OnFailed(socket.id, reb::NativeWebSocketCloser::kNetwork,
                                "Error during WebSocket handshake: Unexpected response code: 403",
-                               -320, 403, {});
+                               -2, 403, {});
     Finish(socket, "network");
   }
   void Blocked() {

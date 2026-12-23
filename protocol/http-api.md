@@ -1020,8 +1020,9 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   while its tab is selected and kept from then, so one that ends in the same
   words stays whole.
 - `page_state` is `loaded`, `loading` (a page that has not finished, or no page
-  yet), `network_error` (the browser's error page), `crashed`, or
-  `browser_page` (one of the browser's own, such as New Tab).
+  yet), `network_error` (the browser's error page: an address that could not be
+  opened, or a certificate that is not trusted), `crashed`, or `browser_page` (one
+  of the browser's own, such as New Tab).
 - `GET /api/browser/snapshot` (`get_browser_snapshot`) walks the active page,
   cross-origin frames included, into `nodes`: links (with `url`), every
   control role `list_inputs` knows (with `name`, the states above and

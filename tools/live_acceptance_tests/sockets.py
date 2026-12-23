@@ -109,7 +109,7 @@ class StoredSockets(unittest.TestCase):
         "many-small": Expected("server", stack=False),
         "dedicated-worker": Expected("page", stack=False),
         "service-worker": Expected("page", code=3000, tab=False, stack=False),
-        "refused": Expected("network", "request_failed", -320, 0, False, stack=False),
+        "refused": Expected("network", "request_failed", -2, 0, False, stack=False),
         "lost": Expected("network", "request_failed", -100, 1006, stack=False),
         "page-gone": Expected("page_gone", "request_failed", -3, 0, stack=False),
         "still-open": Expected("still_open", "", code=0, stack=False),

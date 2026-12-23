@@ -329,10 +329,10 @@ void RelayPassesOn() {
 
   RelayedSocket refused;
   refused.network.Answer(403);
-  refused.network.Fail("Unexpected response code: 403", net::ERR_INVALID_RESPONSE, 403);
+  refused.network.Fail("Unexpected response code: 403", net::ERR_FAILED, 403);
   SettleSockets();
   Check(refused.page.told ==
-            std::vector<std::string>({"failure -320 Unexpected response code: 403", "refused"}),
+            std::vector<std::string>({"failure -2 Unexpected response code: 403", "refused"}),
         "The page learns why it was refused");
   Check(ClosedOf(refused.record).closer == 3 && ClosedOf(refused.record).status_code == 403,
         "and the record too");

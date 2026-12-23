@@ -63,7 +63,8 @@ REB.run('withheld:orb', async () => {{
 # URL forbid them.
 REFUSED = {"/withheld/refused/image": ("csp", -30, "parser"),
            **{f"/withheld/refused/{name}": ("csp", -30, "script")
-              for name in ("script", "fetch", "beacon", "worker", "shared", "import", "registered", "video", "track")},
+              for name in ("script", "fetch", "beacon", "worker", "shared", "registered", "video", "track")},
+           "/withheld/refused/import": ("csp", -30, "worker_script"),
            "/withheld/refused/object": ("csp", -30, None),
            "/withheld/allowed/mode": ("same_origin_mode", -20, "script"),
            "/withheld/allowed/other-worker": ("same_origin_mode", -20, "script"),

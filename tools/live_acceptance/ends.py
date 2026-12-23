@@ -4,7 +4,9 @@ Four sessions of one page and a frame of another site, each ended another way:
 Brave quit by its user, Brave stopped by SIGTERM, the session's own time limit
 with Brave left running, and a page process killed with SIGKILL before the
 session ends. Each stream must leave its `capture_stream_end` record with the
-reason that fits, and the numbers in it must add up.
+reason that fits, and the numbers in it must add up. The page reads its cookies
+nine times: the count of the ninth read stays in the page process until the
+capture ends, so a session that asked for it in time has all nine.
 """
 
 from __future__ import annotations
@@ -30,18 +32,23 @@ LIMIT_SECONDS = 60
 FLUSH = re.compile(r"^REB_TRANSPORT_FLUSH .*?spill_dropped=(\d+) after_close=(\d+)", re.MULTILINE)
 UNPROVEN_END = ("browser_end_missing", "burned_numbers_unverified")
 
+COOKIE_READS = 9
 WORK = """<script>
 REB.run('ends:%s', async () => {
   for (let index = 0; index < 5; index++) await (await fetch('/ends/data?of=%s&n=' + index)).text();
   return new Function('return ' + navigator.hardwareConcurrency)();
 });
 </script>"""
+READS = f"""<script>
+document.cookie = 'ends=1';
+for (let index = 0; index < {COOKIE_READS}; index++) document.cookie;
+</script>"""
 
 
 def fixture() -> Fixture:
     fx = Fixture()
     fx.route("/ends/index.html", lambda _r: bytes_response(document(
-        "session ends", WORK % ("page", "page") + f"\n<iframe src={json.dumps(fx.cross_site_origin + '/ends/frame.html')}>"
+        "session ends", READS + WORK % ("page", "page") + f"\n<iframe src={json.dumps(fx.cross_site_origin + '/ends/frame.html')}>"
         "</iframe>").encode(), "text/html; charset=utf-8"))
     fx.page("/ends/frame.html", document("session ends frame", WORK % ("frame", "frame")))
     fx.route("/ends/data", lambda _r: text_response("data", "text/plain"))
@@ -97,6 +104,18 @@ CASES = {
 }
 
 
+def cookie_reads(event: dict) -> int:
+    """How many reads of `document.cookie` a record counts (protocol/native-network-v3.md, Script cookie access)."""
+    payload = bytes.fromhex(event["payload"]) if event.get("type") == "script_cookie" else bytes(12)
+    return int.from_bytes(payload[8:12], "little") if payload[4] == 2 and payload[5] & 16 else 0
+
+
+# Its user quits a browser by closing its tabs, and a killed page writes nothing
+# more, so what the page process still held is lost, as the contract says
+# (protocol/native-stream-end-v1.md, The last counts).
+ENDS_PAGES_FIRST = ("Brave quit", "page process killed")
+
+
 def ledger_problems(name: str, end: StreamEnd) -> list[str]:
     """What a healthy short session leaves in one stream's record: nothing dropped, burned or unpublished."""
     counts = {"queue drops": end.queue_drops, "burned": end.burned, "refused": end.refused}
@@ -110,8 +129,10 @@ def check(context: Context, case: str, launched: Launched, browser: int, reasons
     ended = Ended(launched.directory)
     streams: Counter[int] = Counter()
     ends: dict[int, list[StreamEnd]] = {}
+    reads = 0
     for event in ended.events():
         streams[event.get("process_id", 0)] += 1
+        reads += cookie_reads(event)
         if event.get("type") == "capture_stream_end":
             end = decode_stream_end(event)
             ends.setdefault(end.process, []).append(end)
@@ -126,10 +147,14 @@ def check(context: Context, case: str, launched: Launched, browser: int, reasons
         if process != browser and len(final) != 1:
             problems.append(f"{name} has {len(final)} final end records over {streams[process]} records")
         for end in final:
-            want = {"process_exit"} if process == killed else reasons | ({"process_exit"} if process != browser else set())
+            want = {"process_exit"} if process == killed else reasons
+            if process not in (browser, killed, launched.page) or case in ENDS_PAGES_FIRST:
+                want = want | {"process_exit"}
             if end.reason not in want:
                 problems.append(f"{name} ended with {end.reason}, expected {' or '.join(sorted(want))}")
             problems += ledger_problems(name, end)
+    if case not in ENDS_PAGES_FIRST and reads != COOKIE_READS:
+        problems.append(f"{reads} of the page's {COOKIE_READS} cookie reads are counted")
     if killed is not None and killed not in ends:
         problems.append(f"the killed page process {killed} left no end record")
     if case != "time limit with Brave left running":
@@ -168,6 +193,7 @@ def run(context: Context) -> None:
                     continue
                 # Let the store take the page's records, so an early end is not what is measured.
                 wait_until(lambda: len(launched.api.rows()) >= 10, 20)
+                launched.page = page_process(launched, browser)
                 refused = stop(launched, browser)
                 ended = not refused and (launched.wait_limit(LIMIT_SECONDS + 30) if stop is by_limit
                                          else launched.wait_ended(60))

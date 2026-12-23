@@ -3,8 +3,8 @@
 //! content of a stored session, and every listed tool is called over it.
 mod calls;
 mod detector;
-mod recording;
-mod store;
+pub(crate) mod recording;
+pub(crate) mod store;
 use crate::support::{Mcp, Server, tool_text};
 use calls::{Planted, analyst_draft, collection_draft, float32};
 use detector::{Detector, SECRET};

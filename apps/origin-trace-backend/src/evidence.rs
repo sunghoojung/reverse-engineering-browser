@@ -185,6 +185,24 @@ fn is_network_request_artifact(artifact: &Value) -> bool {
     )
 }
 
+/// Every artifact kind. A manifest record of another one is malformed.
+pub const ARTIFACT_KINDS: [&str; 14] = [
+    "javascript",
+    "wasm",
+    "source_map",
+    "response_body",
+    "canvas_data_url",
+    "bytecode_buffer",
+    "wasm_guest_adapter",
+    "request_body",
+    "request_target",
+    "request_headers",
+    "response_headers",
+    "cookie_list",
+    "stack",
+    "wasm_error",
+];
+
 pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
     let valid = artifact["protocol_version"] == 1
         && [
@@ -197,23 +215,7 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
         ]
         .iter()
         .all(|k| canonical(&artifact[k], 64, false))
-        && [
-            "javascript",
-            "wasm",
-            "source_map",
-            "response_body",
-            "canvas_data_url",
-            "bytecode_buffer",
-            "wasm_guest_adapter",
-            "request_body",
-            "request_target",
-            "request_headers",
-            "response_headers",
-            "cookie_list",
-            "stack",
-            "wasm_error",
-        ]
-        .contains(&artifact["kind"].as_str().unwrap_or(""))
+        && ARTIFACT_KINDS.contains(&artifact["kind"].as_str().unwrap_or(""))
         && artifact["url"].as_str().is_some_and(|s| !s.is_empty())
         && artifact["mime_type"]
             .as_str()

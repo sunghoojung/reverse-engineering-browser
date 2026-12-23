@@ -8,7 +8,7 @@ use crate::{
     error::{Error, Result},
     event_query, event_window,
     request_index::{RequestIndex, SharedIndex},
-    validation,
+    session_summary, validation,
 };
 use axum::{
     http::HeaderMap,
@@ -47,6 +47,24 @@ impl App {
         .await
         .ok()
         .flatten()
+    }
+    /// Refuses a type or category that no record can match. A name this
+    /// version does not write is asked of the store. While the index is
+    /// behind the answer to that is not known, which the refusal then says.
+    async fn check_names(&self, filter: &event_query::EventFilter) -> Result<()> {
+        if filter.all_known() {
+            return Ok(());
+        }
+        let indexes = self.indexes.clone();
+        let held = self
+            .blocking(move || {
+                indexes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .event_names(std::time::Instant::now() + session_summary::FOLD)
+            })
+            .await?;
+        filter.unknown(held).map_or(Ok(()), Err)
     }
     pub(super) async fn events_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
         // An unknown or misspelled filter must fail rather than return
@@ -120,6 +138,7 @@ impl App {
         headers: &HeaderMap,
     ) -> Result<Response> {
         let filter = event_query::event_filter(q)?;
+        self.check_names(&filter).await?;
         let cursor = event_query::cursor(q)?;
         let capture = self.capture_view();
         let may_hold_sites = filter.may_hold_sites();
@@ -206,6 +225,7 @@ impl App {
         let mut filter = event_query::event_filter(q)?;
         let timeout = event_query::wait_timeout(q)?;
         let limit = q.limit(100, 5000)?;
+        self.check_names(&filter).await?;
         let start = match event_query::cursor(q)? {
             event_query::Cursor::Before(_) => {
                 return Err(Error::bad("A wait reads forward; pass after, not before"));

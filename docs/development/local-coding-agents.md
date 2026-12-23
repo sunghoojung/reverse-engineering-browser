@@ -687,7 +687,7 @@ different identities: an oversized ID is `null`. These labels/IDs can still be
 sensitive metadata, so establish provider-sharing scope first. Each inventory
 has at most 16 entries. The Wasm inventory lists the newest modules of the
 whole artifact manifest and counts the rest in `items_omitted`;
-`list_artifacts` with `kind=wasm` pages every one. While `scope` is `indexing`
+`get_artifacts` with `kind=wasm` pages every one. While `scope` is `indexing`
 the counts cover the manifest up to `scan_end`, so read again shortly. Artifact
 `script_id` is always `null`; no script is joined by URL, time, or hash.
 
@@ -703,6 +703,11 @@ Cache `/api/session/context` with its own response ETag and `If-None-Match`;
 context is not an atomic evidence snapshot. Invalid action bodies such as
 `capture_action` include bounded `details.allowed_actions` and
 `details.missing_fields`, drawn only from the embedded schema. MCP validation
-reports those details before sending an invalid request. Inspect the exact
-action with `reb-api describe OPERATION --action ACTION` before enabling effects
+reports those details before sending an invalid request, and names what each
+refused argument accepts. A number and its decimal text are both read, so
+`limit: 10` and `limit: "10"` are the same call. The texts of the tool list are
+kept short, because a client puts all of them into the model's context at each
+connect; `reb-api describe OPERATION` prints the whole of one. See
+[tool schemas and arguments](../../protocol/http-api.md#tool-schemas-and-arguments).
+Inspect the exact action with `reb-api describe OPERATION --action ACTION` before enabling effects
 or supplying confirmation fields.

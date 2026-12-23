@@ -4,7 +4,7 @@
 use super::{App, Query};
 use crate::{
     error::{Error, Result},
-    evidence, lone_surrogates, source_facts, source_format,
+    event_query, evidence, lone_surrogates, source_facts, source_format,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -58,7 +58,12 @@ impl App {
             offset: q.number("offset", Some("0"), 32, false)? as usize,
             limit: q.limit(100, source_facts::PAGE_ROWS)?,
             binding: optional("binding_id")?,
-            kind: q.one("kind")?.map(str::to_owned),
+            kind: match q.one("kind")? {
+                Some(kind) if !source_facts::OPERATION_KINDS.contains(&kind) => {
+                    return Err(event_query::no_such("kind", source_facts::OPERATION_KINDS));
+                }
+                kind => kind.map(str::to_owned),
+            },
             name: q
                 .one("name")?
                 .filter(|name| !name.is_empty())

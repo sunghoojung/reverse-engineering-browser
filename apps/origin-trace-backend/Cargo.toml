@@ -22,6 +22,8 @@ foldhash = "0.2"
 tempfile = "3"
 libc = "0.2"
 regex = "1"
+# Names the nearest right argument or tool for a misspelled one in reb-api mcp.
+strsim = "0.11"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 jsonschema = { version = "0.33", default-features = false }
 unicode-casefold = "0.2"

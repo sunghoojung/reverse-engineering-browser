@@ -109,9 +109,12 @@ fn agent_session_options_are_named_never_inherited() {
         ),
         (json!({"duration_seconds": 59}), "duration_seconds"),
         // A name under the researcher's folder, never a path of the agent's.
-        (json!({"shields_lists": "/tmp/lists"}), "/shields_lists"),
-        (json!({"shields_lists": ".."}), "/shields_lists"),
-        (json!({"shields_lists": "a/b"}), "/shields_lists"),
+        (
+            json!({"shields_lists": "/tmp/lists"}),
+            "shields_lists must be",
+        ),
+        (json!({"shields_lists": ".."}), "shields_lists must be"),
+        (json!({"shields_lists": "a/b"}), "shields_lists must be"),
         (
             json!({"shields_lists": "absent"}),
             "shields-lists/absent is not a folder",

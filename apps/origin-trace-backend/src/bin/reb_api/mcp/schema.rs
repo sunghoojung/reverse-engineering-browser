@@ -1,5 +1,5 @@
-//! Tool input schemas inlined from the OpenAPI document, and the check of call
-//! arguments against them that runs before any request.
+//! Tool input schemas inlined from the OpenAPI document.
+use super::compact;
 use super::content::hidden_parameters;
 use super::listing::binary_response;
 use serde_json::{Map, Value, json};
@@ -30,16 +30,17 @@ pub(super) fn defaults(definition: &Value) -> impl Iterator<Item = (String, Stri
 }
 
 pub(super) fn client_schema(spec: &Value, schema: &Value) -> Result<Value, String> {
-    let mut stack = BTreeSet::new();
-    inline_schema(spec, schema, &mut stack)
+    inline_schema(spec, schema, &Value::Null, &mut BTreeSet::new())
 }
 
 /// MCP clients validate `inputSchema` on its own. OpenAPI `$ref` pointers and
 /// `x-*` keywords are not part of that document, so component refs are inlined
-/// and extension keywords are dropped. A cycle fails closed at startup.
+/// and extension keywords are dropped. A cycle fails closed at startup. A
+/// reference that `documents` names is listed as an object with that text.
 fn inline_schema(
     spec: &Value,
     schema: &Value,
+    documents: &Value,
     stack: &mut BTreeSet<String>,
 ) -> Result<Value, String> {
     if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
@@ -48,11 +49,14 @@ fn inline_schema(
                 "OpenAPI schema reference has sibling keywords: {reference}"
             ));
         }
+        if let Some(text) = documents[reference].as_str() {
+            return Ok(json!({"type": "object", "description": text}));
+        }
         if !stack.insert(reference.to_owned()) {
             return Err(format!("Cyclic OpenAPI schema reference: {reference}"));
         }
         let target = super::reference_target(spec, reference)?;
-        let inlined = inline_schema(spec, target, stack)?;
+        let inlined = inline_schema(spec, target, documents, stack)?;
         stack.remove(reference);
         return Ok(inlined);
     }
@@ -63,20 +67,58 @@ fn inline_schema(
                 if key.starts_with("x-") {
                     continue;
                 }
-                object.insert(key.clone(), inline_schema(spec, value, stack)?);
+                object.insert(key.clone(), inline_schema(spec, value, documents, stack)?);
             }
             Ok(Value::Object(object))
         }
         Value::Array(items) => items
             .iter()
-            .map(|item| inline_schema(spec, item, stack))
+            .map(|item| inline_schema(spec, item, documents, stack))
             .collect::<Result<Vec<_>, _>>()
             .map(Value::Array),
         other => Ok(other.clone()),
     }
 }
 
+/// Whether the HTTP API takes this parameter as `1` or `0`.
+pub(super) fn is_switch(schema: &Value) -> bool {
+    schema["enum"] == json!(["0", "1"])
+}
+
+/// A `1` or `0` of the HTTP API as the tools list it: the boolean that every
+/// other switch is. `call` sends it as the API takes it.
+fn switch(mut schema: Value) -> Value {
+    let Some(object) = schema.as_object_mut() else {
+        return schema;
+    };
+    object.remove("enum");
+    object.insert("type".to_owned(), json!("boolean"));
+    if let Some(default) = object.get_mut("default") {
+        *default = json!(*default == "1");
+    }
+    if let Some(Value::String(text)) = object.get_mut("description") {
+        for (digit, word) in [("1 ", "true "), ("0 ", "false ")] {
+            if let Some(rest) = text.strip_prefix(digit) {
+                *text = format!("{word}{rest}");
+            }
+        }
+    }
+    schema
+}
+
+/// The input schema a call is checked against.
 pub(super) fn input_schema(spec: &Value, definition: &Value) -> Result<Value, String> {
+    assemble(spec, definition, &Value::Null)
+}
+
+/// The input schema `tools/list` shows: a shorter one that is never stricter.
+pub(super) fn listed_schema(spec: &Value, definition: &Value) -> Result<Value, String> {
+    let schema = assemble(spec, definition, &compact::policy(spec)["documents"])?;
+    let name = definition["operationId"].as_str().unwrap_or("");
+    Ok(compact::listed(spec, name, &schema))
+}
+
+fn assemble(spec: &Value, definition: &Value, documents: &Value) -> Result<Value, String> {
     let mut properties = serde_json::Map::new();
     let mut required = Vec::new();
     let hidden = hidden_parameters(spec, definition["operationId"].as_str().unwrap_or(""));
@@ -104,24 +146,20 @@ pub(super) fn input_schema(spec: &Value, definition: &Value) -> Result<Value, St
             } else {
                 json!({"type": "string"})
             };
-            // The parameter's own meaning comes first; a shared component
-            // description such as Uint64String's format note follows it.
-            if let (Some(description), Some(object)) = (
-                parameter["description"]
-                    .as_str()
-                    .filter(|text| !text.is_empty()),
-                schema.as_object_mut(),
-            ) {
-                let combined = match object.get("description").and_then(Value::as_str) {
-                    Some(shared) if !shared.is_empty() => format!("{description} {shared}"),
-                    _ => description.to_owned(),
-                };
-                object.insert("description".to_owned(), json!(combined));
+            // The parameter's own meaning, not the format note of a shared
+            // component such as Uint64String: a refusal names the format.
+            if let (Some(description), Some(object)) =
+                (parameter["description"].as_str(), schema.as_object_mut())
+            {
+                object.insert("description".to_owned(), json!(description));
             }
             if let Some(default) = definition["x-reb-mcp-defaults"].get(name)
                 && let Some(object) = schema.as_object_mut()
             {
                 object.insert("default".to_owned(), default.clone());
+            }
+            if is_switch(&schema) {
+                schema = switch(schema);
             }
             if parameter["required"] == true {
                 required.push(json!(name));
@@ -136,14 +174,13 @@ pub(super) fn input_schema(spec: &Value, definition: &Value) -> Result<Value, St
             if schema.is_null() {
                 json!({"type": "object"})
             } else {
-                client_schema(spec, schema)?
+                inline_schema(spec, schema, documents, &mut BTreeSet::new())?
             },
         );
         required.push(json!("body"));
     }
     if reads_parts(spec, definition) {
-        let part = json!({"type": "string", "maxLength": 4096,
-            "description": "A part a cut answer named, to read on from it."});
+        let part = json!({"type": "string", "maxLength": 4096});
         if properties.insert(PART.to_owned(), part).is_some() {
             return Err(format!(
                 "OpenAPI operation {} already has a part parameter",
@@ -157,58 +194,4 @@ pub(super) fn input_schema(spec: &Value, definition: &Value) -> Result<Value, St
         "required": required,
         "additionalProperties": false
     }))
-}
-
-pub(super) fn schema_violation(
-    schema: &Value,
-    arguments: &Value,
-) -> Result<Option<String>, String> {
-    let validator = super::schema_validator(schema)?;
-    if validator.is_valid(arguments) {
-        return Ok(None);
-    }
-    let mut paths = Vec::new();
-    let mut unexpected = Vec::new();
-    for error in validator.iter_errors(arguments) {
-        if paths.len() == 8 {
-            break;
-        }
-        // Argument names are the caller's own schema mistakes, never captured
-        // values, so a misspelled filter can be named. Values are not echoed.
-        if let jsonschema::error::ValidationErrorKind::AdditionalProperties { unexpected: names } =
-            &error.kind
-        {
-            unexpected.extend(
-                names
-                    .iter()
-                    .filter(|name| {
-                        name.len() <= 64
-                            && name
-                                .bytes()
-                                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
-                    })
-                    .take(8)
-                    .cloned(),
-            );
-        }
-        let path = error.instance_path.to_string();
-        paths.push(if path.is_empty() {
-            "/".to_owned()
-        } else {
-            path
-        });
-    }
-    let location = if paths.is_empty() {
-        "/".to_owned()
-    } else {
-        paths.join(", ")
-    };
-    let unknown = if unexpected.is_empty() {
-        String::new()
-    } else {
-        format!(" Unknown argument: {}.", unexpected.join(", "))
-    };
-    Ok(Some(format!(
-        "Tool arguments do not match the OpenAPI input schema at {location}.{unknown} No request was sent"
-    )))
 }

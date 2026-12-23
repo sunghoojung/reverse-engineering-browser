@@ -202,7 +202,7 @@ pub fn retired_debugger(instance_id: &str) -> Value {
 /// The newest Wasm modules of the whole manifest, found through the artifact
 /// lookup index, and how many more it holds; never reads artifact blobs or
 /// launches a browser. While the index catches up the inventory says how far
-/// it got. `list_artifacts` with `kind=wasm` pages the rest.
+/// it got. `get_artifacts` with `kind=wasm` pages the rest.
 pub fn artifacts(root: &Path) -> Result<Value> {
     let wasm = crate::artifact_lookup::wasm(
         root,

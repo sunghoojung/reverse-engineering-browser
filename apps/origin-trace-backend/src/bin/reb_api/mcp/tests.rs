@@ -1,6 +1,7 @@
 //! Tests of the MCP projection. The fake loopback servers and the connection
 //! the tests share live here; each child module holds the tests of one topic.
 use super::super::{operations, read_only_eligible, specification};
+use super::arguments::refusal;
 use super::call::call_tool;
 use super::content::{Boundary, content_number_name, content_string_name, hidden_parameters};
 use super::fields::Field;
@@ -10,7 +11,7 @@ use super::paging::{Pages, narrowing};
 use super::results::{
     image_policy, project_completed, project_document, project_image, project_part,
 };
-use super::schema::{client_schema, schema_violation};
+use super::schema::client_schema;
 use super::session::{START_TOOL, session_start_tool};
 use super::summary::{CutCall, compact_len, read_part};
 use super::transport::{Frame, decode_request, read_frame};
@@ -19,8 +20,12 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::Cursor;
 
+#[path = "tests/arguments.rs"]
+mod arguments;
 #[path = "tests/content.rs"]
 mod content;
+#[path = "tests/cookbook.rs"]
+mod cookbook;
 #[path = "tests/guide.rs"]
 mod guide;
 #[path = "tests/listing.rs"]

@@ -1,10 +1,10 @@
 //! start_live_session, the one tool that is not an HTTP operation, and the
 //! session operations that act only on a session this connection started.
-use super::listing::bounded_text;
+#[cfg(unix)]
+use super::arguments::{accepted, refusal};
+use super::compact;
 use super::results::tool_message;
 use super::schema::client_schema;
-#[cfg(unix)]
-use super::schema::schema_violation;
 use serde_json::{Value, json};
 
 pub(super) const START_TOOL: &str = "start_live_session";
@@ -40,16 +40,14 @@ pub(super) fn session_start_tool(spec: &Value) -> Result<Value, String> {
     {
         return Err("Unsupported x-reb-mcp session_start".into());
     }
-    let description = [&policy["description"], &policy["execution"]["notes"]]
-        .iter()
-        .filter_map(|text| text.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let description = compact::policy(spec)["texts"][START_TOOL]
+        .as_str()
+        .ok_or("Unsupported x-reb-mcp list")?;
     Ok(json!({
         "name": START_TOOL,
         "title": policy["title"],
-        "description": bounded_text(&description, 2048),
-        "inputSchema": start_schema(spec)?,
+        "description": description,
+        "inputSchema": compact::listed(spec, START_TOOL, &start_schema(spec)?),
         "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
     }))
 }
@@ -76,23 +74,18 @@ pub(super) async fn start_session(
         Ok(schema) => schema,
         Err(error) => return (tool_message(error, true), None),
     };
-    match schema_violation(&schema, &arguments) {
+    let mut arguments = accepted(&schema, &arguments);
+    match refusal(&schema, &arguments) {
         Ok(None) => {}
         Ok(Some(error)) => {
-            return (
-                tool_message(
-                    error.replace("No request was sent", "No session was started"),
-                    true,
-                ),
-                None,
-            );
+            let error = format!("{error} No session was started");
+            return (tool_message(error, true), None);
         }
         Err(error) => return (tool_message(error, true), None),
     }
     // The researcher allowed this tool with --permission full or
     // --allow-session-start, and that one choice confirms the app's content
     // defaults and any sensitive option named here (x-reb-mcp.permission).
-    let mut arguments = arguments;
     arguments["confirm_sensitive_capture"] = json!(true);
     let options = StartOptions::from_json(&arguments);
     match launch(&options).await {

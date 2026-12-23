@@ -87,6 +87,64 @@ async fn filtered_event_pages_select_exact_records_and_reject_unknown_filters() 
     assert_eq!(sequences(&window), vec![29, 30]);
 }
 
+/// An empty page of a misspelled name would read as "none were captured", so
+/// the name is refused with the ones there are. A name that only a recording
+/// of another version holds stays readable, and one this version writes finds
+/// nothing in a store without it.
+#[tokio::test]
+async fn a_filter_name_that_no_record_can_have_is_refused_with_the_names() {
+    let server = Server::start().await;
+    let read = async |path: &str, status: u16| {
+        let route = path.split_once('?').unwrap().0;
+        let response = server.get(path).await;
+        let bytes = assert_contract_response(response, "get", route, status).await;
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let wait = |filter: &str| format!("/api/events/wait?{filter}&after=0&timeout_ms=1");
+    let refused = async |path: &str, says: &[&str]| {
+        let error = read(path, 400).await;
+        assert_eq!(error["code"], "invalid_request", "{path}");
+        let text = error["error"].as_str().unwrap();
+        for says in says {
+            assert!(text.contains(says), "{path}: {text}");
+        }
+        assert!(!text.contains("request_start,"), "{path}: {text}");
+    };
+    // Also before anything was captured.
+    refused("/api/events?type=request_start", &["request_started"]).await;
+    server.file(
+        "events.jsonl",
+        &jsonl(&[
+            window_event(1, "network", "request_started", ""),
+            window_event(2, "later_category", "later_type", ""),
+        ]),
+    );
+    for path in [
+        "/api/events?type=request_start",
+        "/api/events?type=request_started,request_start",
+        &wait("type=request_start"),
+    ] {
+        refused(
+            path,
+            &["Unknown type.", "request_started", "gap", "later_type"],
+        )
+        .await;
+    }
+    for path in ["/api/events?category=net", &wait("category=net")] {
+        refused(path, &["Unknown category.", "network", "later_category"]).await;
+    }
+    for (path, count) in [
+        ("/api/events?type=request_started", 1),
+        ("/api/events?type=gap", 0),
+        ("/api/events?type=later_type,request_started", 2),
+        ("/api/events?category=later_category", 1),
+        (&wait("type=later_type"), 1),
+    ] {
+        let page = read(path, 200).await;
+        assert_eq!(page["events"].as_array().unwrap().len(), count, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn get_events_returns_decoded_wasm_observations_without_a_workspace() {
     let server = Server::start().await;

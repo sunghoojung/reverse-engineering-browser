@@ -67,10 +67,11 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
                                   bool capture_canvas_images,
                                   NativeProbeEmitter downstream,
                                   bool capture_request_content = false) noexcept;
-  // Before a capture is stopped by hand: every page process that paces its Wasm
-  // records is asked for the omitted counts of its open window, and this waits
-  // until each has queued them, at most `timeout`. It polls, because it runs
-  // where the browser's main thread may not block; the queues fill without it.
+  // Before a capture is stopped by hand: every page process with the VM category
+  // is asked for the counts it still holds, and this waits until each has queued
+  // them, at most `timeout`. It polls, because it runs where the browser's main
+  // thread may not block; the queues fill without it
+  // (protocol/native-stream-end-v1.md, The last counts).
   void CollectLastCounts(base::TimeDelta timeout) noexcept;
   // Ends the session. `reason` goes into the end record of every page
   // process's stream the hosts close (protocol/native-stream-end-v1.md): a

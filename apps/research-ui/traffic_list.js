@@ -442,7 +442,8 @@
         const items = [];
         // A null total is a session nothing has been read from yet: no counts, the note leads.
         if (totalCount !== null) {
-          items.push([`${visibleCount === null ? '' : `${visibleCount.toLocaleString('en-US')} / `}${countText(totalCount, 'request')}`, true]);
+          // The part that is listed is named only while a filter leaves some out.
+          items.push([`${visibleCount === null || visibleCount === totalCount ? '' : `${visibleCount.toLocaleString('en-US')} / `}${countText(totalCount, 'request')}`, true]);
           if (totals?.sizes) items.push([`${bytes(totals.sizes.transferred)} transferred`, true], [`${bytes(totals.sizes.resources)} resources`, true]);
           if (totals?.hiddenInternal) items.push([`${totals.hiddenInternal.toLocaleString('en-US')}\u00a0browser-internal hidden`, true]);
         }

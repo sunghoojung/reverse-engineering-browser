@@ -60,7 +60,9 @@ fn run(
 }
 
 /// Every shared case traces the same through the indexed stores as through
-/// slices, refusals included, with the last records terminated or not.
+/// slices, refusals included, with the last records terminated or not. Only a
+/// malformed queue-drop marker differs: slices refuse it, and a store, which
+/// may hold one bad line among millions, names it and traces the rest.
 #[test]
 fn shared_cases_trace_the_same_through_the_stores() {
     let root = tempfile::tempdir().unwrap();
@@ -68,7 +70,7 @@ fn shared_cases_trace_the_same_through_the_stores() {
         root.path().join("events.jsonl"),
         root.path().join("trace.jsonl"),
     );
-    let mut cases = 0;
+    let (mut cases, mut named) = (0, 0);
     for fixture in [
         include_str!("../../assets/origin-trace-gap-cases.json"),
         include_str!("../../assets/origin-trace-invocation-cases.json"),
@@ -114,6 +116,16 @@ fn shared_cases_trace_the_same_through_the_stores() {
                             "{name}"
                         )
                     }
+                    (Ok(stored), Err(sliced)) => {
+                        assert_eq!(sliced.status, 400, "{name}: {sliced:?}");
+                        assert_eq!(stored["gaps"][0]["reason"], "capture_gap", "{name}");
+                        let detail = stored["gaps"][0]["detail"].as_str().unwrap();
+                        assert!(
+                            detail.starts_with("1 line of the event store cannot be read: bytes "),
+                            "{name}: {detail}"
+                        );
+                        named += 1;
+                    }
                     _ => panic!("{name}: stores {stored:?}, slices {sliced:?}"),
                 }
                 indexes.discard().unwrap();
@@ -121,7 +133,7 @@ fn shared_cases_trace_the_same_through_the_stores() {
             cases += 1;
         }
     }
-    assert!(cases > 50);
+    assert!(cases > 50 && named > 10, "{cases} {named}");
 }
 
 fn network(sequence: u64, request: u64, kind: &str) -> Value {
@@ -139,9 +151,9 @@ fn parent(from: u64, to: u64, request: u64) -> Value {
         "confidence":"observed","request_id":request.to_string(),"artifact_id":"0"})
 }
 
-fn steps(indexes: &mut Indexes, root: &Path, request: u64) -> Vec<String> {
+fn traced(indexes: &mut Indexes, root: &Path, request: u64) -> Value {
     let mut evidence = indexes.trace(root, far()).unwrap();
-    let document = origin_trace::build(
+    origin_trace::build(
         &mut evidence,
         &request.to_string(),
         None,
@@ -150,7 +162,11 @@ fn steps(indexes: &mut Indexes, root: &Path, request: u64) -> Vec<String> {
         root,
         &AtomicBool::new(false),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn steps(indexes: &mut Indexes, root: &Path, request: u64) -> Vec<String> {
+    let document = traced(indexes, root, request);
     document["steps"]
         .as_array()
         .unwrap()
@@ -211,9 +227,10 @@ fn the_oldest_request_of_a_long_store_traces_and_the_index_follows_the_store() {
 }
 
 /// Past its deadline a trace refuses with how far indexing got and keeps
-/// that progress; damage folded once refuses every later trace.
+/// that progress. A line that is no record hides only itself: every trace,
+/// also after a restart, names its bytes and reads the records around it.
 #[test]
-fn an_unindexed_store_is_refused_and_damage_is_kept() {
+fn an_unindexed_store_is_refused_and_a_damaged_line_is_named() {
     let root = tempfile::tempdir().unwrap();
     let (events_path, edges_path) = (
         root.path().join("events.jsonl"),
@@ -237,32 +254,78 @@ fn an_unindexed_store_is_refused_and_damage_is_kept() {
     );
     assert_eq!(steps(&mut indexes, root.path(), 7), ["7"]);
 
-    let mut file = std::fs::OpenOptions::new()
+    let start = events_path.metadata().unwrap().len();
+    let long = "x".repeat(RECORD_BYTES + 10);
+    let mut file = std::fs::File::options()
         .append(true)
         .open(&events_path)
         .unwrap();
-    std::io::Write::write_all(&mut file, b"{not json\n").unwrap();
+    let after = network(30_000, 30_000, "request_started");
     std::io::Write::write_all(
         &mut file,
-        format!("{}\n", network(30_000, 30_000, "request_started")).as_bytes(),
+        format!("{{not json\n{long}\n{after}\n{long}").as_bytes(),
     )
     .unwrap();
-    for _ in 0..2 {
-        let damaged = indexes.trace(root.path(), far()).err().unwrap();
-        assert_eq!(
-            (damaged.status, damaged.message.as_str()),
-            (500, "The evidence store contains a malformed event")
-        );
+    let last = start + 10 + long.len() as u64 + 1 + after.to_string().len() as u64 + 1;
+    let named = format!(
+        "3 lines of the event store cannot be read: bytes {start} to {} (not a valid record), bytes {} to {} (longer than any record), bytes {last} to {} (longer than any record)",
+        start + 10,
+        start + 10,
+        start + 11 + long.len() as u64,
+        last + long.len() as u64,
+    );
+    for reopen in [false, false, true] {
+        if reopen {
+            indexes = Indexes::new(
+                &events_path,
+                &edges_path,
+                &root.path().join("signals.jsonl"),
+            );
+        }
+        for request in [1, 7, 19_999, 30_000] {
+            let document = traced(&mut indexes, root.path(), request);
+            assert_eq!(document["status"], "partial", "{document}");
+            assert_eq!(document["steps"].as_array().unwrap().len(), 1);
+            let detail = document["gaps"][0]["detail"].as_str().unwrap();
+            assert!(detail.starts_with(&named), "{detail}");
+        }
+        let totals = indexes.event_totals(far()).unwrap().unwrap();
+        assert_eq!(totals.malformed_lines, 3);
+        assert_eq!(totals.lines, 20_002);
     }
-    let mut reopened = Indexes::new(
-        &events_path,
-        &edges_path,
-        &root.path().join("signals.jsonl"),
+}
+
+/// The time a read gives an index is for folding the store. An open that has
+/// to wait, for a lock here, does not leave it answering with nothing folded.
+#[test]
+fn a_slow_first_open_does_not_answer_with_nothing_folded() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    write(&store, &[network(1, 1, "request_started")], true);
+    let indexes = || Indexes::new(&store, &root.path().join("t"), &root.path().join("s"));
+    drop(indexes().event_totals(far()).unwrap());
+    let index = root.path().join(format!("events.jsonl{EVENTS_SUFFIX}"));
+    let held = rusqlite::Connection::open(index).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        held.execute_batch("ROLLBACK").unwrap();
+    });
+    write(
+        &store,
+        &[
+            network(1, 1, "request_started"),
+            network(2, 2, "request_started"),
+        ],
+        true,
     );
-    assert_eq!(
-        reopened.trace(root.path(), far()).err().unwrap().status,
-        500
-    );
+    let opened = Instant::now();
+    let totals = indexes()
+        .event_totals(opened + Duration::from_millis(100))
+        .unwrap();
+    assert!(opened.elapsed() > Duration::from_millis(100));
+    assert_eq!(totals.expect("a folded store").lines, 2);
+    release.join().unwrap();
 }
 
 /// The index's totals are the polling window's counts over the same whole

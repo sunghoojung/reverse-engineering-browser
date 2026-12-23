@@ -70,7 +70,7 @@ impl Inner {
             return json!({"contract_version":2,"available":self.available(),"state":"ready",
                 "session_id":session.id,"message":"Native console uses a separate disposable browser profile"});
         }
-        let mut state = session.listing.clone();
+        let mut state = session.last_listing();
         state["available"] = json!(self.available());
         state["live_available"] = json!(true);
         state["binding_state"] = json!("connected");

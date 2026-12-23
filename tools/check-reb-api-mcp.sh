@@ -123,6 +123,10 @@ run_launcher --print-config claude --allow-effects --allow-session-start
 assert_status 0
 grep -q -F -- '"--allow-session-start"' "$out" || fail "config lacks session start: $(cat "$out")"
 assert_stderr_has 'authorized target'
+# Content is a separate flag with or without effects, and off by default.
+run_launcher --allow-effects --allow-session-start --allow-content
+assert_status 0
+grep -q -F -- "mcp --endpoint-file ${canonical} --allow-effects --allow-session-start --allow-content --require-live" "$log" || fail "content was not forwarded: $(cat "$log")"
 # --permission is forwarded as one level; full also starts without a file.
 # full is the one consent for session capture, so an older config's
 # --allow-sensitive-capture is accepted and not forwarded.
@@ -141,6 +145,18 @@ run_launcher --permission ask --allow-effects
 assert_status 2
 assert_log_absent
 assert_stderr_has 'replaces --allow-effects'
+run_launcher --permission ask --allow-content
+assert_status 2
+assert_log_absent
+assert_stderr_has '--allow-content'
+run_launcher --print-config claude --allow-content
+assert_status 0
+grep -q -F -- '"--allow-content"' "$out" || fail "config lacks the content flag: $(cat "$out")"
+assert_stderr_has 'go to the model provider'
+run_launcher --print-config claude
+assert_status 0
+assert_stdout_lacks '"--allow-content"'
+assert_stderr_has 'Captured content is omitted'
 run_launcher --permission everything
 assert_status 2
 assert_log_absent

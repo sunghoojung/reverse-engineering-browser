@@ -150,7 +150,7 @@
     } else { liveListing = null; liveAvailable = false; }
     if (documentSource === 'live_capture') {
       targets(liveListing || {targets: [], truncated: false}, session && numberId(value.selected_target_id) ? value.selected_target_id : controls.target.value);
-      if (!liveAvailable) notice(value.message || 'Live capture binding unavailable. Restart the capture; no second browser was launched.', value.binding_state !== 'connecting');
+      if (!liveAvailable || value.busy === true) notice(value.message || 'Live capture binding unavailable. Restart the capture; no second browser was launched.', value.binding_state !== 'connecting' && value.busy !== true);
     }
   }
   controls.mode.addEventListener('change', () => {

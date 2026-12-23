@@ -49,7 +49,7 @@ Tool names are OpenAPI operation IDs. The same names work with
 | Read that page with element refs, see it, and list its tabs | `get_browser_snapshot`, `get_browser_screenshot` (an image; `refs` 1 draws the refs), `get_browser_tabs` (need `--permission full`; see the browser-use recipe below) |
 | Click or type by ref, navigate, open, switch or close tabs, back, forward, reload, wait | `browser_action`; pass its `events_after` as `after` to `get_events` to read the records stored since it started |
 | Which documents and frames are open? | `get_native_console` (needs `--allow-effects`) |
-| Run JavaScript in one document or iframe | `native_console_action` `connect_live`, then `evaluate` or `runtime` |
+| Run JavaScript in one document or iframe | `native_console_action` `connect_live`, then `evaluate` or `runtime` (what it returns needs `--allow-content` or `--permission full`) |
 | Run a snippet before a frame's own scripts | `native_console_action` `arm_document_start`, then `get_native_console_document_start` |
 | Track calls to one function | `resolve_js_invocation_site`, `js_invocation_site_action` `add`, then a new session with `js_invocation_saved_sites` |
 
@@ -58,9 +58,13 @@ or `query.next_after` (newer). JSON over 128 KiB comes back as a structural
 summary, so filter and keep `limit` small instead of reading the whole tail.
 The default tool list is read-only. `--allow-effects` lists the other
 operations and is not authorization, redaction, or permission to send captured
-data to a provider. `--permission read-only|ask|auto|full` sets the in-app
-agent's four levels instead; `get_session_context` reports the level in
-`mcp_admission`. Binary bodies are not inlined. The
+data to a provider. Without `--allow-content` captured content is withheld from
+every result as `{"omitted":"content"}`: source, bytecode, bodies, header and
+cookie values, page text, what the Console returned and an event's `payload`.
+Use the decoded fields beside it and `named_gaps` for gap reasons.
+`--permission read-only|ask|auto|full` sets the in-app agent's four levels
+instead; `get_session_context` reports the level in `mcp_admission`. Binary
+bodies are not inlined. The
 [feature coverage table](../../../docs/development/agent-feature-coverage.md)
 maps every Origin Trace feature to its tools.
 
@@ -230,6 +234,9 @@ pages uses the narrower setup below.
    beforeunload dialog the page opened; read its message in the snapshot and
    answer it with `answer_dialog` (`accept`, `text` for a prompt), since
    everything else is refused with `dialog_open` until then.
+   `tabs_changed` means a tab or popup window opened or closed; the browser
+   tools act on the one `active_title` names, and `switch_tab` goes back.
+   `page_state` says what an opened page shows, a dead address included.
 4. `browser_action {"body": {"action": "wait", "until": "load"}}` (or the
    default `network_idle`); `settled` false means the timeout came first.
 5. `get_events {"after": "<events_after of step 3>", "category": "network"}`
@@ -240,7 +247,9 @@ pages uses the narrower setup below.
    usual.
 6. Take a new snapshot after the page changes. A ref whose element left the
    page is refused (`state_conflict`), never clicked elsewhere.
-7. `session_action {"body": {"action": "end", "confirm": true}}`.
+7. `session_action {"body": {"action": "end", "confirm": true}}`. After it, or
+   when the browser was closed by hand, `start_live_session` starts the next
+   session on the same connection; the evidence stays in `session_dir`.
 
 `dependency_unavailable` names the app that needs Accessibility (every
 browser tool) or Screen Recording (the screenshot); ask the researcher to
@@ -249,7 +258,7 @@ the authorized target. Recipe 33 in the cookbook has more.
 
 Passive observation of public pages (SAFETY.md) never uses Full access,
 since its evidence must not reach a model provider. Connect with
-`--allow-effects --allow-session-start --omit-content` instead of
+`--allow-effects --allow-session-start`, without `--allow-content`, instead of
 `--permission full`, start with `fresh_profile` true, and of
 `browser_action` use only `scroll`, `wait`, `switch_tab`, and `new_tab` or
 `navigate` for a page the researcher named. Page text and the screenshot

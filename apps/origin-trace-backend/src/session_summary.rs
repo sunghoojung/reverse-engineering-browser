@@ -236,6 +236,7 @@ pub fn build(
                     indexed_to: 0,
                     scanned_to: 0,
                     file_end: 0,
+                    long_line: false,
                     reopened: false,
                 },
                 None,
@@ -307,7 +308,7 @@ pub fn build(
         .iter()
         .any(|check| check["code"] == "store_missing");
     checks.extend(missing_files);
-    if stored.total == 0 && !store_gone {
+    if stored.total == 0 && events_scope == "store" && !store_gone {
         checks.push(check(
             "no_events",
             "warning",
@@ -558,19 +559,28 @@ pub fn build(
         checks.push(item);
     }
     if totals.malformed_lines > 0 {
+        let one = totals.malformed_lines == 1;
         let mut item = check(
             "malformed_lines",
             "warning",
             format!(
-                "{} stored lines are not valid events, so no count here includes them.",
-                totals.malformed_lines
+                "{} of the event store {} not a valid event, so no count here includes {}: {}. The records around {} are read.",
+                if one {
+                    "1 line".to_owned()
+                } else {
+                    format!("{} lines", totals.malformed_lines)
+                },
+                if one { "is" } else { "are each" },
+                if one { "it" } else { "them" },
+                totals.unreadable.places(),
+                if one { "it" } else { "them" },
             ),
         );
         item["count"] = json!(totals.malformed_lines.to_string());
         checks.push(item);
     }
-    // A record the index cannot read stops its counts for good: what follows
-    // it is in none of them.
+    // An index that cannot be brought up to its store counts none of what
+    // follows.
     let unreadable = |code: &str, error: &str, store: &str, to: u64, end: u64| {
         check(
             code,
@@ -601,15 +611,24 @@ pub fn build(
             manifest.file_end,
         ));
     }
-    if let Some(damage) = &manifest.damage {
-        checks.push(check(
+    if manifest.unreadable.lines > 0 {
+        let one = manifest.unreadable.lines == 1;
+        let mut item = check(
             "artifact_manifest_damaged",
             "warning",
             format!(
-                "{}. That record is in no count here, and reading an artifact by ID fails until the manifest is replaced.",
-                damage.trim_end_matches('.')
+                "{} of the artifact manifest {} not counted here: {}. Every other artifact is read as usual.",
+                if one {
+                    "1 line".to_owned()
+                } else {
+                    format!("{} lines", manifest.unreadable.lines)
+                },
+                if one { "is" } else { "are" },
+                manifest.unreadable.places()
             ),
-        ));
+        );
+        item["count"] = json!(manifest.unreadable.lines.to_string());
+        checks.push(item);
     }
     let mut indexing = Vec::new();
     if events_scope == "indexing" {

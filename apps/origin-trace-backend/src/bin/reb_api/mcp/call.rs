@@ -1,15 +1,15 @@
 //! One tools/call: argument checks, the request, and the content rules and
 //! paging applied to its result before it is projected.
-use super::admission::{Admission, CONTENT_REFUSED, admitted};
+use super::admission::{Admission, refusal};
 use super::content::{
-    ANALYST_ARTIFACT_REFUSED, SOURCE_FORMAT_BODY_REFUSED, drop_keys, hidden_parameters,
-    omit_content_fields, paused_value_keys, policy_keys, researcher_text_key, source_format_body,
+    ANALYST_ARTIFACT_REFUSED, Boundary, FLOAT32_ARTIFACT_REFUSED, SOURCE_FORMAT_BODY_REFUSED,
+    hidden_parameters, source_format_body,
 };
 use super::listing::binary_response;
-use super::paging::{MAX_PAGE_ROUNDS, oversized, pin_pages, shrunk_pages};
-use super::results::{image_policy, project_completed, project_image, tool_message};
+use super::paging::{MAX_PAGE_ROUNDS, oversized, page_sizes, pin_pages, shrunk_pages};
+use super::results::{Inline, image_policy, project_completed, project_image, tool_message};
 use super::schema::{input_schema, schema_violation};
-use super::{Connection, Operation, missing_parameter, projection, read_only_eligible};
+use super::{Connection, Operation, missing_parameter, projection};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -37,7 +37,6 @@ pub(super) async fn call_tool(
     } = connection;
     let Admission {
         allow_effects,
-        omit_content,
         allow_content,
         ..
     } = admission;
@@ -49,14 +48,8 @@ pub(super) async fn call_tool(
     let Some((method, path, definition)) = ops.get(name) else {
         return tool_message("Unknown OpenAPI operationId. No request was sent", true);
     };
-    if !allow_effects && !read_only_eligible(spec, definition) {
-        return tool_message(
-            "Operation is outside the read-only OpenAPI projection. No request was sent",
-            true,
-        );
-    }
-    if !admitted(spec, admission, name, definition) {
-        return tool_message(CONTENT_REFUSED, true);
+    if let Some(refusal) = refusal(spec, admission, name, definition) {
+        return tool_message(refusal, true);
     }
     let arguments = if params.get("arguments").is_none() {
         json!({})
@@ -145,6 +138,17 @@ pub(super) async fn call_tool(
             true,
         );
     }
+    // Its rows hold the samples themselves, so an artifact named here would
+    // come back byte for byte. Only what the caller sent may be compared.
+    if name == "compare_float32"
+        && !allow_content
+        && ["input", "reference"].iter().any(|side| {
+            let side = &arguments["body"][*side];
+            !side.is_null() && !matches!(side["source"]["kind"].as_str(), Some("bits" | "bytes"))
+        })
+    {
+        return tool_message(FLOAT32_ARTIFACT_REFUSED, true);
+    }
     // Only a body can be laid out as JSON, so that form needs no request.
     if name == "get_source_format"
         && !allow_content
@@ -206,44 +210,27 @@ pub(super) async fn call_tool(
                     "effects": allow_effects,
                     "session_start": admission.allow_session_start,
                     "content_reads": allow_content,
-                    "content_omitted": omit_content,
+                    "content_omitted": !allow_content,
                 });
                 completed.bytes = serde_json::to_vec(&value).expect("session context JSON");
             }
         }
-        // Values read out of a paused page, and the page-derived names they are
-        // keyed by, are gated on content admission itself rather than on the omit
-        // flag: `--allow-effects` alone sets neither flag, and without this the
-        // raw-flag path would hand a model exactly what `--permission full` is
-        // required for.
-        let page_keys = paused_value_keys(spec, name);
-        let omit_page_values = !allow_content && !page_keys.is_empty();
-        if (omit_content || omit_page_values)
-            && completed.status == 200
-            && !completed.unreadable
-            && let Ok(value) = serde_json::from_slice::<Value>(&completed.bytes)
-        {
-            let omitted = omit_content_fields(
-                &value,
-                None,
-                projection.summary_string_chars,
-                &page_keys,
-                researcher_text_key(spec, name),
-                omit_content,
-            );
-            completed.bytes = serde_json::to_vec(&omitted).expect("omitted content JSON");
-        }
-        // Values a captured module computed, and digests of its memory, are
-        // admitted with content itself, like paused values above.
-        let run_keys = policy_keys(spec, "run_values", name);
+        // Gated on content admission itself, never on --omit-content: a
+        // connection that names neither flag is not one that may read content.
         if !allow_content
-            && !run_keys.is_empty()
-            && completed.status == 200
+            && (200..300).contains(&completed.status)
             && !completed.unreadable
             && let Ok(value) = serde_json::from_slice::<Value>(&completed.bytes)
         {
-            completed.bytes =
-                serde_json::to_vec(&drop_keys(&value, &run_keys)).expect("run values JSON");
+            let shown = Boundary::new(
+                spec,
+                name,
+                definition,
+                completed.status,
+                projection.summary_string_chars,
+            )
+            .withhold(&value);
+            completed.bytes = serde_json::to_vec(&shown).expect("withheld content JSON");
         }
         rounds += 1;
         if completed.status == 200
@@ -274,13 +261,28 @@ pub(super) async fn call_tool(
     {
         return project_image(&completed.bytes, &policy, projection.inline_limit);
     }
+    // With content admitted the document is still whole, and a summary of it
+    // must not carry what its pages are for.
+    let boundary = allow_content.then(|| {
+        Boundary::new(
+            spec,
+            name,
+            definition,
+            completed.status,
+            projection.summary_string_chars,
+        )
+    });
     project_completed(
         spec,
         completed.status,
         &completed.headers,
         &completed.bytes,
         completed.unreadable,
-        projection.inline_limit,
-        projection.summary_string_chars,
+        Inline {
+            limit: projection.inline_limit,
+            string_chars: projection.summary_string_chars,
+            withhold: boundary.as_ref(),
+            lower: &page_sizes(definition),
+        },
     )
 }

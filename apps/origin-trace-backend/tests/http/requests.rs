@@ -62,16 +62,17 @@ async fn signal_profiles_are_found_at_any_age_by_their_root() {
         "a later record replaces it"
     );
 
+    // A line that is no profile hides only itself. A profile that is not
+    // found may have been in it, so that answer names its bytes.
+    let start = path.metadata().unwrap().len();
     std::io::Write::write_all(&mut file, b"{\"truncated\":\n").unwrap();
     let response = server.get(&route(1, 2)).await;
-    assert_eq!(response.status(), 500);
+    assert_eq!(response.status(), 200);
+    let response = server.get(&route(1, 3)).await;
+    assert_eq!(response.status(), 404);
     let body: Value = response.json().await.unwrap();
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap()
-            .contains("malformed request signal profile")
-    );
+    let named = format!("bytes {start} to {} (not a valid record)", start + 14);
+    assert!(body["error"].as_str().unwrap().contains(&named), "{body}");
 }
 
 /// Twenty thousand requests outnumber the 5,000-event network window four to

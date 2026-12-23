@@ -44,7 +44,11 @@ async fn many_readers_of_requests_and_their_details_all_get_answers() {
                         format!("/api/request-stack?session_id=1&process_id=7&request_id={request}")
                     }
                     5 => format!("/api/cookie-provenance?session_id=1&name=sid{round}"),
-                    _ => format!("/api/requests?limit=5&wait_ms=1&offset={}", round % 5),
+                    // Six readers: at most eight calls may wait on purpose at once.
+                    _ if reader % 4 == 0 => {
+                        format!("/api/requests?limit=5&wait_ms=1&offset={}", round % 5)
+                    }
+                    _ => format!("/api/requests?limit=5&offset={}", round % 5),
                 };
                 let answer = server
                     .client

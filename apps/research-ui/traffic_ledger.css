@@ -123,14 +123,15 @@
       .overview-range { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 10px var(--sans); }
       .overview-clear { padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--accent); font: 10px var(--sans); }
       .overview-clear:hover { background: var(--panel-3); }
-      /* A short split with the inspector stacked below the list (data-short-split,
-         set by watchTrafficSplit in traffic_view.js), whether a narrow window or
-         the Agent or Cross-references dock stacked it. The list takes a larger
+      /* A list too short for its controls (data-short-split, set by
+         watchTrafficSplit in traffic_view.js): the Console leaves it little, or
+         a narrow window or the Agent or Cross-references dock stacked the
+         inspector below it (data-detail-stacked). A stacked list takes a larger
          share, up to 340 px while the inspector keeps its 220 px, and half of a
          taller split as before. Its control rows lose their spare padding, and
          the timing strip waits behind the footer's Time range button unless a
          range is set. */
-      #workspace #screen-traffic.screen .traffic-grid[data-detail-open="true"][data-short-split="true"] {
+      #workspace #screen-traffic.screen .traffic-grid[data-detail-stacked="true"][data-short-split="true"] {
         grid-template-rows: minmax(0, max(50%, min(340px, 100% - 220px))) minmax(0, 1fr);
       }
       #workspace #screen-traffic .traffic-grid[data-short-split="true"] .request-pane { grid-template-rows: repeat(4, max-content) minmax(112px, 1fr); }

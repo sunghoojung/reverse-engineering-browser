@@ -366,6 +366,16 @@ async fn request_har_is_complete_only_when_nothing_is_missing() {
         json!([{"part": "request_headers", "reason": "artifact_mismatch", "artifact_id": header_id}])
     );
     assert_eq!(log["entries"][0]["request"]["headers"], json!([]));
+
+    // A line of the store that cannot be read may have been a request.
+    server.file(&format!("artifacts/blobs/{header_hash}.bin"), block);
+    let events = server.root.path().join("events.jsonl");
+    let mut events = std::fs::File::options().append(true).open(events).unwrap();
+    std::io::Write::write_all(&mut events, b"not a record\n").unwrap();
+    let log = archive(&server, "credential_values=1").await;
+    assert_eq!(log["_reb"]["missing"], json!([]));
+    assert_eq!(log["_reb"]["index"]["malformed_records"], "1");
+    assert_eq!(log["_reb"]["complete"], false);
 }
 
 /// A row the browser process never saw, such as an answer from a service

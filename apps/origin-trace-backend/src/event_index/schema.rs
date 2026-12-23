@@ -12,10 +12,12 @@
 /// digests the compiled script records claim a text for. The fourteenth
 /// leaves named gaps out of the queue drops, the fifteenth keeps the bodies
 /// recorded as kept that the receiver refused afterwards. The sixteenth keeps
-/// what says whether an armed JavaScript dispatch site stayed quiet.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/16";
-pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1";
-pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1";
+/// what says whether an armed JavaScript dispatch site stayed quiet, and the
+/// seventeenth the byte range of every line it leaves out, as the second
+/// layouts of the other two do.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/17";
+pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
+pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
 
 pub(crate) const EVENT_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS events(start INTEGER PRIMARY KEY, end INTEGER NOT NULL,
@@ -27,8 +29,6 @@ pub(crate) const EVENT_SCHEMA: &str = "
     CREATE INDEX IF NOT EXISTS events_flow ON events(session, start) WHERE kind = 2;
     CREATE TABLE IF NOT EXISTS markers(session INTEGER NOT NULL, process INTEGER NOT NULL,
         count INTEGER NOT NULL, PRIMARY KEY(session, process)) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS damage(id INTEGER PRIMARY KEY CHECK (id = 0),
-        status INTEGER NOT NULL, message TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS gap_sequences(session INTEGER NOT NULL, process INTEGER NOT NULL,
         sequence INTEGER NOT NULL, PRIMARY KEY(session, process, sequence)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS streams(session INTEGER NOT NULL, process INTEGER NOT NULL,
@@ -159,15 +159,11 @@ pub(crate) const EVENT_SCHEMA: &str = "
 pub(super) const EDGE_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS edges(start INTEGER PRIMARY KEY, end INTEGER NOT NULL,
         session INTEGER NOT NULL, process INTEGER NOT NULL, sequence INTEGER NOT NULL);
-    CREATE INDEX IF NOT EXISTS edges_source ON edges(session, process, sequence);
-    CREATE TABLE IF NOT EXISTS damage(id INTEGER PRIMARY KEY CHECK (id = 0),
-        status INTEGER NOT NULL, message TEXT NOT NULL);";
+    CREATE INDEX IF NOT EXISTS edges_source ON edges(session, process, sequence);";
 
 // A profile is immutable once written; a later record for the same root
 // replaces it, as the newest record did when the store was read backward.
 pub(super) const PROFILE_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS profiles(session TEXT NOT NULL, request TEXT NOT NULL,
         process INTEGER NOT NULL, sequence TEXT NOT NULL, start INTEGER NOT NULL,
-        end INTEGER NOT NULL, PRIMARY KEY(session, request, process, sequence)) WITHOUT ROWID;
-    CREATE TABLE IF NOT EXISTS damage(id INTEGER PRIMARY KEY CHECK (id = 0),
-        status INTEGER NOT NULL, message TEXT NOT NULL);";
+        end INTEGER NOT NULL, PRIMARY KEY(session, request, process, sequence)) WITHOUT ROWID;";

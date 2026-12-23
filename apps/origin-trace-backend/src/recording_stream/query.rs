@@ -460,6 +460,11 @@ impl StreamReader {
         };
         let first = indexed.start_for(Place::Step(after_step.unwrap_or(0)))?;
         let words = index.checkpoint_words(first.word(), MAX_STRETCHES + 1)?;
+        if words.is_empty() {
+            // No stretch is indexed, so none is known to hold the function: the
+            // read is over when the index will not grow, and else goes on later.
+            return Ok((!indexed.progress.complete).then(|| after_step.unwrap_or(0)));
+        }
         // The checkpoint every stretch before which was read or skipped.
         let mut passed = None;
         let mut exhausted = true;

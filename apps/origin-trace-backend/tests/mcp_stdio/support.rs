@@ -39,9 +39,23 @@ impl Server {
         active_endpoint: Option<&std::path::Path>,
         debugger_socket: Option<&std::path::Path>,
     ) -> Self {
+        let command = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
+        Self::launch(command, port, active_endpoint, debugger_socket)
+    }
+    /// A backend that parses JavaScript with this worker.
+    pub(crate) fn start_with_worker(worker: &std::path::Path) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
+        command.arg("--deobfuscator").arg(worker);
+        Self::launch(command, 0, None, None)
+    }
+    fn launch(
+        mut command: Command,
+        port: u16,
+        active_endpoint: Option<&std::path::Path>,
+        debugger_socket: Option<&std::path::Path>,
+    ) -> Self {
         let root = tempfile::tempdir().unwrap();
         let endpoint = root.path().join("endpoint");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
         if let Some(socket) = debugger_socket {
             command.arg("--native-debugger-socket").arg(socket);
         }
@@ -67,6 +81,8 @@ impl Server {
             .arg(root.path().join("collection.json"))
             .args(["--local-analyst"])
             .arg(root.path().join("analyst.json"))
+            .args(["--js-invocation-site-store"])
+            .arg(root.path().join("js-invocation-sites.json"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

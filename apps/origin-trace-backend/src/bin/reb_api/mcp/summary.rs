@@ -1,8 +1,7 @@
 //! The structural summary that stands in for a JSON result larger than the
-//! inline limit: shape, counts and a digest, never source, bytecode or bodies.
-use super::content::{
-    content_omission, omitted_content_key, omitted_string_key, short_string, string_omission,
-};
+//! inline limit: shape, counts and a digest. Captured content is withheld from
+//! the document before it is summarized (`content::Boundary`), at every level.
+use super::content::{short_string, string_omission};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,20 +33,17 @@ fn json_kind(value: &Value) -> &'static str {
     }
 }
 
-fn summarize_value(value: &Value, key: Option<&str>, depth: usize, string_chars: usize) -> Value {
-    if key.is_some_and(omitted_content_key) {
-        return content_omission(value);
-    }
+fn summarize_value(value: &Value, depth: usize, string_chars: usize) -> Value {
     if depth > SUMMARY_DEPTH {
         return json!({"omitted": "depth"});
     }
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
         Value::String(text) => {
-            if key.is_some_and(omitted_string_key) || !short_string(text, string_chars) {
-                string_omission(text)
-            } else {
+            if short_string(text, string_chars) {
                 Value::String(text.clone())
+            } else {
+                string_omission(text)
             }
         }
         Value::Array(items) => summarize_array(items, depth, string_chars),
@@ -56,7 +52,7 @@ fn summarize_value(value: &Value, key: Option<&str>, depth: usize, string_chars:
             for (name, child) in fields {
                 object.insert(
                     name.clone(),
-                    summarize_value(child, Some(name), depth + 1, string_chars),
+                    summarize_value(child, depth + 1, string_chars),
                 );
             }
             Value::Object(object)
@@ -75,7 +71,7 @@ fn summarize_array(items: &[Value], depth: usize, string_chars: usize) -> Value 
         return Value::Array(
             items
                 .iter()
-                .map(|item| summarize_value(item, None, depth + 1, string_chars))
+                .map(|item| summarize_value(item, depth + 1, string_chars))
                 .collect(),
         );
     }
@@ -101,12 +97,7 @@ fn scalar_histograms(items: &[Value]) -> Value {
         let Some(object) = item.as_object() else {
             continue;
         };
-        for key in object.keys() {
-            if omitted_string_key(key) {
-                continue;
-            }
-            keys.insert(key.clone());
-        }
+        keys.extend(object.keys().cloned());
     }
     let mut histograms = Map::new();
     for key in &keys {
@@ -185,20 +176,21 @@ pub(super) fn structural_summary(
     bytes: &[u8],
     limit: usize,
     string_chars: usize,
+    lower: &[&str],
     value: &Value,
 ) -> Value {
     let digest = sha256_hex(bytes);
-    for document in [
-        summarize_value(value, None, 0, string_chars),
-        inventory(value),
-    ] {
-        let envelope = json!({
+    for document in [summarize_value(value, 0, string_chars), inventory(value)] {
+        let mut envelope = json!({
             "mcp_projection": "structural_summary",
             "bytes": bytes.len(),
             "limit": limit,
             "sha256": digest,
             "document": document,
         });
+        if !lower.is_empty() {
+            envelope["lower_to_inline"] = json!(lower);
+        }
         if compact_len(&envelope) <= limit {
             return envelope;
         }

@@ -1,203 +1,397 @@
-//! The tab strip, tab selection and closing, the history menu commands and
-//! the two halves of navigate.
+//! The browser's tabs and popup windows: listing, selecting and closing them,
+//! the history menu commands, and the two halves of opening a page.
+use super::dialog::open_dialog;
 use super::*;
+use crate::browser_page::{Entry, Open, PageState, Sight, Titles, View, read_window};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// The tab strip, read for up to three seconds and never past an action's
-/// deadline `until`.
-fn strip(window: &Ax, until: Option<Instant>) -> Result<Vec<(crate::browser_page::Tab, Ax)>> {
+type Tabs = Open<Ax>;
+
+/// The browser's windows in the order they were first seen. macOS lists the
+/// one in front first, and an index has to keep its meaning when another
+/// window comes to the front.
+static WINDOWS: Mutex<(i32, Vec<Ax>)> = Mutex::new((0, Vec::new()));
+static TITLES: Mutex<Titles> = Mutex::new(Titles::new());
+
+fn held<T>(state: &'static Mutex<T>) -> MutexGuard<'static, T> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The tabs and popups now, or `None` when `deadline` cut the read short, so
+/// that a part of the list never says what is gone.
+fn read(pid: i32, app: &Ax, front: &Ax, deadline: Instant) -> Option<Tabs> {
+    let mut windows: Vec<(Ax, View<Ax>)> = Vec::new();
+    for window in app.elements("AXWindows") {
+        // Menus and bubbles are windows too. The browser's own window counts
+        // as a dialog itself while the question before leaving is over it.
+        if !matches!(
+            window.subrole().as_deref(),
+            Some("AXStandardWindow" | "AXDialog")
+        ) {
+            continue;
+        }
+        let view = read_window(window.retain(), Some(deadline));
+        if !view.is_complete() {
+            return None;
+        }
+        if view.is_listed() {
+            windows.push((window, view));
+        }
+    }
+    let mut known = held(&WINDOWS);
+    if known.0 != pid {
+        *known = (pid, Vec::new());
+    }
+    known
+        .1
+        .retain(|seen| windows.iter().any(|(window, _)| window.same(seen)));
+    // Of those not seen before the ones in front are the newest, and a popup
+    // comes after the window that opened it.
+    let mut new: Vec<&(Ax, View<Ax>)> = windows
+        .iter()
+        .rev()
+        .filter(|(window, _)| !known.1.iter().any(|seen| seen.same(window)))
+        .collect();
+    new.sort_by_key(|(_, view)| view.is_popup());
+    let new: Vec<Ax> = new.iter().map(|(window, _)| window.retain()).collect();
+    known.1.extend(new);
+    windows.sort_by_key(|(window, _)| known.1.iter().position(|seen| seen.same(window)));
+    let front = windows
+        .iter()
+        .position(|(window, _)| window.same(front))
+        .unwrap_or(0);
+    Some(crate::browser_page::open(
+        windows,
+        front,
+        &mut held(&TITLES),
+    ))
+}
+
+/// The same, once the window in front is part of the list: one that has just
+/// opened shows its toolbar a moment later. A window that never does, such as
+/// one of developer tools, is waited for only shortly.
+fn read_settled(pid: i32, deadline: Instant) -> Result<(Ax, Option<Tabs>)> {
+    let patience = Instant::now() + Duration::from_millis(600);
+    loop {
+        let (app, front) = browser(pid)?;
+        let tabs = read(pid, &app, &front, deadline);
+        let listed = tabs.as_ref().is_some_and(|tabs| {
+            tabs.entries
+                .iter()
+                .any(|entry| entry.window_node.same(&front))
+        });
+        if listed || Instant::now() >= patience.min(deadline) {
+            return Ok((app, tabs));
+        }
+        sleep(Duration::from_millis(80));
+    }
+}
+
+/// The tabs and popups, read for up to three seconds and never past an
+/// action's deadline `until`.
+fn listed(pid: i32, until: Option<Instant>) -> Result<(Ax, Tabs)> {
     let limit = Instant::now() + Duration::from_secs(3);
-    let tabs = crate::browser_page::tab_strip(
-        window.retain(),
-        Some(until.map_or(limit, |until| until.min(limit))),
-    );
+    let (app, tabs) = read_settled(pid, until.map_or(limit, |until| until.min(limit)))?;
     if until.is_some_and(|until| Instant::now() >= until) {
         return Err(out_of_time("Nothing was changed."));
     }
-    if tabs.is_empty() {
-        return Err(lost(
-            "The capture browser's window shows no tab strip, so its tabs could not be read.",
-        ));
+    match tabs {
+        Some(tabs) if !tabs.entries.is_empty() => Ok((app, tabs)),
+        _ => Err(lost(
+            "The capture browser's windows show no tab strip and no popup window, so its tabs could not be read. Try again; if it stays so, open a page with browser_action new_tab.",
+        )),
     }
-    Ok(tabs)
-}
-
-/// The active tab's HTTP(S) page, if it shows one, searched for at most
-/// two seconds and never past `until`.
-fn active_page(window: &Ax, until: Option<Instant>) -> Option<Ax> {
-    let limit = Instant::now() + Duration::from_secs(2);
-    find_page(
-        window.retain(),
-        Some(until.map_or(limit, |until| until.min(limit))),
-    )
 }
 
 pub fn tabs(pid: i32) -> Result<Value> {
     ready()?;
-    let (_, window) = browser(pid)?;
-    let tabs = strip(&window, None)?;
-    let page = active_page(&window, None);
-    let url = page.as_ref().and_then(Node::url);
-    let loaded = page.as_ref().and_then(Node::loaded);
-    let mut document = crate::browser_page::tabs_document(&tabs, url, loaded);
+    let (_, tabs) = listed(pid, None)?;
+    let mut document = tabs.document();
     document["action"] = json!("tabs");
     Ok(document)
 }
 
-/// Polls the tab strip until `done` holds, for at most `limit`.
-fn wait_for_strip(
-    window: &Ax,
-    limit: Duration,
-    done: impl Fn(&[(crate::browser_page::Tab, Ax)]) -> bool,
-) -> Option<Vec<(crate::browser_page::Tab, Ax)>> {
+/// The tabs now, when what they are is not worth failing for.
+fn seen(pid: i32) -> Option<Tabs> {
+    read_settled(pid, Instant::now() + Duration::from_millis(1500))
+        .ok()?
+        .1
+}
+
+/// Does `work`, and adds to its result what it changed about which tab is in
+/// front and how many there are: a link can open a popup or a tab, a popup can
+/// close itself, and a leave question answered with yes closes its tab.
+fn watching(pid: i32, work: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    let before = ready().ok().and_then(|()| seen(pid));
+    let mut result = work()?;
+    let Some(before) = before else {
+        return Ok(result);
+    };
+    let front = |tabs: &Tabs| tabs.active().map(|index| tabs.entries[index].node.retain());
+    let changed = |after: &Tabs| {
+        let same = match (front(&before), front(after)) {
+            (Some(before), Some(after)) => before.same(&after),
+            (before, after) => before.is_none() == after.is_none(),
+        };
+        !same || before.entries.len() != after.entries.len()
+    };
+    // The tab goes a moment after its dialog.
+    let leaves = result["kind"] == "beforeunload" && result["accepted"] == true;
+    let after = if leaves {
+        wait_for(pid, Duration::from_millis(800), changed)
+    } else {
+        seen(pid).filter(changed)
+    };
+    if let Some(after) = after {
+        crate::browser_page::note_tabs(&mut result, after.place());
+    }
+    Ok(result)
+}
+
+pub fn act_watching_tabs(pid: i32, input: Input, until: Instant) -> Result<Value> {
+    watching(pid, || act(pid, input, until))
+}
+
+pub fn answer_dialog(pid: i32, accept: bool, text: Option<&str>, until: Instant) -> Result<Value> {
+    watching(pid, || {
+        super::dialog::answer_dialog(pid, accept, text, until)
+    })
+}
+
+/// Polls the tabs until `done` holds, for at most `limit`.
+fn wait_for(pid: i32, limit: Duration, done: impl Fn(&Tabs) -> bool) -> Option<Tabs> {
     let deadline = Instant::now() + limit;
     loop {
-        // A read cut short by the deadline finds no tab group rather
-        // than part of one, so done never sees a partial strip.
         let read_by = (Instant::now() + Duration::from_secs(2)).min(deadline);
-        let tabs = crate::browser_page::tab_strip(window.retain(), Some(read_by));
-        if done(&tabs) {
+        let tabs = browser(pid)
+            .ok()
+            .and_then(|(app, front)| read(pid, &app, &front, read_by));
+        if let Some(tabs) = tabs.filter(|tabs| done(tabs)) {
             return Some(tabs);
         }
         if Instant::now() >= deadline {
             return None;
         }
-        sleep(Duration::from_millis(150));
+        sleep(Duration::from_millis(100));
     }
 }
 
-/// Selects a tab with the tab element's own press action, and if the
-/// browser ignores that, by setting it selected, which Chromium maps to
-/// the same tab selection. Neither wait runs past `until`.
-fn select(window: &Ax, tab: &Ax, index: usize, until: Instant) -> bool {
-    let selected = |tabs: &[(crate::browser_page::Tab, Ax)]| {
-        tabs.get(index).is_some_and(|(tab, _)| tab.active)
+fn find<'a>(tabs: &'a Tabs, node: &Ax) -> Option<&'a Entry<Ax>> {
+    tabs.entries.iter().find(|entry| entry.node.same(node))
+}
+
+fn in_front(tabs: &Tabs, node: &Ax) -> bool {
+    find(tabs, node).is_some_and(|entry| entry.active)
+}
+
+/// Brings an entry to the front: its window with the window's own raise
+/// action, then its tab with the tab's own press action, and if the browser
+/// ignores that, by setting it selected, which Chromium maps to the same tab
+/// selection. No wait runs past `until`.
+fn select(pid: i32, app: &Ax, entry: &Entry<Ax>, until: Instant) -> bool {
+    let done = |tabs: &Tabs| in_front(tabs, &entry.node);
+    let raise = || {
+        entry.window_node.set_true("AXMain");
+        let _ = entry.window_node.perform("AXRaise");
     };
-    let _ = tab.perform("AXPress");
-    if wait_for_strip(window, left(until, Duration::from_millis(1500)), selected).is_some() {
-        return true;
+    raise();
+    let steps: &[&dyn Fn()] = &[
+        &|| {
+            if !entry.popup {
+                let _ = entry.node.perform("AXPress");
+            }
+        },
+        &|| {
+            if !entry.popup {
+                entry.node.set_true("AXValue");
+            }
+            // A window of an app behind another does not always take the
+            // focus within it.
+            app.set_true("AXFrontmost");
+            raise();
+        },
+    ];
+    for step in steps {
+        step();
+        if wait_for(pid, left(until, Duration::from_millis(1500)), done).is_some() {
+            return true;
+        }
+        if Instant::now() >= until {
+            break;
+        }
     }
-    if Instant::now() >= until {
-        return false;
+    false
+}
+
+fn at<'a>(tabs: &'a Tabs, index: usize, nothing: &str) -> Result<&'a Entry<Ax>> {
+    tabs.entries.get(index).ok_or_else(|| {
+        Error::bad(format!(
+            "index {index} is past the {} tabs. {nothing}",
+            tabs.entries.len()
+        ))
+    })
+}
+
+/// Adds which tab is in front to an action's result.
+fn placed(result: &mut Value, tabs: &Tabs) {
+    if let (Some(result), Value::Object(place)) = (result.as_object_mut(), tabs.place()) {
+        result.extend(place);
     }
-    tab.set_true("AXValue");
-    wait_for_strip(window, left(until, Duration::from_millis(1000)), selected).is_some()
 }
 
 pub fn switch_tab(pid: i32, index: usize, until: Instant) -> Result<Value> {
     ready()?;
-    let (_, window) = browser(pid)?;
     let _lock = InputLock::acquire_until(until)?;
-    let tabs = strip(&window, Some(until))?;
-    let Some((tab, element)) = tabs.get(index) else {
-        return Err(Error::bad(format!(
-            "index {index} is past the {} tabs. Nothing was changed.",
-            tabs.len()
-        )));
-    };
-    if !tab.active && !select(&window, element, index, until) {
+    let (app, tabs) = listed(pid, Some(until))?;
+    let entry = at(&tabs, index, "Nothing was changed.")?;
+    if !entry.active && !select(pid, &app, entry, until) {
         return Err(Error::conflict(
             "The browser did not select that tab. Call get_browser_tabs to see which tab is active.",
         )
         .with_code(Code::CommandOutcomeUnknown));
     }
-    Ok(json!({
+    let mut result = json!({
         "ok": true,
         "action": "switch_tab",
         "index": index,
-        "title": tab.title,
-        "already_active": tab.active,
-    }))
+        "title": entry.title,
+        "already_active": entry.active,
+    });
+    placed(&mut result, &seen(pid).unwrap_or(tabs));
+    Ok(result)
 }
 
-/// Presses a tab's own close button. A narrow inactive tab hides its
-/// button, so that tab is selected first, and a refusal after that says the
-/// active tab moved.
-fn close(
-    window: &Ax,
-    tabs: &[(crate::browser_page::Tab, Ax)],
-    index: usize,
-    until: Instant,
-) -> Result<()> {
-    let mut button = crate::browser_page::close_button(&tabs[index].1);
-    let tried = button.is_none() && !tabs[index].0.active;
-    let selected = tried && select(window, &tabs[index].1, index, until);
-    if selected {
-        button = crate::browser_page::close_button(&tabs[index].1);
-    }
-    let moved = moved_note(tried, selected);
-    if button.is_none() && Instant::now() >= until {
-        return Err(out_of_time(&format!("Nothing was closed.{moved}")));
-    }
-    let Some(button) = button else {
-        return Err(Error::conflict(format!(
-            "No button in that tab is identified as its close button in the accessibility tree, so nothing was closed.{moved}"
-        ))
-        .with_code(Code::DependencyUnavailable));
-    };
-    let status = button.perform("AXPress");
-    if status != AX_SUCCESS {
-        return Err(Error::conflict(format!(
-            "The browser refused to press that tab's close button, so nothing was closed.{moved}"
-        ))
-        .with_code(Code::TargetUnavailable));
-    }
-    Ok(())
+/// How a press of a close button ended.
+enum Closed {
+    Gone(Tabs),
+    /// The page asks before it is left, or another dialog holds it.
+    Asked,
+    NotSeen,
 }
 
-/// What a failed close adds when it had to select the tab first, so the
-/// caller knows the active tab is no longer the one it was.
-fn moved_note(tried: bool, selected: bool) -> &'static str {
-    match (tried, selected) {
-        (_, true) => {
-            " The tab was selected first to show its close button, so it is the active tab now."
+/// Presses a close button and waits until its tab or window is gone, which
+/// only a list that shows the others can say.
+fn press_close(pid: i32, button: &Ax, node: &Ax, until: Instant) -> Option<Closed> {
+    if button.perform("AXPress") != AX_SUCCESS {
+        return None;
+    }
+    let deadline = Instant::now() + left(until, Duration::from_secs(2));
+    loop {
+        if let Some(tabs) = wait_for(pid, left(deadline, Duration::from_millis(300)), |tabs| {
+            !tabs.entries.is_empty() && find(tabs, node).is_none()
+        }) {
+            return Some(Closed::Gone(tabs));
         }
-        (true, false) => {
-            " The tab was pressed to show its close button, so it may be the active tab now; call get_browser_tabs."
+        let asked = browser(pid).is_ok_and(|(app, window)| {
+            open_dialog(&app, &window).is_some_and(|(dialog, _)| dialog.kind.is_from_page())
+        });
+        if asked {
+            return Some(Closed::Asked);
         }
-        (false, false) => "",
+        if Instant::now() >= deadline {
+            return Some(Closed::NotSeen);
+        }
+    }
+}
+
+/// A popup window's own close button, or a tab's. The browser shows a tab's
+/// button only while the tab is selected or under the pointer.
+fn button_of(entry: &Entry<Ax>) -> Option<Ax> {
+    if entry.popup {
+        entry.window_node.element("AXCloseButton")
+    } else {
+        crate::browser_page::close_button(&entry.node)
     }
 }
 
 pub fn close_tab(pid: i32, index: Option<usize>, until: Instant) -> Result<Value> {
     ready()?;
-    let (_, window) = browser(pid)?;
     let _lock = InputLock::acquire_until(until)?;
-    let tabs = strip(&window, Some(until))?;
-    // Closing the last tab closes the window, and with it what the
-    // session captures.
-    if tabs.len() < 2 {
+    let (app, tabs) = listed(pid, Some(until))?;
+    // Closing the last one leaves the session no page to capture.
+    if tabs.entries.len() < 2 {
         return Err(Error::conflict(
             "The capture browser has one tab, and closing it would close its window. Nothing was closed; open another tab first or end the session.",
         )
         .with_code(Code::StateConflict));
     }
     let index = match index {
-        Some(index) if index < tabs.len() => index,
-        Some(index) => {
-            return Err(Error::bad(format!(
-                "index {index} is past the {} tabs. Nothing was closed.",
-                tabs.len()
-            )));
-        }
+        Some(index) => index,
         None => tabs
-            .iter()
-            .position(|(tab, _)| tab.active)
+            .active()
             .ok_or_else(|| lost("No tab is active, so pass the index of the tab to close."))?,
     };
-    let title = tabs[index].0.title.clone();
-    let count = tabs.len();
-    close(&window, &tabs, index, until)?;
-    let closed = wait_for_strip(&window, left(until, Duration::from_secs(2)), |tabs| {
-        !tabs.is_empty() && tabs.len() < count
-    });
-    Ok(json!({
-        "ok": true,
+    let entry = at(&tabs, index, "Nothing was closed.")?;
+    // The tab an agent works in, which closing another one must not change.
+    let kept = tabs
+        .active()
+        .filter(|active| *active != index)
+        .map(|active| &tabs.entries[active]);
+    let mut button = button_of(entry);
+    let mut note = "";
+    if button.is_none() && !entry.selected {
+        // Selected for as long as it takes to find the button, which stays
+        // the tab's own after the tab is behind another again.
+        if select(pid, &app, entry, until) {
+            button = button_of(entry);
+        }
+        if let Some(kept) = kept
+            && !select(pid, &app, kept, until)
+        {
+            note = " The active tab may have changed; call get_browser_tabs.";
+        }
+    }
+    if button.is_none() && Instant::now() >= until {
+        return Err(out_of_time(&format!("Nothing was closed.{note}")));
+    }
+    let Some(button) = button else {
+        return Err(Error::conflict(format!(
+            "No button in that tab is identified as its close button in the accessibility tree, so nothing was closed.{note}"
+        ))
+        .with_code(Code::DependencyUnavailable));
+    };
+    let Some(closed) = press_close(pid, &button, &entry.node, until) else {
+        return Err(lost(format!(
+            "The browser refused to press that tab's close button, so nothing was closed.{note}"
+        )));
+    };
+    let mut result = json!({
         "action": "close_tab",
         "index": index,
-        "title": title,
-        "closed": closed.is_some(),
-        "tab_count": closed.map_or(count, |tabs| tabs.len()),
-    }))
+        "title": entry.title,
+    });
+    let (closed, reason) = match closed {
+        Closed::Gone(mut now) => {
+            if let Some(kept) = kept
+                && !in_front(&now, &kept.node)
+                && select(pid, &app, kept, until)
+            {
+                now = seen(pid).unwrap_or(now);
+            }
+            placed(&mut result, &now);
+            (true, None)
+        }
+        Closed::Asked => (
+            false,
+            Some(
+                "The close button was pressed, and the page has a dialog open, so the tab is still there. dialog names it: answer it with browser_action answer_dialog, where accept true on a beforeunload dialog closes the tab.",
+            ),
+        ),
+        Closed::NotSeen => (
+            false,
+            Some("The close button was pressed, but the tab was not seen to close."),
+        ),
+    };
+    if !closed {
+        placed(&mut result, &seen(pid).unwrap_or(tabs));
+    }
+    result["ok"] = json!(closed);
+    result["closed"] = json!(closed);
+    result["confirmed"] = json!(closed);
+    if let Some(reason) = reason {
+        result["unconfirmed"] = json!(reason);
+    }
+    Ok(result)
 }
 
 pub fn history(pid: i32, command: crate::browser_page::History, until: Instant) -> Result<Value> {
@@ -238,70 +432,134 @@ pub fn history(pid: i32, command: crate::browser_page::History, until: Instant) 
     Ok(json!({"ok": true, "action": command.name(), "pressed": true}))
 }
 
-pub fn page_loaded(pid: i32, until: Instant) -> Result<Option<bool>> {
+/// What the tab in front shows, read once.
+pub fn sight(pid: i32, until: Instant) -> Result<Sight> {
     ready()?;
     let (_, window) = browser(pid)?;
-    Ok(active_page(&window, Some(until)).map(|page| page.loaded().unwrap_or(false)))
+    Ok(read_window(
+        window,
+        Some(until.min(Instant::now() + Duration::from_secs(2))),
+    )
+    .sight())
 }
 
-pub fn navigation_start(pid: i32, until: Instant) -> Result<Replaced> {
+pub fn opening(pid: i32, patience: Duration, until: Instant) -> Result<Opening> {
     ready()?;
-    let (_, window) = browser(pid)?;
-    let tabs = strip(&window, Some(until))?;
-    let (_, element) = tabs.iter().find(|(tab, _)| tab.active).ok_or_else(|| {
+    let patience_ends = Instant::now() + left(until, patience);
+    let tabs = loop {
+        match listed(pid, Some(until)) {
+            Ok((_, tabs)) => break tabs,
+            Err(error) if Instant::now() >= patience_ends => return Err(error),
+            Err(_) => sleep(Duration::from_millis(150)),
+        }
+    };
+    let active = tabs.active().ok_or_else(|| {
         lost("No tab is active, so there is no tab to navigate. Nothing was opened.")
     })?;
-    Ok(Replaced {
-        tab: Handle(element.retain()),
-        count: tabs.len(),
+    let active = &tabs.entries[active];
+    Ok(Opening {
+        active: Handle(active.node.retain()),
+        // Found now, while the tab is selected and shows it.
+        close: button_of(active).map(Handle),
+        before: tabs
+            .entries
+            .iter()
+            .map(|entry| Handle(entry.node.retain()))
+            .collect(),
+        patience,
     })
 }
 
-pub fn navigation_finish(
-    pid: i32,
-    replaced: Replaced,
-    until: Instant,
-) -> (bool, Option<&'static str>, usize) {
-    let count = replaced.count;
-    if ready().is_err() {
-        return (false, Some("accessibility_unavailable"), count);
-    }
-    let Ok((_, window)) = browser(pid) else {
-        return (false, Some("window_unavailable"), count);
-    };
+/// Closes what `opening` found in front, now that another tab is.
+fn replace(pid: i32, opening: &Opening, until: Instant) -> Option<&'static str> {
     let _lock = match InputLock::acquire_until(until) {
         Ok(lock) => lock,
-        Err(_) => return (false, Some("input_busy"), count),
+        Err(_) => return Some("input_busy"),
     };
-    // The relay returns once the browser took the URL; the tab can
-    // appear a moment later.
-    let Some(tabs) = wait_for_strip(&window, left(until, Duration::from_secs(5)), |tabs| {
-        tabs.len() > count
-    }) else {
-        return (false, Some("new_tab_not_seen"), count);
+    let Some(tabs) = seen(pid).filter(|tabs| !tabs.entries.is_empty()) else {
+        return Some("window_unavailable");
     };
-    let Some(index) = tabs
-        .iter()
-        .position(|(_, element)| element.same(&replaced.tab.0))
+    let Some(entry) = find(&tabs, &opening.active.0) else {
+        return Some("previous_tab_gone");
+    };
+    if entry.active {
+        return Some("previous_tab_still_active");
+    }
+    let Some(button) = opening
+        .close
+        .as_ref()
+        .map(|button| button.0.retain())
+        .or_else(|| button_of(entry))
     else {
-        return (false, Some("previous_tab_gone"), tabs.len());
+        return Some("no_close_button");
     };
-    if tabs[index].0.active {
-        return (false, Some("previous_tab_still_active"), tabs.len());
+    match press_close(pid, &button, &entry.node, until) {
+        Some(Closed::Gone(_)) => None,
+        Some(Closed::Asked) => Some("dialog_open"),
+        Some(Closed::NotSeen) => Some("close_not_seen"),
+        None => Some("close_refused"),
     }
-    // The replaced tab is inactive now; a hidden close button is left
-    // alone rather than selecting it away from the new page.
-    let Some(button) = crate::browser_page::close_button(&tabs[index].1) else {
-        return (false, Some("no_close_button"), tabs.len());
+}
+
+pub fn opened(pid: i32, opening: Opening, close: bool, until: Instant) -> Opened {
+    let unseen = |kept| Opened {
+        kept,
+        state: None,
+        url: None,
+        place: Value::Null,
     };
-    if button.perform("AXPress") != AX_SUCCESS {
-        return (false, Some("close_refused"), tabs.len());
+    if ready().is_err() {
+        return unseen(Some("accessibility_unavailable"));
     }
-    let total = tabs.len();
-    match wait_for_strip(&window, left(until, Duration::from_secs(2)), |tabs| {
-        !tabs.is_empty() && tabs.len() < total
-    }) {
-        Some(tabs) => (true, None, tabs.len()),
-        None => (false, Some("close_not_seen"), total),
+    // The relay returns once the browser took the URL; the tab can appear a
+    // moment later.
+    let new = wait_for(pid, left(until, Duration::from_secs(5)), |tabs| {
+        tabs.entries.iter().any(|entry| {
+            entry.active
+                && !opening
+                    .before
+                    .iter()
+                    .any(|before| before.0.same(&entry.node))
+        })
+    });
+    let new = new.and_then(|tabs| {
+        let index = tabs.active()?;
+        Some(tabs.entries[index].node.retain())
+    });
+    let Some(new) = new else {
+        let mut opened = unseen(Some("new_tab_not_seen"));
+        if let Some(tabs) = seen(pid) {
+            opened.place = tabs.place();
+        }
+        return opened;
+    };
+    let kept = close.then(|| replace(pid, &opening, until)).flatten();
+    // The browser shows the tab that asks, not the new one.
+    if kept == Some("dialog_open") {
+        let mut opened = unseen(kept);
+        opened.place = seen(pid).map_or(Value::Null, |tabs| tabs.place());
+        return opened;
     }
+    // A server that refuses answers at once and one that is slow can take as
+    // long as it likes, so this waits only for the first signs.
+    let limit = Duration::from_millis(1500) + opening.patience;
+    let shown = wait_for(pid, left(until, limit), |tabs| {
+        in_front(tabs, &new) && (tabs.sight.url.is_some() || tabs.sight.state.failed())
+    })
+    .or_else(|| seen(pid));
+    let sight = shown
+        .as_ref()
+        .filter(|tabs| in_front(tabs, &new))
+        .map(|tabs| tabs.sight.clone());
+    Opened {
+        kept,
+        state: sight.as_ref().map(|sight| sight.state),
+        url: sight.and_then(|sight| sight.url),
+        place: shown.map_or(Value::Null, |tabs| tabs.place()),
+    }
+}
+
+/// The error for a tab without a page to read or send input to.
+pub(super) fn no_page(state: PageState) -> Error {
+    lost(format!("{} No input was sent.", state.explained()))
 }

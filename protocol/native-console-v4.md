@@ -105,7 +105,7 @@ surfaces report `contract_version: 4`.
 | `limits` | `{record_bytes, page_bytes, retained_bytes}`: 4294967295, 8388608 and 67108864 |
 | Start URL | Up to 2 MiB, the longest URL Chromium accepts |
 | Request body | Up to six whole records plus their JSON envelope; the body deadline grows a second per 16 MiB |
-| Browser answer | A listing or document-start answer must start within 6 seconds plus a second per 4 MiB of command, because the browser receives and parses the whole command first |
+| Browser answer | A listing or document-start answer must start within 6 seconds plus a second per 4 MiB of command, because the browser receives and parses the whole command first; one that has not started by then is [owed, and the binding stays](native-console-v2.md#live-binding-lifecycle) |
 
 A Console connection no longer expires. `GET /api/native-console` never retires
 a session for its age, and an idle live binding stays bound until Disconnect,

@@ -333,7 +333,8 @@ fn a_damaged_manifest_is_a_cause_that_names_the_file_and_the_line() {
     let message = found["message"].as_str().unwrap();
     assert!(
         message.contains("1 line does not read as an artifact record and 2 lines repeat")
-            && message.contains("line 21"),
+            && message.contains("line 21")
+            && message.contains("Every other artifact can."),
         "{message}"
     );
 }

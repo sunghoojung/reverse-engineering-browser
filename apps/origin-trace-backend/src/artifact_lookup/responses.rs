@@ -5,7 +5,7 @@ use rusqlite::params;
 use serde_json::Value;
 use std::{path::Path, time::Instant};
 
-use super::{ArtifactIndex, index, lock};
+use super::{ArtifactIndex, with};
 use crate::{
     error::Result,
     index_db::{self, SqlResult},
@@ -20,9 +20,9 @@ pub fn response_sources(
     creator: u64,
     deadline: Instant,
 ) -> Result<Vec<Value>> {
-    let index = index(root);
-    let mut index = lock(&index);
-    index.response_sources(session, creator, deadline)
+    with(root, |index| {
+        index.response_sources(session, creator, deadline)
+    })
 }
 
 /// The session and creating event of a script or module record that a network

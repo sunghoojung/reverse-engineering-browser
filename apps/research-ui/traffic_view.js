@@ -679,6 +679,9 @@ function trafficCaptureDocument(request, mode = 'raw') {
 // timing strip, footer and two rows. The Console can leave it less, down to
 // 244 px, and it then takes the compact list too.
 const TRAFFIC_SHORT_LIST_HEIGHT = 300;
+// Beside an open request the list is narrower: its filters and its footer wrap
+// to more lines, so it needs more height for the same rows.
+const TRAFFIC_SHORT_BESIDE_HEIGHT = 400;
 // A split shorter than this, with the inspector stacked below the list, leaves
 // the list's filters, notices and footer most of its half. traffic_ledger.css
 // keys the compact list, and a larger share for it, to data-short-split, whatever
@@ -701,8 +704,9 @@ function watchTrafficSplit(grid) {
     // A hidden screen has no layout to judge; it keeps the last answer.
     const height = grid.getBoundingClientRect().height;
     if (!height) return;
-    const stacked = !detail.hidden && detail.getBoundingClientRect().top >= list.getBoundingClientRect().bottom - 1;
-    const short = height < (stacked ? TRAFFIC_SHORT_SPLIT_HEIGHT : TRAFFIC_SHORT_LIST_HEIGHT);
+    const open = !detail.hidden;
+    const stacked = open && detail.getBoundingClientRect().top >= list.getBoundingClientRect().bottom - 1;
+    const short = height < (stacked ? TRAFFIC_SHORT_SPLIT_HEIGHT : open ? TRAFFIC_SHORT_BESIDE_HEIGHT : TRAFFIC_SHORT_LIST_HEIGHT);
     // Widths only, none of which the fold changes, so folding cannot change
     // the answer. A strip not yet fitted has no need and stays on its line.
     const need = tabs.dataset.need ? Number(tabs.dataset.need) : NaN;
@@ -710,6 +714,7 @@ function watchTrafficSplit(grid) {
       list.clientWidth >= TRAFFIC_SCOPE_INLINE_SPACE + need + domain.getBoundingClientRect().width;
     if (inline) grid.style.setProperty('--traffic-tab-need', `${need}px`);
     if (grid.dataset.shortSplit !== String(short)) grid.dataset.shortSplit = String(short);
+    if (grid.dataset.detailStacked !== String(stacked)) grid.dataset.detailStacked = String(stacked);
     if (grid.dataset.scopeInline !== String(inline)) grid.dataset.scopeInline = String(inline);
   };
   const observer = new ResizeObserver(update);

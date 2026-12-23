@@ -58,7 +58,7 @@ async fn smaller_snapshot_pages_continue_the_same_snapshot() {
         &ops,
         Connection {
             base: &base,
-            admission: Admission::flags(true, true, false, true),
+            admission: Admission::flags(true, true, true),
             timeout: 5.0,
             expected_instance: None,
         },

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fs::{File, OpenOptions},
-    io::Read,
+    io::{BufRead, BufReader, Read},
     path::Path,
 };
 
@@ -57,23 +57,9 @@ pub fn public_artifact(artifact: &Value) -> Value {
 pub fn read(root: &Path, artifact: &Value) -> Result<Vec<u8>> {
     content(root, artifact, usize::MAX)
 }
-/// Opens the stored file of an artifact, if it has the size its record says.
-fn open_content(root: &Path, artifact: &Value) -> Result<(File, u64)> {
-    let root = root.canonicalize()?;
-    let path = root
-        .join(
-            artifact["content_path"]
-                .as_str()
-                .ok_or_else(|| Error::new(500, "Malformed artifact content path"))?,
-        )
-        .canonicalize()?;
-    if !path.starts_with(&root) || !path.is_file() {
-        return Err(Error::new(
-            500,
-            "Artifact content path escapes the artifact store",
-        ));
-    }
-    let file = regular_file(&path)?;
+/// The stored file of an artifact, if it has the size its record says.
+fn open_sized(root: &Path, artifact: &Value) -> Result<(File, u64)> {
+    let file = open_content(root, artifact)?;
     let size = file.metadata()?.len();
     if size != artifact["byte_size"].as_u64().unwrap_or(u64::MAX) {
         return Err(Error::new(500, "Artifact content byte size is invalid")
@@ -97,7 +83,7 @@ pub(crate) fn verified(
     piece: usize,
     visit: &mut dyn FnMut(&[u8]),
 ) -> Result<File> {
-    let (file, _) = open_content(root, artifact)?;
+    let (file, _) = open_sized(root, artifact)?;
     let mut digest = Sha256::new();
     let mut bytes = Vec::with_capacity(piece);
     while (&file).take(piece as u64).read_to_end(&mut bytes)? > 0 {
@@ -109,7 +95,7 @@ pub(crate) fn verified(
     Ok(file)
 }
 pub fn content(root: &Path, artifact: &Value, maximum: usize) -> Result<Vec<u8>> {
-    let (file, expected) = open_content(root, artifact)?;
+    let (file, expected) = open_sized(root, artifact)?;
     let mut bytes = Vec::with_capacity(usize::try_from(expected).unwrap_or(0).min(maximum));
     file.take((maximum as u64).saturating_add(1))
         .read_to_end(&mut bytes)?;
@@ -120,6 +106,42 @@ pub fn content(root: &Path, artifact: &Value, maximum: usize) -> Result<Vec<u8>>
     Ok(bytes)
 }
 
+/// The file of one artifact's bytes, which must be inside the store.
+pub(crate) fn open_content(root: &Path, artifact: &Value) -> Result<File> {
+    let relative = artifact["content_path"]
+        .as_str()
+        .ok_or_else(|| Error::new(500, "Malformed artifact content path"))?;
+    let path = root.join(relative);
+    let resolved = |path: &Path| path.canonicalize().map_err(|error| named(path, error));
+    let (root, path) = (resolved(root)?, resolved(&path)?);
+    if !path.starts_with(&root) {
+        return Err(Error::new(
+            500,
+            "Artifact content path escapes the artifact store",
+        ));
+    }
+    Ok(regular_file(&path)?)
+}
+
+/// `error` with the file it is about and what a researcher can do. The kind
+/// stays, so a caller still knows a store that does not exist.
+pub(crate) fn named(path: &Path, error: std::io::Error) -> std::io::Error {
+    use std::io::ErrorKind;
+    let parts: Vec<_> = path.iter().rev().take(2).collect();
+    let name = parts.into_iter().rev().collect::<std::path::PathBuf>();
+    let name = name.display();
+    let message = match error.kind() {
+        ErrorKind::NotFound => {
+            format!("{name} is missing. Restore it from another copy of the session.")
+        }
+        ErrorKind::PermissionDenied => format!(
+            "{name} cannot be read: permission denied. Give your user read access to the file and its folder."
+        ),
+        _ => format!("{name} cannot be read: {error}"),
+    };
+    std::io::Error::new(error.kind(), message)
+}
+
 pub(crate) fn regular_file(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
@@ -128,9 +150,12 @@ pub(crate) fn regular_file(path: &Path) -> std::io::Result<File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
     }
-    let file = options.open(path)?;
+    let file = options.open(path).map_err(|error| named(path, error))?;
     if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("Evidence must be a regular file"));
+        return Err(named(
+            path,
+            std::io::Error::other("evidence must be a regular file"),
+        ));
     }
     Ok(file)
 }
@@ -308,17 +333,20 @@ pub fn find_artifact(root: &Path, id: &str) -> Result<Value> {
         std::time::Instant::now() + crate::artifact_lookup::LOOKUP_DEADLINE,
     )
 }
-/// The same answer from a complete scan, which the index must match.
+
+/// The records of `id` from a complete scan, which the index must match.
 #[cfg(test)]
-pub(crate) fn scan_find_artifact(root: &Path, id: &str) -> Result<Value> {
-    let mut selected = None;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    scan_manifest(root, usize::MAX, u64::MAX, deadline, |value| {
-        if value["artifact_id"] == id {
-            selected = Some(value);
-        }
-    })?;
-    selected.ok_or_else(|| Error::new(404, "Artifact not found"))
+pub(crate) fn scan_artifacts(root: &Path, id: &str) -> Vec<Value> {
+    let mut found = Vec::new();
+    if let Ok(file) = File::open(root.join("manifest.jsonl")) {
+        manifest_records(&mut BufReader::new(file), None, |value, _| {
+            if value["artifact_id"] == id {
+                found.push(value);
+            }
+        })
+        .unwrap();
+    }
+    found
 }
 /// The manifest records these events name by artifact ID, and any `also` selects.
 pub fn artifacts_named(
@@ -338,12 +366,21 @@ pub fn artifacts_named(
             || also(artifact)
     })
 }
-/// Every validated manifest record `keep` selects, oldest first, from one complete scan.
+/// Every validated manifest record `keep` selects, oldest first, from one
+/// complete scan. A line that is no record and a second record of an artifact
+/// ID are left out; the session summary names both.
 pub fn select_artifacts(root: &Path, keep: impl Fn(&Value) -> bool) -> Result<Vec<Value>> {
+    let file = match regular_file(&root.join("manifest.jsonl")) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
     let mut selected = Vec::new();
+    let mut seen = BTreeSet::new();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    scan_manifest(root, usize::MAX, u64::MAX, deadline, |value| {
-        if keep(&value) {
+    manifest_records(&mut BufReader::new(file), Some(deadline), |value, _| {
+        let id = value["artifact_id"].as_str().unwrap_or("").to_owned();
+        if seen.insert(id) && keep(&value) {
             selected.push(value);
         }
     })?;
@@ -351,11 +388,12 @@ pub fn select_artifacts(root: &Path, keep: impl Fn(&Value) -> bool) -> Result<Ve
 }
 /// The validated manifest records after byte `offset`, a record boundary a
 /// previous call returned, up to the last complete line, and the offset after
-/// them. The manifest is append-only, so a reader that keeps its offset parses
-/// each line once. A missing manifest has no records; an offset past the end
-/// or inside a line is an error, since the file was replaced or truncated.
+/// them. A line that is no record is left out. The manifest is append-only, so
+/// a reader that keeps its offset parses each line once. A missing manifest has
+/// no records; an offset past the end or inside a line is an error, since the
+/// file was replaced or truncated.
 pub fn manifest_from(root: &Path, offset: u64) -> Result<(Vec<Value>, u64)> {
-    use std::io::{BufRead, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     let path = root.join("manifest.jsonl");
     let mut file = match regular_file(&path) {
         Ok(file) => file,
@@ -378,102 +416,79 @@ pub fn manifest_from(root: &Path, offset: u64) -> Result<(Vec<Value>, u64)> {
         }
     }
     file.seek(SeekFrom::Start(offset))?;
-    let mut reader = std::io::BufReader::new(file);
-    let (mut records, mut at) = (Vec::new(), offset);
-    loop {
-        let mut bytes = Vec::new();
-        let size = reader
-            .by_ref()
-            .take(MANIFEST_RECORD_BYTES as u64 + 1)
-            .read_until(b'\n', &mut bytes)?;
-        if size == 0 || bytes.last() != Some(&b'\n') {
-            // The end, or a line still being written: read it next time.
-            break;
+    let mut reader = BufReader::new(file);
+    let mut records = Vec::new();
+    let read = manifest_records(&mut reader, None, |value, terminated| {
+        // A last line still being written is read next time.
+        if terminated {
+            records.push(value);
         }
-        if size > MANIFEST_RECORD_BYTES {
-            return Err(Error::new(
-                500,
-                "The artifact manifest contains an oversized record",
-            ));
-        }
-        at += size as u64;
-        if bytes.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let mut value: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::new(500, "The artifact manifest contains malformed JSON"))?;
-        validate_artifact(&mut value)?;
-        records.push(value);
-    }
-    Ok((records, at))
+    })?;
+    Ok((records, offset + read))
 }
 
-/// Validates every manifest record and visits each; a missing manifest has none.
-fn scan_manifest(
-    root: &Path,
-    max_records: usize,
-    max_bytes: u64,
-    deadline: std::time::Instant,
-    mut visit: impl FnMut(Value),
-) -> Result<()> {
-    use std::io::BufRead;
-    let path = root.join("manifest.jsonl");
-    let file = match regular_file(&path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
-    let mut reader = std::io::BufReader::new(file);
-    let mut seen = BTreeSet::new();
-    let mut scanned = 0u64;
-    let mut records = 0usize;
+/// Visits every validated record of the manifest lines `reader` has left, with
+/// whether its newline is there, and returns the length of the complete lines.
+/// A line that is too long, is not JSON or fails validation is left out alone.
+fn manifest_records(
+    reader: &mut impl BufRead,
+    deadline: Option<std::time::Instant>,
+    mut visit: impl FnMut(Value, bool),
+) -> Result<u64> {
+    let mut complete = 0u64;
+    let mut bytes = Vec::new();
     loop {
-        if std::time::Instant::now() >= deadline {
+        if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             return Err(Error::new(
                 408,
                 "Artifact manifest read exceeded its deadline",
             ));
         }
-        let mut bytes = Vec::new();
-        let size = reader
+        bytes.clear();
+        let mut size = reader
             .by_ref()
             .take(MANIFEST_RECORD_BYTES as u64 + 1)
-            .read_until(b'\n', &mut bytes)?;
-        scanned = scanned.saturating_add(size as u64);
-        if size > 0 {
-            records = records.saturating_add(1);
-        }
-        if scanned > max_bytes || records > max_records {
-            return Err(
-                Error::new(413, "Artifact manifest scan exceeds its resource limit")
-                    .with_code(crate::error::Code::ResourceLimit),
-            );
-        }
+            .read_until(b'\n', &mut bytes)? as u64;
         if size == 0 {
-            break;
+            return Ok(complete);
         }
-        if size > MANIFEST_RECORD_BYTES {
-            return Err(Error::new(
-                500,
-                "The artifact manifest contains an oversized record",
-            ));
+        let mut terminated = bytes.last() == Some(&b'\n');
+        let too_long = size > MANIFEST_RECORD_BYTES as u64;
+        if too_long && !terminated {
+            let (rest, newline) = skip_line(reader)?;
+            size += rest;
+            terminated = newline;
         }
-        if bytes.iter().all(u8::is_ascii_whitespace) {
+        if terminated {
+            complete += size;
+        }
+        if too_long || bytes.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let mut value: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::new(500, "The artifact manifest contains malformed JSON"))?;
-        validate_artifact(&mut value)?;
-        let identifier = value["artifact_id"].as_str().unwrap().to_owned();
-        if !seen.insert(identifier) {
-            return Err(Error::new(
-                500,
-                "The artifact manifest contains a duplicate artifact ID",
-            ));
+        if let Ok(mut value) = serde_json::from_slice::<Value>(&bytes)
+            && validate_artifact(&mut value).is_ok()
+        {
+            visit(value, terminated);
         }
-        visit(value);
     }
-    Ok(())
+}
+
+/// Reads past the next newline: how many bytes, and whether there was one.
+fn skip_line(reader: &mut impl BufRead) -> std::io::Result<(u64, bool)> {
+    let mut skipped = 0;
+    loop {
+        let buffer = match reader.fill_buf() {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            buffer => buffer?,
+        };
+        let newline = buffer.iter().position(|byte| *byte == b'\n');
+        let taken = newline.map_or(buffer.len(), |at| at + 1);
+        reader.consume(taken);
+        skipped += taken as u64;
+        if newline.is_some() || taken == 0 {
+            return Ok((skipped, newline.is_some()));
+        }
+    }
 }
 
 #[cfg(unix)]

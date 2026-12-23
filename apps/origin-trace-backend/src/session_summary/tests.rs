@@ -8,6 +8,16 @@ mod gaps;
 mod requests;
 mod scripts;
 
+/// No capture and no receiver: a stored session, opened.
+const IDLE: CaptureState<'static> = CaptureState {
+    instance_id: "1:2",
+    capture_mode: "idle",
+    broker_connected: false,
+    capture_stopped: false,
+    artifact_receiver_configured: false,
+    artifact_receiver_connected: false,
+};
+
 /// The summary of a store, from its event index on disk beside it.
 fn summarize(store: &Path, artifacts: &Path, state: &CaptureState<'_>) -> Value {
     let mut indexes = Indexes::new(
@@ -215,19 +225,30 @@ fn a_browser_that_cannot_record_workers_is_reported() {
     }
 }
 
+/// A store none of whose events are counted yet is not an empty one.
+#[test]
+fn a_store_not_indexed_yet_is_not_called_empty() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let line = event(1, "network", "request_started", 1, "{}").to_string() + "\n";
+    std::fs::write(&store, line.repeat(3)).unwrap();
+    let side = |name| store.with_file_name(name);
+    let mut indexes = Indexes::new(&store, &side("trace.jsonl"), &side("signals.jsonl"));
+    let summary = build(&mut indexes, root.path(), &IDLE, Instant::now()).unwrap();
+    assert_eq!(summary["events"]["total"], "0");
+    assert_eq!(summary["events"]["scope"], "indexing");
+    let checks = summary["checks"].as_array().unwrap();
+    assert!(
+        checks.iter().all(|check| check["code"] != "no_events"),
+        "{checks:?}"
+    );
+}
+
 #[test]
 fn an_empty_idle_store_explains_itself() {
     let root = tempfile::tempdir().unwrap();
     let store = root.path().join("events.jsonl");
-    let state = CaptureState {
-        instance_id: "1:2",
-        capture_mode: "idle",
-        broker_connected: false,
-        capture_stopped: false,
-        artifact_receiver_configured: false,
-        artifact_receiver_connected: false,
-    };
-    let summary = summarize(&store, &root.path().join("artifacts"), &state);
+    let summary = summarize(&store, &root.path().join("artifacts"), &IDLE);
     assert_eq!(summary["events"]["total"], "0");
     assert_eq!(summary["events"]["scope"], "store");
     assert_eq!(summary["checks"][0]["code"], "capture_not_live");

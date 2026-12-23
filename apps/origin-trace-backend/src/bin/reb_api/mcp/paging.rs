@@ -20,6 +20,19 @@ pub(super) fn oversized(bytes: &[u8], limit: usize) -> bool {
         .is_some_and(|pretty| pretty.len() > limit)
 }
 
+/// The query parameters that say how much one answer holds, which a structural
+/// summary names so the caller knows what to lower.
+pub(super) fn page_sizes(definition: &Value) -> Vec<&str> {
+    let parameters = definition["parameters"].as_array().into_iter().flatten();
+    parameters
+        .filter(|parameter| parameter["in"] == "query")
+        .filter_map(|parameter| parameter["name"].as_str())
+        .filter(|name| {
+            matches!(*name, "limit" | "length" | "line_count") || name.ends_with("_limit")
+        })
+        .collect()
+}
+
 /// The page parameters an operation declares under the projection's page
 /// extension, each halved from its current value (the one given, or the
 /// parameter's schema default) down to 1. `None` when the operation declares

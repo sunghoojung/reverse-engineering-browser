@@ -166,7 +166,7 @@ async fn openapi_mcp_matches_the_live_loopback_api() {
             );
             direct["mcp_admission"] = json!({
                 "permission": null, "effects": false, "session_start": false,
-                "content_reads": false, "content_omitted": false
+                "content_reads": false, "content_omitted": true
             });
         }
         if name == "wait_for_events" {

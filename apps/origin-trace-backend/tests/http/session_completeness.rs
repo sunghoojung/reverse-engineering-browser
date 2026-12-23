@@ -602,6 +602,16 @@ async fn the_index_must_reach_the_bytes_the_broker_wrote() {
             || codes(&verdict).contains(&"store_extended"),
         "{verdict:#}"
     );
+    // One too long to be a record is a line that is no event, and is counted
+    // as that alone.
+    torn.resize(torn.len() + 9_000, b'x');
+    server.file("events.jsonl", &torn);
+    let verdict = completeness(&server).await;
+    assert_eq!(cause(&verdict, "malformed_records")["count"], "1");
+    assert!(
+        !codes(&verdict).contains(&"torn_last_record"),
+        "{verdict:#}"
+    );
 }
 
 // Probe 10: what the launcher narrowed is named, never plain complete.

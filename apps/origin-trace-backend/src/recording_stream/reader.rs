@@ -78,17 +78,17 @@ impl Indexed {
     }
 }
 
+/// Where to start for `place`. An index that holds no checkpoint, because it was
+/// not begun or no file of the stream is left to begin it with, gives the start
+/// of the stream: that place needs none.
 fn start_in(index: &Index, place: Place) -> Result<Checkpoint> {
     let found = match place {
         Place::Word(word) => index.checkpoint_before_word(word)?,
         Place::Step(step) => index.checkpoint_before_step(step)?,
     };
-    found.ok_or_else(|| {
-        StreamError::new(
-            Reason::Index,
-            "the index holds no checkpoint yet; ask again when it has begun",
-        )
-    })
+    Ok(found.unwrap_or_else(|| Checkpoint {
+        snapshot: Snapshot::start(),
+    }))
 }
 
 /// What tells one state of an index from another: its checkpoints and where

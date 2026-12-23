@@ -381,7 +381,7 @@ impl RequestIndex {
         let index = json!({
             "epoch": position.epoch, "indexed_end": position.indexed_to.to_string(),
             "store_end": position.file_end.to_string(), "complete": self.is_caught_up(),
-            "through": through,
+            "malformed_records": self.malformed_records(&position), "through": through,
         });
         Ok((ordinals, index))
     }

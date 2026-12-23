@@ -8,8 +8,8 @@ use serde_json::Value;
 pub struct Admission {
     pub allow_effects: bool,
     pub allow_session_start: bool,
-    pub omit_content: bool,
     /// Lists the content reads and returns content below the inline limit.
+    /// Without it every result has captured content withheld.
     pub allow_content: bool,
     /// The `--permission` level this admission stands for, if one was named.
     pub permission: Option<&'static str>,
@@ -20,16 +20,10 @@ const PERMISSION_LEVELS: [&str; 4] = ["read-only", "ask", "auto", "full"];
 
 impl Admission {
     /// The individual flags, as before `--permission` existed.
-    pub fn flags(
-        allow_effects: bool,
-        allow_session_start: bool,
-        omit_content: bool,
-        allow_content: bool,
-    ) -> Self {
+    pub fn flags(allow_effects: bool, allow_session_start: bool, allow_content: bool) -> Self {
         Self {
             allow_effects,
             allow_session_start,
-            omit_content,
             allow_content,
             permission: None,
         }
@@ -72,12 +66,11 @@ impl Admission {
         let admission = Self {
             allow_effects: has("--allow-effects"),
             allow_session_start: has("--allow-session-start"),
-            omit_content: has("--omit-content"),
             allow_content: has("--allow-content"),
             permission: Some(name),
         };
         if (admission.allow_session_start && !admission.allow_effects)
-            || (admission.omit_content && admission.allow_content)
+            || (has("--omit-content") && admission.allow_content)
         {
             return Err("Unsupported x-reb-mcp permission flags".into());
         }
@@ -111,4 +104,24 @@ pub(super) fn admitted(spec: &Value, admission: Admission, name: &str, definitio
         && (admission.allow_content || !content_operations(spec).iter().any(|op| op == name))
 }
 
-pub(super) const CONTENT_REFUSED: &str = "This content read is listed only with --allow-content (--permission full), which sends captured content to the model provider. No request was sent";
+const CONTENT_REFUSED: &str = "This content read is listed only with --allow-content (--permission full), which sends captured content to the model provider. No request was sent";
+const EFFECTS_REFUSED: &str = "This tool is outside the read-only list. It is listed with --allow-effects (--permission ask, auto or full). No request was sent";
+
+/// Why this connection does not list `name`, with the flag and the levels that
+/// do, or `None` when it does.
+pub(super) fn refusal(
+    spec: &Value,
+    admission: Admission,
+    name: &str,
+    definition: &Value,
+) -> Option<&'static str> {
+    if admitted(spec, admission, name, definition) {
+        return None;
+    }
+    let content = !admission.allow_content && content_operations(spec).iter().any(|op| op == name);
+    Some(if content {
+        CONTENT_REFUSED
+    } else {
+        EFFECTS_REFUSED
+    })
+}

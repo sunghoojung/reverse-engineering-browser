@@ -131,8 +131,16 @@ async fn origin_trace_gap_markers_preserve_addressable_events_over_http() {
         );
         assert_eq!(body["coverage"]["gap_count"], gaps.len(), "{name}");
         if let Some(gap) = gaps.iter().find(|gap| gap["reason"] == "capture_gap") {
-            let count = case["marker_count"].as_u64().unwrap();
             let detail = gap["detail"].as_str().unwrap();
+            // A marker that cannot be read is named; the trace goes on.
+            if case.get("unreadable_marker").is_some() {
+                assert!(
+                    detail.starts_with("1 line of the event store cannot be read: bytes "),
+                    "{name}: {detail}"
+                );
+                continue;
+            }
+            let count = case["marker_count"].as_u64().unwrap();
             assert!(
                 detail.contains(&format!("{count} native queue-drop markers")),
                 "{name}"

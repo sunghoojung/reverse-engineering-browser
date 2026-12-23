@@ -115,6 +115,66 @@ async fn request_index_waiters_do_not_occupy_shared_reader_permits() {
     app.stop().await;
 }
 
+/// The sources of a page's initiating scripts can take a second to read. Other
+/// reads of the request index go on meanwhile, and the next page waits for that
+/// one without a reader slot.
+#[tokio::test]
+async fn reading_initiating_scripts_holds_up_no_other_read() {
+    let root = tempfile::tempdir().unwrap();
+    let mut options = Options::parse_from(["origin-trace-backend"]);
+    options.store = root.path().join("events.jsonl");
+    options.trace_store = root.path().join("trace.jsonl");
+    options.signal_store = root.path().join("signals.jsonl");
+    options.artifacts = root.path().join("artifacts");
+    options.api_collection = root.path().join("collection.json");
+    options.local_analyst = root.path().join("analyst.json");
+    options.analyst_runner = Some(std::env::current_exe().unwrap());
+    let mut stack = vec![0u8; 128];
+    (stack[4], stack[64], stack[68]) = (1, 1, 7);
+    let records = [
+        ("request_initiated", b"GET api.test".to_vec(), "0"),
+        ("request_initiator_stack", stack, "1"),
+    ];
+    let mut lines = String::new();
+    for (at, (kind, payload, parent)) in records.into_iter().enumerate() {
+        let event = json!({"protocol_version":3,"session_id":"1","sequence_number":(at + 1).to_string(),
+            "monotonic_time_ns":(1000 * (at + 1)).to_string(),"navigation_id":"0","frame_id":"9",
+            "artifact_id":"0","parent_event_id":parent,"request_id":"2","process_id":41,
+            "thread_id":1,"tab_id":0,"category":"network","type":kind,"flags":0,"status_code":0,
+            "error_code":0,"encoded_data_length":"0","decoded_body_length":"0","resource_type":0,
+            "initiator_process_id":0,"initiator_request_id":0,"payload_encoding":"hex",
+            "payload":hex::encode(&payload),"payload_size":payload.len(),"payload_truncated":false});
+        lines += &format!("{event}\n");
+    }
+    std::fs::write(&options.store, lines).unwrap();
+    let app = App::new(options, 0).await;
+    let read = |path: &'static str, query: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move { app.get(path, query, &HeaderMap::new()).await })
+    };
+    let reading = app.initiator_frames.clone().lock_owned().await;
+    let page = read("/api/requests", "limit=5&wait_ms=10000");
+    for query in ["session_id=1&request_id=2", "session_id=1&request_id=3"] {
+        let headers = read("/api/request-headers", query);
+        let answer = tokio::time::timeout(Duration::from_secs(30), headers)
+            .await
+            .expect("a read of the request index answers");
+        assert_eq!(answer.unwrap().unwrap().status(), 200);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!page.is_finished());
+    assert_eq!(app.io.available_permits(), READER_SLOTS);
+    drop(reading);
+    let answer = page.await.unwrap().unwrap();
+    let bytes = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+    let page: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        page["requests"][0]["initiator_frame"]["reason"],
+        "script_identity_missing"
+    );
+    app.stop().await;
+}
+
 #[tokio::test]
 async fn wasm_diff_waits_for_a_reader_without_a_deadline_and_stops_when_abandoned() {
     // A comparison has no deadline: one that waited for a reader still

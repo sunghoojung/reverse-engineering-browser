@@ -176,9 +176,21 @@ stale. While an action runs a command, a read waits for nothing: it reports the
 listing from before the command with `command` (`running` or `stopping`, and its
 request ID). Console
 operations run to completion even when the HTTP client disconnects, so a
-dropped request cannot leave a half-written exchange. A failed or timed-out exchange, a record that retires the
+dropped request cannot leave a half-written exchange. A failed exchange, a
+transfer that stalled, a record that retires the
 connection, unconfirmed Disconnect cleanup, or an exited bridge ends the
-binding, because an ambiguous pipe is never reused. A connection has no
+binding, because an ambiguous pipe is never reused.
+
+An answer that is only late ends nothing. The browser answers a listing once
+every open page has described itself, and a page does not while it has a dialog
+open or while one of its scripts keeps running. A request that was sent whole
+and has no byte of an answer at its deadline is therefore owed: the state says
+`busy`, with the last known documents and, for a dialog, `dialog`; every action
+that needs the browser answers 408 (`dialog_open` for a page's dialog, otherwise
+`timeout`, or `command_outcome_unknown` for one that was sent, such as a Stop)
+and sends nothing; and the next request first reads the owed answer, checks it
+against its own request and drops it. The binding is `ready` or `connected`
+throughout, and nothing is ever sent twice. A connection has no
 lifetime of its own: an idle binding stays bound until one of these or the end
 of the capture.
 

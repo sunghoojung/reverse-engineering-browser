@@ -292,7 +292,7 @@ async fn artifact_polling_preserves_public_fields_and_validation() {
                 "next_after":end.to_string(),"next_before":(start > 0).then(|| start.to_string()),
                 "limited":artifacts.len() == limit,"budget_exhausted":false,"filters":{},
                 "scope":if start == 0 && end == store_end {"store"} else {"bounded_range"},
-                "scan_start":start.to_string(),"scan_end":end.to_string()}})
+                "scan_start":start.to_string(),"scan_end":end.to_string(),"malformed_lines":0}})
     };
     assert_poll_response(&server, "/api/artifacts", response(&[], 500, 0, 0, 0)).await;
     let hash = "a".repeat(64);
@@ -352,18 +352,26 @@ async fn artifact_polling_preserves_public_fields_and_validation() {
         pages.into_iter().rev().flatten().collect::<Vec<_>>(),
         expected
     );
-    server.file(
-        "artifacts/manifest.jsonl",
-        &jsonl(&[records[0].clone(), records[0].clone()]),
-    );
-    assert_eq!(server.get("/api/artifacts").await.status(), 500);
+    // A line that is no record, or repeats an ID, is counted and hides
+    // nothing else: of a repeated ID the newest read is listed.
+    let mut sensitive = records[0].clone();
+    sensitive["sensitive"] = json!(true);
     for bad in [
+        jsonl(&records[1..2]),
         b"not-json\n".to_vec(),
         b"[]\n".to_vec(),
+        jsonl(&[sensitive]),
         [vec![b'x'; 8193], b"\n".to_vec()].concat(),
+        [vec![b'x'; 13 << 20], b"\n".to_vec()].concat(),
     ] {
-        server.file("artifacts/manifest.jsonl", &bad);
-        assert_eq!(server.get("/api/artifacts").await.status(), 500);
+        let store = [jsonl(&records[..1]), bad, jsonl(&records[1..3])].concat();
+        server.file("artifacts/manifest.jsonl", &store);
+        let response = server.get("/api/artifacts").await;
+        let bytes = assert_contract_response(response, "get", "/api/artifacts", 200).await;
+        let page: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(page["artifacts"], json!(expected[..3]));
+        assert_eq!(page["query"]["malformed_lines"], 1);
+        assert_eq!(page["query"]["scope"], "store");
     }
     // A last record without its newline is still being written and is left
     // for a later read, as every cursor read of the manifest leaves it.
@@ -377,10 +385,6 @@ async fn artifact_polling_preserves_public_fields_and_validation() {
         response(&expected[..1], 500, 0, first, pending.len()),
     )
     .await;
-    let mut invalid = records[0].clone();
-    invalid["sensitive"] = json!(true);
-    server.file("artifacts/manifest.jsonl", &jsonl(&[invalid]));
-    assert_eq!(server.get("/api/artifacts").await.status(), 500);
     server.file("artifacts/manifest.jsonl", b"");
     assert_poll_response(&server, "/api/artifacts", response(&[], 500, 0, 0, 0)).await;
 }

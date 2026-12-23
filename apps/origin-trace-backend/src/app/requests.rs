@@ -8,6 +8,7 @@ use crate::{
     backend_map,
     error::{Error, Result},
     event_query, evidence, request_cookies, request_har, request_headers, request_index,
+    request_stack::InitiatorFrames,
     validation,
 };
 use axum::{
@@ -174,28 +175,20 @@ impl App {
             .get("if-none-match")
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
-        let (frames, root) = (
-            self.initiator_frames.clone(),
-            self.options.artifacts.clone(),
-        );
-        match self
+        let answer = self
             .requests
             .run(move |index| {
                 let mut answer = index.respond(&query, tag.as_deref())?;
-                let mut settled = true;
                 if let request_index::Answer::Document(document, _) = &mut answer {
                     mark_behind(document, wait);
-                    settled = frames
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .resolve(document, &root);
                 }
-                Ok((answer, settled))
+                Ok(answer)
             })
-            .await?
-        {
-            (request_index::Answer::Unchanged(tag), _) => Ok(not_modified(&tag)),
-            (request_index::Answer::Document(document, tag), settled) => {
+            .await?;
+        match answer {
+            request_index::Answer::Unchanged(tag) => Ok(not_modified(&tag)),
+            request_index::Answer::Document(document, tag) => {
+                let (document, settled) = self.initiator_frames(document).await?;
                 let mut response = axum::Json(document).into_response();
                 // Neither frames left for a later answer nor a wait that
                 // ran out may be cached behind a 304.
@@ -207,6 +200,22 @@ impl App {
                 Ok(response)
             }
         }
+    }
+    /// Resolves the rows' initiating frames, and says whether every one of them
+    /// is settled. It can read sources for a second, so the request index is
+    /// free again before it starts. Answers take turns before they take a reader
+    /// slot: the next one finds what the last one read.
+    async fn initiator_frames(&self, mut document: Value) -> Result<(Value, bool)> {
+        if !InitiatorFrames::wanted(&document) {
+            return Ok((document, true));
+        }
+        let mut frames = self.initiator_frames.clone().lock_owned().await;
+        let root = self.options.artifacts.clone();
+        self.blocking(move || {
+            let settled = frames.resolve(&mut document, &root);
+            Ok((document, settled))
+        })
+        .await
     }
     pub(super) async fn backend_map_route(
         &self,

@@ -8,8 +8,8 @@ use super::{
     refusals::stale_message,
     running::{Running, RunningSlot},
     wire::{
-        MAGIC, ResponseHeader, VERSION, answer_deadline, read_moving, stalled, timed_out,
-        write_moving,
+        LATE_WAIT, MAGIC, ResponseHeader, VERSION, answer_deadline, no_answer, read_head,
+        read_moving, stalled, still_waiting, write_moving,
     },
 };
 use crate::error::{Cause, Code, Error, Reason, Result};
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
 use tempfile::TempDir;
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     process::{ChildStdin, ChildStdout},
     sync::Mutex,
 };
@@ -27,6 +27,16 @@ pub(super) enum ConsoleDir {
     // Only the short transport directory is owned here. The capture keeps its
     // binding file and evidence directory when this console is retired.
     Live(TempDir),
+}
+
+// A request sent whole whose answer had not begun when its deadline passed.
+// The browser answers a listing only once every page described itself, and a
+// page does not while a dialog is open or while one of its scripts keeps
+// running. The answer still comes, whole and in turn, so the pipe is not
+// ambiguous: it is read and dropped before the next request.
+pub(super) struct Late {
+    request: u64,
+    operation: u16,
 }
 
 pub(super) struct Session {
@@ -43,6 +53,7 @@ pub(super) struct Session {
     pub(super) directory: ConsoleDir,
     pub(super) next_request: u64,
     pub(super) poisoned: bool,
+    pub(super) late: Option<Late>,
     pub(super) live: bool,
     pub(super) live_target: Option<u64>,
     // The selected document that a listing or the browser reported gone. It
@@ -125,13 +136,19 @@ impl Session {
         }
         listing["document_source"] = json!("live_capture");
         listing["binding_id"] = json!(self.binding_id);
+        self.listing = listing;
+        Ok(self.last_listing())
+    }
+    // The last listing, with the selection as it is now.
+    pub(super) fn last_listing(&self) -> Value {
+        let mut listing = self.listing.clone();
+        listing["session_id"] = json!(self.id);
         listing["selected_target_id"] = self
             .live_target
             .map(|target| json!(target.to_string()))
             .unwrap_or(Value::Null);
         listing["selection"] = self.selection();
-        self.listing = listing.clone();
-        Ok(listing)
+        listing
     }
     pub(super) fn selection(&self) -> Value {
         match (self.live_target, self.stale_target) {
@@ -145,8 +162,10 @@ impl Session {
         // Watch rules outlive a listing's agent rebind, so Stop disarms them.
         // The browser forgets a kept scope on any unwatch, even one whose
         // document is gone, so the document it was armed from serves.
-        let armed = self.watch.take().map(|(target, _)| target);
-        let kept = self.kept.take().map(|(target, _)| target);
+        // Each is forgotten only once the browser confirmed it: a Stop that a
+        // page held up is sent again.
+        let armed = self.watch.as_ref().map(|(target, _)| *target);
+        let kept = self.kept.as_ref().map(|(target, _)| *target);
         if let Some(target) = armed.or(kept) {
             let result = self
                 .exchange(3, target, r#"{"operation":"unwatch"}"#)
@@ -156,6 +175,8 @@ impl Session {
                     "Watch rules were not confirmed disarmed; restart the capture binding",
                 ));
             }
+            self.watch = None;
+            self.kept = None;
         }
         // Clear only documents used by this console connection. Stale native
         // IDs fail closed; never find a replacement document for cleanup.
@@ -182,6 +203,7 @@ impl Session {
                 Ok(())
             }
             Ok(_) => Err(Error::conflict(DOCUMENT_START_UNCONFIRMED)),
+            Err(error) if self.late.is_some() => Err(error),
             Err(error) => {
                 Err(Error::conflict(DOCUMENT_START_UNCONFIRMED).with_reason(error.reason))
             }
@@ -195,11 +217,43 @@ impl Session {
     ) -> Result<Value> {
         self.exchange_running(operation, target, source, None).await
     }
+    // Reads and drops the answer still owed for an earlier request. Until it
+    // came nothing else is sent, since the browser takes one request at a time.
+    async fn settle_late(&mut self) -> Result<()> {
+        let Some(late) = self.late.take() else {
+            return Ok(());
+        };
+        self.poisoned = true;
+        let Some(head) = read_head(&mut self.output, LATE_WAIT).await? else {
+            self.late = Some(late);
+            self.poisoned = false;
+            return Err(still_waiting());
+        };
+        let parsed = ResponseHeader::parse(&head, late.request, late.operation)?;
+        let payload = read_moving(&mut self.output, parsed.bytes).await?;
+        let value = parsed.value(&payload, &self.id)?;
+        self.learn(late.operation, &value);
+        self.poisoned = false;
+        Ok(())
+    }
+    // What any answer of the browser says about this connection.
+    fn learn(&mut self, operation: u16, answer: &Value) {
+        if operation == 1 {
+            self.document_start = answer["document_start_supported"] == json!(true);
+        }
+        // Every document-start reply, including a refusal, lists what is armed.
+        if operation == 4
+            && let Some(scripts) = answer["document_start"]["scripts"].as_array()
+        {
+            self.document_start_armed = !scripts.is_empty();
+        }
+    }
     // Commands (operations 2 and 3) run in the page until they return or are
     // stopped, so their answer is awaited for as long, and `running` registers
     // them for `interrupt`. Listings and document-start operations are browser
-    // work, so their answer must start within a short deadline. Either way a
-    // record of any size moves for as long as it keeps moving.
+    // work, so their answer must start within a short deadline, past which it
+    // is `late` and the connection stays. Either way a record of any size
+    // moves for as long as it keeps moving.
     pub(super) async fn exchange_running(
         &mut self,
         operation: u16,
@@ -207,6 +261,7 @@ impl Session {
         source: &str,
         running: Option<(&RunningSlot, Value)>,
     ) -> Result<Value> {
+        self.settle_late().await?;
         // If the HTTP future is cancelled mid-exchange, the session stays
         // poisoned. Never retry an expression or reuse an ambiguous pipe.
         self.poisoned = true;
@@ -241,18 +296,14 @@ impl Session {
             write_moving(&mut input, source.as_bytes()).await?;
             stalled(input.flush()).await??;
             drop(input);
-            let mut response = [0u8; 32];
-            match answer {
-                Some(deadline) => tokio::time::timeout(deadline, self.output.read_exact(&mut response))
-                    .await
-                    .map_err(|_| timed_out())??,
-                None => self.output.read_exact(&mut response).await?,
+            let Some(response) = read_head(&mut self.output, answer).await? else {
+                return Ok(None);
             };
             let parsed = ResponseHeader::parse(&response, id, operation)?;
             let payload = read_moving(&mut self.output, parsed.bytes).await?;
             let mut value = parsed.value(&payload, &self.id)?;
             if parsed.kind == 11 { value["request_id"] = json!(id.to_string()); }
-            Ok(value)
+            Ok(Some(value))
         }.await
           .map_err(|mut e: Error| {
               if e.status == 500 { e.message = "Native browser or console disconnected; rebuild Brave with native console support".to_owned(); }
@@ -263,15 +314,14 @@ impl Session {
               e
           })?;
         self.poisoned = false;
-        if operation == 1 {
-            self.document_start = result["document_start_supported"] == json!(true);
-        }
-        // Every document-start reply, including a refusal, lists what is armed.
-        if operation == 4
-            && let Some(scripts) = result["document_start"]["scripts"].as_array()
-        {
-            self.document_start_armed = !scripts.is_empty();
-        }
+        let Some(result) = result else {
+            self.late = Some(Late {
+                request: id,
+                operation,
+            });
+            return Err(no_answer(operation));
+        };
+        self.learn(operation, &result);
         Ok(result)
     }
 }

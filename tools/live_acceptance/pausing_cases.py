@@ -24,6 +24,8 @@ QUICK_SECONDS = 1.5
 HEAP_BYTES = 256 * 65536
 MANY = 10000
 SHOWN_HALF = "\ufffd"
+# The page and the frame of a tab whose document is a child frame's.
+IN_A_FRAME = ("parent.html", "child")
 
 
 def text(row: dict | None) -> str:
@@ -64,7 +66,7 @@ def ways(fx: Fixture) -> list[Way]:
 
 def leave(api: Api, fx: Fixture, way: Way, number: int) -> dict:
     query = f"leave&{number}"
-    tab = Tab(api, fx, query, *(("parent.html", "child") if way.child else ()))
+    tab = Tab(api, fx, query, *IN_A_FRAME if way.child else ())
     pause = tab.stop()
     then = f"pausing:open:{query}" if way.reloads else way.then
     loads = len(fx.beacons(then))
@@ -263,7 +265,7 @@ def look_untouched(tab: Tab) -> dict:
     ran = tab.evaluate(pause["lease_id"], "ran")
     tab.ask("pause_on_exceptions", mode="none", confirm_pause=True)
     return {"stopped": True, "thrown": text(pause.get("exception")), "hidden": text(rows.get("hidden")),
-            "behind": text(rows.get("behind")), "stack": (opened["rows"].get("stack") or {}).get("kind"),
+            "behind": text(rows.get("behind")), "stored": text(rows.get("stored")), "stack": (opened["rows"].get("stack") or {}).get("kind"),
             "ran": text(ran.get("value"))}
 
 
@@ -272,7 +274,8 @@ def judge_untouched(seen: dict) -> list[str]:
         return ["no pause was reported"]
     problems = unlike("how often the page's own code ran", seen["ran"], "0")
     for name, starts in (("thrown", "Error: kept\n    at "), ("hidden", "Error: [message not read]\n    at "),
-                         ("behind", "Error [name not read]: kept\n    at ")):
+                         ("behind", "Error [name not read]: kept\n    at "),
+                         ("stored", "[name not read]: [message not read]\n    at ")):
         if not seen[name].startswith(starts):
             problems.append(f"{name} reads {seen[name][:60]!r}, expected {starts!r}")
     return problems + unlike("the kind of an Error's stack", seen["stack"], "accessor")
@@ -371,6 +374,39 @@ def judge_let_go(seen: dict) -> list[str]:
             + unlike("replaced_document names the first page", seen["from"], True))
 
 
+def look_taken_back(tab: Tab) -> dict:
+    """A pause that waits for a quiet frame, while its parent runs a timer and is stopped each time."""
+    def stops() -> int:
+        # A record is there about a second after its stop.
+        time.sleep(2)
+        return len(tab.api.events("debugger_paused"))
+
+    tab.ask("set_breakpoint", url=f"{tab.fx.origin}/pausing/cases.js", line=line("idle"), column=0,
+            confirm_pause=True)
+    before = stops()
+    tab.act("pause", confirm_pause=True)
+    waited, during = tab.state().get("pause_pending"), stops()
+    answer = tab.ask("resume")
+    waits, after = tab.state().get("pause_pending"), stops()
+    later = stops()
+    tab.fx.release("pausing:quiet")
+    pause = tab.paused() or {}
+    return {"waited": waited, "beside": during - before, "status": answer["status"], "resumed": answer.get("resumed"),
+            "waits": waits, "afterwards": later - after, "reason": pause.get("reason"),
+            "line": (pause.get("frames") or [{}])[0].get("line")}
+
+
+def judge_taken_back(seen: dict) -> list[str]:
+    problems = unlike("pause_pending after the pause", seen["waited"], True)
+    if not seen["beside"]:
+        problems.append("the busy parent was never stopped, so nothing waited beside it")
+    problems += unlike("a resume without a lease", (seen["status"], seen["resumed"]), ("ok", False))
+    problems += unlike("pause_pending afterwards", seen["waits"], False)
+    problems += unlike("the parent's stops afterwards", seen["afterwards"], 0)
+    # A pause that still waited would stop the frame earlier, in the code that calls the function.
+    return problems + unlike("the frame's first stop", (seen["reason"], seen["line"]), ("breakpoint", line("idle")))
+
+
 @dataclass(frozen=True)
 class Case:
     # The page's function, and with a `&` what else its address holds.
@@ -379,6 +415,8 @@ class Case:
     look: Callable[[Tab], dict]
     judge: Callable[[dict], list[str]]
     passed: str
+    # The document is a frame of `parent.html`.
+    child: bool = False
 
 
 # The three an older browser lost its page over come last.
@@ -401,6 +439,8 @@ CASES = [
          "each refusal says why, and the breakpoint by URL stopped"),
     Case("idle&let-go", "a release and a second selection", look_let_go, judge_let_go,
          "the release says that it let the page go on, and the state names the page that was replaced"),
+    Case("idle&quiet", "a waiting pause that is taken back", look_taken_back, judge_taken_back,
+         "its busy parent is let alone from then on, and the breakpoint still stops the frame", child=True),
     Case("name", "a stop in a function whose name is no Unicode text", look_name, judge_name,
          "the pause was reported, its half counted, and resume let the page go on"),
     Case("thrown", "a thrown value that is no Unicode text", look_thrown, judge_thrown,
@@ -410,22 +450,54 @@ CASES = [
 ]
 
 
-# Questions to a page that cannot answer --------------------------------------------
+# Questions to a page in the middle of something -------------------------------------
 
 
-def look_unanswered(tab: Tab, what: str) -> dict:
-    """The states read while the page's thread stands in a loop or a dialog."""
+def begin(tab: Tab, what: str) -> None:
+    """Lets the page go into its loop or its dialog."""
     tab.fx.release(f"pausing:{what}")
     if tab.fx.wait_beacons([f"pausing:holding:{what}"], 20):
         raise ApiError(200, "no_page", f"the page never began its {what}")
     time.sleep(0.5)
-    reads = []
-    for _ in range(3):
-        started = time.monotonic()
-        state = tab.state()
-        reads.append({"seconds": round(time.monotonic() - started, 2), "availability": state.get("availability"),
-                      "renderer": state.get("renderer"), "document": bool(state.get("document"))})
-    return {"reads": reads}
+
+
+def read_state(tab: Tab) -> dict:
+    started = time.monotonic()
+    state = tab.state()
+    return {"seconds": round(time.monotonic() - started, 2), "availability": state.get("availability"),
+            "renderer": state.get("renderer"), "document": bool(state.get("document"))}
+
+
+def look_loop(tab: Tab) -> dict:
+    """Commands to a page in one script of six seconds, which V8 runs between two of its steps."""
+    script = tab.script()
+    begin(tab, "busy")
+    read = read_state(tab)
+    placed = tab.ask("set_breakpoint", script_id=script, line=line("idle"), column=0, confirm_pause=True)
+    asked = tab.ask("pause", confirm_pause=True)
+    pause = tab.paused() or {}
+    resumed = tab.ask("resume", lease_id=pause["lease_id"])["status"] if pause else None
+    then = tab.paused(other_than=pause.get("lease_id")) or {}
+    return {"read": read, "placed": [placed["status"], placed["seconds"]], "asked": [asked["status"], asked["seconds"]],
+            "line": (pause.get("frames") or [{}])[0].get("line"), "resumed": resumed, "then": then.get("reason")}
+
+
+def judge_loop(seen: dict) -> list[str]:
+    read = seen["read"]
+    told = (read["availability"], read["renderer"], read["document"])
+    problems = unlike("the state in the loop", told, ("available", "answering", True))
+    for name, (status, seconds) in (("the state", ("ok", read["seconds"])), ("a breakpoint", seen["placed"]),
+                                    ("a pause", seen["asked"])):
+        if status != "ok" or seconds > QUICK_SECONDS:
+            problems.append(f"{name} in the loop: {status} after {seconds} s")
+    problems += unlike("the line it stopped at", seen["line"], line("busy")) + unlike("resume", seen["resumed"], "ok")
+    return problems + unlike("the next stop, at the breakpoint", seen["then"], "breakpoint")
+
+
+def look_unanswered(tab: Tab, what: str) -> dict:
+    """The states read while the page's thread stands in a dialog, where no command reaches it."""
+    begin(tab, what)
+    return {"reads": [read_state(tab) for _ in range(3)]}
 
 
 def judge_unanswered(seen: dict) -> list[str]:
@@ -511,6 +583,44 @@ def judge_removed(seen: dict) -> list[str]:
     return problems + unlike("6 * 7 in its parent", seen["then"], "42")
 
 
+def look_held(api: Api, fx: Fixture) -> dict:
+    """Disconnect, which clears the Console in its page, while a request of the page holds that page's thread."""
+    api.open_url(fx.origin + "/pausing/case.html?idle&held")
+    fx.wait_beacons(["pausing:open:idle&held"], 60)
+    target = str(document_at(api, "/pausing/case.html?idle&held"))
+    console = Console(api, target)
+    console.evaluate("6 * 7")
+    fx.release("pausing:held")
+    fx.wait_beacons(["pausing:holding:held"], 20)
+    time.sleep(0.5)
+
+    def disconnect() -> str:
+        try:
+            console.stop()
+        except ApiError as error:
+            return f"HTTP {error.status}"
+        return "ok"
+
+    seen = {"held": disconnect()}
+    started = time.monotonic()
+    listed = wait_until(lambda: (state := api.get("/api/native-console")) and not state.get("busy") and state, 20, 0.5)
+    seen |= {"listed": (listed or {}).get("binding_state"), "seconds": round(time.monotonic() - started, 1)}
+    fx.release("pausing:free")
+    seen["free"] = wait_until(lambda: disconnect() == "ok", 20, 0.5)
+    again = Console(api, target)
+    seen["then"] = text(again.evaluate("6 * 7"))
+    again.stop()
+    return seen
+
+
+def judge_held(seen: dict) -> list[str]:
+    # `ok` would mean that the page was never held.
+    problems = unlike("Disconnect while the page is held", seen["held"], "HTTP 408")
+    if seen["listed"] != "connected":
+        problems.append(f"the Console was {seen['listed'] or 'busy'} after {seen['seconds']} s, with the page held")
+    return problems + unlike("Disconnect afterwards", seen["free"], True) + unlike("6 * 7", seen["then"], "42")
+
+
 CONSOLE_TEXTS = {"new Map([['a', 1]])": "Map(1)", "new Set([5])": "Set(1)", "/ab/g": "/ab/g",
                  "new TypeError('tt')": "TypeError: tt"}
 
@@ -549,8 +659,8 @@ def attempt(report: Report, issue: str, title: str, look: Callable[[], dict],
     report.check(issue, title, judge(seen), passed)
 
 
-def on_a_tab(api: Api, fx: Fixture, page: str, look: Callable[[Tab], dict]) -> dict:
-    tab = Tab(api, fx, page)
+def on_a_tab(api: Api, fx: Fixture, page: str, look: Callable[[Tab], dict], child: bool = False) -> dict:
+    tab = Tab(api, fx, page, *IN_A_FRAME if child else ())
     try:
         return look(tab)
     finally:
@@ -561,14 +671,14 @@ def check(report: Report, issue: str, api: Api, fx: Fixture) -> None:
     attempt(report, issue, "Console values", lambda: look_console(api, fx), judge_console,
             "each says what it is, and a Map opens to its entries")
     for case in CASES:
-        attempt(report, issue, case.title, lambda case=case: on_a_tab(api, fx, case.page, case.look), case.judge,
-                case.passed)
+        attempt(report, issue, case.title, lambda case=case: on_a_tab(api, fx, case.page, case.look, case.child),
+                case.judge, case.passed)
     for number, way in enumerate(ways(fx), 1):
         attempt(report, issue, f"{way.name} while paused", lambda way=way, number=number: leave(api, fx, way, number),
                 judge_leave, "the page ran before it went, and nothing of it is held")
-    attempt(report, issue, "the state of a page in a loop",
-            lambda: on_a_tab(api, fx, "idle&busy", lambda tab: look_unanswered(tab, "busy")), judge_unanswered,
-            "it says at once that the page does not answer, and keeps its selection")
+    attempt(report, issue, "commands in the middle of a six second loop",
+            lambda: on_a_tab(api, fx, "idle&busy", look_loop), judge_loop,
+            "each answered at once, the pause stopped the loop itself, and the breakpoint was met after it")
     # Only a person or an action with Accessibility can close the dialog, so little comes after it.
     attempt(report, issue, "the state of a page behind a dialog",
             lambda: on_a_tab(api, fx, "idle&dialog", lambda tab: look_unanswered(tab, "dialog")), judge_unanswered,
@@ -582,3 +692,5 @@ def check(report: Report, issue: str, api: Api, fx: Fixture) -> None:
             f"every listing answered while a page opened itself {AGAIN} times, and a command ran afterwards")
     attempt(report, issue, "a command that removes its own frame", lambda: look_removed(api, fx), judge_removed,
             "it ended, and the Console went on in the parent")
+    attempt(report, issue, "a Console whose page does not answer", lambda: look_held(api, fx), judge_held,
+            "the browser answered for the page and listed again, and Disconnect worked once the page was free")

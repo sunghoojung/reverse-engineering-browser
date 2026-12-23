@@ -77,7 +77,7 @@ class Browser:
                  errors: dict[str, str] | None = None) -> None:
         self.stop, self.objects, self.values = stop, objects or {}, values or {}
         self.errors, self.breakpoints, self.misfits = errors or {}, [], []
-        self.selected, self.replaced = "5", None
+        self.selected, self.replaced, self.pending = "5", None, False
 
     def give(self, answer: dict, schema: str, required: bool = True) -> dict:
         rules = dict(SCHEMAS[schema])
@@ -91,7 +91,7 @@ class Browser:
         assert path == "/api/native-debugger", path
         state = {"availability": "available", "renderer": "answering", "pause": self.stop,
                  "document": {"target_id": self.selected, "frame": "top"}, "replaced_document": self.replaced,
-                 "paused": self.stop is not None, "breakpoints": self.breakpoints}
+                 "paused": self.stop is not None, "breakpoints": self.breakpoints, "pause_pending": self.pending}
         return self.give(state, "NativeDebuggerState", False)
 
     def post(self, path: str, body: dict) -> dict:
@@ -144,12 +144,58 @@ class Browser:
                                "total": found.get("total", len(rows)), "items": rows}}
 
 
+class Quiet(Browser):
+    """A frame that runs nothing until it is released, beside a parent whose every script a waiting pause stops."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.stops = 0
+
+    def events(self, _types: str) -> list[dict]:
+        self.stops += 40 if self.pending else 0
+        return [{}] * self.stops
+
+    def pause(self, _body: dict) -> dict:
+        self.pending = True
+        return {}
+
+    def resume(self, body: dict) -> dict:
+        if "lease_id" in body or not self.pending:
+            return {"status": "not_paused"}
+        self.pending = False
+        return {"reason": "The waiting pause was taken back. The page had not stopped."}
+
+    def release(self, name: str) -> None:
+        assert name == "pausing:quiet", name
+        self.stop = pause(frame(0, "idle", LOCAL, line=line("idle")), reason="pause" if self.pending else "breakpoint")
+        self.pending = False
+
+
+class Loop(Browser):
+    """A page in a long script, which a pause stops where it is, and which meets its breakpoint afterwards."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+
+    def release(self, name: str) -> None:
+        assert name == "pausing:busy", name
+
+    def pause(self, _body: dict) -> dict:
+        self.stop = pause(frame(0, "", LOCAL, line=line("busy")), reason="pause")
+        return {}
+
+    def resume(self, _body: dict) -> dict:
+        self.stop = pause(frame(0, "idle", LOCAL, line=line("idle")), lease_id="10")
+        return {"paused": False, "resumed": True}
+
+
 class Held(Tab):
     """A tab on the stand-in, whose script is known and whose page runs once it is resumed."""
 
     def __init__(self, browser: Browser, target: str = "5") -> None:
         self.api, self.target, self.case, self.query = browser, target, "gone", "gone"
-        self.fx = type("Fixture", (), {"origin": "http://127.0.0.1"})()
+        self.fx = type("Fixture", (), {"origin": "http://127.0.0.1", "wait_beacons": lambda *_: set(),
+                                       "release": lambda _, name: browser.release(name)})()
 
     def script(self) -> int:
         return 7
@@ -196,6 +242,7 @@ CONTRACT = {
         "Error: kept\n    at Object.untouched", "error", "4", uncaught=False)), {
         **scope(row("hidden", "Error: [message not read]\n    at Object.untouched", "error", "5"),
                 row("behind", "Error [name not read]: kept\n    at Object.untouched", "error", "6"),
+                row("stored", "[name not read]: [message not read]\n    at Object.untouched", "error", "7"),
                 row("thrown", "Error: kept\n    at Object.untouched", "error", "4")),
         "4": {"rows": [row("stack", "(getter)", "accessor"), row("message", "kept")]}},
         {"ran": value("0", "number")}),
@@ -204,6 +251,7 @@ CONTRACT = {
         "4": {"rows": [row("early", "1", "number"), row(
             "later", "(not available: ReferenceError: later is not defined)", "unavailable")]}}),
     "idle&let-go": Browser(pause(frame(0, "idle", LOCAL))),
+    "idle&quiet": Quiet(),
     "deep": Browser(pause(frame(0, "deep", LOCAL), recorded=302), {"4": {"rows": [row("deep", "1", "number")]}},
                     {"({deep: 1})": value("Object", "object", "4")}),
     "waited": Browser(pause(frame(0, "waited", LOCAL), async_frames=1, async_stack=[
@@ -231,12 +279,14 @@ OLDER = {
     "contents": ({"map": {}, "set": {}, "settled": {}, "holder": {"open": "1"}},
                  "holder has None as #secret"),
     "locals": ({"rows": []}, "the locals is []"),
-    "untouched": ({"stopped": True, "thrown": "None", "hidden": "Error", "behind": "3: kept", "stack": "string",
-                   "ran": "4"}, "how often the page's own code ran is '4'"),
+    "untouched": ({"stopped": True, "thrown": "None", "hidden": "Error", "behind": "3: kept", "stored": "Error",
+                   "stack": "string", "ran": "5"}, "how often the page's own code ran is '5'"),
     # At another stop, since it takes no URL. It could not open the module at all.
     "exports": ({"stopped": True, "early": None, "later": None}, "the kind of the one that did not is None"),
     "idle&let-go": ({"stopped": True, "resumed": False, "runs": True, "holds": True, "from": False},
                     "resumed of a release while paused is False"),
+    "idle&quiet": ({"waited": None, "beside": 1, "status": "not_paused", "resumed": False, "waits": None,
+                    "afterwards": 0, "reason": None, "line": None}, "a resume without a lease is ('not_paused', False)"),
     "deep": ({"frames": 302, "object": False, "deep": "None"}, "an object can be opened is False"),
     "waited": ({"causes": [], "count": 0}, "0 async frames"),
     "idle&condition": ({"broken": ["ok", None], "unknown": ["invalid_input", None], "error": None,
@@ -256,7 +306,8 @@ class PausingCases(unittest.TestCase):
             with self.subTest(case.page):
                 browser, tab = CONTRACT[case.page], Held(CONTRACT[case.page])
                 tab.case = case.page.split("&")[0]
-                with mock.patch.object(cases, "Tab", lambda *_: self.taker(browser)):
+                with mock.patch.object(cases, "Tab", lambda *_: self.taker(browser)), \
+                        mock.patch.object(cases.time, "sleep"):
                     self.assertEqual(case.judge(case.look(tab)), [])
                 self.assertEqual(browser.misfits, [])
                 seen, problem = OLDER[case.page]
@@ -273,7 +324,7 @@ class PausingCases(unittest.TestCase):
         # Two of them stop at what they throw, and one in a module.
         marks = [case.page.split("&")[0] for case in cases.CASES
                  if case.page not in ("thrown", "untouched", "exports")]
-        marks = sorted({*marks, "leave"})
+        marks = sorted({*marks, "leave", "busy"})
         lines = PAGE_SCRIPT.split("\n")
         for mark in marks:
             with self.subTest(mark):
@@ -292,6 +343,27 @@ class PausingCases(unittest.TestCase):
         unread = {**left, "availability": "unknown", "document": True, "paused": None}
         self.assertEqual(len(cases.judge_leave(unread)), 3)
 
+    def test_a_pause_that_still_waits_is_no_pause_taken_back(self):
+        seen = {"waited": True, "beside": 80, "status": "ok", "resumed": False, "waits": False, "afterwards": 0,
+                "reason": "breakpoint", "line": line("idle")}
+        self.assertEqual(cases.judge_taken_back(seen), [])
+        # The answer alone proves nothing: V8 went on stopping the parent, and then the frame before its breakpoint.
+        worse = {**seen, "afterwards": 40, "reason": "pause", "line": line("busy")}
+        self.assertEqual(len(cases.judge_taken_back(worse)), 2)
+        self.assertEqual(len(cases.judge_taken_back({**seen, "beside": 0})), 1)
+
+    def test_a_page_in_a_loop_takes_commands(self):
+        browser = Loop()
+        with mock.patch.object(cases.time, "sleep"):
+            seen = cases.look_loop(Held(browser))
+        self.assertEqual((cases.judge_loop(seen), browser.misfits), ([], []))
+        # Commands that had waited for the end of the script.
+        late = {**seen, "read": {**seen["read"], "renderer": "not_answering"}, "asked": ["ok", 5.1],
+                "line": line("idle")}
+        self.assertEqual(len(cases.judge_loop(late)), 3)
+        unknown = {**seen, "placed": ["command_outcome_unknown", 2.0], "line": None, "resumed": None, "then": None}
+        self.assertEqual(len(cases.judge_loop(unknown)), 4)
+
     def test_a_page_that_cannot_answer_is_said_to_be_one_at_once(self):
         read = {"seconds": 0.6, "availability": "available", "renderer": "not_answering", "document": True}
         self.assertEqual(cases.judge_unanswered({"reads": [read] * 3}), [])
@@ -306,6 +378,13 @@ class PausingCases(unittest.TestCase):
             "the Console was lost after 400 listings: gone", "a listing took 6.0 s", "6 * 7 is 'None', expected '42'"])
         self.assertEqual(cases.judge_removed({"status": "stale_target", "seconds": 0.1, "then": "42"}), [])
         self.assertEqual(len(cases.judge_removed({"status": "timed_out", "seconds": 7.0, "then": "None"})), 2)
+        held = {"held": "HTTP 408", "listed": "connected", "seconds": 6.5, "free": True, "then": "42"}
+        self.assertEqual(cases.judge_held(held), [])
+        # The older browser gets no Stop, so it is waited for and keeps its connection.
+        self.assertEqual(cases.judge_held({**held, "listed": None, "seconds": 20.6}),
+                         ["the Console was busy after 20.6 s, with the page held"])
+        self.assertEqual(len(cases.judge_held({"held": "HTTP 408", "listed": "lost", "seconds": 6.0, "free": None,
+                                               "then": "None"})), 3)
 
     def test_console_values_say_what_they_are(self):
         texts = {source: wanted for source, wanted in cases.CONSOLE_TEXTS.items()}

@@ -84,12 +84,13 @@ const cases = {
     const told = () => String(++ran);
     const hidden = Object.defineProperty(new Error('kept'), 'message', {get: told});
     const behind = Object.setPrototypeOf(new Error('kept'), new Proxy(Error.prototype, {get: told}));
+    const stored = Object.assign(new Error('kept'), {name: {toString: told}, message: {toString: told}});
     const thrown = new Error('kept');
     Error.prepareStackTrace = told;
     try {
       throw thrown;
     } catch {
-      return [hidden, behind, ran];
+      return [hidden, behind, stored, ran];
     } finally {
       delete Error.prepareStackTrace;
     }
@@ -113,7 +114,8 @@ const cases = {
 const [name] = location.search.slice(1).split('&');
 let rounds = 0;
 REB.beacon('pausing:open:' + location.search.slice(1));
-setInterval(() => {
+// A quiet page runs nothing until it is released, so a pause of it has to wait.
+if (!location.search.endsWith('quiet')) setInterval(() => {
   rounds++;
   cases[name]();
   if (rounds % 5 === 0) REB.beacon('pausing:beat:' + location.search.slice(1), rounds);
@@ -123,8 +125,17 @@ async function hold(what, work) {
   await REB.beacon('pausing:holding:' + what);
   work();
 }
-hold('busy', () => { for (const end = performance.now() + 6000; performance.now() < end;); });
+hold('busy', () => {
+  for (const end = performance.now() + 6000; performance.now() < end;);  // @busy
+});
 hold('dialog', () => alert('pausing'));
+// Waits outside JavaScript, where nothing can interrupt it.
+hold('held', () => {
+  const free = new XMLHttpRequest();
+  free.open('GET', '/__wait?k=pausing:free&t=90', false);
+  free.send();
+});
+hold('quiet', () => cases[name]());
 """
 # A module that never gets to its second export, and shows its namespace meanwhile.
 LATE = """import * as self from '/pausing/late.js';
@@ -137,7 +148,9 @@ await new Promise(() => {});
 export const later = 2;
 """
 PAGE = document("pausing case", '<script src="/pausing/cases.js"></script>')
+# Beside a quiet frame the parent keeps the thread busy, as an advertisement or a clock does.
 PARENT = document("pausing parent", "<script>REB.beacon('pausing:parent:' + location.search.slice(1));"
+                                    "if (location.search.endsWith('quiet')) setInterval(() => performance.now(), 20);"
                                     "document.write('<iframe src=\"/pausing/case.html' + location.search + '\">"
                                     "</iframe>');</script>")
 # Opens itself again, each time a new document, as a page behind a redirect chain does.

@@ -302,8 +302,10 @@ frame after it. A reader must refuse a 1 there.
 
 The route and the caller's offset must agree with the bytecode the caller is
 parked at, and a reader checks it: a direct entry (0) comes from a call
-bytecode (a name that starts with `Call` and is not `CallRuntime`,
-`CallJSRuntime` or `CallIntrinsic`). An entry from Wasm (3) names no caller
+bytecode (a name that starts with `Call` and is not `CallRuntime` or
+`CallRuntimeForPair`). `CallJSRuntime` is one: V8 calls `Reflect.apply` with it
+for a call with more than one spread, `f(...a, ...b)`, and `Reflect.apply` hands
+its frame to the function. An entry from Wasm (3) names no caller
 offset: the stream names where the JavaScript frame below the Wasm frames is
 parked in the `wasm_enter` that began them, which a stream that covers Wasm
 (coverage bit 1) holds. A reader of JavaScript records alone knows only that the

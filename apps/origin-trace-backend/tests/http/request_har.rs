@@ -677,5 +677,9 @@ async fn every_entry_has_an_absolute_url_that_claims_no_more_than_was_recorded()
     assert_eq!(redirect["redirectURL"], "unknown://two.test");
     // The backend map does not take the URL of a bare host for the path `/`.
     let map: Value = server.get("/api/backend-map").await.json().await.unwrap();
-    assert_eq!(map["coverage"]["entries_with_urls"], 2, "{}", map["coverage"]);
+    assert_eq!(
+        map["coverage"]["entries_with_urls"], 2,
+        "{}",
+        map["coverage"]
+    );
 }

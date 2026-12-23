@@ -261,8 +261,10 @@ Operation `get_requests`, read-only for MCP (`analysis` effect).
 | `locate` | At most 4 row IDs; `located` maps each to its position, or null |
 
 Ties and rows without a sort value keep capture order; rows without a value sort
-last in both directions. Text keys compare case-folded, then exactly. `time`
-compares the displayed microseconds.
+last in both directions. Text keys compare case-folded, then exactly, each by
+Unicode code point, so the order is the same in every language; the domains of
+`facets.domains` compare exactly. Traffic keeps this order for the rows it lists
+before the index answers. `time` compares the displayed microseconds.
 
 `q` is lowercased and split on whitespace. A word `key:value` with a key below
 and a valid value is a token; `-` before it negates it. Any other word starting

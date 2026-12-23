@@ -344,7 +344,8 @@ pub(super) fn matching(query: &RequestQuery, through: usize) -> Condition {
 }
 
 /// Nulls last in either direction, then capture order; text compares
-/// case-folded first, then exactly, as a locale collation would.
+/// case-folded first, then exactly, by code point: `trafficTextOrder` of the
+/// page is the same order.
 pub(super) fn order(sort: &str, descending: bool) -> String {
     let direction = if descending { "DESC" } else { "ASC" };
     let numeric = |column: &str| format!("{column} IS NULL, {column} {direction}, r.ordinal");

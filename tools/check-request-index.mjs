@@ -15,7 +15,7 @@ const view = load(['apps/research-ui/count_text.js', 'apps/research-ui/evidence_
   'apps/research-ui/traffic_view_coverage.js', 'apps/research-ui/traffic_filter.js',
   'apps/research-ui/traffic_response.js', 'apps/research-ui/traffic_messages.js'], `trafficSortedRequests, trafficSearchRequests,
   trafficRequestDomain, trafficIndexRequest, trafficParseFilter, trafficApplyFilter, trafficBrowserInternal, trafficSizeCell, trafficWaterfall,
-  trafficInitiatorFrame, trafficStatusCell, trafficHeadersLostText, trafficHeadersLostTotal, responseBodyCase, trafficWatchText`);
+  trafficInitiatorFrame, trafficStatusCell, trafficHeadersLostText, trafficHeadersLostTotal, responseBodyCase, trafficWatchText, trafficTargetParts`);
 
 const model = requestsFromEvents(golden.events, 'live');
 // Tabs and the unresolved reason come from tab sets and links, as Traffic attaches them.
@@ -141,6 +141,9 @@ for (const [id, kind] of [['S1:R62:9', 'failed_before_response'], ['S1:R62:10', 
 }
 assert(golden.rows.some(row => row.response_body.earlier_snapshot?.artifact_id === '89'), 'a refused end keeps its newest snapshot');
 assert(golden.rows.some(row => row.response_body.snapshots_withheld), 'the fixture has a body whose snapshots were withheld');
+// The fixture's names sort differently in a language's order, so equal orders say both follow the contract's.
+const namesShown = view.trafficSortedRequests(model.filter(request => view.trafficRequestDomain(request) === 'names.example.test'), 'name').map(request => view.trafficTargetParts(request).name);
+assert.equal(namesShown.join(' '), '10.js 9.js a-b.js a.js a_b.js AB.js Ab.js ab.js B.js b.js z.js é.js ｚ.js 🙂.js', 'names by code point, folded first');
 for (const [sort, orders] of Object.entries(golden.orders)) {
   for (const [direction, sign] of [['asc', 1], ['desc', -1]]) {
     assert.deepEqual(orders[direction], view.trafficSortedRequests(model, sort, sign).map(request => request.id), `${sort} ${direction}`);

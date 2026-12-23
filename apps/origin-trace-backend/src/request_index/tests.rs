@@ -3,7 +3,7 @@
 use super::*;
 use crate::app::Query;
 use body_fixtures::response_bodies;
-use fixtures::{fixture, push_stack_rows, renderer_answered, sockets};
+use fixtures::{fixture, names, push_stack_rows, renderer_answered, sockets};
 use std::{fs, io::Write};
 
 mod blocked;
@@ -158,6 +158,7 @@ fn request_index_ui_parity_golden() {
     );
     sockets(&mut store);
     lost_starts::lost_starts(&mut store);
+    names(&mut store);
     write(&path, &store);
     let mut index = RequestIndex::new(&path);
     let mut document = page(&mut index, "limit=500");

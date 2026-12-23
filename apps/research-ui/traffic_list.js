@@ -134,7 +134,7 @@
         const domainCounts = new Map();
         for (const request of scoped) { const domain = requestDomain(request); domainCounts.set(domain, (domainCounts.get(domain) ?? 0) + 1); }
         return {total: state.requests.length, groups, scopedCount: scoped.length,
-          domains: [...domainCounts.keys()].sort((left, right) => left.localeCompare(right)).map(domain => [domain, domainCounts.get(domain)])};
+          domains: [...domainCounts.keys()].sort(trafficTextOrder).map(domain => [domain, domainCounts.get(domain)])};
       }
 
       function trafficIndexScopes(answer) {

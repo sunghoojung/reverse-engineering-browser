@@ -29,6 +29,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
+#include "brave/components/reverse_engineering_browser/browser/native_websocket_pump.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
@@ -495,6 +496,7 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 #include "websocket_test.h"
 
 #include "websocket_fixture.h"
+#include "websocket_pump_test.h"
 }  // namespace
 
 void NativeWasmExecutionOutcomes(reb::ArtifactReceiver& receiver) {
@@ -671,6 +673,7 @@ int main(int argc, char** argv) {
     RequestBodyPolicy(output);
     ResponseBodyLimits(receiver, output);
     WebSockets(output);
+    WebSocketPump();
     event_wire.flush();
     artifact_wire.flush();
     ack_wire.flush();

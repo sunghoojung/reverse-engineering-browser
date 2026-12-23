@@ -104,8 +104,10 @@ class NativeWebSocketCapture final {
                  bool clean,
                  std::uint16_t code,
                  std::string_view reason) noexcept;
-  // `disposition` names a refusal by the browser itself and is otherwise empty.
+  // `closer` is kNetwork, or kBrowser for a refusal by the browser itself, which
+  // `disposition` may name for the row's end.
   void OnFailed(std::uint64_t request_id,
+                NativeWebSocketCloser closer,
                 std::string_view message,
                 std::int32_t net_error,
                 std::uint16_t status_code,

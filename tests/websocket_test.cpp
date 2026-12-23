@@ -18,6 +18,7 @@
 #include "reb/event.hpp"
 #include "reb/tab_link.hpp"
 #include "reb/websocket.hpp"
+#include "request_child_check.hpp"
 
 namespace {
 
@@ -34,6 +35,9 @@ void Check(const bool condition, const std::string& message) {
 void Case(const std::string& name, const reb::EventRecord& event, const bool valid) {
   golden.emplace_back(name, event);
   Check(reb::IsValidEvent(event) == valid, name);
+  if (valid && event.header.request_id != 0) {
+    Check(reb_test::StaysRequestChild(event), name + ": the record stays a child of its request");
+  }
 }
 
 template <typename Core, typename Native>

@@ -314,6 +314,7 @@ void NativeWebSocketCapture::OnDropped(const std::uint64_t request_id,
 }
 
 void NativeWebSocketCapture::OnFailed(const std::uint64_t request_id,
+                                      const NativeWebSocketCloser closer,
                                       const std::string_view message,
                                       const std::int32_t net_error,
                                       const std::uint16_t status_code,
@@ -323,8 +324,7 @@ void NativeWebSocketCapture::OnFailed(const std::uint64_t request_id,
     return;
   }
   if (!connection->closer) {
-    connection->closer =
-        disposition.empty() ? NativeWebSocketCloser::kNetwork : NativeWebSocketCloser::kBrowser;
+    connection->closer = closer;
   }
   if (status_code != 0) {
     connection->status_code = status_code;

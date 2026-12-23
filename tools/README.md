@@ -102,6 +102,7 @@ holds:
 | `workers` | Two sessions, the second with `--js-dispatch-sites` for the interpreters the first one stored | #674: dedicated workers from every kind of source, two workers of one script, a terminated one, a shared and a service worker and two worklets each write their own dispatch records |
 | `accounts` | Wasm sampling with a time limit the session reaches | #672: kept, identity and omitted counts add up to the steps the page made; #660: the broker's stop record counts named gaps apart from queue drops |
 | `recorded` | `--complete-recording`, ended by quitting Brave | Two tabs with a worker, a Wasm module and a request each: every stream whole, the functions that ran and the step of the request read back |
+| `sockets` | Two sessions: a content one that reaches its time limit, and one without content | [WebSockets](../protocol/native-websocket-v1.md) on a server of our own, from a page, a dedicated, a shared and a service worker, and as a `WebSocketStream`: text, binary, an empty message, 3 MiB, 2,000 small ones, with and without compression; refused, never answered, closed by either side, dropped, gone with its frame, refused by the page's policy, and still open at the limit. Every message in order with its size on the wire, who ended each and how, and the handshake's headers |
 | `pausing` | `--native-debugger` | #434: a conditional breakpoint with its scopes, step and resume, and a requested pause beside a busy iframe named as requested |
 
 It drives each page with `session_action` `open_url` (a trusted click opens the

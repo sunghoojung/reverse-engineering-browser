@@ -332,6 +332,10 @@ void HeaderBlocks() {
   request.url = GURL("wss", "socket.test", "/stream");
   start(503);
   assert(AllValid() && Headers(Last(reb::NativeProbeType::kRequestHeaders)).state ==
+                           static_cast<std::uint8_t>(HeaderState::kCaptured));
+  request.url = GURL("ftp", "files.test", "/stream");
+  start(503);
+  assert(AllValid() && Headers(Last(reb::NativeProbeType::kRequestHeaders)).state ==
                            static_cast<std::uint8_t>(HeaderState::kNotCapturedUrl));
 
   // No session budget: distinct blocks far past what an older session's

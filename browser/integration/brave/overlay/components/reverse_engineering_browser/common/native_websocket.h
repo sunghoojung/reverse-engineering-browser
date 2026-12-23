@@ -29,6 +29,16 @@ inline constexpr std::uint16_t kNativeWebSocketPayloadVersion = 1;
 inline constexpr std::size_t kNativeWebSocketRecorderPayloadSize = 80;
 inline constexpr std::size_t kNativeWebSocketExtensionsBytes = 112;
 
+// Why a side closed a pipe of a connection that did not open, for the relay
+// between them (browser/native_websocket_relay.h). Neither the page nor the
+// network service reads a reason.
+// Brave's Shields refused it (Brave patch 0030).
+inline constexpr std::uint32_t kNativeWebSocketShieldsReason = 0x52454201;
+// The script closed or aborted it, or the browser's own check refused the
+// server, before it was open (Chromium patch 0078).
+inline constexpr std::uint32_t kNativeWebSocketPageCloseReason = 0x52454202;
+inline constexpr std::uint32_t kNativeWebSocketThrottleReason = 0x52454203;
+
 enum class NativeWebSocketDirection : std::uint8_t {
   kSent = 1,
   kReceived = 2,
@@ -121,14 +131,14 @@ struct NativeWebSocketSegmentSummary final {
 
 // websocket_closed (type 58): one per connection the browser was asked for.
 enum class NativeWebSocketCloser : std::uint8_t {
-  // The page called close() before a close frame from the server was seen.
+  // The page called close() before a close frame from the server was seen, or
+  // gave the connection up before it opened.
   kPage = 1,
   // The server sent a close frame first.
   kServer = 2,
   // The connection was lost, refused or broke the protocol.
   kNetwork = 3,
-  // The page, frame, worker or its process went away, or gave the connection up
-  // before it opened.
+  // The page, frame, worker or its process went away.
   kPageGone = 4,
   // The browser refused it: Shields, an extension or a policy.
   kBrowser = 5,

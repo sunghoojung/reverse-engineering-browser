@@ -245,7 +245,8 @@ $(BUILD_DIR)/tests/tab_link_test.o: CPPFLAGS += -Ibrowser/integration/brave/over
 $(TAB_LINK_TEST): $(BUILD_DIR)/tests/tab_link_test.o $(BUILD_DIR)/src/capture/event.o \
 	$(BUILD_DIR)/src/evidence/origin_trace.o
 $(BUILD_DIR)/tests/websocket_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
-$(WEBSOCKET_TEST): $(BUILD_DIR)/tests/websocket_test.o $(BUILD_DIR)/src/capture/event.o
+$(WEBSOCKET_TEST): $(BUILD_DIR)/tests/websocket_test.o $(BUILD_DIR)/src/capture/event.o \
+	$(BUILD_DIR)/src/evidence/origin_trace.o
 # Overlay producer and core consumer of request stack records and artifacts.
 $(BUILD_DIR)/tests/request_stack_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(REQUEST_STACK_TEST): $(BUILD_DIR)/tests/request_stack_test.o $(BUILD_DIR)/src/capture/event.o \

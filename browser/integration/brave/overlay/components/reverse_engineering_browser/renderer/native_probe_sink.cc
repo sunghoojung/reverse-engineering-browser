@@ -2940,7 +2940,8 @@ void NativeProbeSink::RecordRendererRequestCompleteSlow(
     const int port,
     const std::int32_t error_code,
     const std::int64_t encoded_data_length,
-    const std::int64_t decoded_body_length) noexcept {
+    const std::int64_t decoded_body_length,
+    const std::string_view disposition) noexcept {
   if (!emitter_.load(std::memory_order_acquire)) {
     return;
   }
@@ -2982,7 +2983,11 @@ void NativeProbeSink::RecordRendererRequestCompleteSlow(
   event.header.decoded_body_length = decoded_body_length;
   event.header.flags = request.flags;
   event.header.scheme_class = static_cast<std::uint8_t>(request.scheme_class);
-  SetPayload(event, error_code == 0 ? "completed" : "failed");
+  if (disposition.empty()) {
+    SetPayload(event, error_code == 0 ? "completed" : "failed");
+  } else {
+    SetPayload(event, disposition);
+  }
   static_cast<void>(emitter(event, config_generation));
 }
 

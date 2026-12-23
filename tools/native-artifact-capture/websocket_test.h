@@ -344,8 +344,9 @@ void SocketClosers() {
 
   const Socket refused = Socket::Connect(next++);
   capture.OnResponse(refused.id, Socket::Head(403, {{"X-Why", "closed"}}));
-  capture.OnFailed(refused.id, "Error during WebSocket handshake: Unexpected response code: 403",
-                   -320, 403, {});
+  capture.OnFailed(refused.id, reb::NativeWebSocketCloser::kNetwork,
+                   "Error during WebSocket handshake: Unexpected response code: 403", -320, 403,
+                   {});
   capture.Finish(refused.id);
   const auto closed = ClosedOf(refused);
   Check(closed.closer == 3 && closed.status_code == 403 && closed.net_error == -320 &&
@@ -355,11 +356,19 @@ void SocketClosers() {
         "The row of a refused handshake has its status");
 
   const Socket blocked = Socket::Connect(next++);
-  capture.OnFailed(blocked.id, "", -20, 0, "blocked_by_shields");
+  capture.OnFailed(blocked.id, reb::NativeWebSocketCloser::kBrowser, "", -20, 0,
+                   "blocked_by_shields");
   capture.Finish(blocked.id);
   Check(ClosedOf(blocked).closer == 5 &&
             Payload(LastOf(NativeProbeType::kRequestFailed)) == "blocked_by_shields",
         "A connection Shields refused says so");
+
+  const Socket given_up = Socket::Connect(next++);
+  capture.OnFailed(given_up.id, reb::NativeWebSocketCloser::kPage, "", -3, 0, {});
+  capture.Finish(given_up.id);
+  Check(ClosedOf(given_up).closer == 1 && (ClosedOf(given_up).flags & 1) == 0 &&
+            LastOf(NativeProbeType::kRequestFailed).header.error_code == -3,
+        "A script that closed before the connection opened is the closer");
 
   const Socket gone = Socket::Connect(next++);
   gone.Open();
@@ -378,7 +387,7 @@ void SocketClosers() {
   Check(ClosedOf(open).closer == 6 && ReadSocket(open).messages[0].at(0).bytes == "still here" &&
             SocketRecords(NativeProbeType::kRequestCompleted).size() == rows,
         "A connection still open at the end keeps its messages and its open row");
-  Check(RecorderEnd().still_open == 1 && RecorderEnd().connections == 6,
+  Check(RecorderEnd().still_open == 1 && RecorderEnd().connections == 7,
         "The recorder says how many were still open");
 }
 

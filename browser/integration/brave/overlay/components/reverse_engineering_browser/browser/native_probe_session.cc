@@ -27,6 +27,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_recording_relay.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
+#include "brave/components/reverse_engineering_browser/browser/native_websocket_relay.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch_sites.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation_sites.h"
@@ -310,6 +311,7 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
   NativeWebSocketCapture::Get().Configure(&NativeProbeSession::EmitBrowserEvent, session_id,
                                           category_mask, expires_at_monotonic_ns,
                                           capture_request_content_.load());
+  StartNativeWebSocketRelay();
   // SetEmitter restores the unrestricted policy. Publish this session's copy.
   NativeArtifactCaptureSink::Get().SetWasmSampleBudgetPolicy(wasm_sample_budget_);
   for (NativeProbeHost* const host : hosts_) {
@@ -424,6 +426,7 @@ void NativeProbeSession::StopSession(const NativeStreamEndReason reason,
     // knows which of these renderers never got a page.
     host->ReleaseRecordingRings();
   }
+  StopNativeWebSocketRelay();
   NativeArtifactCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
   NativeWebSocketCapture::Get().Configure(nullptr, 0, 0, 0, false);
   NativeNetworkCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);

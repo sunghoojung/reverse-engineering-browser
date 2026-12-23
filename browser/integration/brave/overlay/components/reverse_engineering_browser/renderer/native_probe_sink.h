@@ -673,7 +673,21 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                      const std::int64_t decoded_body_length) noexcept {
     if (request.AnsweredInRenderer()) [[unlikely]] {
       RecordRendererRequestCompleteSlow(request, target, target_length, port, error_code,
-                                        encoded_data_length, decoded_body_length);
+                                        encoded_data_length, decoded_body_length, {});
+    }
+  }
+  // Ends a recorded request the page's own security refused before the browser
+  // was asked (protocol/native-websocket-v1.md): the same records, whose
+  // payload is `disposition` and names what refused it.
+  void RecordRendererRequestRefused(const NativeRendererRequest& request,
+                                    const std::string_view target,
+                                    const std::size_t target_length,
+                                    const int port,
+                                    const std::int32_t error_code,
+                                    const std::string_view disposition) noexcept {
+    if (request.recorded()) [[unlikely]] {
+      RecordRendererRequestCompleteSlow(request, target, target_length, port, error_code, 0, 0,
+                                        disposition);
     }
   }
   // A request content::ServiceWorkerSubresourceLoader ended itself
@@ -785,7 +799,8 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                          int port,
                                          std::int32_t error_code,
                                          std::int64_t encoded_data_length,
-                                         std::int64_t decoded_body_length) noexcept;
+                                         std::int64_t decoded_body_length,
+                                         std::string_view disposition) noexcept;
   void RecordServiceWorkerRequestEndSlow(std::int32_t request_id,
                                          std::string_view target,
                                          std::size_t target_length,

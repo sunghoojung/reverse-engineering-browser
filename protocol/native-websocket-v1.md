@@ -28,8 +28,8 @@ a reader against it.
 | Artifact kind 15 | `websocket_messages` |
 | Capture origin 21 | `websocket` |
 | Exclusion class 73, 74 | `web_transport`, `web_rtc_connection` |
-| Chromium patch 0077 | `record-websocket-starts` |
-| Chromium patch 0078 | `observe-websocket-handshakes-and-frames` |
+| Chromium patch 0077 | `observe-websocket-handshakes-and-frames` |
+| Chromium patch 0078 | `record-websocket-starts` |
 | Brave patch 0030 | `name-websockets-shields-refused` |
 
 The C++ definitions are `include/reb/websocket.hpp` (consumers) and the
@@ -63,9 +63,11 @@ How the row ends:
 | --- | --- | --- |
 | Closed with a closing handshake, by the page or the server | 1 or 2 | `request_completed`, status 101 |
 | The connection was lost, or ended without a whole closing handshake | 1, 2 or 3 | `request_failed`, `ERR_CONNECTION_CLOSED` (-100) |
+| The script closed it, or aborted its `WebSocketStream`, before it opened | 1 | `request_failed`, `ERR_ABORTED` (-3), and no `websocket_opened` |
 | The server refused the handshake, or the network failed | 3 | `request_failed` with the network error, and the server's status when it answered |
 | The document or worker went away | 4 | `request_failed`, `ERR_ABORTED` (-3) |
 | Shields refused it | 5 | `request_failed` payload `blocked_by_shields`, -20, as for a [request](native-network-v3.md#what-shields-did) |
+| Another part of the browser refused it: an extension, a policy, or the check of what the page's process may ask for | 5 | `request_failed`, -20, without a payload |
 | Refused in the page before the browser was asked | none | the renderer's own `request_failed`, below |
 | Still open when the capture ended | 6 | no end record, as for a request in flight |
 
@@ -73,8 +75,17 @@ A connection the page's own security refused never reaches the browser. The
 renderer ends its row with a `request_failed` whose payload names the reason:
 `content_security_policy` (`ERR_BLOCKED_BY_CSP`, -30), `mixed_content`,
 `subresource_filter` (`ERR_BLOCKED_BY_CLIENT`, -20) or `too_many_sockets`
-(`ERR_INSUFFICIENT_RESOURCES`, -12). Such a row has a start, a stack and this
-end, and none of the records above that the browser writes.
+(`ERR_INSUFFICIENT_RESOURCES`, -12: Chromium's limit for a page, or Brave's for
+a site). Such a row has a start, a stack and this end, and none of the records
+above that the browser writes.
+
+The row keeps the URL the page asked for. When HTTP Strict Transport Security
+turns `ws` into `wss` on the way, the headers sent and the port are those of the
+secure connection.
+
+A handshake can be sent twice: a proxy or a server that asks for a sign-in, or a
+reused connection that had just closed. Each has its own `request_headers`, in
+order. An answer that only asked for a sign-in has no `response_started`.
 
 `encoded_data_length` and `decoded_body_length` of the row's end are the bytes
 received on the wire and by the page. Those sent are in `websocket_closed`.
@@ -239,7 +250,7 @@ A header of 32 bytes, then entries to the end.
 | ---: | --- | --- |
 | 1 | message | Part of a message. A whole small message is one entry with bits 1 and 2. |
 | 2 | wire sizes | `length` / 8 sizes of 8 bytes: what the messages from `message` on took on the wire. Only with `permessage-deflate`. |
-| 3 | page close | The script asked to close: `code` (0 when it gave none) and the reason. |
+| 3 | page close | The script asked to close: `code` (0 when it gave none, or when the connection was not open yet) and the reason. |
 | 4 | server close | The server's close frame arrived. |
 | 5 | dropped | The connection is closed: `code`, clean, and the reason the page got. |
 | 6 | failed | It failed: `code` is the network error as a signed number, and the message the browser prints. |
@@ -274,9 +285,9 @@ Three places, each for what is true there.
 
 | Place | What it is the truth about | What it cannot see |
 | --- | --- | --- |
-| Blink's `WebSocketChannelImpl` (patch 0077) | that a script opened it, which one, from which stack, and what the page's own security refused | the headers sent, the frames, whether a send left the process |
+| Blink's `WebSocketChannelImpl` (patch 0078) | that a script opened it, which one, from which stack, and what the page's own security refused | the headers sent, the frames, whether a send left the process |
 | The browser process, at `WebSocketConnectorImpl` (overlay `browser/native_websocket_relay.cc`) | the messages in order in both directions, whole and as the page has them, and the end the page is told | the handshake's real headers and cookies, compression, ping and pong |
-| The network service, at the socket itself (patch 0078) | headers and cookies as sent and received, refused handshakes, sizes on the wire, number of ping and pong frames | the page |
+| The network service, at the socket itself (patch 0077) | headers and cookies as sent and received, refused handshakes, sizes on the wire, number of ping and pong frames | the page |
 
 The messages are taken in the browser process and not in the page: a page
 process is not trusted to say what it sent, it can end at any time, and a store
@@ -285,8 +296,12 @@ from the pipe between the page and the network service and passes it on
 unchanged, in order and with the same back pressure. It sits on the page's side
 of Shields and of extensions, so what is recorded is what the page did and got.
 
-A page notices nothing: no object, property or event is added, and a connection
-that is not recorded is not touched.
+A page sees no object, property or event of this, and a connection that is not
+recorded is not touched. Two things of a recorded one can differ in time, never
+in content or order: `bufferedAmount` can fall sooner, because the browser
+takes a message before the network service does, and the server hears of
+`close()` after the messages sent before it, as it always does, but one step
+later.
 
 What no place sees, and a reader should not claim:
 

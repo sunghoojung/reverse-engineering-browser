@@ -331,14 +331,15 @@ class SocketFixture {
   void Refused() {
     const Socket socket = Connect("refused", {.url = "wss://fixture.test/private"});
     Handshake(socket, 403);
-    Socket::Capture().OnFailed(socket.id,
+    Socket::Capture().OnFailed(socket.id, reb::NativeWebSocketCloser::kNetwork,
                                "Error during WebSocket handshake: Unexpected response code: 403",
                                -320, 403, {});
     Finish(socket, "network");
   }
   void Blocked() {
     const Socket socket = Connect("blocked", {.url = "wss://tracker.fixture.test/beacon"});
-    Socket::Capture().OnFailed(socket.id, "", -20, 0, "blocked_by_shields");
+    Socket::Capture().OnFailed(socket.id, reb::NativeWebSocketCloser::kBrowser, "", -20, 0,
+                               "blocked_by_shields");
     Finish(socket, "browser");
   }
   // The page refuses these itself, so the browser never hears of them.

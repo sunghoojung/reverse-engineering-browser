@@ -219,12 +219,13 @@ pub(super) enum SessionCommand {
         #[arg(long)]
         native_debugger: bool,
         /// Complete recording, an experiment: keep request content, request
-        /// stacks, Wasm dispatch and every Wasm record, and let the page wait
-        /// for room instead of losing a record. The page runs much slower, a
-        /// script can notice that, and a busy page can fill the disk. Only for
-        /// a target you own or are authorized to test, never for passive
-        /// observation. Needs --confirm-sensitive-capture and a Brave that
-        /// has the recorder. Default: off.
+        /// stacks and every step of every thread, Wasm branches included, and
+        /// let the page wait for room instead of losing a record. It takes no
+        /// Wasm samples unless a switch above asks for them. The page runs
+        /// much slower, a script can notice that, and a busy page can fill the
+        /// disk. Only for a target you own or are authorized to test, never
+        /// for passive observation. Needs --confirm-sensitive-capture and a
+        /// Brave that has the recorder. Default: off.
         #[arg(long, requires = "confirm_sensitive_capture")]
         complete_recording: bool,
         /// Light recording, an experiment: store what comes in from outside

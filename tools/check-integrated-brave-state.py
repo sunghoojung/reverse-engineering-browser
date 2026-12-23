@@ -2,30 +2,42 @@
 """Refuse destructive reuse of an unrelated or edited upstream checkout."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import stat
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
-from brave_patch_contract import (monitored_paths, patch_paths, patch_projection, stack_plan,
-                                  verify_ownership, worktree_entries)
-from brave_patch_advance import OWNERS, atomic_source, digest, exclusive_source_update, prepare_single_file, preserve_blob, stacks
+import brave_carry
+from brave_patch_contract import (atomic_source, lock_source, monitored_paths, patch_paths, patch_projection,
+                                  source_lock_path, stack_plan, verify_ownership, worktree_entries)
+from brave_patch_advance import OWNERS, digest, exclusive_source_update, prepare_single_file, preserve_blob, stacks
 
 
 # The wrapper names each mutating phase here before it starts, so a rerun can
 # tell an interrupted phase from an unexplained edit and resume it.
 PHASES = ("init", "sync", "prepare")
+# A carried copy waits in this phase until its first sync begins.
+CARRY = "carry"
 OVERLAY = Path("browser/integration/brave/overlay")
 INIT_PATCHES = Path("browser/integration/brave/patches/init")
 
 
+# Checkouts that must not be written, each with a copy of its index for Git to refresh.
+PRIVATE_INDEXES = {}
+
+
 def git(directory, *arguments):
+    index = PRIVATE_INDEXES.get(str(directory))
     return subprocess.check_output(
-        ["git", "-C", str(directory), *arguments], stderr=subprocess.DEVNULL
+        ["git", "-C", str(directory), *arguments], stderr=subprocess.DEVNULL,
+        env=dict(os.environ, GIT_INDEX_FILE=index) if index else None
     )
 
 
@@ -223,7 +235,7 @@ def read_pending(receipt):
     if not path.exists():
         return None
     value = json.loads(path.read_text())
-    if (not isinstance(value, dict) or value.get("version") != 1 or value.get("phase") not in PHASES
+    if (not isinstance(value, dict) or value.get("version") != 1 or value.get("phase") not in (*PHASES, CARRY)
             or not isinstance(value.get("integration"), str) or not isinstance(value.get("brave"), str)):
         raise ValueError(f"Malformed build intent {path}; preserve it and inspect")
     return value
@@ -324,6 +336,175 @@ def resume_init(repository, brave):
     return "Brave initialization; Chromium and V8 continue downloading"
 
 
+def refuse_carried(previous):
+    """A handoff copies no carry record, so its receipts would hide that the checkout was carried."""
+    if isinstance(previous, dict) and "carried_from" in previous:
+        raise ValueError("The previous checkout was carried forward. Carry the last finished checkout to this "
+                         "commit instead: ./scripts/build-integrated-brave.sh --carry")
+
+
+@contextlib.contextmanager
+def private_indexes(directories):
+    """Let Git read these checkouts without refreshing the index inside them.
+
+    The copies keep the timestamp of the index, by which Git knows which files
+    changed too close to it to trust their recorded size and time.
+    """
+    with tempfile.TemporaryDirectory(prefix="reb-private-indexes-") as folder:
+        for number, directory in enumerate(directories):
+            index = Path(directory) / os.fsdecode(git(directory, "rev-parse", "--git-path", "index")).strip()
+            shutil.copy2(index, Path(folder) / str(number))
+            PRIVATE_INDEXES[str(directory)] = str(Path(folder) / str(number))
+        try:
+            yield
+        finally:
+            PRIVATE_INDEXES.clear()
+
+
+def prove_sources(repository, brave, source, label):
+    states = source_states(repository, brave)
+    differing = [name for name, state in states.items() if state is None or state != source["upstream"].get(name)]
+    if differing:
+        raise ValueError(f"{label} differs from its receipt in {', '.join(differing)}. Preserve it and inspect the "
+                         "edits; only the recorded state can be carried. " + brave_carry.FRESH)
+
+
+def prove_output(brave, complete, label):
+    output, recorded = completed_output(brave), complete["output"]
+    if any(output[name] != recorded.get(name) for name in ("args_sha256", "executable", "executable_sha256")):
+        raise ValueError(f"The browser in {label} is not the one its completion receipt records. Finish that build "
+                         "again with ./scripts/build-integrated-brave.sh in its own source checkout")
+
+
+def finished_build(args):
+    """The receipts of the build that is carried, or ValueError when it is not a finished one."""
+    repository, receipt = args.previous_repository, args.previous_receipt
+    completion = receipt.with_name("integrated-brave-complete.json")
+    finish = "; finish that build with ./scripts/build-integrated-brave.sh in its own source checkout first"
+    for path in (receipt, completion):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"The receipt {path} is missing or symlinked. Only a finished build can be carried{finish}")
+    if os.path.lexists(pending_path(receipt)):
+        raise ValueError(f"{pending_path(receipt)} says that a step was interrupted{finish}")
+    source, complete = json.loads(receipt.read_text()), json.loads(completion.read_text())
+    commit = git(repository, "rev-parse", "HEAD").decode().strip()
+    if (not isinstance(source, dict) or not {"integration", "brave", "upstream"} <= set(source)
+            or not set(source) <= {"integration", "brave", "upstream", "carried_from"}
+            or not isinstance(source["upstream"], dict) or not isinstance(complete, dict)
+            or not isinstance(complete.get("output"), dict)):
+        raise ValueError(f"The receipts beside {receipt} are malformed; preserve them and inspect")
+    if source["integration"] != commit:
+        raise ValueError(f"The previous source checkout is at {commit[:12]} and its receipt records "
+                         f"{str(source['integration'])[:12]}. Check that commit out there")
+    if complete.get("source") != source:
+        raise ValueError(f"The completion receipt describes another source state than {receipt}{finish}")
+    return source, complete, completion
+
+
+def carry_checkout(args, integration, brave):
+    """Copy the finished workspace and leave the copy ready for this commit's first sync.
+
+    Returns whether it copied: False when this carry was already made, None for
+    a dry run. The finished workspace is only read. The copy gets its name last,
+    so a folder with that name is always a whole, proven one.
+    """
+    if args.previous_repository is None or args.previous_receipt is None or args.require_clean:
+        raise ValueError("carry requires --previous-repository and --previous-receipt, without --require-clean")
+    if args.previous_repository.resolve() == args.repository.resolve():
+        raise ValueError("The finished and the new source checkout are the same folder. Use a second worktree or clone")
+    for repository, label in ((args.previous_repository, "previous"), (args.repository, "new")):
+        if Path(os.fsdecode(git(repository, "rev-parse", "--show-toplevel")).strip()).resolve() != repository.resolve():
+            raise ValueError(f"The {label} source checkout is not the root of an independent checkout: {repository}")
+        with private_indexes([repository]):
+            edited = git(repository, "status", "--porcelain", "--untracked-files=all")
+        if edited:
+            raise ValueError(f"The {label} source checkout has uncommitted changes: {repository}. Commit or remove "
+                             "them; a carried build starts from two commits")
+    source, complete, completion = finished_build(args)
+    old_brave, new_brave = Path(source["brave"]), Path(brave)
+    old, new = old_brave.parent.parent, new_brave.parent.parent
+    if (old_brave, new_brave) != (old / "src/brave", new / "src/brave"):
+        raise ValueError("Both workspaces must hold Brave in src/brave. Name the new one with REB_BRAVE_WORKTREE")
+    carried_from = [{"integration": source["integration"], "state_sha256": file_digest(args.previous_receipt),
+                     "complete_sha256": file_digest(completion)}, *source.get("carried_from", [])]
+    record_path = args.receipt.with_name("integrated-brave-carry.json")
+    record, pending = brave_carry.read_carry(args.receipt, integration, brave), read_pending(args.receipt)
+    ours = record is not None and record["carried_from"] == carried_from
+    if ours and new_brave.is_dir():
+        return False
+    for path in (args.receipt, args.receipt.with_name("integrated-brave-complete.json"), record_path,
+                 pending_path(args.receipt)):
+        unfinished = ours and (path == record_path or (pending or {}).get("phase") == CARRY
+                               and path == pending_path(args.receipt))
+        if os.path.lexists(path) and not unfinished:
+            raise ValueError(f"{path} belongs to another Brave checkout. Preserve it elsewhere, or carry from a new "
+                             "source checkout")
+    partial = new.with_name(f".{new.name}.carry-partial")
+    leftover = f"The unfinished copy is in {partial}; remove it before another try. "
+    if os.path.lexists(partial):
+        raise ValueError(f"An interrupted copy is in {partial}. Remove that folder and run this again")
+    changed = brave_carry.changed_sources(args.repository, source["integration"], integration)
+    brave_carry.check_names(old, new)
+    brave_carry.check_siso_state(old)
+    brave_carry.check_idle(old)
+    with contextlib.ExitStack() as held:
+        lock = source_lock_path(old_brave)
+        try:
+            descriptor = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            raise ValueError(f"{lock} is missing, so the guarded build did not make this workspace. "
+                             + brave_carry.FRESH) from None
+        held.callback(os.close, descriptor)
+        lock_source(old_brave, descriptor)
+        with private_indexes(owner_roots(old_brave).values()):
+            prove_sources(args.previous_repository, old_brave, source, "The finished workspace")
+        prove_output(old_brave, complete, "the finished workspace")
+        by_clone = brave_carry.can_clone(old_brave.parent / brave_carry.COMPONENT / "args.gn", new.parent)
+        measured = brave_carry.rewritten(old_brave.parent / brave_carry.COMPONENT, changed)
+        needed, free = brave_carry.required_kib(measured), brave_carry.free_kib(new.parent)
+        print(f"Carrying {source['integration'][:12]} to {integration[:12]}: {len(changed)} changed source files.")
+        print(f"Browser build: {brave_carry.describe(measured)}; {brave_carry.gib(free)} is free.")
+        static = old_brave.parent / brave_carry.STATIC
+        if static.is_dir():
+            # It can be older than the browser build: a carried checkout need not have built it again.
+            oldest = brave_carry.changed_sources(args.repository, carried_from[-1]["integration"], integration)
+            print(f"Distribution build after it: {brave_carry.describe(brave_carry.rewritten(static, oldest))}.")
+        if not by_clone:
+            copy = int(subprocess.check_output(["du", "-sk", str(old)], text=True).split()[0])
+            needed += copy
+            print(f"This filesystem cannot clone, so the copy itself takes {brave_carry.gib(copy)}.")
+        if free < needed:
+            raise ValueError(f"Not enough free space beside {new}: this needs {brave_carry.gib(needed)} and "
+                             f"{brave_carry.gib(free)} is free. Free some and run this again")
+        if args.dry_run:
+            return None
+        sys.stdout.flush()
+        try:
+            brave_carry.copy_workspace(old, partial, by_clone)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"{leftover}{error}") from error
+    copied_brave = partial / "src/brave"
+    try:
+        prove_output(copied_brave, complete, "the copy")
+        renamed = brave_carry.rename_root(partial, old, new)
+        left = brave_carry.names_of(partial, old)
+        if left:
+            raise ValueError(f"The copy still names the finished workspace: {left}. {brave_carry.FRESH}")
+        prove_sources(args.previous_repository, copied_brave, source, "The copy")
+        upstream = source_states(args.repository, copied_brave)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        raise ValueError(f"{leftover}{error}") from error
+    print("Named the copy in its build records: " + ", ".join(f"{count} {name}" for name, count in renamed.items()))
+    write_receipt(record_path, {
+        "version": 1, "integration": integration, "brave": brave, "carried_from": carried_from,
+        "previous_workspace": str(old), "copied_ns": time.time_ns()})
+    write_receipt(pending_path(args.receipt), {
+        "version": 1, "phase": CARRY, "integration": integration, "brave": brave, "carried_from": carried_from,
+        "upstream": upstream})
+    partial.rename(new)
+    return True
+
+
 def adopt_known_inputs(args, identity):
     previous_repository = args.previous_repository
     if previous_repository is None or args.previous_receipt is None or args.require_clean:
@@ -337,6 +518,7 @@ def adopt_known_inputs(args, identity):
         raise ValueError("Previous source receipt is missing or symlinked")
     previous_commit = git(previous_repository, "rev-parse", "HEAD").decode().strip()
     previous = json.loads(args.previous_receipt.read_text())
+    refuse_carried(previous)
     expected = {"integration": previous_commit, "brave": identity["brave"],
                 "upstream": source_states(previous_repository, args.brave)}
     if previous != expected or any(value is None for value in expected["upstream"].values()):
@@ -399,6 +581,7 @@ def advance_known_patch(args, identity):
             raise ValueError("Symlink at a patch-advance receipt destination")
     previous_commit = git(previous_repository, "rev-parse", "HEAD").decode().strip()
     previous = json.loads(args.previous_receipt.read_text())
+    refuse_carried(previous)
     if previous.get("integration") != previous_commit or previous.get("brave") != identity["brave"]:
         raise ValueError("Previous receipt/source identity differs from the requested checkout")
     if not previous.get("upstream") or any(value is None for value in previous["upstream"].values()):
@@ -542,9 +725,14 @@ def guards_checkout(receipt, brave):
 def verify_reusable(args, identity, pending):
     """Admit clean checkouts, the recorded state, or an interrupted recorded phase."""
     states = identity["upstream"]
+    phase = pending["phase"] if pending else None
+    if phase == CARRY:
+        if states != pending["upstream"]:
+            raise ValueError("The carried copy changed after it was made. Remove it and carry again into a new folder")
+        print("The carried copy holds the finished checkout; the sync brings it to this commit")
+        return
     if not any(value and value["dirty"] for value in states.values()):
         return
-    phase = pending["phase"] if pending else None
     if args.require_clean:
         if phase == "init":
             print("Resuming interrupted " + resume_init(args.repository, args.brave))
@@ -567,7 +755,7 @@ def verify_reusable(args, identity, pending):
 def main():
     parser = argparse.ArgumentParser(description=(__doc__ + " advance-patch explicitly updates one recorded source file after ordered patch preflight."))
     parser.add_argument("mode", choices=("check", "begin", "record", "reserve", "complete", "guarded",
-                                         "adopt", "advance-patch"))
+                                         "adopt", "advance-patch", "carry"))
     parser.add_argument("--brave", type=Path, required=True)
     parser.add_argument("--repository", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -575,9 +763,12 @@ def main():
     parser.add_argument("--phase", choices=PHASES)
     parser.add_argument("--previous-repository", type=Path)
     parser.add_argument("--previous-receipt", type=Path)
+    parser.add_argument("--dry-run", action="store_true", help="carry: check everything and copy nothing")
     args = parser.parse_args()
-    if args.mode not in ("adopt", "advance-patch") and (args.previous_repository is not None or args.previous_receipt is not None):
-        parser.error("Previous-source options apply only to adopt or advance-patch")
+    if args.mode not in ("adopt", "advance-patch", "carry") and (args.previous_repository is not None or args.previous_receipt is not None):
+        parser.error("Previous-source options apply only to adopt, advance-patch or carry")
+    if args.dry_run and args.mode != "carry":
+        parser.error("--dry-run applies only to carry")
     if (args.phase is None) == (args.mode == "begin"):
         parser.error("begin requires --phase, which applies only to begin")
     if args.mode == "begin" and (args.phase == "init") != args.require_clean:
@@ -587,16 +778,29 @@ def main():
     if args.mode == "guarded":
         print(json.dumps(guards_checkout(args.receipt, brave)))
         return
+    if args.mode == "carry":
+        copied = carry_checkout(args, integration, brave)
+        print("status: " + {True: "carried", False: "already_carried", None: "ready"}[copied])
+        print("integration: " + json.dumps(integration))
+        print("previous_checkout: preserved")
+        return
     pending = read_pending(args.receipt)
     if pending is not None and (pending["integration"], pending["brave"]) != (integration, brave):
         pending = None  # Another integration's intent proves nothing about this one.
+    carry = brave_carry.read_carry(args.receipt, integration, brave)
+    carried = {"carried_from": carry["carried_from"]} if carry else {}
+    if carry and args.require_clean:
+        raise ValueError("This checkout was carried forward and needs no initialization; omit --init, or initialize "
+                         "a fresh one from a new source checkout")
+    if pending and pending.get("carried_from") != carried.get("carried_from"):
+        raise ValueError("The record of what this checkout was carried from is missing or changed")
     if (pending and pending["phase"] == "init" and not args.require_clean
             and args.mode in ("check", "begin", "reserve")):
         raise ValueError("Brave initialization was interrupted; rerun "
                          "./scripts/build-integrated-brave.sh --init to resume it")
     initializing = bool(args.require_clean and pending and pending["phase"] == "init")
     states = source_states(args.repository, args.brave, args.require_clean, initializing=initializing)
-    identity = {"integration": integration, "brave": brave, "upstream": states}
+    identity = {"integration": integration, "brave": brave, "upstream": states, **carried}
     completion_receipt = args.receipt.with_name("integrated-brave-complete.json")
     if args.mode == "advance-patch":
         with exclusive_source_update(args.brave):
@@ -616,7 +820,13 @@ def main():
         return
     if args.mode == "reserve":
         required = 150 * 1024 * 1024
-        if not args.require_clean and all(value is not None for value in states.values()):
+        output = args.brave.parent / brave_carry.COMPONENT
+        if carry and not args.require_clean and output.is_dir():
+            changed = brave_carry.changed_sources(args.repository, carry["carried_from"][0]["integration"], integration)
+            measured = brave_carry.rewritten(output, changed, carry["copied_ns"])
+            print(f"Carried build: {brave_carry.describe(measured)}.", file=sys.stderr)
+            required = brave_carry.required_kib(measured)
+        elif not args.require_clean and all(value is not None for value in states.values()):
             try:
                 previous = json.loads(completion_receipt.read_text())
                 output = completed_output(args.brave)
@@ -632,9 +842,13 @@ def main():
         if args.mode == "complete":
             if not args.receipt.exists() or json.loads(args.receipt.read_text()) != identity:
                 raise ValueError("Source state changed during the build")
+            if carry:
+                brave_carry.check_own_names(args.brave.resolve().parent.parent, carry["previous_workspace"])
             write_receipt(completion_receipt,
                           {"source": identity, "output": completed_output(args.brave)})
         else:
+            if pending and pending["phase"] == CARRY:
+                raise ValueError("The carried copy still holds the earlier commit; synchronize it before recording")
             if pending and pending["phase"] == "sync":
                 verify_sync(args.repository, args.brave, pending)
             write_receipt(args.receipt, identity)
@@ -647,7 +861,7 @@ def main():
             raise ValueError("The integration checkout has uncommitted changes, and a recorded Brave "
                              "checkout admits only committed integration states. Commit them, or "
                              "synchronize a separate Brave checkout")
-        intent = {"version": 1, "phase": args.phase, "integration": integration, "brave": brave}
+        intent = {"version": 1, "phase": args.phase, "integration": integration, "brave": brave, **carried}
         if args.phase != "init" and any(value is None for value in states.values()):
             raise ValueError("Cannot record incomplete upstream checkouts")
         if args.phase == "sync":
@@ -662,10 +876,12 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        if len(sys.argv) > 1 and sys.argv[1] in ("adopt", "advance-patch"):
+        refusals = {"adopt": "SOURCE_HANDOFF_REFUSED", "advance-patch": "SOURCE_PATCH_ADVANCE_REFUSED",
+                    "carry": "SOURCE_CARRY_REFUSED"}
+        if len(sys.argv) > 1 and sys.argv[1] in refusals:
             message = ("Cannot verify the requested source or pinned checkout" if isinstance(
                 error, subprocess.CalledProcessError) else str(error))
-            print("error: " + ("SOURCE_PATCH_ADVANCE_REFUSED" if sys.argv[1] == "advance-patch" else "SOURCE_HANDOFF_REFUSED"))
+            print("error: " + refusals[sys.argv[1]])
             print("message: " + json.dumps(message[:500]))
             print('help: "Preserve existing inputs and receipts; inspect the stated mismatch or use a fresh pinned checkout"')
             sys.exit(1)

@@ -9,6 +9,8 @@ import tempfile
 import unittest
 
 from integrated_brave_state_tests.bootstrap import BootstrapTests
+from integrated_brave_state_tests.carry import CarryTests
+from integrated_brave_state_tests.carry_parts import CarryParts  # noqa: F401 (unittest finds it here)
 from integrated_brave_state_tests.checkout import CheckoutTests
 from integrated_brave_state_tests.fixture import StateFixture
 from integrated_brave_state_tests.handoff import HandoffTests
@@ -17,7 +19,7 @@ from integrated_brave_state_tests.sync import SyncTests
 
 
 class StateGuards(PatchAdvanceTests, CheckoutTests, BootstrapTests, HandoffTests, SyncTests,
-                  StateFixture, unittest.TestCase):
+                  CarryTests, StateFixture, unittest.TestCase):
     """Each preservation guard against owned fixture checkouts, grouped by command."""
 
 

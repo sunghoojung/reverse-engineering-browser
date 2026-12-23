@@ -5,7 +5,7 @@ import shlex
 import shutil
 import subprocess
 
-from integrated_brave_state_tests.fixture import HELPER, git
+from integrated_brave_state_tests.fixture import HELPER, HELPER_FILES, git
 
 
 class BootstrapTests:
@@ -51,9 +51,8 @@ class BootstrapTests:
         bootstrap.chmod(0o755)
         helper_dir = self.repo / "tools"
         helper_dir.mkdir(exist_ok=True)
-        shutil.copyfile(HELPER, helper_dir / HELPER.name)
-        shutil.copyfile(HELPER.with_name("brave_patch_contract.py"), helper_dir / "brave_patch_contract.py")
-        shutil.copyfile(HELPER.with_name("brave_patch_advance.py"), helper_dir / "brave_patch_advance.py")
+        for name in HELPER_FILES:
+            shutil.copyfile(HELPER.with_name(name), helper_dir / name)
         self.stage_bundled_service_gate()
         git(self.repo, "add", "scripts", "tools", "browser")
         if git(self.repo, "status", "--porcelain"):
@@ -253,9 +252,8 @@ class BootstrapTests:
         shutil.copyfile(HELPER.parent.parent / "scripts/build-integrated-brave.sh", wrapper)
         helper_dir = self.repo / "tools"
         helper_dir.mkdir()
-        shutil.copyfile(HELPER, helper_dir / HELPER.name)
-        shutil.copyfile(HELPER.with_name("brave_patch_contract.py"), helper_dir / "brave_patch_contract.py")
-        shutil.copyfile(HELPER.with_name("brave_patch_advance.py"), helper_dir / "brave_patch_advance.py")
+        for name in HELPER_FILES:
+            shutil.copyfile(HELPER.with_name(name), helper_dir / name)
         self.stage_bundled_service_gate()
         self.commit_service_patch_result()
         output = self.chromium / "out/Component_arm64"

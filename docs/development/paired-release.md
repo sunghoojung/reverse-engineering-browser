@@ -80,8 +80,8 @@ becomes `build_source`. The release refuses the pair if any browser input
 differs between it and the released commit, so merge nothing that touches them
 until the pin PR in step 8 is merged. The browser inputs are exactly what the
 Brave build reads, listed in `browser_inputs` in `prepare-release-brave.sh`:
-`browser` (pins, overlays and patches), the six Brave scripts and the three
-patch-stack helpers they import (`tools/brave_patch_advance.py`,
+`browser` (pins, overlays and patches), the six Brave scripts and the four
+checkout helpers they import (`tools/brave_carry.py`, `tools/brave_patch_advance.py`,
 `tools/brave_patch_contract.py` and `tools/check-integrated-brave-state.py`).
 `include`, `src`, `protocol`, `services` and the app are not inputs: no overlay
 source or GN target reads them. `make check` compiles the overlay sources
@@ -149,11 +149,28 @@ Fix it on a branch from the build commit with nothing else in it, iterate in
 changes, as [Fixing a compile error](integrated-brave-build.md#fixing-a-compile-error)
 describes. Each merged fix moves the build commit of step 1 to that merge.
 
-### 5. Build the candidate from a fresh, guarded checkout
+### 5. Build the candidate from a guarded checkout
 
-The development checkout is no longer in a recorded state, and `adopt` and
-`advance-patch` do not carry new patches or overlay files, so the candidate is
-a fresh `--init` from the build commit in a new worktree:
+The development checkout is no longer in a recorded state, so it is never the
+candidate. There are two ways to a recorded one.
+
+**Carry the last finished build forward** when the pins are the same, every patch
+it applied is unchanged and new patches come after them. This compiles only what
+changed:
+
+```sh
+cd "$REPO"
+export REB_BRAVE_WORKTREE="$WT"    # does not exist yet; its path is as long as the previous worktree's
+REB_BRAVE_JOBS=<cores> ./scripts/build-integrated-brave.sh --carry <source checkout of the last finished build>
+```
+
+It refuses every other change and says what to do. The
+[guide](integrated-brave-build.md#carrying-a-finished-build-forward) lists the
+refusals, the dry run and the disk it needs. Keep the previous workspace and its
+source checkout; the copy never writes to them.
+
+**A fresh `--init`** is required for new pins, a changed or removed old patch, a
+removed overlay file, or when there is no finished build with both receipts:
 
 ```sh
 cd "$REPO"
@@ -305,7 +322,7 @@ REB_BRAVE_DIRECTORY=/absolute/path/to/src/brave \
 
 The packager prints the ZIP's SHA-256. After this, the browser inputs listed in
 [`scripts/prepare-release-brave.sh`](../../scripts/prepare-release-brave.sh)
-(`browser`, the Brave scripts and their three patch-stack helpers) must not
+(`browser`, the Brave scripts and their four checkout helpers) must not
 change before the release, or CI refuses the pair.
 
 ## 2. Record identity and provenance
@@ -343,7 +360,12 @@ refuses to replace an existing file, and prints the record's SHA-256. It:
   Sparkle off, or one that re-enables bundled Brave services;
 - redacts credential-named build arguments and local home paths;
 - checks that the executable version matches the pinned Chromium major and
-  Brave minor version.
+  Brave minor version;
+- names in `carried_from` the builds this one was carried forward from, with the
+  digests of their receipts. It reads them from
+  `build/integrated-brave-complete.json`, so run it in the source checkout that
+  built the browser. It refuses the receipt of another commit or workspace, and
+  says so when there is none.
 
 `write-brave-provenance-test.py` covers these cases with synthetic inputs.
 

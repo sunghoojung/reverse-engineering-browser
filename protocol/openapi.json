@@ -35670,7 +35670,7 @@
                 },
                 {
                   "id": "one-job",
-                  "condition": "No other job runs in this backend."
+                  "condition": "No other job runs in this backend, nor in another one on the same session."
                 }
               ],
               "confirmations": [
@@ -35680,7 +35680,7 @@
                   "when": {}
                 }
               ],
-              "notes": "Runs captured code only on this explicit request, offline and in a sandbox. Never automatic, never on a schedule and never started by an analysis. One job at a time per backend. Writes replays into {session}/recording-replays/, private to the user, and removes the ones only this job needed. With no stream named it plays one thread after the other, the longest page first, until one has a guest VM. capture clear removes all of them. The launcher keeps 4 GiB of disk free and stops a replay that would take them.",
+              "notes": "Runs captured code only on this explicit request, offline and in a sandbox. Never automatic, never on a schedule and never started by an analysis. One job at a time per backend and per session. Writes replays into {session}/recording-replays/, private to the user, and removes the ones only this job needed. With no stream named it plays one thread after the other, the longest page first, until one has a guest VM. capture clear removes all of them. The launcher keeps 4 GiB of disk free and stops a replay that would take them.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/vm_replay/job.rs",

@@ -2446,10 +2446,11 @@ with `--allow-content`; `vm_state_action` needs `--allow-effects` as well.
 - `POST /api/recording/states/actions` (`vm_state_action`): `start` with
   `confirm_offline_execution: true` plays the recording again, offline, and answers
   at once with the job. Without the confirmation it is 400 and nothing is read. 409
-  `state_conflict` when a job runs or the replay program is not here. `stream` names
-  a thread, `dispatcher` one place of `get_recording_dispatchers`, and `most_steps`
-  ends the states of each VM after so many steps; the default is every step. `stop`
-  ends the job and the program it started.
+  `state_conflict` when a job runs, here or in another backend on the same session,
+  or the replay program is not here. `stream` names a thread, `dispatcher` one place
+  of `get_recording_dispatchers`, and `most_steps` ends the states of each VM after
+  so many steps; the default is every step. `stop` ends the job and the program it
+  started.
 - `GET /api/recording/states/machine` (`get_vm_machine`): the verdict, `roles` and
   `operations`.
 - `GET /api/recording/states/program` (`get_vm_program`): the program as it ran.
@@ -2464,8 +2465,34 @@ with `--allow-content`; `vm_state_action` needs `--allow-effects` as well.
   many steps, in as many numbers as a picture has columns.
 
 The seven reads of one VM take `replay` (from `get_vm_states`) and `site` (default
-0), and `position` and `program`, which name another value for these roles when the
-search was wrong. They change that answer only.
+0), and `position`, `program` and `operation_offset`, which name another value for
+these roles, or another distance between the position and the operation, when the
+search was wrong. They change that answer only. When two distances fit nearly as well,
+`get_vm_machine` gives the second as `other_offset`.
+
+An interpreter that ran several programs has one row for each in `codes` of
+`get_vm_machine`. A place in a program means something only with its `code`, so
+`get_vm_program`, and `get_vm_steps` with `at`, take one (default 0), and each row
+says which it is of.
+
+`does` says what an instruction did, and `understood` whether that is certain: the rule
+was computed at the step that is shown and gave what the instruction left, chance would
+hardly have found a rule that fits as often (`checks` runs), a jump went where its
+condition says, and nothing else changed. Otherwise the words say `maybe`, name both
+rules when two fit, or say only what changed. `interpreter_changes` counts what changed
+in places that no answer names, mostly the interpreter's own.
+
+`call` of `get_vm_state` is the call of the guest's own that the step is in. A register
+of another call is another value, so `set_by`, `next_change` and `trace_vm_value` stay
+inside it. A trace that had to stop has `unfinished`, and one that did not read every
+step `steps_unread` and `first_unread`, from where the next question goes on.
+
+A job ends with one `outcome`. `followed` has a VM and every step of it (or as many as
+`most_steps` asked for). `no_machine` and `no_dispatcher` found none; `error` then names
+the threads that could not be searched. `not_reached` means that the replay never came to
+the `dispatcher` that was named. `failed` and `stopped` keep the short look when it had
+found a VM, so `replay` and `site` can be there as well; `most_steps` of that site says
+that these are its first steps only.
 
 A *step* is one instruction of the guest VM, from 0. A *cell* is one thing that can
 change: `12` is what stands at place 12, `12.length` the length of its list, `12[7]`
@@ -2476,8 +2503,9 @@ captured from the page.
 
 The first read of a machine reads the whole file and works out its roles; the four
 machines read last stay in memory. A file that does not hold what the format says is
-422 with the byte it fails at. A file without its end record is one whose replay was
-stopped: `whole` is false and the steps it has are read.
+422 with the byte it fails at. Only a replay with a verdict is read; a job removes what
+a replay without one leaves. `whole` is false when the file has no end record: the steps
+it has are read, and `left_out` is not known.
 
 ## Cross-references
 

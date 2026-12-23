@@ -140,19 +140,25 @@ nothing starts before that click, and the words beside it say so. The screen the
 shows how far the job is, with **Stop**. When there is nothing to show it names
 the reason: no recording, a session still running, a missing `reb-replay`, a job
 that failed, or a page without a VM. In the last case it lists every place that
-was looked at and why it is none, and any of them can be followed anyway.
+was looked at and why it is none, and any of them can be followed anyway. When a
+VM is already there, **Find again** leaves it on the screen: a line above it says how a
+search without a new VM ended, and a new VM opens by itself.
 
 The bar picks the VM and says whether the replay matched the recording. A replay
-that left it has a warning above everything else. Three views share that VM:
+that left it has a warning above everything else, and so has a VM of which only the
+first steps were kept, with **Keep every step**. Three views share that VM:
 
 - **Values** lists what the VM holds by role, with a picture of the whole run,
   how sure the role is, and why it was given. **This is the position** and
   **This is the program** overrule it; everything else is then worked out from
-  that choice, until **Undo**. An example step shows an instruction and the value
-  before and after it.
+  that choice, until **Undo**. When the operation can be read at another place as
+  well, **Read it the other way** does that. An example step shows an instruction
+  and the value before and after it.
 - **Program** lists the instructions by their place in the program, how often
-  each ran, what it does, and the jumps between them. Choosing one lists each
-  time it ran, with the values it read and wrote.
+  each ran, what it does, and the jumps between them. An interpreter that ran
+  several programs has a choice of them. Choosing an instruction lists each
+  time it ran, with the values it read and wrote, and how many runs its rule was
+  checked on.
 - **Steps** shows one step: what the VM held before the instruction there, with
   what is new marked against the step before, the last time at this place, or a
   pinned step. The chosen value can be followed back to where it came from and
@@ -161,7 +167,7 @@ that left it has a warning above everything else. Three views share that VM:
   state** puts the whole state on the clipboard as JSON.
 
 An instruction whose rule was not worked out says so, or says only what the value
-became (`gets`). Lists hold runs of any length: only the rows in view are in the
+became (`gets`), and one whose rule may fit by chance says `maybe`. Lists hold runs of any length: only the rows in view are in the
 page, and only the pages of steps around them are read.
 `node tools/check-vm-states-ui.mjs` checks the screen over a small guest it runs
 itself.

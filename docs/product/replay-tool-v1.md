@@ -478,6 +478,11 @@ the program cannot play does not stop the next one. The exit code is that of the
 worst stream. `--worker-global` is the dump for the streams of workers, whose
 global is another than the page's.
 
+A replay without a verdict stays, with `program.log`, for whoever looks into why.
+`--discard-failed` removes it, and `--owner-pid` ends the run when that process is no
+longer its parent: a caller that is killed leaves no program running. The backend passes
+both.
+
 With `--values` it also prints how often each place was read and where, or why it was
 not, how many states come after the last thing that agreed, and which places no stream
 had. The verdict and the exit code stay those of the replay. For places with `names` it

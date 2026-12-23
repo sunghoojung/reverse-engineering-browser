@@ -26,10 +26,14 @@ steps, happens later and offline.
 4. Where registers, a stack or a program are found, the recording is played once
    more and every step is kept, in `states.bin`
    ([format](../../protocol/vm-states-v1.md)). When the short look already had every
-   step, it is the one that stays.
+   step, it is the one that stays. When the long replay fails or is stopped, the short
+   look stays as well, and says that it holds the first steps only.
 
 The replays stand in the session's `recording-replays/`, user-only, and go with
-`capture clear`. One job runs at a time.
+`capture clear`. One job runs at a time, in one backend and on one session: a second
+backend on the same session is told so (`states-job.lock` in that folder). A replay
+that ended without a verdict cannot be read, so the job removes it, and a backend that
+dies takes the replay it started with it.
 
 ## What is found, and how
 
@@ -52,8 +56,14 @@ This covers every way a page can build one that we know of:
 - a `switch`, a ladder of `if`s, a table of functions, or handlers that call the next;
 - a program in a list of numbers, in a typed array, in a text, as one list for each
   instruction, or in the memory of a WebAssembly module;
-- registers in a list, on an object, in variables of their own, or in memory;
+- registers in a list, on an object, in a `Map`, in variables of their own, or in
+  memory;
 - operands cut out of one number, or standing behind the operation.
+
+One interpreter often runs several programs: one for each function of the guest, or
+several scripts one after the other. Each is a program of its own here, with its own
+places, and a place is written `1:20` (program 1, place 20). An instruction that goes
+to another program says so.
 
 In WebAssembly nothing has a name or a type. There are locals, one memory and what
 the dispatcher picked, and each write is explained by an address: a pointer, plus a
@@ -66,8 +76,13 @@ Each role has what was counted for it (`why`) and how sure that makes it:
 - **unsure**: a guess, shown as one.
 
 When the search names the wrong value, choose another: `position` and `program` take
-the ID of any value, and everything else is worked out again from there. Nothing is
-stored: the choice is part of the question.
+the ID of any value, `operation_offset` how far from the position the operation stands,
+and everything else is worked out again from there. Nothing is stored: the choice is
+part of the question. Where a second distance fits nearly as well, the answer is unsure
+and names it, and every role that rests on it is unsure too.
+
+A kind of place that this reader does not know (a newer replay program may write one) is
+passed over with everything below it, and `passed_over` says how much that was.
 
 A place that chooses between handlers and is no VM, such as a tokenizer, is shown as
 "none", with the reason and with its values.
@@ -75,16 +90,30 @@ A place that chooses between handlers and is no VM, such as a tokenizer, is show
 ## What an instruction did
 
 For each operation the search looks for the one rule that gives what the
-instruction stored: a value, or two values and an operator, such as
-`registers[3] = registers[1] ^ 77`. A rule is taken only when it gives the stored
-value on every run that was looked at, and it is computed again at each step that is
-shown. Where it does not give the value, or no rule was found, the answer says what
-changed and `understood` is false.
+instruction stored: a value, a conversion of one (`x | 0`, `x & 255`, `!x`), or two values
+and an operator, such as `registers[3] = registers[1] ^ 77`. A rule is taken only when it
+gives the stored value on every run that was looked at, and it is computed again at each
+step that is shown. Where it does not give the value, or no rule was found, the answer
+says what changed and `understood` is false.
+
+Many rules are tried, so one can fit by chance, above all after few runs or with small
+numbers. How likely that is follows from how many were tried and how many different
+results they had to give. Below one in a thousand the rule is told as a fact. Below one
+in two it is told with `maybe`, and with the second rule when two fit as well. Above
+that it is not told. Each answer has the number of runs behind it (`checks`).
+
+A jump is held to the same: its condition is looked for among all the runs, those that
+jumped and those that did not. When none is found the answer says that it can jump and
+that it is not known why, and never that it always does.
 
 That is also how a value is followed. `trace_vm_value` goes back over the
 instructions that made it, to the constants and inputs it came from, and forward to
 the ones that use it. A write that leaves a value as it was (`a ^ 0`) changes
 nothing in the states and is found by its rule.
+
+When the guest calls a function of its own, register 1 of that function is another value
+than register 1 of its caller. A step therefore says which call it is in, and a value is
+followed inside its call: a row that ends in `call` came in with the call.
 
 ## Speed and size
 

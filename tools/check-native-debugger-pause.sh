@@ -116,9 +116,13 @@ for file in "${files[@]}"; do
   "${CXX:-c++}" "${flags[@]}" -c "$file" -o "$build/objects/$(basename "$file" .cc).o" &
   compilers+=("$!")
 done
+# Every one is waited for, so that a file which does not compile is not hidden
+# behind the others losing the folder they write into.
+failed=0
 for compiler in "${compilers[@]}"; do
-  wait "$compiler"
+  wait "$compiler" || failed=1
 done
+((failed == 0))
 "${CXX:-c++}" -pthread -fsanitize=address,undefined "$build"/objects/*.o -o "$build/cases"
 # A case ends as a process does, without taking its objects apart, so there is
 # no leak to report.

@@ -73,35 +73,73 @@ index 7f1e082..e48d731 100644
    # Will cancel the termination when the outer-most script execution ends.
    experimental command terminateExecution
 diff --git a/src/debug/debug-interface.cc b/src/debug/debug-interface.cc
-index e36ddde..c7fee07 100644
+index e36ddde..172ba5f 100644
 --- a/src/debug/debug-interface.cc
 +++ b/src/debug/debug-interface.cc
-@@ -1088,6 +1088,24 @@ MaybeLocal<UnboundScript> CompileInspectorScript(Isolate* v8_isolate,
+@@ -7,6 +7,7 @@
+ #include <stdint.h>
+ 
+ #include <span>
++#include <string_view>
+ #include <vector>
+ 
+ #include "include/v8-function.h"
+@@ -22,6 +23,7 @@
+ #include "src/debug/debug-property-iterator.h"
+ #include "src/debug/debug-stack-trace-iterator.h"
+ #include "src/debug/debug.h"
++#include "src/execution/messages.h"
+ #include "src/execution/vm-state-inl.h"
+ #include "src/heap/heap.h"
+ #include "src/objects/js-generator-inl.h"
+@@ -1088,6 +1090,46 @@ MaybeLocal<UnboundScript> CompileInspectorScript(Isolate* v8_isolate,
    return api_scope.Escape(ToApiHandle<UnboundScript>(result));
  }
  
++namespace {
++
++// The parser's message was made from this template. A thrown error no longer
++// says so, and the text around the one argument is all that is left to tell.
++bool IsMadeOf(std::string_view text, i::MessageTemplate index) {
++  const std::string_view form = i::MessageFormatter::TemplateString(index);
++  const size_t argument = form.find('%');
++  return argument == std::string_view::npos
++             ? text == form
++             : text.starts_with(form.substr(0, argument)) &&
++                   text.ends_with(form.substr(argument + 1));
++}
++
++}  // namespace
++
 +MaybeLocal<String> ConditionSyntaxError(Isolate* v8_isolate,
 +                                        Local<String> condition) {
++  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
 +  TryCatch try_catch(v8_isolate);
 +  if (!CompileInspectorScript(v8_isolate, condition).IsEmpty()) return {};
-+  if (!try_catch.HasCaught() || try_catch.Message().IsEmpty()) return {};
-+  Local<Message> message = try_catch.Message();
-+  switch (Utils::OpenDirectHandle(*message)->type()) {
++  if (!try_catch.HasCaught() || !try_catch.Exception()->IsObject()) return {};
++  auto error =
++      i::Cast<i::JSReceiver>(Utils::OpenHandle(*try_catch.Exception()));
++  // The error's own message, which no script of the page has seen yet.
++  const i::Handle<i::Object> own = i::JSReceiver::GetDataProperty(
++      isolate, error, isolate->factory()->message_string());
++  if (i::IsString(*own)) {
++    const String::Utf8Value text(v8_isolate, Utils::ToLocal(own));
 +    // Legal in the function the breakpoint is in, or at least not for this
 +    // check to say: here the condition stands alone.
-+    case i::MessageTemplate::kInvalidPrivateFieldResolution:
-+    case i::MessageTemplate::kUnexpectedNewTarget:
-+    case i::MessageTemplate::kUnexpectedSuper:
-+      return {};
-+    default:
-+      return message->Get();
++    for (const i::MessageTemplate allowed :
++         {i::MessageTemplate::kInvalidPrivateFieldResolution,
++          i::MessageTemplate::kUnexpectedNewTarget,
++          i::MessageTemplate::kUnexpectedSuper}) {
++      if (*text && IsMadeOf({*text, text.length()}, allowed)) return {};
++    }
 +  }
++  return Utils::ToLocal(i::Object::NoSideEffectsToString(isolate, error));
 +}
 +
  #if V8_ENABLE_WEBASSEMBLY
  void EnterDebuggingForIsolate(Isolate* v8_isolate) {
    i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
-@@ -1591,6 +1609,18 @@ std::unique_ptr<PropertyIterator> PropertyIterator::Create(
+@@ -1591,6 +1633,18 @@ std::unique_ptr<PropertyIterator> PropertyIterator::Create(
        isolate, Utils::OpenDirectHandle(*object), skip_indices);
  }
  
@@ -1276,10 +1314,10 @@ index 14ad8e7..f64f927 100644
      "trace-extension.h",
 diff --git a/test/cctest/test-reb-inspector-pages.cc b/test/cctest/test-reb-inspector-pages.cc
 new file mode 100644
-index 0000000..8108a92
+index 0000000..2f2be76
 --- /dev/null
 +++ b/test/cctest/test-reb-inspector-pages.cc
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,427 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1644,7 +1682,7 @@ index 0000000..8108a92
 +  const char* const kCheck = ",\"checkCondition\":true";
 +  for (const char* condition : {"x ===", "if (", "a b", "await 1", "return 1"}) {
 +    const std::string answer = set(condition, kCheck);
-+    CHECK_NE(std::string::npos, answer.find("SyntaxError"));
++    CHECK_NE(std::string::npos, answer.find("\"message\":\"SyntaxError: "));
 +  }
 +  const auto id_of = [](const std::string& answer) {
 +    const size_t at = answer.find("\"breakpointId\":");
@@ -1660,8 +1698,9 @@ index 0000000..8108a92
 +  size_t stops = 0;
 +  session.on_pause = [&](const std::string&) { ++stops; };
 +  // These need the place they are in.
-+  for (const char* condition : {"this.#p === 1", "new.target === undefined",
-+                                "var q = 1; q === 1"}) {
++  for (const char* condition :
++       {"this.#p === 1", "[1].some(one => this.#p === one)",
++        "var q = 1; q === 1"}) {
 +    const std::string id = id_of(set(condition, kCheck));
 +    session.events.clear();
 +    stops = 0;
@@ -1679,6 +1718,16 @@ index 0000000..8108a92
 +    }
 +    return found;
 +  };
++  // V8 has these only where the function itself uses them, which shows when the
++  // page comes past.
++  for (const char* condition :
++       {"new.target === undefined", "super.toString !== undefined"}) {
++    const std::string id = id_of(set(condition, kCheck));
++    session.events.clear();
++    session.Run("run()");
++    CHECK_EQ(1, failures().size());
++    remove(id);
++  }
 +  const std::string id = id_of(set("nobody.here", kCheck));
 +  session.events.clear();
 +  stops = 0;

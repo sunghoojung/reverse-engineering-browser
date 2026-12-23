@@ -103,7 +103,7 @@ void Tab::Script(std::function<void()> step) {
 }
 
 void Tab::StopAt(Frame& at, std::string params) {
-  Script([this, &at, params = std::move(params)] { page.Stop(at, params); });
+  Script([this, &at, message = std::move(params)] { page.Stop(at, message); });
 }
 
 void Tab::Eventually(const std::function<bool()>& done, const std::string_view what) {
@@ -177,8 +177,8 @@ std::future<Reply> Tab::AskSoon(const Operation operation,
                                 const std::uint64_t lease,
                                 std::string command) {
   return std::async(std::launch::async,
-                    [this, operation, target, lease, command = std::move(command)] {
-                      return Ask(operation, target, lease, command);
+                    [this, operation, target, lease, body = std::move(command)] {
+                      return Ask(operation, target, lease, body);
                     });
 }
 

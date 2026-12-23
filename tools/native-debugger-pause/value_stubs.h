@@ -135,9 +135,9 @@ class DictValue {
 
 class ValueView {
  public:
-  ValueView(const DictValue& value) : value(&value) {}  // NOLINT(runtime/explicit)
-  ValueView(const ListValue& value) : value(&value) {}  // NOLINT(runtime/explicit)
-  ValueView(const Value& value) : value(&value) {}      // NOLINT(runtime/explicit)
+  ValueView(const DictValue& given) : value(&given) {}  // NOLINT(runtime/explicit)
+  ValueView(const ListValue& given) : value(&given) {}  // NOLINT(runtime/explicit)
+  ValueView(const Value& given) : value(&given) {}      // NOLINT(runtime/explicit)
   std::variant<const Value*, const DictValue*, const ListValue*> value;
 };
 

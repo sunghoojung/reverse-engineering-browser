@@ -293,10 +293,12 @@ fn a_button_of_a_row_is_not_used_once_the_row_is_about_something_else() {
         let button = buttons[1];
         world.change_at(at, move |world| say(world, button, "Mallory"));
         let ran = run(&world, click(21));
-        // After the words are read: the dialogs, whether it still is called
-        // that, and the last look under the pointer.
+        // The browser reads its page again for a hit test. The words are read
+        // after the last but one of these.
+        let hits = ran.log.iter().filter(|did| matches!(did, Did::Asked(_)));
+        let hits = hits.skip(at).take(questions - at);
         assert!(
-            ran.events().is_empty() || questions - at < 14,
+            ran.events().is_empty() || hits.filter(|did| **did == Did::Asked("hit")).count() < 2,
             "{at} of {questions}: {:?}",
             ran.said
         );
@@ -444,6 +446,12 @@ fn a_button_that_moved_with_its_row_is_still_the_one_of_that_row() {
         world.elements[words].gone = true;
     };
     after(&world, bare, click(21)).unsent(Code::StateConflict);
+    // No two refs name the same element now.
+    let refs = world.1.borrow();
+    let handles = &refs.as_ref().unwrap().handles;
+    for (at, one) in handles.iter().enumerate() {
+        assert!(!handles[at + 1..].iter().any(|other| other.same(one)));
+    }
 }
 
 /// A clock beside it goes on whenever the page draws itself, so that every new

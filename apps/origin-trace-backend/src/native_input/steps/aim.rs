@@ -584,7 +584,8 @@ impl<D: Desk> Scene<D> {
     /// point. When this answers with `On`, the last question to the browser was
     /// what lies there, so the event has to come next. `named` asks right before
     /// that whether the control still is the one that was named, which the first
-    /// click of two can change.
+    /// click of two can change. The first hit test makes the browser read the page
+    /// again: without one, what it answers can be 150 ms old.
     pub(super) fn still_on(
         &self,
         mark: &Mark<D::Node>,
@@ -595,7 +596,7 @@ impl<D: Desk> Scene<D> {
         for _ in 0..4 {
             let _ = self.desk.hit(point);
             self.desk.sleep(ASKED_TWICE);
-            if named && !self.is_itself(mark, false)? {
+            if named && !(self.is_told_apart(mark)? && self.is_itself(mark, false)?) {
                 return Ok(Last::Gone);
             }
             let Some(found) = self.desk.hit(point) else {
@@ -630,10 +631,6 @@ impl<D: Desk> Scene<D> {
             for _ in 0..4 {
                 let from = found.clone_handle();
                 let before = read(self, mark, &found)?;
-                if !self.is_told_apart(mark)? {
-                    self.find_again(mark, until)?;
-                    break;
-                }
                 self.refuse_under_dialog()?;
                 match self.still_on(mark, point, &mut found, true)? {
                     Last::On if !follows || found.same(&from) => {

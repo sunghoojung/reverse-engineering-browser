@@ -348,7 +348,7 @@ impl World {
 /// A handle of the world: the browser, the screen, and the elements. Beside it
 /// is the latest snapshot of the page, with the real refs.
 #[derive(Clone)]
-pub struct Shared(pub Rc<RefCell<World>>, Rc<RefCell<Option<Refs<Item>>>>);
+pub struct Shared(pub Rc<RefCell<World>>, pub Rc<RefCell<Option<Refs<Item>>>>);
 
 impl Shared {
     /// A page with nothing on it, in a browser in front.

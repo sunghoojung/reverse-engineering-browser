@@ -556,6 +556,20 @@ def temporal_headers_only(crate):
     return changed
 
 
+def with_plugins(settings):
+    """V8's gni/v8.gni without the lines that take the plugins from V8's targets.
+
+    V8 leaves them out when it is built alone, whatever the arguments say. In
+    Chromium's build, which the browser's is, it keeps them.
+    """
+    changed, count = re.subn(
+        r'^if \(!build_with_chromium && is_clang\) \{\n'
+        r'  v8_remove_configs \+= \[ "//build/config/clang:find_bad_constructs" \]\n\}\n', "", settings, flags=re.M)
+    if count != 1 or "find_bad_constructs" in changed:
+        raise ValueError("V8 no longer takes the plugins from its targets in one place")
+    return changed
+
+
 # Patched folders the browser build leaves out: V8's tests, and the Wasm
 # interpreter (DrumBrake), which only v8_enable_drumbrake=true compiles.
 NOT_IN_BROWSER = ("test/", "src/wasm/interpreter/")
@@ -847,6 +861,17 @@ def check_release_objects():
         except ValueError:
             continue
         raise AssertionError("A changed Temporal dependency was accepted")
+    settings = "if (x) {\n}\n\n%s\n# All templates\n"
+    taken = ("if (!build_with_chromium && is_clang) {\n"
+             '  v8_remove_configs += [ "//build/config/clang:find_bad_constructs" ]\n}\n')
+    assert with_plugins(settings % taken) == settings % ""
+    for changed in (settings % "", settings % (taken * 2), settings % taken.replace("is_clang", "is_clang && x"),
+                    settings % (taken + 'x = [ "//build/config/clang:find_bad_constructs" ]\n')):
+        try:
+            with_plugins(changed)
+        except ValueError:
+            continue
+        raise AssertionError("A changed place that takes the plugins was accepted")
     patch = "".join(f"diff --git a/{path} b/{path}\n" for path in (
         "src/api/api.cc", "src/api/api.h", "src/builtins/math.tq", "src/wasm/interpreter/wasm-interpreter.cc",
         "test/cctest/test-api.cc", "BUILD.gn"))
@@ -1367,6 +1392,9 @@ def main():
             # The other two configurations have Temporal off and never read this.
             crate = v8 / "third_party/rust/temporal_capi/BUILD.gn"
             crate.write_text(temporal_headers_only(crate.read_text()))
+            # The plugins are off for good in the other two, by their arguments.
+            settings = v8 / "gni/v8.gni"
+            settings.write_text(with_plugins(settings.read_text()))
             run([str(gn_binary), "gen", "out/native-release", "--fail-on-unused-args",
                  "--script-executable=" + receipt["gn_script_executable"],
                  "--args=" + release_gn_arguments(gn_args)], v8)

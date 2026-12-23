@@ -154,7 +154,7 @@ const RebVmStatesSteps = (() => {
         const value = el('span', 'vs-cell-value', row.value), was = el('span', 'vs-cell-was', row.changed && row.was !== null ? row.was : '');
         value.title = row.value; if (was.textContent) was.title = `It held ${row.was}`;
         const set = row.set_by === null ? el('span', 'vs-cell-set vs-quiet', 'start') : button(model.number(row.set_by), 'vs-link vs-cell-set', event => { event.stopPropagation(); go(row.set_by); });
-        set.title = row.set_by === null ? 'It was there before the first step' : `Set by step ${model.number(row.set_by)}${row.next_change === null ? ', and not again' : `; step ${model.number(row.next_change)} sets it next`}`;
+        set.title = row.set_by === null ? 'It was there before the first step' : `Set by step ${model.number(row.set_by)}${row.next_change === null ? ', and not again' : `; set next by step ${model.number(row.next_change)}`}`;
         node.append(name, was, value, set);
         node.addEventListener('click', event => { if (!event.target.closest('button')) select(row.id, row.name); });
         body.append(node);
@@ -274,7 +274,7 @@ const RebVmStatesSteps = (() => {
         rows.append(entry);
       }
       box.append(rows);
-      const last = direction === 'forward' ? trace.written_over_by === null || trace.written_over_by === undefined ? '' : `Step ${model.number(trace.written_over_by)} writes over it.` : trace.unfinished ? `${countText(trace.unfinished, 'value')} not followed further.` : '';
+      const last = direction === 'forward' ? trace.written_over_by === null || trace.written_over_by === undefined ? '' : `Written over by step ${model.number(trace.written_over_by)}.` : trace.unfinished ? `${countText(trace.unfinished, 'value')} not followed further.` : '';
       if (!trace.rows.length) box.append(el('p', 'vs-pane-note vs-quiet', direction === 'forward' ? 'No instruction whose rule is known reads it.' : 'It was there before the first step.'));
       if (last) box.append(el('p', 'vs-pane-note vs-quiet', last));
       return box;

@@ -141,8 +141,8 @@
         renderInspector();
         renderEvidence();
       }));
-      document.querySelectorAll('.inspector-tab').forEach(button => button.addEventListener('click', () => {
-        state.inspectorTab = button.dataset.inspectorTab;
+      const showInspectorTab = tab => {
+        state.inspectorTab = tab;
         if (state.inspectorTab === 'evidence' && state.fieldTab === 'headers') {
           state.fieldTab = 'body';
           const request = state.requests.find(candidate => candidate.id === state.selectedRequestId);
@@ -151,10 +151,12 @@
         renderInspector();
         renderEvidence();
         if (state.inspectorTab === 'signals') refreshRequestSignalProfile();
-      }));
+      };
+      document.querySelectorAll('.inspector-tab').forEach(button => button.addEventListener('click', () => showInspectorTab(button.dataset.inspectorTab)));
       document.querySelector('#request-evidence-toggle').addEventListener('click', () => {
-        state.inspectorTab = state.inspectorTab === 'evidence' ? 'general' : 'evidence';
-        renderInspector();
+        const shown = state.inspectorTab === 'evidence';
+        if (!shown) state.inspectorTabBeforeEvidence = state.inspectorTab;
+        showInspectorTab(shown ? state.inspectorTabBeforeEvidence ?? 'general' : 'evidence');
       });
       enableTabKeyboardNavigation('.inspector-tab');
       enableTabKeyboardNavigation('.field-tab');

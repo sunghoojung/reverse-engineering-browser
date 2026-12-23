@@ -2125,7 +2125,11 @@ it. Loaded requests are read first, then the store's
 answer adds what the newest retained records hold beyond them. An empty group
 reads "Not in the scanned range" unless that answer covered the whole session. Traffic has no
 comparison or content-search views; General states the capture coverage.
-Missing initiators and timing phases stay explicitly unavailable.
+A cookie table wider than its pane keeps the name column in place and says how
+many more columns are to either side. Missing initiators and timing phases stay
+explicitly unavailable. Timing lists each recorded step in words with the
+milliseconds since the first one; the tooltip has the record's own name and its
+nanoseconds on the capture clock.
 Request signal profiles are owned by the exact selected session, request and root
 event. Late responses cannot replace a newer selection or refresh. Malformed or
 failed refreshes preserve only the last validated profile for that same identity
@@ -3134,8 +3138,9 @@ Unattributed group: a row without an owner is a capture error, counted in the
 footer, whose button lists those rows.
 See [request owners and tabs](../../protocol/native-network-v3.md#request-owners-and-tabs).
 Evidence retains the original payload and trace actions, which sit beside the
-rows in a detail pane at least 760 px wide and below them in a narrower one;
-General, Initiator and Timing display only recorded observations.
+rows in a detail pane at least 760 px wide and below them in a narrower one. The
+**Evidence** button above the tabs shows it, and pressed again goes back to the
+tab before it. General, Initiator and Timing display only recorded observations.
 
 ## Deobfuscation engines
 

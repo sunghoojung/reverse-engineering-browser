@@ -8,8 +8,9 @@ use super::{
     refusals::{BROWSER_LOST, stale_message},
     running::{Running, RunningSlot, write_stop},
     wire::{
-        LATE_LIMIT, LATE_WAIT, MAGIC, ResponseHeader, VERSION, answer_deadline, gave_up, no_answer,
-        read_head, read_moving, stalled, still_waiting, write_moving,
+        BUSY_LIMIT, BUSY_PAUSE, LATE_LIMIT, LATE_WAIT, MAGIC, ResponseHeader, VERSION,
+        answer_deadline, gave_up, no_answer, read_head, read_moving, stalled, still_waiting,
+        too_busy, write_moving,
     },
 };
 use crate::error::{Cause, Code, Error, Reason, Result};
@@ -57,6 +58,8 @@ pub(super) struct Session {
     pub(super) next_request: u64,
     pub(super) poisoned: bool,
     pub(super) late: Option<Late>,
+    // The browser was too busy to begin with the last request.
+    pub(super) busy: bool,
     pub(super) live: bool,
     pub(super) live_target: Option<u64>,
     // The selected document that a listing or the browser reported gone. It
@@ -115,6 +118,11 @@ impl Session {
         } else {
             None
         }
+    }
+    // Whether the last request only came too early: the connection is sound, and
+    // the request can be made again. Anything else that fails ends it.
+    pub(super) fn waits(&self) -> bool {
+        self.late.is_some() || self.busy
     }
     pub(super) async fn list_live(&mut self) -> Result<Value> {
         // The authenticated capture browser is the only document authority.
@@ -210,7 +218,7 @@ impl Session {
                 Ok(())
             }
             Ok(_) => Err(Error::conflict(DOCUMENT_START_UNCONFIRMED)),
-            Err(error) if self.late.is_some() => Err(error),
+            Err(error) if self.waits() => Err(error),
             Err(error) => {
                 Err(Error::conflict(DOCUMENT_START_UNCONFIRMED).with_reason(error.reason))
             }
@@ -222,7 +230,22 @@ impl Session {
         target: u64,
         source: &str,
     ) -> Result<Value> {
-        self.exchange_running(operation, target, source, None).await
+        // Nobody can stop such a request, so a timeout is only ever the browser
+        // saying that it did not begin with it, and it can be made again.
+        let until = Instant::now() + BUSY_LIMIT;
+        loop {
+            let result = self
+                .exchange_running(operation, target, source, None)
+                .await?;
+            if result["status"] != "timeout" {
+                return Ok(result);
+            }
+            if Instant::now() >= until {
+                self.busy = true;
+                return Err(too_busy());
+            }
+            tokio::time::sleep(BUSY_PAUSE).await;
+        }
     }
     // Reads and drops the answer still owed for an earlier request. Until it
     // came nothing else is sent, since the browser takes one request at a time.
@@ -256,7 +279,7 @@ impl Session {
     }
     // What any answer of the browser says about this connection.
     fn learn(&mut self, operation: u16, header: &ResponseHeader, answer: &Value) {
-        if operation == 1 {
+        if operation == 1 && !header.is_too_busy() {
             self.document_start = header.document_start;
             self.stop_answered = header.stop_answered;
         }
@@ -280,6 +303,7 @@ impl Session {
         source: &str,
         running: Option<(&RunningSlot, Value)>,
     ) -> Result<Value> {
+        self.busy = false;
         self.settle_late().await?;
         // If the HTTP future is cancelled mid-exchange, the session stays
         // poisoned. Never retry an expression or reuse an ambiguous pipe.

@@ -115,6 +115,8 @@ fn instructions_name_only_real_tools() {
         "page_state",
         "network_error",
         "browser_page",
+        "sign_in",
+        "blocks_input",
         "tabs_changed",
         "active_title",
         "dependency_unavailable",

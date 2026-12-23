@@ -477,19 +477,33 @@ it.
   authorization covers interacting with the target. They need Accessibility
   granted to the app that started the session, bring the capture browser to
   the front and move the real pointer; do not use the Mac while an agent sends
-  input. A click or scroll is sent only when a hit test finds the capture
-  browser's page (and the named control) under the point, keys only while the
-  keyboard focus is inside the page, and there is no right click, so input
-  never reaches the address bar, browser dialogs, DevTools or another
-  application. No event presses or carries a modifier key, every key and
+  input. The last question before a click or a scroll is what lies under the
+  pointer, and it is sent only when that is the capture browser's page (and the
+  named control). The last question before each key is where the keyboard focus
+  is, and it is sent only when that is inside the page; Escape is the one key
+  that may go elsewhere in the capture browser, as said below. There is no
+  right click. So input never reaches the address bar, DevTools or another
+  application, and no box of the browser's own but through Escape. macOS answers
+  each question a moment before the event, so what a page changes within that
+  moment cannot be seen. A dialog that would take the input refuses it. No
+  event presses or carries a modifier key, every key and
   button is let go when an action ends or fails, and a modifier an action is
   found to have turned on is released, so nothing stays down on the Mac. An
-  option of an open select is chosen through accessibility. `list_inputs` reads control names, which are page text; it
-  does not read field values, though a name can include label text that
-  embeds one. No DevTools protocol or page JavaScript is involved.
+  option of an open select is chosen through accessibility. `list_inputs` reads
+  control names, which are page text; it does not read field values, though a
+  name can include label text that embeds one. No DevTools protocol or page JavaScript is involved.
   `browser_action` `click`, `type`, `press` and `scroll` are the same input
-  under the same checks; a ref names an element of the latest
-  `get_browser_snapshot` and is refused once that element leaves the page.
+  under the same checks, and `hover` moves the pointer there and presses
+  nothing. A ref names an element of the latest `get_browser_snapshot`, as it
+  was read there. When the page has kept the element and made another control of
+  it, with another role, name or address, the ref is refused, and so it is when
+  several controls read alike, as in the rows of a list, and what stood beside
+  this one and told it from the others has changed. Both are asked again right
+  before the button goes down, before the first key and before an option is
+  chosen. Once the page has made the element anew, another one stands for it
+  only when it has the same role, name and place, stands among the same things,
+  and has no ref of its own, and the result says so. In every other case the ref
+  is refused. A control inside the named one gets no click meant for that.
 - The browser tools touch browser UI in exactly these ways, each on an
   element the capture browser exposes for people, in a window of the
   process that holds this session's profile, and only with Accessibility:
@@ -513,10 +527,16 @@ it.
   - `answer_dialog` presses the OK or Cancel button of the alert, confirm,
     prompt or beforeunload dialog the page has open, matched by the dialog's
     structure and the page's own address in its title. The browser's own
-    dialogs, such as a permission request or a sign-in, are named and never
-    answered. `press` with Escape can cancel one that lies on the browser's
-    window, such as the question where to save a download, and nothing else
-    can be sent to it.
+    dialogs are named and never accepted. With `accept` false it cancels the
+    ones that keep input from the page: the question where to save a download
+    or which file to pick, the print preview and a sign-in, through their own
+    Cancel button or Escape. A permission request is never answered.
+  - `press` with Escape goes to whatever has the keyboard focus in the capture
+    browser, so it can also close a box of the browser's own, such as the
+    question where to save a download, leave the full screen and stop a load.
+    It is refused while the focus is in a permission request, where it would
+    count as an answer, and under a dialog of the page's, which `answer_dialog`
+    is for. No other key can be sent outside the page.
   - `navigate` and `new_tab` hand one HTTP(S) URL without credentials to the
     running capture browser through the same relay as `open_url`. Nothing
     types into the address bar or any other browser field, so no free text
@@ -530,14 +550,19 @@ it.
   result names the store position before the action (`events_after`).
   Reading tabs, a snapshot or a screenshot sends no input. Tab titles, the
   active page's URL, link targets and control names are page text returned
-  wherever the tools are listed, as with `list_inputs`. Headings, text runs,
-  image descriptions, field values, what a page says in a dialog and the
-  answer its prompt proposes (`page_text`), and screenshots are captured
-  content, returned only at Full access (`--allow-content`).
+  wherever the tools are listed, as with `list_inputs`, and so are the `id`
+  and the classes of a control without a name (`dom_id`, `dom_class`).
+  Headings, text runs, image descriptions, the picture in a control without a
+  name (`image`), field values, what a page says in a dialog and the answer its
+  prompt proposes (`page_text`), and screenshots are captured content, returned
+  only at Full access (`--allow-content`).
   Password field values are never read. A screenshot captures only the page
   rectangle of the capture browser's own window, never other windows, the
   desktop or browser chrome, is never written to disk, and needs Screen
   Recording granted to the app that started the session.
+- A file a page sends to a session with a fresh profile is written to
+  `downloads` in that session's folder without a question and is never opened;
+  every other profile keeps its owner's setting.
 - Run mutable tools in a disposable experiment context by default. Experiments
   do not read or modify baseline tabs, production cookies, storage, or
   credentials. Never execute extracted code automatically or as a side effect
@@ -805,7 +830,9 @@ of the data-handling policy:
 | Captured content only with `--allow-content`, in any form and from every tool | The `x-reb-content` marks and `x-reb-mcp.withheld_content` in [`openapi.json`](protocol/openapi.json), applied by `Boundary` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs); the refusals for an analyst run's selected artifact and a `compare_float32` artifact in [`mcp/call.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/call.rs); checked by [`content_boundary.rs`](apps/origin-trace-backend/tests/mcp_stdio/content_boundary.rs), which calls every tool against planted secrets |
 | Credential header values, cookie values, and header blocks and cookie lists in the text reads and search, only at Full access | `x-reb-mcp.credential_values` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs); `Credentials` in [`request_headers.rs`](apps/origin-trace-backend/src/request_headers.rs) and `WITHHELD_KINDS` in [`artifact_text.rs`](apps/origin-trace-backend/src/artifact_text.rs) withhold them otherwise |
 | Browser tools only on the agent's own session; page text and screenshots only at Full access | `x-reb-mcp.session_start`, `content_reads`, `page_text` and `image_results` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs) and `project_image` in [`mcp/results.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/results.rs); `AgentToolGate.fullOnly` in [`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift); `PageRequest` and `render_page` in [`browser_page/snapshot.rs`](apps/origin-trace-backend/src/browser_page/snapshot.rs) |
-| Browser UI actions limited to selecting a tab or bringing a popup window to the front, their own close buttons, the Back, Forward and Reload menu items, the buttons of a page's own dialog and the URL relay | `parse_action` in [`browser_page/actions.rs`](apps/origin-trace-backend/src/browser_page/actions.rs), `read_window` and `close_button` in [`browser_page/tabs.rs`](apps/origin-trace-backend/src/browser_page/tabs.rs), `menu_item` in [`browser_page/menu.rs`](apps/origin-trace-backend/src/browser_page/menu.rs), `read_dialog` in [`browser_page/dialog.rs`](apps/origin-trace-backend/src/browser_page/dialog.rs); `answer_dialog` in [`native_input/mac/dialog.rs`](apps/origin-trace-backend/src/native_input/mac/dialog.rs); `switch_tab`, `close_tab`, `history` and `opened` in [`native_input.rs`](apps/origin-trace-backend/src/native_input.rs) and [`native_input/mac/tabs.rs`](apps/origin-trace-backend/src/native_input/mac/tabs.rs); `LiveBrowser::browser_action` in [`live_browser.rs`](apps/origin-trace-backend/src/live_browser.rs), which refuses while capture is stopped |
+| Browser UI actions limited to selecting a tab or bringing a popup window to the front, their own close buttons, the Back, Forward and Reload menu items, the buttons of a page's own dialog, cancelling a box of the browser's own and the URL relay | `parse_action` in [`browser_page/actions.rs`](apps/origin-trace-backend/src/browser_page/actions.rs), `read_window` and `close_button` in [`browser_page/tabs.rs`](apps/origin-trace-backend/src/browser_page/tabs.rs), `menu_item` in [`browser_page/menu.rs`](apps/origin-trace-backend/src/browser_page/menu.rs), `read_dialog` in [`browser_page/dialog.rs`](apps/origin-trace-backend/src/browser_page/dialog.rs); `answer_dialog` in [`native_input/mac/dialog.rs`](apps/origin-trace-backend/src/native_input/mac/dialog.rs); `switch_tab`, `close_tab`, `history` and `opened` in [`native_input.rs`](apps/origin-trace-backend/src/native_input.rs) and [`native_input/mac/tabs.rs`](apps/origin-trace-backend/src/native_input/mac/tabs.rs); `LiveBrowser::browser_action` in [`live_browser.rs`](apps/origin-trace-backend/src/live_browser.rs), which refuses while capture is stopped |
+| Agent input sent only where the last look said it goes, and none under a dialog that takes it | `Scene::key` and `refuse_under_dialog` in [`native_input/steps.rs`](apps/origin-trace-backend/src/native_input/steps.rs), `ready_on` in [`native_input/steps/aim.rs`](apps/origin-trace-backend/src/native_input/steps/aim.rs), `escape_action` in [`native_input/steps/input.rs`](apps/origin-trace-backend/src/native_input/steps/input.rs); checked by [`native_input/steps/tests.rs`](apps/origin-trace-backend/src/native_input/steps/tests.rs), which changes the page before every question they ask |
+| A ref never given another control | For an element the page kept, `reads_now` in [`browser_page/snapshot.rs`](apps/origin-trace-backend/src/browser_page/snapshot.rs) and `tells_apart` in [`browser_page/again.rs`](apps/origin-trace-backend/src/browser_page/again.rs), asked by [`native_input/steps/living.rs`](apps/origin-trace-backend/src/native_input/steps/living.rs); for one it made anew, `again` in `browser_page/again.rs`; for a control inside another, `reach` in [`native_input/steps/label.rs`](apps/origin-trace-backend/src/native_input/steps/label.rs) |
 | No modifier in agent input, and no key or button left down | `Hands` in [`native_input/hands.rs`](apps/origin-trace-backend/src/native_input/hands.rs) |
 | Screenshot cropped to the capture browser's page, bounded and never stored | `capture` in [`native_screen.rs`](apps/origin-trace-backend/src/native_screen.rs) |
 | Message task origins bounded before they are read and validated before use | `CloneableMessage` traits and `ShallowClone` in Chromium patch `0047-carry-message-task-origins.patch`, then `DecodeNativeTaskOrigin` in the overlay's `common/native_request_stack.h` |

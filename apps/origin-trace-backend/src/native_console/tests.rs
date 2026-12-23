@@ -88,6 +88,10 @@ while True:
         payload, kind, wire_status = b'Stopped; changes are not rolled back', 0, 7
         if silent:
             payload, wire_status = b'The page did not answer the Stop', 5
+    elif (root / 'busy').exists() and int((root / 'busy').read_text()) > 0:
+        # The browser's own thread has no time, and it begins with nothing.
+        (root / 'busy').write_text(str(int((root / 'busy').read_text()) - 1))
+        payload, kind, wire_status = b'The browser was too busy to dispatch the command', 0, 5
     elif operation == 1:
         documents = json.loads((root / 'targets.json').read_text())
         records = []
@@ -158,6 +162,7 @@ while True:
         next_request: 1,
         poisoned: false,
         late: None,
+        busy: false,
         live: true,
         live_target: None,
         stale_target: None,

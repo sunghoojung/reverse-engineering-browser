@@ -6,6 +6,9 @@
 pub(super) struct Reading {
     pub text: String,
     pub masked: bool,
+    /// The value of a number field or of an element with the role
+    /// `spinbutton`, whose text can be the page's own spelling of it.
+    pub number: Option<f64>,
 }
 
 fn units(text: &str) -> usize {
@@ -44,7 +47,14 @@ impl Reading {
             || after
                 .strip_suffix('\n')
                 .is_some_and(|line| units(line) == expected);
-        grew && (self.masked || after.contains(&plain(typed)))
+        grew && (self.masked || after.contains(&plain(typed))) || self.became(before, typed)
+    }
+
+    /// Whether the number is now the one typed, and was another before.
+    fn became(&self, before: &Reading, typed: &str) -> bool {
+        self.number.is_some()
+            && self.number != before.number
+            && self.number == typed.trim().parse().ok()
     }
 }
 
@@ -55,7 +65,7 @@ mod tests {
     fn reading(text: &str) -> Reading {
         Reading {
             text: text.into(),
-            masked: false,
+            ..Reading::default()
         }
     }
 
@@ -86,9 +96,21 @@ mod tests {
         let bullets = |count: usize| Reading {
             text: "\u{2022}".repeat(count),
             masked: true,
+            number: None,
         };
         assert!(bullets(4).took(&bullets(0), 0, "pass"));
         assert!(!bullets(3).took(&bullets(0), 0, "pass"));
+        // A number field reads as the text in it, and an element that only acts
+        // as one by its number.
+        assert!(reading("12.50").took(&reading("12"), 0, ".50"));
+        let number = |number| Reading {
+            number,
+            ..Reading::default()
+        };
+        assert!(number(Some(42.0)).took(&number(Some(7.0)), 0, "42"));
+        assert!(!number(Some(42.0)).took(&number(Some(42.0)), 0, "42"));
+        assert!(!number(Some(100.0)).took(&number(None), 0, "420"));
+        assert!(!number(None).took(&number(None), 0, "x"));
         assert_eq!(reading("🙂a").characters(), 2);
         assert!(reading("🙂a").took(&reading("a"), 0, "🙂"));
     }

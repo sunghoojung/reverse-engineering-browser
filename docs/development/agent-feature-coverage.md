@@ -39,7 +39,7 @@ Recipes for the calls are in the [agent cookbook](agent-cookbook.md).
 | Open a URL, click, type, press, scroll, list inputs in that session | `session_action` | F | Covered for outside clients; Added for the in-app agent |
 | Read the session's tabs and popup windows, and the active page as a snapshot with element refs | `get_browser_tabs`, `get_browser_snapshot` (page text with Full access) | F | Added; acts only on a session the agent started, needs Accessibility |
 | Screenshot of the active page, with refs drawn | `get_browser_screenshot` | F | Added; a content read, needs Screen Recording; the in-app LangGraph loop passes text only, so its model is told the image was not shown |
-| Click or type by ref, navigate, new tab, back, forward, reload, switch or close a tab, wait for the page to settle | `browser_action` | F | Added; each result's `events_after` reads the records stored since that action started |
+| Click, hover or type by ref, navigate, new tab, back, forward, reload, switch or close a tab, wait for the page to settle | `browser_action` | F | Added; each result's `events_after` reads the records stored since that action started |
 | Reset both Wasm sample budgets without a new session | `session_action` `reset_wasm_sample_budgets` | F | Covered for outside clients; Added for the in-app agent |
 | End a session the agent started | `session_action` `end` | F | Covered; the connection now returns to the session it was opened on |
 | New Live Session… for the researcher's own capture | none | none | Not exposed: SAFETY.md keeps the researcher's session under the researcher's control; the agent starts its own sessions instead |

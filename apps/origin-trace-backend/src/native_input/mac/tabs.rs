@@ -1,8 +1,10 @@
 //! The browser's tabs and popup windows: listing, selecting and closing them,
 //! the history menu commands, and the two halves of opening a page.
-use super::dialog::open_dialog;
+use super::dialog::{covers, open_dialog};
 use super::*;
-use crate::browser_page::{Entry, History, Open, PageState, Sight, Titles, View, read_window};
+use crate::browser_page::{
+    Entry, History, Open, STOP, Sight, Titles, View, menu_item, note_marks, note_place, read_window,
+};
 use crate::count_text::plural;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -14,15 +16,64 @@ type Tabs = Open<Ax>;
 static WINDOWS: Mutex<(i32, Vec<Ax>)> = Mutex::new((0, Vec::new()));
 static TITLES: Mutex<Titles> = Mutex::new(Titles::new());
 
+/// The Stop item of the browser's menu, kept because finding it reads the whole
+/// menu bar.
+static STOP_ITEM: Mutex<Option<(i32, Ax)>> = Mutex::new(None);
+
 fn held<T>(state: &'static Mutex<T>) -> MutexGuard<'static, T> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the tab in front loads something, as the browser's own Stop command
+/// says, or `None` when that could not be read.
+pub(super) fn busy(app: &Ax, deadline: Instant) -> Option<bool> {
+    let pid = app.pid()?;
+    let mut kept = held(&STOP_ITEM);
+    let known = kept
+        .as_ref()
+        .filter(|(of, _)| *of == pid)
+        .and_then(|(_, item)| item.enabled());
+    if known.is_some() {
+        return known;
+    }
+    let limit = deadline.min(Instant::now() + Duration::from_secs(1));
+    let item = menu_item(app.element("AXMenuBar")?, STOP, Some(limit))?;
+    let enabled = item.enabled();
+    *kept = Some((pid, item));
+    enabled
+}
+
+/// A window seen earlier that is still open while macOS names none: a page in
+/// full screen has a Space of its own, and the last window outside it closed.
+pub(super) fn elsewhere(pid: i32) -> Option<Ax> {
+    let known = held(&WINDOWS);
+    let open = |window: &&Ax| window.lives() && window.boolean("AXMinimized") != Some(true);
+    (known.0 == pid)
+        .then(|| known.1.iter().find(open).map(Ax::retain))
+        .flatten()
 }
 
 /// The tabs and popups now, or `None` when `deadline` cut the read short, so
 /// that a part of the list never says what is gone.
 fn read(pid: i32, app: &Ax, front: &Ax, deadline: Instant) -> Option<Tabs> {
+    let mut shown = app.elements("AXWindows");
+    {
+        let mut known = held(&WINDOWS);
+        if known.0 != pid {
+            *known = (pid, Vec::new());
+        }
+        // A window that is closed answers nothing any more.
+        known.1.retain(Ax::lives);
+        // macOS leaves out the windows of another Space, which is where all
+        // others are while a page is in full screen.
+        for seen in &known.1 {
+            if !shown.iter().any(|window| window.same(seen)) {
+                shown.push(seen.retain());
+            }
+        }
+    }
     let mut windows: Vec<(Ax, View<Ax>)> = Vec::new();
-    for window in app.elements("AXWindows") {
+    for window in shown {
         // Menus and bubbles are windows too. The browser's own window counts
         // as a dialog itself while the question before leaving is over it.
         if !matches!(
@@ -40,12 +91,6 @@ fn read(pid: i32, app: &Ax, front: &Ax, deadline: Instant) -> Option<Tabs> {
         }
     }
     let mut known = held(&WINDOWS);
-    if known.0 != pid {
-        *known = (pid, Vec::new());
-    }
-    known
-        .1
-        .retain(|seen| windows.iter().any(|(window, _)| window.same(seen)));
     // Of those not seen before the ones in front are the newest, and a popup
     // comes after the window that opened it.
     let mut new: Vec<&(Ax, View<Ax>)> = windows
@@ -64,6 +109,7 @@ fn read(pid: i32, app: &Ax, front: &Ax, deadline: Instant) -> Option<Tabs> {
     Some(crate::browser_page::open(
         windows,
         front,
+        busy(app, deadline),
         &mut held(&TITLES),
     ))
 }
@@ -141,7 +187,14 @@ fn watching(pid: i32, work: impl FnOnce() -> Result<Value>) -> Result<Value> {
     let after = if leaves {
         wait_for(pid, Duration::from_millis(800), changed)
     } else {
-        seen(pid).filter(changed)
+        let after = seen(pid);
+        // What the browser blocked is only marked in its address bar.
+        if let Some(after) = &after
+            && after.marks != before.marks
+        {
+            note_marks(&mut result, &after.marks);
+        }
+        after.filter(changed)
     };
     if let Some(after) = after {
         crate::browser_page::note_tabs(&mut result, after.place());
@@ -233,13 +286,6 @@ fn at<'a>(tabs: &'a Tabs, index: usize, nothing: &str) -> Result<&'a Entry<Ax>> 
     })
 }
 
-/// Adds which tab is in front to an action's result.
-fn placed(result: &mut Value, tabs: &Tabs) {
-    if let (Some(result), Value::Object(place)) = (result.as_object_mut(), tabs.place()) {
-        result.extend(place);
-    }
-}
-
 pub fn switch_tab(pid: i32, index: usize, until: Instant) -> Result<Value> {
     ready()?;
     let _lock = InputLock::acquire_until(until)?;
@@ -258,7 +304,7 @@ pub fn switch_tab(pid: i32, index: usize, until: Instant) -> Result<Value> {
         "title": entry.title,
         "already_active": entry.active,
     });
-    placed(&mut result, &seen(pid).unwrap_or(tabs));
+    note_place(&mut result, seen(pid).unwrap_or(tabs).place());
     Ok(result)
 }
 
@@ -369,7 +415,7 @@ pub fn close_tab(pid: i32, index: Option<usize>, until: Instant) -> Result<Value
             {
                 now = seen(pid).unwrap_or(now);
             }
-            placed(&mut result, &now);
+            note_place(&mut result, now.place());
             (true, None)
         }
         Closed::Asked => (
@@ -384,7 +430,7 @@ pub fn close_tab(pid: i32, index: Option<usize>, until: Instant) -> Result<Value
         ),
     };
     if !closed {
-        placed(&mut result, &seen(pid).unwrap_or(tabs));
+        note_place(&mut result, seen(pid).unwrap_or(tabs).place());
     }
     result["ok"] = json!(closed);
     result["closed"] = json!(closed);
@@ -400,19 +446,21 @@ pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
     let (app, window) = browser(pid)?;
     // Under an alert the menu takes the press and does nothing with it, and
     // under a box on the window it is disabled for another reason than the page.
-    if let Some((dialog, on)) = open_dialog(&app, &window)
-        && let Some(held) = held_by(&dialog, None, on.same(&window))
-    {
-        return Err(held);
-    }
+    let refuse_under_dialog = || {
+        open_dialog(&app, &window)
+            .and_then(|(dialog, on)| held_by(&dialog, None, || covers(&dialog, &on, &window)))
+            .map_or(Ok(()), Err)
+    };
+    refuse_under_dialog()?;
     let _lock = InputLock::acquire_until(until)?;
     // A menu command acts on the key window, so the capture browser is
     // brought to the front first, as for input.
-    activate(&app, &window, pid, until)?;
+    activate(&app, &window, pid, until)
+        .map_err(|error| error.with_note(" Nothing was pressed."))?;
     let bar = app
         .element("AXMenuBar")
         .ok_or_else(|| lost("The capture browser shows no menu bar. Nothing was pressed."))?;
-    let item = crate::browser_page::menu_item(bar, command, Some(until));
+    let item = menu_item(bar, command, Some(until));
     if item.is_none() && Instant::now() >= until {
         return Err(out_of_time("Nothing was pressed."));
     }
@@ -423,7 +471,12 @@ pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
         ))
         .with_code(Code::DependencyUnavailable));
     };
-    // A disabled item can take the press, and then nothing happens.
+    // A disabled item can take the press, and then nothing happens. The browser
+    // brings its menu up to date up to a second after it changed pages.
+    let patience = Instant::now() + left(until, Duration::from_millis(1500));
+    while item.enabled() == Some(false) && Instant::now() < patience {
+        sleep(Duration::from_millis(100));
+    }
     if item.enabled() == Some(false) {
         return Err(lost(format!(
             "The browser's {} command is disabled{}, so nothing was pressed.",
@@ -434,6 +487,8 @@ pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
             }
         )));
     }
+    // One can have opened while the browser came to the front.
+    refuse_under_dialog()?;
     if item.perform("AXPress") != AX_SUCCESS {
         return Err(lost(format!(
             "The browser refused the {} command. Nothing changed.",
@@ -446,12 +501,9 @@ pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
 /// What the tab in front shows, read once.
 pub fn sight(pid: i32, until: Instant) -> Result<Sight> {
     ready()?;
-    let (_, window) = browser(pid)?;
-    Ok(read_window(
-        window,
-        Some(until.min(Instant::now() + Duration::from_secs(2))),
-    )
-    .sight())
+    let (app, window) = browser(pid)?;
+    let deadline = until.min(Instant::now() + Duration::from_secs(2));
+    Ok(read_window(window, Some(deadline)).sight(busy(&app, deadline)))
 }
 
 pub fn opening(pid: i32, patience: Duration, until: Instant) -> Result<Opening> {
@@ -572,9 +624,4 @@ pub fn opened(pid: i32, opening: Opening, close: bool, until: Instant) -> Opened
         url: sight.and_then(|sight| sight.url),
         place: shown.map_or(Value::Null, |tabs| tabs.place()),
     }
-}
-
-/// The error for a tab without a page to read or send input to.
-pub(super) fn no_page(state: PageState) -> Error {
-    lost(format!("{} No input was sent.", state.explained()))
 }

@@ -171,7 +171,7 @@ pub(super) async fn call_tool(
             base,
             params: &call_params,
             body: body.clone(),
-            timeout: timeout + super::wait_allowance(definition, &call_params),
+            timeout,
             json_errors: true,
             missing_body: "Operation requires a JSON object body",
             expected_instance,

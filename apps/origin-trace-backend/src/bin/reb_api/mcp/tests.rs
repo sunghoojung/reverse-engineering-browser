@@ -10,7 +10,8 @@ use super::paging::{oversized, pin_pages, shrunk_pages};
 use super::results::{
     Inline, image_policy, project_completed, project_image, project_success_body,
 };
-use super::session::START_TOOL;
+use super::schema::{client_schema, schema_violation};
+use super::session::{START_TOOL, session_start_tool};
 use super::transport::{Frame, decode_request, read_frame};
 use super::{Admission, Connection, dispatch};
 use serde_json::json;

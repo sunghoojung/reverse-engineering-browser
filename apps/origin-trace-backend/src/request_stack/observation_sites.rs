@@ -8,13 +8,16 @@ use super::{
     observation_site, payload,
     resolution::{frame_value, identity_key, load_sources},
 };
-use crate::{error::Result, evidence, request_index::RequestIndex};
+use crate::{
+    error::Result,
+    evidence,
+    request_index::{RequestIndex, SharedIndex},
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
     path::Path,
 };
-use tokio::sync::Mutex;
 
 /// Distinct scripts one event page reads to resolve its sites. Each is one
 /// source read and one walk over it for every site it holds, up to 16 MiB;
@@ -341,7 +344,7 @@ impl ObservationSites {
         sites: &std::sync::Mutex<ObservationSites>,
         store: &Path,
         artifacts_root: &Path,
-        requests: &Mutex<RequestIndex>,
+        requests: &SharedIndex,
         events: &mut [Value],
         newest_first: bool,
     ) -> SiteWork {
@@ -378,7 +381,7 @@ impl ObservationSites {
         sites: &std::sync::Mutex<ObservationSites>,
         store: &Path,
         artifacts_root: &Path,
-        requests: &Mutex<RequestIndex>,
+        requests: &SharedIndex,
         events: &mut [Value],
         newest_first: bool,
         work: &mut SiteWork,
@@ -386,7 +389,7 @@ impl ObservationSites {
         let manifest_path = artifacts_root.join("manifest.jsonl");
         // The index's position without waiting for it: while it is busy a
         // pending site is served as it was and read again next time.
-        let index_now = requests.try_lock().ok().and_then(|index| index.position());
+        let index_now = requests.now(RequestIndex::position).flatten();
         let order: Vec<usize> = if newest_first {
             (0..events.len()).rev().collect()
         } else {
@@ -463,13 +466,12 @@ impl ObservationSites {
                 continue;
             }
             work.identity_reads += 1;
-            let (indexed, exhaustive) = requests
-                .blocking_lock()
-                .identities(&want.session, want.process)?;
+            let (indexed, exhaustive) =
+                requests.with(|index| index.identities(&want.session, want.process))?;
             identities.extend(decode_indexed_identities(want.process, &indexed));
             complete.insert(renderer, exhaustive);
         }
-        let index_read = requests.blocking_lock().position();
+        let index_read = requests.with(|index| index.position());
         // The manifest lines appended since the last read, read without the lock.
         let start = manifest_offset;
         // A manifest rewritten past its first bytes no longer has a line

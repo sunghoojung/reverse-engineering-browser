@@ -4,7 +4,7 @@
 // Child modules call several of these as `super::name`.
 use super::{
     ExchangeRequest, Operation, bounded_http_error, exchange, ignored_filters, missing_parameter,
-    read_only_eligible, reference_target, resolve, wait_allowance,
+    read_only_eligible, reference_target, resolve, schema_validator,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -221,11 +221,14 @@ pub async fn serve(
     let Admission {
         allow_effects,
         allow_session_start,
-        allow_content,
         ..
     } = admission;
     let projection = projection(spec)?;
-    let listed = listed_tools(spec, ops, admission)?;
+    // Fails here, not at the first `tools/list`, when a tool cannot be listed.
+    // Compiling every listed schema as well held over 500 MB for as long as the
+    // server ran. A call compiles only its own schema and refuses to send
+    // anything when that fails, and the listing tests compile every schema.
+    listed_tools(spec, ops, admission)?;
     let gated = session_operations(spec);
     // True while the bound session is one this connection started.
     let mut started_here = false;
@@ -242,18 +245,6 @@ pub async fn serve(
     // The session started last, and the answer while there is none.
     let mut session: Option<Session> = None;
     let mut unbound = UNBOUND.to_owned();
-    // Each compiled schema costs several megabytes, so this eager check peaked
-    // near 360 MB. The in-app agent starts this server on demand and needs that
-    // to stay small: every call still compiles and enforces its own schema, and
-    // the test suite compiles every listed schema.
-    for tool in listed.iter().filter(|_| allow_content) {
-        jsonschema::validator_for(&tool["inputSchema"]).map_err(|error| {
-            format!(
-                "OpenAPI MCP input schema for {} did not compile: {error}",
-                tool["name"].as_str().unwrap_or("unknown")
-            )
-        })?;
-    }
     let stdin = std::io::stdin();
     let mut reader = std::io::BufReader::new(stdin.lock());
     let mut initialized = false;

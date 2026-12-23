@@ -26,6 +26,7 @@ mod fold;
 mod query;
 mod records;
 mod selection;
+mod shared;
 mod sql;
 #[cfg(test)]
 mod tests;
@@ -33,6 +34,7 @@ mod view;
 
 pub use query::RequestQuery;
 pub(crate) use records::{decode_target, network_target, reuse_host};
+pub use shared::SharedIndex;
 pub(crate) use view::{reuse_host_differs, site};
 
 use batch::Batch;

@@ -298,7 +298,8 @@ void NativeWebSocketCapture::OnPageClose(const std::uint64_t request_id,
 
 void NativeWebSocketCapture::OnServerCloses(const std::uint64_t request_id) noexcept {
   Connection* const connection = Find(request_id);
-  if (connection && !connection->closer) {
+  if (connection &&
+      connection->closer.value_or(NativeWebSocketCloser::kPage) == NativeWebSocketCloser::kPage) {
     connection->closer = NativeWebSocketCloser::kServer;
   }
 }

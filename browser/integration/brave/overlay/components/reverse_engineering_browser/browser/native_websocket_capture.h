@@ -106,8 +106,9 @@ class NativeWebSocketCapture final {
   // here on was on the wire.
   void OnNetworkGone(std::uint64_t request_id) noexcept;
   void OnPageClose(std::uint64_t request_id, std::uint16_t code, std::string_view reason) noexcept;
-  // The server's close frame arrived, perhaps behind messages that are not
-  // recorded yet: it is the closer unless the page's close went out before.
+  // The server's close frame was answered, perhaps behind messages that are not
+  // recorded yet. The network service says this only when no close of the page
+  // went out, so one that was recorded before does not count.
   void OnServerCloses(std::uint64_t request_id) noexcept;
   // Its place among the messages.
   void OnServerClose(std::uint64_t request_id) noexcept;

@@ -440,7 +440,9 @@ takes it back, so the condition may have worked since.
 the other documents of the same process run before it, and `pause_pending` stays
 true until then. A step that leaves the selected document, into another one or
 past the end of its script, waits in the same way and lands at the next statement
-the selected document runs.
+the selected document runs. When a breakpoint or a `debugger;` of another document
+comes up on the way, V8 forgets how far the step was to go, so it lands at that next
+statement too, which can be inside a function that `step_over` was to pass.
 
 A waiting pause or step stops no other document and writes no record, but it
 costs them a little time, which the page can measure: V8 looks at each function

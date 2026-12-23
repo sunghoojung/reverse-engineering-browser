@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 
 #[path = "../support/vm_states.rs"]
 mod guests;
-#[allow(dead_code)]
 #[path = "../support/vm_known.rs"]
 mod known;
 

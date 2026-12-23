@@ -3,7 +3,6 @@
 use super::{open, role};
 use crate::vm_state::{
     finder::Chosen,
-    guests::File,
     known::{
         ADD, CALL, Code, END, GIVE, Guest, Holder, LESS, LOAD, MULTIPLY, Random, Recorder, Step,
         Val, XOR, in_turns, json_reader, json_text, no_other, plain, random_program, wasm_guest,

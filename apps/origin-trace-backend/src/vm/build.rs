@@ -28,6 +28,14 @@ pub(crate) struct Kept {
     contents: Contents,
 }
 
+#[cfg(test)]
+impl Kept {
+    /// How many contents were read and analyzed for these stores.
+    pub(super) fn contents_read(&self) -> u64 {
+        self.contents.read()
+    }
+}
+
 pub(super) fn build_documents(
     kept: &mut Kept,
     root: &Path,

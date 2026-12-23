@@ -31,6 +31,8 @@ pub(crate) use input::Runtime;
 mod artifact;
 mod build;
 mod contents;
+#[cfg(unix)]
+mod follow;
 mod js_rules;
 mod progress;
 mod publish;
@@ -45,6 +47,8 @@ pub(crate) use artifact::{
 };
 use build::Kept;
 use build::build_documents;
+#[cfg(unix)]
+pub use follow::follow;
 pub(crate) use js_rules::{closings, mask};
 use progress::Progress;
 use publish::publish;
@@ -233,6 +237,15 @@ pub(crate) struct Documents {
     pub analysis: Analysis,
     pub opcode_workspace: Result<Value>,
     pub host_links: Result<Value>,
+}
+
+impl Documents {
+    /// Whether all three were made and written, as the CLI promises.
+    fn published(self) -> Result<()> {
+        self.opcode_workspace?;
+        self.host_links?;
+        Ok(())
+    }
 }
 
 pub(crate) fn store_documents(root: &Path, event_store: &Path) -> Result<Documents> {

@@ -52,6 +52,12 @@ is skipped, counted and named by its line in `input_coverage.omissions`. The
 waits and the answer before a run ends are in
 [`protocol/http-api.md`](../../protocol/http-api.md#vm-analysis-runs).
 
+During a live session the launcher keeps the stored documents current with one
+`origin-trace-vm --follow` ([`src/vm/follow.rs`](src/vm/follow.rs)). It analyzes
+again each time the manifest or the capture provenance changed, goes on in the
+same way, so a content is read and analyzed once however often the manifest
+grows, and ends with the launcher.
+
 ## Locks and reader slots
 
 Reads of the stores and artifacts run on blocking threads, four at a time: each
@@ -272,7 +278,8 @@ upstream semantic ancestor walks and block-hoisting expansion before they run.
 Every classification caller re-executes itself through a shared hidden worker
 entry, including the CLI, backend, API executable and Cargo harnesses. Packaged
 names do not change worker selection; no sibling analyzer is discovered.
-The standalone `OriginTraceVMAnalyzer` remains the live-session batch CLI.
+The standalone `OriginTraceVMAnalyzer` is the batch CLI and the one that follows
+a live session.
 Artifacts of any size are analyzed in full within a separate temporary heap
 ceiling: the machine's physical memory less a reserve. The worker allocator
 checks every allocation before calling the system allocator, including arena,

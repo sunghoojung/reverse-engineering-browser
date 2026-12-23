@@ -18,7 +18,7 @@ extension OriginTraceRenderedUITests {
         const visible = rows.filter(row => Math.min(row.bottom, list.bottom) - Math.max(row.top, list.top) > 1);
         return visible.length === 2 && visible.every(row => row.top >= list.top - 1 && row.bottom <= list.bottom + 1); })()
       """
-    try await ui.waitUntil(complete, "\(context): compact Program Trees must settle on two complete findings")
+    try await ui.waitUntil(complete, "\(context): the compact Findings list must settle on two complete findings")
     try await assertFullyVisible(ui, "#vm-list .vm-row[aria-selected='true']", "\(context) selected finding")
   }
 
@@ -63,8 +63,8 @@ extension OriginTraceRenderedUITests {
     try await assertFullyVisible(ui, ".vm-workbench-tabs", "\(context) analysis tabs")
   }
 
-  // Program Trees lists findings before the opcode workspace behind the Symbol
-  // Tree and handler listing, and its host links, arrive; each arrival
+  // Findings lists findings before the opcode workspace behind the Handlers
+  // list and handler listing, and its host links, arrive; each arrival
   // rebuilds the detail. A test that selects a finding and reads its analysis
   // waits until the detail and the tree are no longer busy, not only for the
   // findings.
@@ -144,7 +144,7 @@ extension OriginTraceRenderedUITests {
         if (header["visibleHeight"] as? Double ?? 0) == 0 { continue }
         try await setVmAnalysisExpanded(ui, true)
         try await assertFullyVisible(ui, "#vm-analysis-toggle", "\(size.name) expanded analysis header")
-        try await assertFullyVisible(ui, ".vm-list-head", "\(size.name) Program Trees heading")
+        try await assertFullyVisible(ui, ".vm-list-head", "\(size.name) Findings heading")
         try await assertFullyVisible(ui, "#vm-list .vm-row", "\(size.name) first finding")
         try await assertFullyVisible(ui, "#vm-symbol-list .vm-symbol-row", "\(size.name) symbol")
         let viewport = try await ui.json("__rebUiProbe.box('#vm-findings-workspace > .vm-grid')")
@@ -153,7 +153,7 @@ extension OriginTraceRenderedUITests {
         try await assertFullyVisible(ui, ".vm-workbench-listing .vm-handler-row", "\(size.name) reachable handler")
         let tree = try await ui.json("__rebUiProbe.box('.vm-list-pane')")
         XCTAssertEqual(tree["visibleHeight"] as? Double ?? -1, 0, accuracy: 1,
-          "\(size.name): Symbol Tree navigation leaves no clipped tree fragment above the evidence")
+          "\(size.name): navigation from Handlers leaves no clipped tree fragment above the evidence")
         try await ui.screenshot("vm-analysis-expanded-\(size.name)")
         try await ui.click("#vm-analysis-toggle")
         // WebKit on macOS does not focus buttons on a pointer click. Reach
@@ -171,6 +171,49 @@ extension OriginTraceRenderedUITests {
         try await ui.key(49, " ")
         try await assertFullyVisible(ui, "#vm-analysis-toggle", "\(size.name) keyboard collapse")
       }
+    }
+  }
+
+  // Weak findings are counted and folded under the strong ones, one press away
+  // and never over a row. The fold keeps the keyboard, and Tab goes on into it.
+  @MainActor
+  func test10bVmWeakFindingsFold() async throws {
+    let rows = "document.querySelectorAll('#vm-list .vm-row').length"
+    for size in windowSizes {
+      let ui = try await prepare(size)
+      try await openVmFindings(ui)
+      try await setVmAnalysisExpanded(ui, true)
+      let strong = try await ui.value(rows) as? Int ?? 0
+      let count = try await ui.value("document.querySelector('#vm-count').textContent") as? String ?? ""
+      let weak = Int(count.split(separator: " ").dropLast().last ?? "") ?? 0
+      XCTAssertEqual(count, "\(strong) strong · \(weak) weak", "\(size.name): the heading counts both kinds")
+      XCTAssertGreaterThan(weak, 0, "\(size.name): the fixture holds weak findings")
+      let line = try await ui.value("document.querySelector('.vm-weak-toggle').innerText") as? String ?? ""
+      XCTAssertTrue(line.contains("\(weak) weak findings") && line.contains("Score under 60, no runtime samples"),
+        "\(size.name): the fold says how many and why: \(line)")
+      try await assertLayout(ui, "#screen-vm", "\(size.name) closed fold")
+
+      try await ui.click(".vm-weak-toggle")
+      try await ui.waitUntil("\(rows) === \(strong + weak)", "\(size.name): the fold did not list every finding")
+      try await assertFullyVisible(ui, ".vm-weak-toggle", "\(size.name) open fold")
+      try await assertLayout(ui, "#screen-vm", "\(size.name) open fold")
+      try await ui.tab()
+      let focus = try await ui.json("__rebUiProbe.focusState()")
+      XCTAssertTrue((focus["element"] as? String ?? "").contains("Weak · score"), "\(size.name): Tab enters the weak findings: \(focus)")
+      XCTAssertEqual(focus["focusVisible"] as? Bool, true, "\(size.name): a weak finding shows keyboard focus")
+      try await ui.key(36, "\r")
+      try await ui.waitUntil("document.querySelector('.vm-finding-why') !== null", "\(size.name): Return did not open the weak finding")
+      try await revealAndAssertFullyVisible(ui, ".vm-finding-why", "\(size.name) weak reason")
+      let evidence = try await ui.value("document.querySelector('.vm-finding-provenance').open") as? Bool
+      XCTAssertEqual(evidence, true, "\(size.name): a finding without handlers shows its evidence")
+      try await assertLayout(ui, "#screen-vm", "\(size.name) weak finding")
+      try await ui.screenshot("vm-weak-finding-\(size.name)")
+
+      try await ui.click(".vm-weak-toggle")
+      try await ui.waitUntil("\(rows) === \(strong)", "\(size.name): the fold did not close")
+      try await assertFullyVisible(ui, "#vm-list .vm-row[aria-selected='true']", "\(size.name) strong finding after folding")
+      try await assertLayout(ui, "#screen-vm", "\(size.name) folded again")
+      try await ui.screenshot("vm-weak-folded-\(size.name)")
     }
   }
 

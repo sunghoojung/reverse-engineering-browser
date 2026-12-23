@@ -1,0 +1,388 @@
+# Native WebSocket records v1
+
+A session records every WebSocket a page, a dedicated or shared worker, or a
+service worker opens while it captures: the attempt, the script that opened it,
+the handshake with its real headers, every message in both directions in order,
+and who ended the connection and how. `WebSocket` and `WebSocketStream` share
+one channel in Blink, so both are covered by the same records.
+
+A connection is a row of Traffic like any request. It uses the network records
+of [network v2](native-network-v2.md) and [network v3](native-network-v3.md) for
+everything a request has, and four records of its own for what a request does
+not have. This contract replaces the retired CDP capture
+([WebSocket capture v1](websocket-capture-v1.md)).
+
+[The fixture](#the-fixture) holds two whole sessions with every case below, made
+by the real encoder and stored by the real receiver and broker. Build and check
+a reader against it.
+
+## Numbers
+
+| Item | Value |
+| --- | --- |
+| Event type 55 | `websocket_recorder` |
+| Event type 56 | `websocket_opened` |
+| Event type 57 | `websocket_messages` |
+| Event type 58 | `websocket_closed` |
+| Loader kind 12 | `websocket` |
+| Artifact kind 15 | `websocket_messages` |
+| Capture origin 21 | `websocket` |
+| Exclusion class 73, 74 | `web_transport`, `web_rtc_connection` |
+| Chromium patch 0077 | `observe-websocket-handshakes-and-frames` |
+| Chromium patch 0078 | `record-websocket-starts` |
+| Brave patch 0030 | `name-websockets-shields-refused` |
+
+The C++ definitions are `include/reb/websocket.hpp` (consumers) and the
+overlay's `common/native_websocket.h` (producer). `tests/websocket_test.cpp`
+keeps them equal. Every integer below is little endian and every byte not named
+is zero.
+
+## The records of one connection
+
+In the order the browser writes them. The parent of every child is the
+`request_started`.
+
+| Record | When | What it says |
+| --- | --- | --- |
+| `request_initiated` (renderer) | the script opened it | method `GET`, host, scheme class 3 `ws` or 4 `wss`, frame or worker as `loader_kind` 16 to 20, with its [stack](native-network-v3.md#request-initiator-stacks) and JavaScript invocation, as for any request |
+| `request_started` | the browser was asked to connect | `loader_kind` 12, scheme class 3 or 4, resource type 6 (`subresource`, since Chromium has none for a socket), tab, frame or worker, `initiator_request_id` and `initiator_process_id` of the record above |
+| `request_target`, `request_body`, `request_headers` | with it | the children every request has: the whole URL (content), an empty body, the headers the page gave |
+| `request_headers` (source `network`), `cookie_list` | the handshake was sent | the headers and cookies really sent |
+| `response_started` | the server answered | the status, 101 for an opened connection |
+| `response_headers`, `cookie_list` | with it | the headers and cookies really received, `Set-Cookie` included |
+| [`websocket_opened`](#websocket_opened-type-56) | the page may send | the selected sub-protocol and the extensions in use |
+| [`websocket_messages`](#websocket_messages-type-57) | once per stored segment of the log | which messages the segment holds, and where it is |
+| [`websocket_closed`](#websocket_closed-type-58) | the end, or the end of the capture | who closed it, code, whether clean, the totals and the loss |
+| `request_completed` or `request_failed` | the end | the row's own end, below |
+
+There is no `response_body` record: a handshake has no body.
+
+How the row ends:
+
+| What happened | `closer` | Row |
+| --- | --- | --- |
+| Closed with a closing handshake, by the page or the server | 1 or 2 | `request_completed`, status 101 |
+| The connection was lost, or ended without a whole closing handshake | 1, 2 or 3 | `request_failed`, `ERR_CONNECTION_CLOSED` (-100) |
+| The script closed it, or aborted its `WebSocketStream`, before it opened | 1 | `request_failed`, `ERR_ABORTED` (-3), and no `websocket_opened` |
+| The server refused the handshake, or the network failed | 3 | `request_failed` with the network error, and the server's status when it answered |
+| The document or worker went away | 4 | `request_failed`, `ERR_ABORTED` (-3) |
+| Shields refused it | 5 | `request_failed` payload `blocked_by_shields`, -20, as for a [request](native-network-v3.md#what-shields-did) |
+| Another part of the browser refused it: an extension, a policy, or the check of what the page's process may ask for | 5 | `request_failed`, -20, without a payload |
+| Refused in the page before the browser was asked | none | the renderer's own `request_failed`, below |
+| Still open when the capture ended | 6 | no end record, as for a request in flight |
+
+A connection the page's own security refused never reaches the browser. The
+renderer ends its row with a `request_failed` whose payload names the reason:
+`content_security_policy` (`ERR_BLOCKED_BY_CSP`, -30), `mixed_content`,
+`subresource_filter` (`ERR_BLOCKED_BY_CLIENT`, -20) or `too_many_sockets`
+(`ERR_INSUFFICIENT_RESOURCES`, -12: Chromium's limit for a page, or Brave's for
+a site). Such a row has a start, a stack and this end, and none of the records
+above that the browser writes.
+
+The row keeps the URL the page asked for. When HTTP Strict Transport Security
+turns `ws` into `wss` on the way, the headers sent and the port are those of the
+secure connection.
+
+A handshake can be sent twice: a proxy or a server that asks for a sign-in, or a
+reused connection that had just closed. Each has its own `request_headers`, in
+order. An answer that only asked for a sign-in has no `response_started`.
+
+`encoded_data_length` and `decoded_body_length` of the row's end are the bytes
+received on the wire and by the page. Those sent are in `websocket_closed`.
+
+A browser request ID of a connection starts at `1 << 48`, so it never meets one
+of a URL request.
+
+### `websocket_opened` (type 56)
+
+128 bytes, a request child: parent, request, tab, frame, initiator and
+BrowserContext are those of the `request_started`.
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 2 | version, `1` |
+| 2 | 2 | size, `128` |
+| 4 | 1 | flags: bit 0 a sub-protocol was selected, bit 1 `extensions` is cut, bit 2 `permessage-deflate` is in use, bit 3 the sizes on the wire are observed |
+| 6 | 2 | status of the handshake |
+| 8 | 2 | sub-protocols the page asked for |
+| 10 | 2 | length of the selected sub-protocol |
+| 12 | 2 | length of `extensions` |
+| 16 | 112 | `extensions`, ASCII, for example `permessage-deflate; client_max_window_bits=15` |
+
+The selected sub-protocol and those asked for are values a page chose, so only
+their length and number are here. Their text is `Sec-WebSocket-Protocol` in the
+stored header blocks.
+
+### `websocket_messages` (type 57)
+
+One segment of the connection's [message log](#the-message-log). `artifact_id`
+names its artifact and is nonzero exactly when `state` is 1 or 2.
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 2 | version, `1` |
+| 2 | 2 | size, `128` |
+| 4 | 1 | state |
+| 5 | 1 | flags: bit 0 the log holds payloads |
+| 8 | 4 | `index` of the segment in the connection, from 0 |
+| 12 | 4 | entries in the segment |
+| 16 | 24 | messages sent: `first` (8), `started` (4), `finished` (4), `bytes` (8) |
+| 40 | 24 | messages received: the same |
+| 64 | 8 | length of the whole segment |
+| 72 | 8 | monotonic time of its first entry, ns |
+| 96 | 32 | SHA-256 of what was stored |
+
+| State | Meaning |
+| ---: | --- |
+| 1 `captured` | The whole segment is stored. |
+| 2 `captured_cut` | The capture ended while the segment was still being written; its start is stored, perhaps up to the middle of an entry. |
+| 10 `artifact_unavailable` | No artifact channel. |
+| 11 `transfer_refused` | The receiver refused it or the transfer failed. |
+| 13 `disk_reserve` | Refused to keep the disk's reserve free. |
+
+`first` is the number of messages of that direction that started before this
+segment. `started` and `finished` count those that began and ended in it, so a
+message that spans segments is started in one and finished in another. Segments of
+one connection have consecutive indexes and nothing is ever left out between
+them: a segment that is not stored still has its record, with its ranges, bytes
+and reason.
+
+The record names the artifact before the receiver has confirmed it. When the
+transfer fails after that, an `artifact_capture_failed` names the same artifact
+and the store has the last word.
+
+### `websocket_closed` (type 58)
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 2 | version, `1` |
+| 2 | 2 | size, `128` |
+| 4 | 1 | closer: 1 `page`, 2 `server`, 3 `network`, 4 `page_gone`, 5 `browser`, 6 `still_open` |
+| 5 | 1 | flags: bit 0 it was open, bit 1 clean, bit 2 `code` is given, bit 3 the log holds the reason's text, bit 4 `wire_bytes` covers every message |
+| 6 | 2 | close code the page saw, `1006` for a lost connection |
+| 8 | 4 | network error, signed, 0 when the network named none |
+| 12 | 2 | status of the handshake |
+| 14 | 2 | length of the reason, or of the failure's message |
+| 16 | 4 | segments of the log |
+| 20 | 4 | segments not stored |
+| 24 | 32 | sent: `messages`, `bytes`, `wire_bytes`, `lost` (8 each) |
+| 56 | 32 | received: the same |
+| 88 | 8 | ping and pong frames that arrived |
+
+`closer` is the side whose close came first: `page` when the script closed it,
+`server` when the server's close frame arrived first, `network` when neither
+did and the connection ended anyway or was never made, `page_gone` when the
+document or worker went away with the connection open, `browser` when the
+browser refused it. `clean` is the page's `wasClean`.
+
+`lost` counts messages of which no byte or not every byte is stored, each once.
+It is what the browser knew when it wrote the record: a segment the receiver
+refuses later is an `artifact_capture_failed`, and is counted in the recorder's
+totals.
+
+### `websocket_recorder` (type 55)
+
+Written by the browser process when a capture begins (`started`) and when it
+ends (`ended`), about no request, tab or frame. Payload size 80.
+
+| Offset | Size | Field |
+| ---: | ---: | --- |
+| 0 | 2 | version, `1` |
+| 2 | 2 | size, `80` |
+| 4 | 1 | state: 1 `started`, 2 `ended` |
+| 5 | 1 | flags: bit 0 payloads are kept, bit 1 message logs are kept, bit 2 other connections are counted (classes 73 and 74) |
+| 8 | 64 | `connections`, `opened`, `still_open`, `sent_messages`, `received_messages`, `lost_messages`, `segments`, `lost_segments` (8 each), all zero in `started` |
+
+`started` is what makes "no WebSocket" a statement: with it, a session without
+a connection had none. See [completeness](#what-a-session-says-it-left-out).
+
+## The message log
+
+The messages of a connection are entries of one log, cut into segments. A segment is
+an artifact of kind 15 and origin 21, MIME type
+`application/x-reb-websocket-log`. Its `creator_event_id` is the sequence of the
+connection's `request_started`.
+
+Why not one artifact for each message, or one for the connection:
+
+- **A million small messages.** An artifact costs a file, a manifest line and
+  two transfer frames. An entry costs 32 bytes and what the message holds, and
+  32 bytes is all a message costs besides.
+- **One message of 100 MB.** It is written in parts as it arrives, as a response
+  body is, and moves on to the next segment where one is full. Nothing holds it
+  whole and no size is refused.
+- **A session that ends badly.** A receiver keeps only artifacts that are
+  finished. One log for the connection would be lost whole with the browser;
+  segments lose the last few seconds.
+- **A connection that goes on.** What was said is readable while it is open.
+
+A segment ends when it holds 8 MiB, or when it is as old as a 32nd of the
+connection's age, never under 1 second nor over 10. An idle connection writes
+nothing. So a page that opens many short connections pays one small file for
+each, and one that streams for hours gets one segment for each 8 MiB and at most 6
+a minute besides.
+
+### A segment
+
+A header of 32 bytes, then entries to the end.
+
+| Offset | Size | Header field |
+| ---: | ---: | --- |
+| 0 | 8 | `REBWSLOG` |
+| 8 | 2 | version, `1` |
+| 10 | 2 | size of an entry's head, `32` |
+| 12 | 4 | index of the segment |
+| 16 | 8 | messages sent before it |
+| 24 | 8 | messages received before it |
+
+| Offset | Size | Entry field |
+| ---: | ---: | --- |
+| 0 | 1 | kind |
+| 1 | 1 | direction: 1 sent by the page, 2 received, 0 neither |
+| 2 | 1 | opcode: 1 text, 2 binary, 0 for other kinds |
+| 3 | 1 | flags: bit 0 `length` bytes follow, bit 1 first part, bit 2 last part, bit 3 clean |
+| 4 | 4 | code |
+| 8 | 8 | message number in its direction, from 0 |
+| 16 | 8 | monotonic time, ns, on the clock of every event |
+| 24 | 8 | length |
+
+| Kind | Entry | Meaning |
+| ---: | --- | --- |
+| 1 | message | Part of a message. A whole small message is one entry with bits 1 and 2. |
+| 2 | wire sizes | `length` / 8 sizes of 8 bytes: what the messages from `message` on took on the wire. Only with `permessage-deflate`. |
+| 3 | page close | The script asked to close: `code` (0 when it gave none, or when the connection was not open yet) and the reason. |
+| 4 | server close | The server's close frame arrived. |
+| 5 | dropped | The connection is closed: `code`, clean, and the reason the page got. |
+| 6 | failed | It failed: `code` is the network error as a signed number, and the message the browser prints. |
+
+Entries stand in the order the browser passed them on, so sent and received
+messages, closes and the end interleave as they happened there. The time is
+when the browser saw that part.
+
+To read a message, take its entries of one direction and number in order, across
+segments, from the one marked first to the one marked last, and join their bytes.
+A message whose parts are missing or not marked last is cut: say so. Skip an
+entry of a kind you do not know: its bytes follow only when bit 0 is set.
+
+A session without content capture has the same log with every entry's bit 0
+clear and no text: number, direction, kind, size and time of every message
+remain. Its artifact names the origin of the server and is not sensitive. With
+content the artifact names the whole `ws` or `wss` URL and is sensitive, like a
+response body.
+
+### Text and bytes
+
+A payload is what the script sent or what it was given: after the masking and
+the compression of the protocol are undone. Text is UTF-8. The compressed bytes
+are not kept, since they add nothing to the message and depend on every one
+before it, but their size is: an entry of kind 2, `wire_bytes` in the record.
+Without `permessage-deflate` the two are the same size. Sizes on the wire leave
+out the 2 to 14 bytes of the frame's own head.
+
+## Where it is watched
+
+Three places, each for what is true there.
+
+| Place | What it is the truth about | What it cannot see |
+| --- | --- | --- |
+| Blink's `WebSocketChannelImpl` (patch 0078) | that a script opened it, which one, from which stack, and what the page's own security refused | the headers sent, the frames, whether a send left the process |
+| The browser process, at `WebSocketConnectorImpl` (overlay `browser/native_websocket_relay.cc`) | the messages in order in both directions, whole and as the page has them, and the end the page is told | the handshake's real headers and cookies, compression, ping and pong |
+| The network service, at the socket itself (patch 0077) | headers and cookies as sent and received, refused handshakes, sizes on the wire, number of ping and pong frames | the page |
+
+The messages are taken in the browser process and not in the page: a page
+process is not trusted to say what it sent, it can end at any time, and a store
+of its messages would have to leave it anyway. The browser reads each message
+from the pipe between the page and the network service and passes it on
+unchanged, in order and with the same back pressure. It sits on the page's side
+of Shields and of extensions, so what is recorded is what the page did and got.
+
+A page sees no object, property or event of this, and a connection that is not
+recorded is not touched. Two things of a recorded one can differ in time, never
+in content or order: `bufferedAmount` can fall sooner, because the browser
+takes a message before the network service does, and the server hears of
+`close()` after the messages sent before it, as it always does, but one step
+later.
+
+What no place sees, and a reader should not claim:
+
+- The contents of ping and pong frames, and where a frame ended inside a
+  message. Only their number is kept.
+- A connection that was open before the capture began, and the browser's own
+  sockets.
+- Whether the other side got what the page sent. A message is `sent` when it
+  left the page's process.
+- Messages the script gave to `send` that were still waiting in the page when it
+  went away. They never left the page.
+
+### Off, bounded, never blocking
+
+Outside a capture nothing is allocated and connections go the way they always
+did. During one, a message part waits for room in the artifact memory every
+stream shares (32 MiB, of which streams use 24): the pipe is then not read, so
+the page or the server is slowed by the flow control the protocol already has.
+Nothing is dropped to keep up. When the capture ends, connections go on and only
+the recording stops.
+
+## What a session says it left out
+
+`capture_exclusion` classes 73 `web_transport` and 74 `web_rtc_connection` count
+the WebTransport sessions and WebRTC peer connections opened during the capture.
+Neither their messages nor their addresses are recorded. Both counts are
+browser-wide (`initiator_process_id` 0).
+
+A reader never says "no WebSocket" of a session that did not look:
+
+| The session has | Completeness and summary |
+| --- | --- |
+| no `websocket_recorder` record | the exclusion `connections_not_recorded`: this browser did not record or count WebSocket, WebTransport and WebRTC connections. So does every session of an older browser and one with network events switched off. |
+| `started`, bit 2 set, no class 73 or 74 | nothing to name: there was no such connection |
+| class 73 or 74 | a named exclusion with the count |
+| `lost` or a segment not stored | the loss `websocket_messages_lost` with the number of messages |
+
+Direct Sockets (`TCPSocket`, `UDPSocket`) are open only to installed isolated
+web apps and are neither recorded nor counted. An `EventSource` is a request and
+is recorded as one. The connections of an extension's worker are left out and
+counted like its requests ([scope](native-network-v3.md#traffic-no-tab-caused)).
+
+A complete or light [recording](native-recording-stream-v1.md) holds what a page
+read from a socket as an outside input. That is a different record with a
+different purpose, and nothing here changes it.
+
+## Reading a stored session
+
+1. A row whose `request_started` has `loader_kind` 12 is a WebSocket (`socket`).
+   Do not go by the scheme: a `request_initiated` alone, refused in the page,
+   has no loader kind 12 and is one when its scheme class is 3 or 4.
+2. The children 56, 57 and 58 name the row's `request_started` as parent and
+   carry its request, tab and frame. They are not row states.
+3. Read the messages of a connection from its 57 records in `index` order. A
+   missing index is a lost record; a record without an artifact names why its
+   segment is not there; an artifact that is missing or failed is counted the same
+   way. Never number messages by position: use the number in the entry.
+4. While a connection is open its last seconds are not stored yet. It has no 58.
+   A session that ended has a 58 for each connection the recorder followed; one
+   whose browser was killed does not, and the last segment may be missing.
+5. Payloads, reasons, failure messages and sub-protocols are captured content:
+   show them as text and withhold them where content is withheld. Sizes, times,
+   numbers, codes, closers and states are not.
+
+## The fixture
+
+`tools/fixtures/native-websocket/` holds two stored sessions, `content` and
+`metadata`, with event store, manifest and artifacts, and a `truth.json` that
+lists for every connection what the page and the server did. The recorder and
+its encoders write the wire records from scripted connections, and the real
+receiver and broker store them:
+
+```sh
+make build/reb-artifact-receiver build/reb-event-broker
+python3 tools/check-native-artifact-capture.py \
+  --receiver build/reb-artifact-receiver --broker build/reb-event-broker
+```
+
+checks the committed files against a new run, and `--write-websocket-fixture`
+writes them again. The cases: text and binary with compression, closed by the
+page, closed by the server, one large message over two segments, many small ones,
+a dedicated worker, a service worker, refused by the server (403), refused by
+Shields, refused by the page's policy, lost, the page gone, a segment the disk had
+no room for, and one still open at the end.

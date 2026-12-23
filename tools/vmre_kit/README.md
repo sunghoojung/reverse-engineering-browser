@@ -13,6 +13,9 @@ python3 tools/vmre.py program  --endpoint-file "$FILE" --permission full   # wha
 python3 tools/vmre.py trace    --endpoint-file "$FILE" --permission full   # every step in order
 ```
 
+The session may be running or finished. A finished one has no endpoint file until
+`python3 tools/open-session.py <session folder>` puts it back; leave that running.
+
 Do them in this order. All but `scan` take the first interpreter that `scan`
 lists, or the one you name: `--function js:57 --at 222` for JavaScript,
 `--function 575 --at 179936` for Wasm. The best session to start from is one with
@@ -22,13 +25,13 @@ it holds every choice of every interpreter, whatever the source looks like.
 
 | Verb | Gives | Operations it stands on |
 | --- | --- | --- |
-| `scan` | Requests that send data, the code they came from, the likeliest interpreters, and what to run next | `get_requests`, `get_request_stack`, `get_recording_dispatchers`, samples from `get_events` |
+| `scan` | Requests that send data, the code they came from, the likeliest interpreters, what built a Wasm one, and what to run next | `get_requests`, `get_request_stack`, `get_recording_dispatchers`, samples from `get_events` |
 | `handlers` | One row for each handler: the numbers that select it, where its code stands, how often it ran or that it never did. A file has the code of all of them, then of the functions they call, each with the handlers that call it | `get_artifact_text`, `inspect_wasm`, `get_wasm_pseudocode`, `get_recording_functions` |
 | `program` | The guest program: position, opcode, handler, operands, jumps, how often each instruction ran and which never did. Then every other saved buffer | `get_recording_dispatchers`, `get_recording_site_executions`, `get_artifact_text` |
-| `trace` | The number and handler of every choice, one a line, in a file | the same, or samples from `get_events` |
+| `trace` | The slot or opcode and the handler of every choice, one a line, in a file; both numbers where they differ | the same, or samples from `get_events` |
 | `rerun` | The program of a Wasm machine that decrypts it as it runs. Runs the captured module offline, so it needs `full` and `--confirm-offline-execution` | `run_wasm_function` with `observe` |
 | `recipe` | The `guest_adapter` file with which the next session saves the program's bytes, for one shape of Wasm machine | `get_wasm_pseudocode` |
-| `inputs` | Browser properties the page reads. Reloads the page and runs code in it, so it needs `full` | `native_console_action` |
+| `inputs` | Browser properties the page reads, from before its first script, with how often and what they gave. Reloads the page and runs code in it, so it needs `full`, `--confirm-page-code` and a session that is still running | `native_console_action`, `get_native_console_document_start`, `get_events` |
 | `builds` | Which modules are builds of one another, and which names would move. `--carry` copies them | `get_wasm_module_diff`, `wasm_annotation_action` |
 
 ## Exit status
@@ -63,6 +66,21 @@ The columns are the position in the program, the opcode, the handler as
 `handlers` names it, its operands, where it went when that was not the next
 instruction, and how often it ran.
 
+The numbers after the handler are its operands as that handler reads them: how
+many bytes each takes and in which order comes from the readers it calls or from
+its code, and a text is printed as text.
+
+```text
+       0    16  js:59  165 7  x1                       a one-byte and a four-byte number
+       6     1  js:63  164 length 19 'hardwareConcurrency'  x1
+     173    31  js:97  -112  -> 61  x10
+```
+
+`bytes 165 0 0 0 7` means that their widths are not known, so each number after
+it is one byte, and a note above the program says so again. `perhaps 5` stands
+after an instruction from which the program never went straight on, such as its
+last one: its length was not seen, so the 5 may be no part of it.
+
 A recording has the order of the handlers and no value, so it does not say where
 in the program a step was. The numbers of the program are often captured too: in
 a saved buffer, a number list or an encoded text of a script, or a response. The
@@ -76,8 +94,9 @@ the source hides them.
   of a library. They are named, and their order is above.
 - `never chosen` instructions are decoded from the lengths seen elsewhere. Other
   input would run them.
-- Bytes of the buffer that are no instruction, where constants and names often
-  stand, are in the file.
+- Bytes of the buffer outside the listed instructions are in the file. Constants
+  and names often stand there. So may code after the last instruction that ran:
+  nothing says where a program ends.
 
 ## What it looks for
 

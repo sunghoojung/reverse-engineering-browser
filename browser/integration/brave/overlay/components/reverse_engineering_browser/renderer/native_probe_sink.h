@@ -416,8 +416,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
     const std::atomic<std::uint64_t>* (*skip_site)(NativeWasmSkipGroup) = nullptr;
   };
   // Each must call its function on another thread after `delay_ns`, however
-  // busy this one is: EndNativeWasmSkips(budget_epoch), and
-  // FinishNativeWasmSampling(generation).
+  // busy this one is: EndNativeWasmSkips(budget_epoch) once, and for
+  // `sampling_end` FinishNativeWasmSampling(generation) once and then
+  // WriteHeldCounts(generation) again and again until the queue closes.
   using NativeWasmTimer = void (*)(std::uint64_t argument, std::uint64_t delay_ns) noexcept;
   // Once, before the first session. Without it no instruction is skipped.
   // In a document, only an execution that ends as nothing but one more of its
@@ -442,11 +443,23 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   static constexpr std::uint64_t kNativeWasmFinalCountLeadNs = 250'000'000;
   static constexpr std::uint64_t kNativeWasmFinalCountSettleNs = 10'000'000;
   void FinishNativeWasmSampling(std::uint64_t generation) noexcept;
-  // Ends the sampling of `generation` now, for a capture that is stopped before
-  // its limit: no later execution is kept or counted. Any thread. The caller
-  // runs FinishNativeWasmSampling kNativeWasmFinalCountSettleNs later, when no
-  // thread still adds to the last counts.
-  void EndNativeWasmSampling(std::uint64_t generation) noexcept;
+  // Ends the sampling that has a count of `generation` now, for a capture that
+  // is stopped before its limit: no later execution of a paced Wasm session and
+  // no later dispatch sample is kept or counted. Any thread. The caller runs
+  // the two functions of `sampling_end` kNativeWasmFinalCountSettleNs later,
+  // when no thread still adds to the last counts.
+  void EndCountedSampling(std::uint64_t generation) noexcept;
+  // What is held for `generation` and waits for a later record of the page: the
+  // dispatch samples PublishVmDispatchBudgetGap counts and the invocation gaps
+  // a full ring refused. A page that makes no such record again would take them
+  // with it, because its queue closes before the renderer hears of the end.
+  // Writes both. Any thread; never waits and never asks for a frame.
+  enum class HeldCounts : std::uint8_t {
+    kWritten,  // Nothing is held now. The page can still make more.
+    kHeld,     // The ring had no room, or another thread is still writing.
+    kEnded,    // The configuration is over and admits nothing.
+  };
+  [[nodiscard]] HeldCounts WriteHeldCounts(std::uint64_t generation) noexcept;
   // Published by the next SetEmitters. Empty lists and zero caps pace only
   // by the window budgets. Invalid policies are ignored.
   void SetNativeWasmSampleBudgetPolicy(const NativeWasmSampleBudgetPolicy& policy) noexcept;
@@ -673,7 +686,21 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                      const std::int64_t decoded_body_length) noexcept {
     if (request.AnsweredInRenderer()) [[unlikely]] {
       RecordRendererRequestCompleteSlow(request, target, target_length, port, error_code,
-                                        encoded_data_length, decoded_body_length);
+                                        encoded_data_length, decoded_body_length, {});
+    }
+  }
+  // Ends a recorded request the page's own security refused before the browser
+  // was asked (protocol/native-websocket-v1.md): the same records, whose
+  // payload is `disposition` and names what refused it.
+  void RecordRendererRequestRefused(const NativeRendererRequest& request,
+                                    const std::string_view target,
+                                    const std::size_t target_length,
+                                    const int port,
+                                    const std::int32_t error_code,
+                                    const std::string_view disposition) noexcept {
+    if (request.recorded()) [[unlikely]] {
+      RecordRendererRequestCompleteSlow(request, target, target_length, port, error_code, 0, 0,
+                                        disposition);
     }
   }
   // A request content::ServiceWorkerSubresourceLoader ended itself
@@ -712,7 +739,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // Emits one coalesced vm gap for dispatch observations that were not
   // retained. A full probe queue already counts its own drops, so this gap
   // covers budget overflow and emits rejected before the queue. Safe to call
-  // when capture is inactive or the counter is caught up.
+  // when capture is inactive or the counter is caught up. Dispatch sampling
+  // ends kNativeWasmFinalCountLeadNs before the time limit, as paced Wasm
+  // sampling does, so that the last count can be written.
   void PublishVmDispatchBudgetGap() noexcept;
   // Owned-register sampler. Disabled until EnableOwnedRegisterSampling accepts
   // a VM capture session and nonzero identities. The sample policy is one
@@ -785,7 +814,8 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                          int port,
                                          std::int32_t error_code,
                                          std::int64_t encoded_data_length,
-                                         std::int64_t decoded_body_length) noexcept;
+                                         std::int64_t decoded_body_length,
+                                         std::string_view disposition) noexcept;
   void RecordServiceWorkerRequestEndSlow(std::int32_t request_id,
                                          std::string_view target,
                                          std::size_t target_length,
@@ -1071,9 +1101,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                       std::uint64_t frame_id,
                                       std::size_t gap) noexcept;
   // Writes the held gaps of generation and forgets those of earlier ones.
-  // Called before an invocation record takes its sequence and before the
-  // configuration changes; one load while nothing is held, and otherwise
-  // work in the held gaps only.
+  // Called before an invocation record takes its sequence, by WriteHeldCounts
+  // and before the configuration changes; one load while nothing is held, and
+  // otherwise work in the held gaps only.
   void PublishNativeJsInvocationGaps(std::uint64_t generation) noexcept;
   // One recorded start of generation settled or can no longer settle.
   void CloseNativeJsInvocation(std::uint64_t generation) noexcept;
@@ -1093,6 +1123,8 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::array<NativeJsInvocationGapState, kInvocationSlotGap> native_invocation_gaps_{};
   // The held stack's top gap index plus one, or 0 when nothing is held.
   std::atomic<std::uint64_t> native_invocation_held_{0};
+  // The threads that took the held stack and are not done with it.
+  std::atomic<std::uint32_t> native_invocation_held_writers_{0};
   // The recorded starts of the current configuration that have not settled,
   // so an unattributable loader start is reported only while one may be
   // open. V8 settles each recorded start at most once.
@@ -1252,7 +1284,8 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // Cumulative dispatch losses for the active capture. reported_ trails
   // dropped_ until a vm gap is admitted. Identity fields describe the losses
   // still waiting to be published. The counters are not reset: a generation
-  // bump publishes the remainder first, then new losses append.
+  // bump publishes the remainder first, forgets what its queue no longer took,
+  // and then new losses append.
   // Known limitation: these are independent atomics, not one snapshot, so a
   // loss racing a publish can pair a count with another loss's identity. No
   // production probe records dispatch samples today.
@@ -1265,6 +1298,8 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::atomic<std::uint64_t> dispatch_loss_frame_id_{0};
   std::atomic<std::uint32_t> dispatch_loss_process_id_{0};
   std::atomic<std::uint32_t> dispatch_loss_thread_id_{0};
+  // When dispatch sampling ends in this configuration.
+  std::atomic<std::uint64_t> dispatch_sampling_ends_ns_{0};
   // Release-published with the enabled flag. Inactive reads return before
   // these fields are consulted. Known limitation: like the page guest
   // opt-ins below, the flag is cleared by SetEmitters but not tagged with a

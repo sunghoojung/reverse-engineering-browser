@@ -607,7 +607,7 @@ console.log("PASS selected strip and inspector share current pending/response/fa
 const stickyInspectorState={inspectorTab:'evidence',fieldTab:'body',requests:[],selectedRequestId:null};
 const explicitEvidenceTab=new TrafficFixtureNode('button');explicitEvidenceTab.dataset.inspectorTab='evidence';
 const evidenceShortcut=new TrafficFixtureNode('button');
-runInNewContext(appSection("      document.querySelectorAll('.inspector-tab').forEach(button => button.addEventListener('click'", "      enableTabKeyboardNavigation('.inspector-tab');"), {
+runInNewContext(appSection("      const showInspectorTab = tab => {", "      enableTabKeyboardNavigation('.inspector-tab');"), {
   state:stickyInspectorState,document:{querySelectorAll:()=>[explicitEvidenceTab],querySelector:()=>evidenceShortcut},
   renderInspector(){},renderEvidence(){},refreshRequestSignalProfile(){}
 });

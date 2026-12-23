@@ -237,6 +237,36 @@ const initiatorRows = Object.fromEntries([...document.querySelectorAll('#screen-
   .map(row => [row.querySelector('.field-key').textContent, row.querySelector('.field-value').textContent]));
 assert.equal(initiatorRows['Renderer request'], '21', 'a reuse shows its own renderer request, not its source');
 assert.match(initiatorRows['Reused response of'] ?? '', /^S1:R61:20: Blink reused this request's response; it did not start this load$/);
+// Timing gives each recorded step in words and in ms after the first; the
+// record's own name and nanoseconds are in the tooltip, never in the row.
+const timingRows = fields => {
+  runInContext(`state.requests = [{id: 'timed', path: 'cdn.invalid', method: 'GET', status: 200, type: 'img', origin: 'live', hostOnly: true, tabId: '0', rank: 5, ${fields}}];
+    state.selectedRequestId = 'timed'; state.inspectorTab = 'timing'; renderInspector();`, context);
+  return [...document.querySelectorAll('#screen-traffic .field-row')].map(row => ['.field-key', '.field-value', '.field-type']
+    .map(name => row.querySelector(name).textContent).concat(row.querySelector('.field-value').title ?? ''));
+};
+const step = (type, time, extra = '') => `{type: '${type}', category: 'network', monotonic_time_ns: '${time}'${extra}}`;
+const browser = ", browser_context_id_high: '1', browser_context_id_low: '2'";
+let timing = timingRows(`firstTimestamp: 849596609954000n, lastTimestamp: 849596611378000n, time: '1.424 ms', operation: 'request_completed',
+  events: [${step('request_completed', '849596611378000', browser)}, ${step('request_initiated', '849596609954000')}, ${step('response_started', '849596611312000', browser)}]`);
+assert.deepEqual(timing.slice(0, 4), [['Requested', '0.000 ms', 'renderer', 'request_initiated \u00b7 849596609954000 ns on the capture clock'],
+  ['Response started', '1.358 ms', 'browser', 'response_started \u00b7 849596611312000 ns on the capture clock'],
+  ['Completed', '1.424 ms', 'browser', 'request_completed \u00b7 849596611378000 ns on the capture clock'],
+  ['Duration', '1.424 ms', 'total', '1424000 ns']]);
+// A row known only from the request index has times, no records.
+timing = timingRows("firstTimestamp: 5000000n, lastTimestamp: 9000000n, responseTimestamp: 7000000n, time: 'pending', operation: 'response_started', events: []");
+assert.deepEqual(timing.slice(0, 3).map(row => row.slice(0, 2)), [['Request started', '0.000 ms'], ['Response started', '2.000 ms'],
+  ['Duration', 'Not known: no end was recorded']]);
+for (const row of timing) assert.doesNotMatch(row.slice(0, 3).join(' '), /_/, 'no record name in the row itself');
+// Evidence stays Evidence. Selected, it goes back to the tab it came from.
+{
+  const toggle = document.getElementById('request-evidence-toggle');
+  for (const [tab, pressed] of [['evidence', 'true'], ['timing', 'false']]) {
+    toggle.click();
+    assert.equal(runInContext('state.inspectorTab', context), tab);
+    assert.deepEqual([toggle.textContent, toggle.getAttribute('aria-pressed')], ['Evidence', pressed]);
+  }
+}
 // Response and Payload hex page every byte by window, never a fixed first read.
 // The Payload tab's hex window is read in traffic_payload_model.js and paged in traffic_payload.js.
 const tabParts = {'traffic_payload.js': ['traffic_payload_model.js', 'traffic_payload.js']};
@@ -342,18 +372,21 @@ runInContext(`state.captureExclusions = {serviceWorker: 2n};
   renderTrafficWindowStatus(98, 98, true, '', {sizes: {transferred: 98000, resources: 764000}, hiddenInternal: 3});
   state.captureExclusions = null;`, context);
 const footerStatus = document.getElementById('request-window-status');
-assert.deepEqual([...footerStatus.children].map(item => [item.className, item.textContent]), [['request-window-count', '98 / 98 requests · '],
+assert.deepEqual([...footerStatus.children].map(item => [item.className, item.textContent]), [['request-window-count', '98 requests · '],
   ['request-window-count', '98.0\u00a0kB transferred · '], ['request-window-count', '764\u00a0kB resources · '],
   ['request-window-count', '3\u00a0browser-internal hidden · '], ['', '2\u00a0service worker requests not recorded · '],
   ['', 'Selection outside filter']]);
-assert.equal(footerStatus.textContent, '98 / 98 requests · 98.0\u00a0kB transferred · 764\u00a0kB resources · 3\u00a0browser-internal hidden · ' +
+assert.equal(footerStatus.textContent, '98 requests · 98.0\u00a0kB transferred · 764\u00a0kB resources · 3\u00a0browser-internal hidden · ' +
   '2\u00a0service worker requests not recorded · Selection outside filter');
+// The listed part of the requests is named only while a filter leaves some out.
+runInContext('renderTrafficWindowStatus(2, 98, false);', context);
+assert.equal(footerStatus.textContent, '2 / 98 requests');
 // The totals say how many sizes they leave out, after the counts.
 for (const [transferred, resources, text] of [[0, 0, null], [1, 1, '1\u00a0size unknown'], [1200, 1200, '1,200\u00a0sizes unknown'],
   [3, 2, '3\u00a0transfer and 2\u00a0resource sizes unknown'], [0, 1, '1\u00a0resource size unknown']]) {
   runInContext(`renderTrafficWindowStatus(4, 4, false, 'note', {sizes: {transferred: 10, resources: 20,
     transferred_unknown: ${transferred}, resources_unknown: ${resources}}});`, context);
-  assert.equal(footerStatus.textContent, `4 / 4 requests · 10\u00a0B transferred · 20\u00a0B resources · ${text === null ? '' : `${text} · `}note`);
+  assert.equal(footerStatus.textContent, `4 requests · 10\u00a0B transferred · 20\u00a0B resources · ${text === null ? '' : `${text} · `}note`);
   if (text !== null) assert.deepEqual([footerStatus.children[3].className, footerStatus.children[3].title],
     ['', 'Left out of the totals: still open, or ended before the browser recorded a size.']);
 }
@@ -996,7 +1029,7 @@ assert.match(mapText('.map-state-text'), /evidence store is unavailable/, 'a dis
 assert.equal(mapHidden('.map-retry'), false, 'disconnection offers Retry');
 await openMap(() => new context.Response(JSON.stringify(context.mapReady), {status: 200, headers: {'content-type': 'application/json'}}));
 assert.equal(mapHidden('.map-body'), false, `the map renders: ${mapText('.map-state-text')}`);
-assert.match(mapText('.map-stats'), /Hilbert 2×2 · 1\.0 KB per cell/, 'the header states grid and cell size');
+assert.match(mapText('.map-stats'), /Hilbert 2×2 · 1\.0 KiB per cell/, 'the header states grid and cell size');
 assert.match(mapText('.map-facts'), /≥ 7\.0 bits\/byte/, 'the threshold is stated beside the map');
 assert.equal(mapRoot.querySelectorAll('img, b').length, 0, 'captured-derived text stays inert');
 assert.match(mapText('.map-notes'), /onerror/, 'notes are shown as text');

@@ -264,7 +264,7 @@
         "locate_recording_event": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 means it holds no copy, or the index has not reached it yet.",
         "run_wasm_function": "Runs one function of a hash-verified captured core module in an interpreter (wasmi) inside the local backend, by export or function_index, with no file, network, clock, random numbers or page. Every import is a stub: a function import returns the results the request gives it (results, or one sequence entry per call) and otherwise traps as import_trap; imported memories and tables are fresh and empty and imported globals zero. The start function runs only with run_start. memory_writes are applied before the call and memory_reads taken after it, whatever the outcome; get_wasm_run_memory reads their bytes. outcome.status names a trap or the limit that ended the run (fuel, memory_pages, table_elements, call_depth, deadline_ms). observe keeps a row each time the run reaches a module byte offset, with the number the instruction is about to choose by and chosen memory, up to 64 MiB of rows. expect compares results and reads exactly. The first 256 import calls are kept whole. The run is stored as a derived record, never as evidence, and get_wasm_runs lists the newest 64. Needs confirm_offline_execution true. One run at a time.",
         "export_requests_har": "Captured content: every hop of the selected rows as an entry of a HAR 1.2 archive, one page at a time. Takes the filter and sort parameters of get_requests, or rows with exact row IDs; through, from log._reb.index, keeps the pages on the same requests. A redirect keeps its own entry, and a request that failed, was interrupted or is still open keeps one with status 0. The _reb of an entry names its row, hop and outcome, which header block it wrote, what Brave Shields did, and what the entry lacks and why (missing). log._reb.complete is true only when nothing is missing, no error ended the export and the index had read the whole store. A body is there when its artifact was kept whole; bytes that are not UTF-8 are base64 (content.encoding, postData._reb_base64). startedDateTime is a monotonic clock: exact in order and spacing, and no calendar date. A page ends before 116 KiB, and a row that failed is named by error and passed by next_offset.",
-        "browser_action": "click, type and scroll take a ref from get_browser_snapshot, or x and y; press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. While the page has a dialog open, which every result names under dialog, answer it with answer_dialog first. navigate opens a URL in place of the active tab, without back history, and new_tab beside the others; both say in page_state what loaded, and a dead address answers ok false. switch_tab and close_tab take an index from get_browser_tabs, and the last tab is never closed. tabs_changed means a popup window opened or closed, and the active_ fields say what is in front. wait returns once the page settles. Every action answers within 25 seconds. events_after is the event store position before the action: pass it as after to get_events or wait_for_events. No page JavaScript runs. Refused while capture is stopped.",
+        "browser_action": "click, type and scroll take a ref from get_browser_snapshot, or x and y; press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. While the page has a dialog open, which every result names under dialog, answer it with answer_dialog first. navigate opens a URL in place of the active tab, without back history, and new_tab beside the others; both say in page_state what loaded, and a dead address answers ok false. back, forward and reload say in confirmed whether a navigation followed. switch_tab and close_tab take an index from get_browser_tabs, and the last tab is never closed. tabs_changed means a popup window opened or closed, and the active_ fields say what is in front. wait returns once the page settles. Every action answers within 25 seconds. events_after is the event store position before the action: pass it as after to get_events or wait_for_events. No page JavaScript runs. Refused while capture is stopped.",
         "get_requests": "One row per request of the whole session, oldest first: method, path (the host when the session kept no request content), status, type, time, tab, domain, sizes, MIME type and the root event that get_origin_trace takes. total and matching are exact for what is indexed. Page with offset and limit; pass the through of an earlier answer to stay on the same requests, and since to count rows added after it. Right after an action the index can be behind: index.complete is then false and incomplete says so. wait_ms (10000 is a good value) waits for it, and index.wait.timed_out says when the wait ran out. For the records of a row call get_events for each of its members: session_id, process_id and request_id with category=network, after=first_offset and limit set to its records. The answer also has the domains and tabs to filter by, the matching sizes, hidden_internal and a start timeline.",
         "search_artifact_text": "Captured content: finds q, as literal text or with regex true as a Rust regular expression, on one line of every selected artifact, oldest first. Each artifact is searched whole and checked against its digest; ^ and $ match at line breaks, and without match_case letters fold case. The filters select artifacts as in get_artifacts. total_matches is exact, matches is one page of them from offset, and next_offset goes on. A match has its artifact, byte_offset, byte_length, line, column and up to 48 bytes of the line before and after it; files counts the matches of each artifact on the page. coverage names the artifacts that could not be read and those that are not valid UTF-8.",
         "get_request_headers": "The header blocks of one request, by redirect hop, recorded only in sessions that keep request content. The source of a block is browser (a request's provisional headers, or a response as it reached the browser, without Set-Cookie), network (what was sent or received) or early_hints; a hop is provisional when it has only browser request blocks. Each block has its state, count, length and SHA-256, its status and remote endpoint or referrer policy, and when it was kept its headers in order. Header values are returned only at Full access. coverage says what was read.",
@@ -2880,7 +2880,7 @@
             "name": "type",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
+            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, websocket_recorder, websocket_opened, websocket_messages, websocket_closed, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -5713,7 +5713,7 @@
             "name": "type",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
+            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, websocket_recorder, websocket_opened, websocket_messages, websocket_closed, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -55818,7 +55818,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses the browser menu item whose key equivalent is Command-[ (History > Back), found by that key equivalent, never by title or typed shortcut. It brings the capture browser to the front first. An item matches only when its modifiers read as Command alone, and when several match, only one in its own menu is pressed; otherwise nothing is (409 dependency_unavailable).",
+              "notes": "Presses the browser menu item whose key equivalent is Command-[ (History > Back), found by that key equivalent, never by title or typed shortcut. It brings the capture browser to the front first. An item matches only when its modifiers read as Command alone, and when several match, only one in its own menu is pressed; otherwise nothing is (409 dependency_unavailable). A disabled command is refused (409 target_unavailable). confirmed says whether a navigation followed within 5 seconds.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -55863,7 +55863,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses the browser menu item whose key equivalent is Command-] (History > Forward). It brings the capture browser to the front first. An item matches only when its modifiers read as Command alone, and when several match, only one in its own menu is pressed; otherwise nothing is (409 dependency_unavailable).",
+              "notes": "Presses the browser menu item whose key equivalent is Command-] (History > Forward). It brings the capture browser to the front first. An item matches only when its modifiers read as Command alone, and when several match, only one in its own menu is pressed; otherwise nothing is (409 dependency_unavailable). A disabled command is refused (409 target_unavailable). confirmed says whether a navigation followed within 5 seconds.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -55908,7 +55908,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses the browser menu item whose key equivalent is Command-R (View > Reload This Page); Shift-Command-R never matches. It brings the capture browser to the front first. An item matches only when its modifiers read as Command alone, and when several match, only one in its own menu is pressed; otherwise nothing is (409 dependency_unavailable).",
+              "notes": "Presses the browser menu item whose key equivalent is Command-R (View > Reload This Page); Shift-Command-R never matches. It brings the capture browser to the front first. An item matches only when its modifiers read as Command alone, and when several match, only one in its own menu is pressed; otherwise nothing is (409 dependency_unavailable). A disabled command is refused (409 target_unavailable). confirmed says whether a navigation followed within 5 seconds.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -56733,6 +56733,7 @@
               "ok",
               "action",
               "pressed",
+              "confirmed",
               "events_after"
             ],
             "properties": {
@@ -56751,6 +56752,13 @@
               "pressed": {
                 "const": true,
                 "type": "boolean"
+              },
+              "confirmed": {
+                "type": "boolean",
+                "description": "Whether a navigation was seen after the press: a page was requested, or the tab shows another one."
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
               },
               "note": {
                 "$ref": "#/components/schemas/BrowserNote"
@@ -57544,13 +57552,18 @@
           "holds_window": {
             "const": true,
             "type": "boolean",
-            "description": "Only on a box of kind browser that lies on the window and takes every click and key until it closes, such as the question where to save a download. click, type and press answer dialog_open meanwhile. press Escape cancels the box, and the download with it."
+            "description": "Only on a box of kind browser that lies on the window and takes every click and key until it closes, such as the question where to save a download. click, type, press, back, forward and reload answer dialog_open meanwhile. press Escape cancels the box, and the download with it."
+          },
+          "holds_browser": {
+            "const": true,
+            "type": "boolean",
+            "description": "Only on a macOS alert of kind browser that lies over every window and takes every click, key and menu command until it closes. click, type, press, scroll, back, forward and reload answer dialog_open meanwhile. press Escape closes some of them, and answers ok false when it did not."
           },
           "message": {
             "x-reb-content": true,
             "type": "string",
             "maxLength": 8000,
-            "description": "What the page says in it. Page text, so only get_browser_snapshot with page_text returns it."
+            "description": "What the dialog says, for one of the page's and one with holds_browser. It can hold page text, so only get_browser_snapshot with page_text returns it."
           },
           "message_truncated": {
             "const": true,

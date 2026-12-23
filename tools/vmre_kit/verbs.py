@@ -6,9 +6,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
-import time
+import re
 
-from . import bytecode, machine, programs, report, rerun as offline
+from . import bytecode, machine, pagereads, programs, report, rerun as offline
 from .mcp import ROOT, Refused
 from .session import Session
 
@@ -38,11 +38,11 @@ class Options:
 
 def _stack(session: Session, row: dict) -> tuple[str, list[dict]]:
     """Who sent a request, innermost first, and the Wasm frames among them."""
-    member = next((part for part in row["id"].split(":") if part.startswith("R")), None)
-    if member is None:
-        return "not recorded", []
-    document = session.read("a request's call stack", "get_request_stack", process_id=int(member[1:]),
-                            request_id=row["id"].split(":")[-1])
+    # A renderer asks and the browser's process sends, which is where the root record is. Only the first has a stack.
+    sender = (row["root"] or {}).get("process_id")
+    member = min(row["members"], key=lambda one: one["process_id"] == sender)
+    document = session.read("a request's call stack", "get_request_stack", process_id=member["process_id"],
+                            request_id=member["request_id"])
     parts, wasm, last = [], [], None
     for frame in (document or {}).get("frames") or []:
         if frame["kind"] == "wasm":
@@ -139,6 +139,20 @@ def _armable(session: Session) -> list[tuple[str, int]]:
             if (one.get("js_dispatch_arming") or {}).get("sites")]
 
 
+def _built_with(session: Session, artifact: str) -> None:
+    """What made a module, and what its own names begin with, which often says which interpreter it is."""
+    about = session.read("what built the module", "get_wasm_identification", artifact_id=artifact, row_limit=1)
+    if about is None:
+        return
+    functions = session.functions(artifact)
+    families = Counter(match[0] for number, name in functions.names.items() if number >= functions.imported
+                       and (match := re.match(r"[A-Za-z][A-Za-z0-9]*_", name)))
+    often = [f"{family}* (x{times})" for family, times in families.most_common(4) if times > 2]
+    tools = ", ".join(about["summary"]["toolchains"])
+    print((f"  artifact {artifact} was built with {tools}" if tools else f"  nothing in artifact {artifact} says what built it")
+          + (f"; names of its functions: {', '.join(often)}" if often else ""))
+
+
 def recipe_path(options: Options, sha256: str) -> Path:
     return options.recipes / f"{sha256}.json"
 
@@ -184,6 +198,8 @@ def scan(session: Session, options: Options) -> None:
               + (f"; probably no interpreter: {site.aside}" if site.aside else ""))
     if found:
         first = found[0]
+        if first.kind == "wasm" and first.artifact:
+            _built_with(session, first.artifact)
         where = f"--function {'js:' if first.kind == 'js' else ''}{first.function} --at {first.offset}"
         if first.evidence:
             where = f"--at {first.offset}"
@@ -262,7 +278,9 @@ def handlers(session: Session, options: Options) -> None:
 def trace(session: Session, options: Options) -> None:
     """Every choice in order, with each place where one is missing."""
     built = _built(session, options, session.shows_content)     # an order needs no code
-    if built.site.kind == "js" and not session.shows_content:
+    if built.site.kind == "js" and session.shows_content:
+        programs.find(session, built)       # as in `handlers`
+    elif built.site.kind == "js":
         session.miss("the number that selected each handler", "this permission level withholds the script")
     report.trace(session, built, options.out or _default(built.site, "trace"), options.steps)
 
@@ -326,24 +344,12 @@ NO_PROGRAM = """no program bytes saved. To find them:
      kind=response_body) or memory the machine fills as it runs.
   They may be encrypted with run-time state, so the captured words need not be what the handlers see."""
 
-HOOK = """(() => { if (window.__vmre) return 'already';
- const log = window.__vmre = [], canvas = CanvasRenderingContext2D.prototype, measure = canvas.measureText;
- canvas.measureText = function (text) {
-   const result = measure.call(this, text); log.push(['measureText', text, this.font, result.width]); return result; };
- for (const key of Object.getOwnPropertyNames(Navigator.prototype)) {
-   const own = Object.getOwnPropertyDescriptor(Navigator.prototype, key);
-   if (!own.get || !own.configurable) continue;
-   Object.defineProperty(Navigator.prototype, key, {...own, get() {
-     const value = own.get.call(this); log.push(['navigator', key, String(value)]); return value; }}); }
- return 'ready'; })()"""
-
-
 def inputs(session: Session, options: Options) -> None:
     """Reloads the page once and lists the browser properties it reads. Runs code in the page.
 
     What the Console returns is page data, not evidence, and the page can notice the wrapped
     properties. No cookie, token or form value is read."""
-    needed = {"get_native_console", "native_console_action"}
+    needed = {"get_native_console", "native_console_action", "get_native_console_document_start"}
     if not needed <= session.client.tools:
         raise Failed("this permission level cannot use the page's Console; it needs --permission full")
     # Asked first: at a level that withholds the result the page would be reloaded for nothing.
@@ -351,59 +357,21 @@ def inputs(session: Session, options: Options) -> None:
         raise Failed("this permission level withholds what the Console returns; it needs --permission full")
     if not options.confirm_page_code:
         raise Failed("this reloads the page and runs code in it; pass --confirm-page-code when that is authorized")
-    call = session.client.call
-
-    def tops() -> tuple[dict, dict]:
-        listing = call("get_native_console")
-        return listing, {target["id"]: target for target in listing.get("targets", []) if target["frame"] == "top"}
-    listing, before = tops()
-    if len(before) != 1:
-        raise Failed("open exactly one page in the session first")
-    old, origin = next((key, target["origin"]) for key, target in before.items())
-    session.check_origin(origin)
-
-    def act(**body) -> dict:
-        return call("native_console_action", body=body)
-
-    def connect(listing: dict, target: str) -> str:
-        return act(action="connect_live", binding_id=listing["binding_id"], target_id=target,
-                   confirm_live=True)["session_id"]
-    console = connect(listing, old)
+    listing = session.client.call("get_native_console")
+    tops = [target for target in listing.get("targets", []) if target["frame"] == "top"]
+    if not tops:
+        raise Failed(f"the Console lists no page: {listing.get('message') or 'open one in the session first'}")
+    if len(tops) > 1:
+        raise Failed("several pages are open and it reloads one: " + ", ".join(str(target.get("url") or target["origin"]) for target in tops)
+                     + ". Close the others first (browser_action close_tab)")
+    session.check_origin(tops[0]["origin"])
+    if not listing.get("document_start_supported"):
+        raise Failed("this session cannot run a script before the page's own, and a later one would miss what the page reads first. "
+                     "Start it without \"document_start\": false, in Brave Browser Development v0.5.1 or newer")
     try:
-        act(action="evaluate", session_id=console, target_id=old, source="setTimeout(() => location.reload(), 0)")
-    finally:
-        act(action="stop", session_id=console)
-    deadline = time.monotonic() + 15
-    while True:
-        listing, now = tops()
-        for key, target in now.items():
-            if key not in before:
-                session.check_origin(target["origin"])      # it may have gone somewhere else
-        fresh = next((key for key, target in now.items() if key not in before and target["origin"] == origin), None)
-        if fresh:
-            break
-        if time.monotonic() > deadline:
-            raise Failed("the page did not reload within 15 seconds")
-        time.sleep(0.05)
-    console = connect(listing, fresh)
-    try:
-        act(action="evaluate", session_id=console, target_id=fresh, source=HOOK)
-        time.sleep(options.seconds)
-        answer = act(action="evaluate", session_id=console, target_id=fresh,
-                     source="(() => { const all = window.__vmre.map((row) => JSON.stringify(row)); const seen = {};"
-                            " for (const row of all) seen[row] = (seen[row] || 0) + 1; return JSON.stringify(seen); })()")
-    finally:
-        act(action="stop", session_id=console)
-    if not isinstance(answer.get("text"), str):
-        session.miss("the values", "this permission level omits what the Console returns")
-        return
-    if answer.get("truncated"):
-        raise Failed("the page read more values than one Console answer holds; lower --seconds")
-    counts = json.loads(answer["text"])
-    print(f"{sum(counts.values())} reads, {len(counts)} different, first use first")
-    print("a read before the properties were wrapped is not in this list")
-    for text, count in counts.items():
-        print(f"  x{count} {text}"[:300])
+        pagereads.report(session, listing["binding_id"], tops[0]["id"], tops[0]["origin"], options.seconds)
+    except pagereads.NotWatched as error:
+        raise Failed(f"the page's reads are not known: {error}") from error
 
 
 def builds(session: Session, options: Options) -> None:

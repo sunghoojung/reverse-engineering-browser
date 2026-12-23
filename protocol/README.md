@@ -21,7 +21,9 @@ function of a captured module in a stubbed interpreter, its limits and named
 outcomes, and the derived run records it stores.
 
 [VM states v1](vm-states-v1.md) defines `states.bin`, in which a replay writes what a
-guest VM held at every dispatch, as the changes from one to the next.
+guest VM held at every dispatch, as the changes from one to the next. The lines of
+`values.jsonl`, `reb-replayed-values-v1`, are made of it and are described with
+[the replay tool](../docs/product/replay-tool-v1.md#the-lines).
 
 [WASM module diff v1](wasm-module-diff-v1.md) defines function fingerprints and
 the static function matching between two captured modules.
@@ -431,7 +433,7 @@ pages and the local HTTP/CLI contract.
 
 - [Investigation notebook v1](investigation-notebook-v1.md): bounded local research notes and exact retained evidence pins in the existing Analyst library.
 
-[WebSocket capture v1](websocket-capture-v1.md) (retired with CDP) specified bounded CDP message identities, raw payload encoding, loss counters and Traffic inspection.
+[Native WebSocket records v1](native-websocket-v1.md) records WebSocket connections, handshakes and whole messages in the browser: event types 55 to 58, artifact kind 15 with capture origin 21, the message log, and the exclusions for kinds of connection that are not recorded. [WebSocket capture v1](websocket-capture-v1.md) (retired with CDP) specified bounded CDP message identities, raw payload encoding, loss counters and Traffic inspection.
 
 - [VM execution semantics v1](vm-semantics-v1.md): bounded supplied traces, exact step provenance, declarative hypotheses and differential validation; capture-backend-neutral, no automatic code execution.
 
@@ -536,6 +538,10 @@ counterpart.
 | 52 | `memory_cache_reuse` | `include/reb/network_scope.hpp` | [native network v3](native-network-v3.md#memory_cache_reuse-type-52) |
 | 53 | `broker_refusal` | `include/reb/broker_refusal.hpp` | [broker refusal v1](broker-refusal-v1.md) |
 | 54 | `capture_stream_end` | `include/reb/capture_stream_end.hpp` | [capture completeness v1](capture-completeness-v1.md#the-browsers-end-record-capture_stream_end-type-54) |
+| 55 | `websocket_recorder` | `include/reb/websocket.hpp` | [native WebSocket records](native-websocket-v1.md#websocket_recorder-type-55) |
+| 56 | `websocket_opened` | `include/reb/websocket.hpp` | [native WebSocket records](native-websocket-v1.md#websocket_opened-type-56) |
+| 57 | `websocket_messages` | `include/reb/websocket.hpp` | [native WebSocket records](native-websocket-v1.md#websocket_messages-type-57) |
+| 58 | `websocket_closed` | `include/reb/websocket.hpp` | [native WebSocket records](native-websocket-v1.md#websocket_closed-type-58) |
 | 66 | `debugger_attached` | `include/reb/debugger_pause.hpp` | [native debugger pause v1](native-debugger-pause-v1.md) |
 | 67 | `debugger_paused` | `include/reb/debugger_pause.hpp` | [native debugger pause v1](native-debugger-pause-v1.md) |
 | 68 | `debugger_resumed` | `include/reb/debugger_pause.hpp` | [native debugger pause v1](native-debugger-pause-v1.md) |

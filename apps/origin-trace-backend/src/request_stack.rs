@@ -63,11 +63,9 @@ const ASYNC_NOT_SHOWN_V2: [&str; 1] = ["MessagePort and worker messages"];
 const ASYNC_NOT_SHOWN: [&str; 5] = [
     "ServiceWorker.postMessage and Client.postMessage",
     "window.postMessage to or from another process",
-    "MessagePort.postMessage from a worklet, which has no stack tables",
-    "the task a promise reaction in a worker continues: Blink tracks task attribution only on the \
-     document main thread",
-    "promise reactions a builtin registered (Promise.all, race, any, allSettled and the like): V8 \
-     tags them for neither DevTools nor REB",
+    "MessagePort.postMessage from a worklet",
+    "what a promise callback in a worker follows from (recorded in documents only)",
+    "callbacks that Promise.all, race, any, allSettled and other built-ins register",
 ];
 
 /// The isolate a stack's script IDs belong to: script IDs are unique only

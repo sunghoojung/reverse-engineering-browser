@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 import hashlib
 import struct
 
+from .mcp import omitted
 from .session import Session
 
 SHAPES = {1: "switch", 2: "indexed call", 3: "indexed read", 4: "if ladder"}
@@ -66,6 +67,9 @@ def read(session: Session) -> list[Armed]:
     events = session.pages("JavaScript dispatch records", "get_events", "events", type="js_dispatch_observation,gap")
     events.sort(key=lambda event: (event["session_id"], event["process_id"], event.get("thread_id", 0),
                                    int(event["sequence_number"])))
+    if any(omitted(event["payload"]) for event in events):
+        session.miss("the JavaScript dispatch records", "this permission level withholds what they hold")
+        return []
     scripts, found, gaps = _texts(session), {}, Counter()
     expected: dict[tuple, int] = defaultdict(int)
     depths: dict[tuple, int] = {}

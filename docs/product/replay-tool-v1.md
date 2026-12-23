@@ -54,8 +54,7 @@ global, walks it with the same walker and writes `rebuilt.json`, which
 
 The program takes nothing away from itself, so it replays only when it is told
 it was isolated. `tools/replay-recording.py` isolates it and passes the option;
-do not start a replay by hand. A `values.jsonl` past 1 GiB is cut there, and
-`replay.json` says `file_is_truncated`.
+do not start a replay by hand.
 
 There is no other input. Script and Wasm module text come from the stream's own
 blobs, by digest.
@@ -63,9 +62,9 @@ blobs, by digest.
 | Output | What it is |
 | --- | --- |
 | `recording/` | The replay's own complete recording, in the format of the original, so the existing reader indexes it |
-| `values.jsonl` | One line for each pause: the word of the stream it stands at, the site, the values |
-| `states.bin` | For the sites a recipe [follows](#following-a-dispatcher): everything the dispatcher reaches, at each pause |
+| `states.bin` | With a recipe: what stands at its places, at each pause |
 | `replay.json` | The verdict and what it rests on |
+| `values.jsonl` | The [values](#the-lines) a recipe names, one line for each pause. The launcher makes it of `states.bin` when the program has ended |
 
 ## What "matched" means
 
@@ -84,7 +83,7 @@ counted in `replay.json`:
 | Verdict | Exit code | Meaning |
 | --- | --- | --- |
 | `matched` | 0 | The same run. The values are the live run's |
-| `left` | 3 | A word differs. The verdict names the first one, the record it is in and the page code that was running. Values read before that word are kept and marked unproved |
+| `left` | 3 | A word differs. The verdict names the first one, the record it is in and the page code that was running. [What was read](#the-lines) is kept, and each state says whether all before it agreed |
 | `refused` | 4 | The replay cannot go on, or cannot start, and says at which word and why |
 | `matched_incomplete` | 5 | Every word the recording holds matched, and the stream is not whole: [see below](#when-a-match-is-whole). `recording_lacks` says why |
 | usage error | 2 | A bad argument, an unreadable file, no `manifest.json`, or a recording whose chunks do not fit it |
@@ -292,24 +291,131 @@ In the order in which a page is likely to meet it:
 
 ## Values
 
-The recipe is the Wasm guest adapter
-([v2](../../protocol/native-wasm-guest-adapter-v2.schema.json)) and the JavaScript
-dispatch site file ([v1](../../protocol/native-js-dispatch-sites-v1.schema.json)),
-wrapped in one object that adds the one thing neither can say: which names,
-locals and memory to read besides the bookmark and the opcode.
+A recipe says where the replay pauses and what to read there:
 
 ```json
 {"schema": "reb-replay-values-v1",
  "javascript": [{"site": {"source_sha256": "...", "anchor_offset": 812},
-                 "names": ["pc", "sp", "stack"]}],
- "wasm": [{"module_sha256": "...", "site": {"dispatch_module_offset": 129, "...": "..."},
-           "locals": [3, 2],
+                 "names": ["pc", "sp", "stack", "this"]}],
+ "wasm": [{"module_sha256": "...", "site": {"dispatch_module_offset": 129},
+           "locals": [3, 2], "globals": [0],
            "memory": [{"memory_index": 0, "base": {"kind": "local", "local_index": 2},
                        "adjustment": 1020, "length": 4, "width": 4}]}]}
 ```
 
-A pause is V8's own breakpoint, set when the script or module is compiled. It
-sits in a copy of the bytecode, so the stream does not change.
+A `site` is one of the JavaScript dispatch site file
+([v1](../../protocol/native-js-dispatch-sites-v1.schema.json)) or of the Wasm guest
+adapter ([v2](../../protocol/native-wasm-guest-adapter-v2.schema.json)).
+`source_sha256` is that of the script's UTF-16 units, the lower byte first, and the
+offset counts units.
+
+- `names` are variables as the code at that place sees them: its own, those of the
+  functions around it, those at the top of a script, those of a `with`, and globals.
+  `this` is a name too.
+- `locals` and `globals` go by number, the imported ones first. `memory` is up to
+  65,536 bytes from an address that is a constant, a local, or found by a way through
+  memory, as in the adapter.
+- A Wasm site that has the adapter's `pc`, `bytecode` and `opcode` gives the bookmark
+  and the opcode as well.
+
+The launcher checks the recipe before anything runs, and refuses one with a key that no
+recipe has.
+
+**Where it pauses.** The pause is V8's own breakpoint. It sits in a copy of the
+bytecode, so the stream does not change. In JavaScript V8 can pause at statements and
+calls, and it takes the last such place at or before the offset, in the same function:
+all that the choice decides comes later. For a chain such as `if (op === 0) ... else if
+(op === 1) ...` give the first comparison. In WebAssembly it pauses at the instruction.
+
+A page can compile the same text again and again, with `eval` or a new `<script>`. Every
+copy is read, and `copies` counts them.
+
+V8 is not told that a debugger is there. One that it knows of makes `await` run another
+way, and a page that waits would leave its recording. So the verdict is the same with a
+recipe and without.
+
+### The lines
+
+`values.jsonl` is UTF-8, and each line is JSON as
+[RFC 8259](https://www.rfc-editor.org/rfc/rfc8259) has it. The first line says what the
+rest is of:
+
+```json
+{"schema": "reb-replayed-values-v1", "verdict": "matched", "sites": [
+  {"site": 0, "language": "javascript", "names": ["pc", "stack"], "follow": false,
+   "found": true, "copies": 1, "asked": 812, "offset": 806, "states": 1131,
+   "left_out": 0, "problem": ""}]}
+```
+
+It is one line in the file. The places are numbered through the recipe, JavaScript
+first. `names` are those of the values in each line: for WebAssembly `bookmark` and
+`opcode` where the site has them, then `local 3`, `range 0` and `global 0`, in that
+order of kinds. `found` is false when the replay had no such script or module, or V8
+could not pause there; `problem` says why. `offset` is where it paused.
+
+Each other line is a state:
+
+```json
+{"site": 0, "step": 0, "word": 4120, "bits": 6, "agreed": true, "values": [1, [-7, "a"]]}
+```
+
+| Key | What it is |
+| --- | --- |
+| `step` | The number of the state in `states.bin`, from 0. Places that `follow` count too and have no line |
+| `word`, `bits` | Where it stands in the stream the replay wrote |
+| `agreed` | Whether all that the two runs wrote before this state is the same. After `matched` it is true for each. Only `matched` proves the values: an input that differs shows at the next decision, call or input it changes, and not before |
+| `values` | One for each of `names` |
+
+A last line `{"cut": "...", "states": 5000}` stands there when the file does not hold
+every state, with the reason: it would be larger than 1 GiB, the disk is nearly full,
+`--seconds` were over, or `states.bin` ends early because the replay was stopped.
+`python3 tools/replay_values.py <folder of the replay>` prints the lines of any replay
+again, without such a limit.
+
+A number, a text, `true`, `false`, `null` and an array of the page stand as in JSON.
+**Every JSON object is a description of something else, and its `is` says of what.** So
+nothing of the page can be taken for a mark of the reader.
+
+| `is` | What it is, and its other keys |
+| --- | --- |
+| `undefined` | |
+| `number` | One that JSON has not: `value` is `"NaN"`, `"Infinity"`, `"-Infinity"` or `"-0"` |
+| `string` | A text with half of a surrogate pair: `utf16` has its units |
+| `bigint` | `value` is a text: decimal digits, or `0x` and hexadecimal ones above 64 bits |
+| `symbol` | `description` |
+| `function` | `name`, and `properties` when it has some |
+| `object` | `properties`, in the order the page sees |
+| `array` | One that is no plain list: `items`, with `{"is": "hole"}` where nothing stands; `length` when it is another than theirs; `far`, a list of `[number, item]`, behind a gap of 1,024; `properties` |
+| `Map`, `WeakMap` | `entries`, each `[key, value]`: texts first, then whole numbers. An entry with another key has its number for a third item |
+| `Set`, `Arguments`, `ArrayBuffer`, `DataView`, `Uint8Array` and the other typed arrays | `items` |
+| `Date`, `Number`, `String`, `Boolean`, `BigInt`, `Symbol` | An object of the page around a `value`. That of a `Date` is its time in milliseconds |
+| `RegExp` | `source`, `flags` |
+| `Proxy`, `BoundFunction` | `target` |
+| `Error` | `properties` |
+| `Promise`, `Generator`, `WeakSet`, `WeakRef` | What they hold is not read |
+| `same` | The object that stands at `as` already, by a way from one of `names` such as `["stack", 0]` |
+| `getter` | Reading it would run code of the page |
+| `browser object` | `class`. Its content is the browser's |
+| `int64`, `v128`, `funcref`, `externref` | Values of WebAssembly. `value` is a text: decimal digits, and for `v128` one number of 32 hexadecimal digits |
+| `absent` | No variable of this name is there. In WebAssembly: no such local or global, or an address outside of the memory |
+| `not set yet` | A `let`, `const` or `class` before its line ran |
+| `not kept` | A variable that no code left can use, so V8 did not keep its value |
+| `left out` | More than 20,000 objects at one state |
+| `other` | Something else, whose content is not read |
+
+Beside these an object can have:
+
+- `class`, the name of its class when that is another than `is`;
+- `others`, a list of `[key, value]`, for keys that are no JSON text: a private field
+  `{"is": "private", "name": "#key"}`, a symbol, or a text with half of a surrogate pair;
+- `same_bytes_as` in place of `items`, when a buffer of 4,096 bytes or more is seen by
+  several views;
+- `deeper`, which is true for one that stands more than 30 objects deep and is not
+  opened. `tools/replay_values.py --deepest 200` opens more.
+
+A name in `values` always has the value the code would see, or one of the marks above.
+What no name holds, such as the `code[pc++]` inside `switch (code[pc++])`, cannot be
+asked for; `code` and `pc` give it.
 
 ### Following a dispatcher
 
@@ -324,21 +430,20 @@ nobody does. A site can ask for everything instead:
            "follow": {"most_steps": 4000}}]}
 ```
 
-`source_sha256` is that of the script's UTF-16 units, the lower byte first, and both
-offsets count units: `anchor_offset` is the `source_position` that
-`get_recording_dispatchers` gives for the place, and `function_offset` the
-`source_start` of its function. V8 pauses at the last place at or before the anchor
-where it can. `most_steps` ends the pauses after so many, and the replay goes on.
+`anchor_offset` is the `source_position` that `get_recording_dispatchers` gives for the
+place, and `function_offset` the `source_start` of its function. `most_steps` ends the
+pauses after so many, and the replay goes on.
 
 At each pause the follower reads the variables of the function and of those around
 it, `this`, the globals its code uses, what the functions it reaches keep from around
 them, and everything below these, the nearest first. In WebAssembly it reads the
-locals, the mutable globals, the memories and what the dispatcher picks by. It reads
+locals, the globals, the memories and what the dispatcher picks by. It reads
 V8's own fields and allocates nothing there while it walks, so it runs no getter, no
 proxy and no other code of the page. It writes what changed since the pause before to
 `states.bin`: [the format](../../protocol/vm-states-v1.md) says what that file holds,
-and what it leaves out. `replay.json` has, for each such site, how many pauses were
-`followed` and how often something was `left_out`.
+and what it leaves out. Places with `names` are read by the same code, from those
+variables on. `replay.json` has, for each site, how many pauses were `followed` and how
+often something was `left_out`.
 
 A memory of WebAssembly is not compared whole. Between two pauses its pages are
 read-only; the first write to one faults, and only those pages are compared.
@@ -350,7 +455,9 @@ from two public obfuscators gave the same values as an instrumented copy of them
 every step. On an Apple M-series Mac a step takes 20 µs for most of these, 110 µs for
 a machine with hundreds of decoded strings within reach, and 150 µs in Lua and
 QuickJS compiled to WebAssembly with 16 MiB of memory.
-`tools/followed_replay_checks.py` holds the checks that CI runs.
+`tools/followed_replay_checks.py` holds the checks that CI runs, and
+`tools/named_replay_checks.py` those of the places with `names`. Each compares every
+value with what the page logged itself, for a complete and a light recording of it.
 
 ## Beside the session
 
@@ -368,10 +475,16 @@ the program cannot play does not stop the next one. The exit code is that of the
 worst stream. `--worker-global` is the dump for the streams of workers, whose
 global is another than the page's.
 
+With `--values` it also prints how often each place was read and where, or why it was
+not, how many states come after the last thing that agreed, and which places no stream
+had. The verdict and the exit code stay those of the replay. For places with `names` it
+needs `replay_values.py` and `vm_states.py` beside it; a recipe that only follows
+dispatchers does not.
+
 Each replay is stored under `<session>/recording-replays/<n>/`, never under
 `recording/` or in the event store. `replay.json` is the program's report, and
-`run.json` the launcher's: the stream, the verdict, the place and what the program
-was isolated from.
+`run.json` the launcher's: the stream, the verdict, the place, what the program
+was isolated from, and how many states `values.jsonl` holds.
 
 **Reading one.** The backend finds the folders. `list_recording_streams` lists them
 under `replays`, each with its number, the stream it played and its verdict. The

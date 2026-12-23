@@ -724,16 +724,14 @@ pub fn act(pid: i32, input: Input, until: Instant) -> Result<Value> {
         return Ok(document);
     }
     let open = open_dialog(&app, &window);
-    if let Some((dialog, on)) = &open {
-        if dialog.kind.is_from_page() {
-            return Err(dialog_open(dialog.kind));
-        }
-        // The wheel still scrolls the page behind a sheet, and Escape closes it.
-        let held = !matches!(input, Input::Press(_, ESCAPE) | Input::Scroll { .. });
-        if dialog.holds_window && held && on.same(&window) {
-            return Err(sheet_open(&dialog.title));
-        }
+    if let Some((dialog, on)) = &open
+        && let Some(held) = held_by(dialog, Some(&input), on.same(&window))
+    {
+        return Err(held);
     }
+    let alert = open
+        .as_ref()
+        .is_some_and(|(dialog, _)| dialog.holds_browser);
     let mut result = send(
         pid,
         app.retain(),
@@ -745,6 +743,13 @@ pub fn act(pid: i32, input: Input, until: Instant) -> Result<Value> {
     .map_err(|error| name_dialog(error, &app, &window))?;
     if let Some((dialog, _)) = open_dialog(&app, &window) {
         result["dialog"] = dialog.document(false);
+        if alert && dialog.holds_browser {
+            result["ok"] = json!(false);
+            report(
+                &mut result,
+                Err("Escape was sent, but the alert over the browser is still open, so nothing reaches the page. Ask the researcher to answer it.".into()),
+            );
+        }
     }
     Ok(result)
 }

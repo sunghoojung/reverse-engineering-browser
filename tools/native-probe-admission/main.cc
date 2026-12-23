@@ -2762,6 +2762,7 @@ void NativeWasmExecutionOutcomes() {
 #include "sequence_publish_tests.h"
 #include "source_recording_tests.h"
 #include "source_storage_tests.h"
+#include "stream_end_tests.h"
 #include "wasm_backlog_tests.h"
 #include "wasm_module_record_tests.h"
 #include "wasm_skip_tests.h"
@@ -2896,6 +2897,10 @@ int main(int argc, char** argv) {
   Run<&NativeJsInvocationAdmission>();
   Run<&NativeJsInvocationOpenStarts>();
   Run<&NativeJsInvocationHeldGaps>();
+  Run<&HeldCountsReachAStoppedQueue>();
+  Run<&HeldCountsWaitForRoom>();
+  Run<&HeldCountsAreWrittenBeforeTheTimeLimit>();
+  Run<&HeldCountsOfARunningPage>();
   Run<&NativeRequestStacks>();
   Run<&NativeStackScriptSourceBacklog>();
   Run<&NativeTaskChainsAndNavigations>();

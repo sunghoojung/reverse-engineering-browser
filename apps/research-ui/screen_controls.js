@@ -101,7 +101,7 @@
       // What the keyboard is for on each of these screens: the first of these
       // that is shown takes it when a link or a shortcut opens the screen.
       const screenMainControls = {
-        vm: ['#vm-list .vm-row[tabindex="0"]', '.vm-workspace-switch button[aria-pressed="true"]'],
+        vm: ['#vm-list .vm-row[tabindex="0"]', '#vm-list .vm-weak-toggle', '.vm-workspace-switch button[aria-pressed="true"]'],
         backend: ['.backend-map-tabs [aria-selected="true"]'],
         analyst: ['#analyst-tree .analyst-tree-row[tabindex="0"]', '#analyst-new-script'],
         tools: ['#decoder-input', '#jwt-token', '.tools-tab[aria-selected="true"]'],
@@ -112,7 +112,8 @@
       // Puts the keyboard in a screen that a link or a shortcut opened: on
       // Traffic's selected row or its filter, elsewhere on the screen's main
       // control. Sources names none: the code takes the keyboard there when the
-      // control that had it went away with its screen.
+      // control that had it went away with its screen, unless the debugger was
+      // asked for a record, whose row takes it.
       function focusScreen(screenName, otherwise = () => null) {
         const revision = investigationRevision;
         requestAnimationFrame(() => {
@@ -125,7 +126,11 @@
             else elements.requestFilter.focus({ preventScroll: true, focusVisible: true });
             return;
           }
-          const held = document.activeElement, code = () => screenName === 'sources' && (!held || held === document.body || held.closest('.screen[hidden]')) ? elements.sourceCodeWrap : null;
+          const code = () => {
+            if (screenName !== 'sources' || globalThis.RebDebuggerSidebar?.revealing?.()) return null;
+            const held = document.activeElement;
+            return !held || held === document.body || held.closest('.screen[hidden]') ? elements.sourceCodeWrap : null;
+          };
           const main = () => (screenMainControls[screenName] ?? [])
             .map(selector => document.querySelector(`#screen-${screenName} ${selector}`)).find(node => node && usableControl(node));
           (main() ?? otherwise() ?? code())?.focus({ preventScroll: true, focusVisible: true });
@@ -233,8 +238,8 @@
         renderInspector();
         renderEvidence();
       }));
-      document.querySelectorAll('.inspector-tab').forEach(button => button.addEventListener('click', () => {
-        state.inspectorTab = button.dataset.inspectorTab;
+      const showInspectorTab = tab => {
+        state.inspectorTab = tab;
         if (state.inspectorTab === 'evidence' && state.fieldTab === 'headers') {
           state.fieldTab = 'body';
           const request = state.requests.find(candidate => candidate.id === state.selectedRequestId);
@@ -243,10 +248,12 @@
         renderInspector();
         renderEvidence();
         if (state.inspectorTab === 'signals') refreshRequestSignalProfile();
-      }));
+      };
+      document.querySelectorAll('.inspector-tab').forEach(button => button.addEventListener('click', () => showInspectorTab(button.dataset.inspectorTab)));
       document.querySelector('#request-evidence-toggle').addEventListener('click', () => {
-        state.inspectorTab = state.inspectorTab === 'evidence' ? 'general' : 'evidence';
-        renderInspector();
+        const shown = state.inspectorTab === 'evidence';
+        if (!shown) state.inspectorTabBeforeEvidence = state.inspectorTab;
+        showInspectorTab(shown ? state.inspectorTabBeforeEvidence ?? 'general' : 'evidence');
       });
       enableTabKeyboardNavigation('.inspector-tab');
       enableTabKeyboardNavigation('.field-tab');
@@ -446,13 +453,18 @@
         elements.sourceSelection.textContent = length ? `${length} selected` : '';
         if (focus) {
           const start = anchor.offset <= focus.offset ? anchor : focus;
+          state.sourceCaret = {editor, line: start.line, column: start.column, from: [editor.window.line, editor.window.column].join()};
           const raw = length ? sourceRawRangeParts(editor, start.offset, start.offset + length) : null;
           // Separate parts, so a narrow status bar can move the offsets, then the
           // raw range, into the position's tooltip instead of cutting the text.
           if (raw) {
             elements.sourcePosition.replaceChildren(`Line ${start.line + 1}, Column ${start.column + 1}`,
               textElement('span', 'source-position-raw', raw.raw), textElement('span', 'source-position-offsets', raw.offsets));
-          } else elements.sourcePosition.textContent = sourcePositionText(editor, focus.line, focus.column);
+          } else {
+            // A hex selection is named by its first byte, the one Graph and Readable open on.
+            const at = editor.view.hex ? start : focus;
+            elements.sourcePosition.textContent = sourcePositionText(editor, at.line, at.column);
+          }
         }
       }
       let sourceSelectionFrame = 0;
@@ -734,7 +746,14 @@
       }));
       analystElements.revert.addEventListener('click', () => discardAnalystDraft());
       analystElements.revertFolder.addEventListener('click', () => discardAnalystDraft(true));
-      analystElements.reload.addEventListener('click', () => refreshLocalAnalyst(true));
+      analystElements.reload.addEventListener('click', async () => {
+        await refreshLocalAnalyst(true);
+        // The control is off while it loads and gone once there is nothing to
+        // retry, so the focus it held goes on to the saved files.
+        if (document.activeElement && document.activeElement !== document.body) return;
+        (analystElements.reload.hidden ? analystElements.tree.querySelector('[aria-selected="true"]') ?? analystElements.newFolder
+          : analystElements.reload).focus({preventScroll: true});
+      });
       window.addEventListener('beforeunload', guardUnsavedWorkUnload);
       analystElements.deleteFile.addEventListener('click', deleteAnalystFile);
       analystElements.runForm.addEventListener('submit', event => {
@@ -789,6 +808,11 @@
         renderTools();
       };
       toolsElements.operation.addEventListener('change', () => { clearToolsError(); renderTools(); });
+      toolsElements.source.addEventListener('change', () => {
+        state.decoderSourceStepId = Number(toolsElements.source.value) || null;
+        clearToolsError();
+        renderTools();
+      });
       for (const field of [toolsElements.jwtToken, toolsElements.jwtSecret, toolsElements.jwtPayload,
         toolsElements.jwtExpiry, toolsElements.jwtCreateSecret]) field.addEventListener('input', () => jwtInputChanged(field === toolsElements.jwtToken));
       toolsElements.useField.addEventListener('click', useSelectedFieldInDecoder);

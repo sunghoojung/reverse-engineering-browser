@@ -637,7 +637,7 @@ const symbolTree = app.slice(app.indexOf('      function renderVmOpcodeWorkspace
 assert(symbolTree.includes('const rows = workspace ? vmOpcodeRows(workspace) : [];'));
 assert(symbolTree.includes('row.label'));
 assert(!symbolTree.includes('workspace.handlers'));
-// The Symbol Tree says what the workspace notice says: loading is busy and
+// The Handlers list says what the workspace notice says: loading is busy and
 // claims no empty tree, a failed read says so, and only a read workspace with
 // no rows for the finding is reported as having no symbols.
 const symbolList = new TestElement('div'), symbolDetail = new TestElement('div');
@@ -653,10 +653,10 @@ for (const [status, text, busy] of [['loading', 'Loading retained handlers.', 't
   ['ready', 'No retained handler symbols for this finding.', 'false']]) {
   symbolState.vmOpcodeWorkspaceStatus = status;
   renderSymbols({findingId: 'unread', sourceArtifactId: '999'});
-  assert.equal(symbolList.textContent, text, `${status} Symbol Tree text`);
-  assert.equal(symbolList.attributes['aria-busy'], busy, `${status} Symbol Tree busy state`);
+  assert.equal(symbolList.textContent, text, `${status} Handlers text`);
+  assert.equal(symbolList.attributes['aria-busy'], busy, `${status} Handlers busy state`);
 }
-console.log('PASS shared Wasm dispatch spans group in the handler listing; distinct spans and JavaScript rows stay separate; the Symbol Tree and host links name loading and failure, never an empty result');
+console.log('PASS shared Wasm dispatch spans group in the handler listing; distinct spans and JavaScript rows stay separate; the Handlers list and host links name loading and failure, never an empty result');
 const samplePanel = new TestElement('section');
 renderApi.appendVmPagedRows(samplePanel, sampleRow.retainedSamples, 'retained samples', record => { const row = new TestElement('p'); row.textContent = `Sample ${record.sample_index}`; return row; });
 assert.equal(descendants(samplePanel).find(node=>node.dataset.vmPagedRows==='retained samples').children.length,32);

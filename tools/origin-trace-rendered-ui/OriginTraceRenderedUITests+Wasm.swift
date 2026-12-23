@@ -297,6 +297,7 @@ extension OriginTraceRenderedUITests {
       // Graph replaces Readable in the same split.
       try await clickSourceTool(ui, "#source-graph")
       try await ui.waitUntil("document.querySelector('#source-readable-host').hidden", "opening Graph closes Readable")
+      try await ui.waitUntil("(document.querySelector('#source-graph-host .block-graph-stats')?.textContent ?? '').includes('shown last in Readable')", timeout: 30, "\(size.name): Graph stays on the function Readable showed")
       try await clickSourceTool(ui, "#source-graph")
       // Over Inspect, the notice, the identification summary and Trace value
       // step aside, so the function keeps the height it has over Hex.

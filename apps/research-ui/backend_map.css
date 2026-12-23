@@ -10,7 +10,7 @@
 .backend-map-notice[hidden] { display: none; }
 .backend-map-notice[data-kind="error"] { color: var(--state-danger); }
 .backend-map-notice[data-kind="partial"], .backend-map-notice[data-kind="limited"] { color: var(--state-warn); }
-.backend-map-panel { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(220px, 34%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.backend-map-panel { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(220px, 27%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .backend-map-panel[hidden] { display: none; }
 .backend-map-list { min-width: 0; min-height: 0; overflow: auto; border-right: 1px solid var(--line); background: var(--panel); padding: 4px 0 12px; }
 .backend-map-detail { min-width: 0; min-height: 0; overflow: auto; background: var(--bg); }
@@ -67,11 +67,11 @@
   .backend-map-panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(120px, 40%) minmax(0, 1fr); }
   .backend-map-list { border-right: 0; border-bottom: 1px solid var(--line); }
 }
-/* Route cells keep their text whole; the table scrolls inside its frame. Only
-   the citation wraps, and its column stays in view while the others scroll. */
+/* Route cells keep their text whole; the table scrolls inside its frame, and
+   the citation's column stays in view while the others scroll. */
 .backend-map-routes td { white-space: nowrap; }
 .backend-map-routes .backend-map-template { overflow-wrap: normal; }
-.backend-map-routes .backend-map-evidence { min-width: 20ch; }
+.backend-map-routes .backend-map-evidence { white-space: nowrap; }
 .backend-map-routes :is(th, td):last-child { position: sticky; right: 0; box-shadow: -1px 0 0 var(--line); }
 .backend-map-routes td:last-child { background: var(--bg); }
 .backend-map-routes th:last-child { z-index: 1; }

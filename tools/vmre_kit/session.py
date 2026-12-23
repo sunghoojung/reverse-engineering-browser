@@ -7,7 +7,8 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from .javascript import Script
-from .mcp import Client, Refused, omitted
+from .mcp import Client, Refused, following, omitted
+from .wasmbytes import Module, Unread
 
 LOOPBACK = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
 
@@ -23,6 +24,19 @@ class Row(NamedTuple):
     end: int
     kind: str       # header, statement, open, middle, close, case or fallback
     text: str
+    calls: tuple = ()       # the functions it calls by name
+
+
+# A name before an opening bracket: `f12`, one of the module's own, or a quoted one.
+NAMED = re.compile(r'("(?:[^"\\]|\\.)*"(?:#\d+)?|[A-Za-z_$][\w$.:<>]*)\(', re.ASCII)
+
+
+class Functions(NamedTuple):
+    """What a module says of its functions."""
+
+    names: dict             # function to the name it exports, imports or keeps in its name section
+    imported: int           # how many come from the page. They stand first and have no code in the module
+    shown: dict             # a name as readable code writes it, to the functions that have it
 
 
 class Session:
@@ -40,6 +54,9 @@ class Session:
         self._scripts: dict[str, dict] | None = None
         self._texts: dict[str, Script | None] = {}
         self._code: dict[tuple[str, int], list[Row] | None] = {}
+        self._modules: dict[str, Module] = {}
+        self._functions: dict[str, Functions] = {}
+        self._given: dict[str, dict[int, str]] = {}
 
     @property
     def shows_content(self) -> bool:
@@ -167,7 +184,40 @@ class Session:
         return self._texts[sha256]
 
     def names(self, artifact: str) -> dict[int, str]:
-        """What researchers and agents named in this module."""
+        """What the module itself calls its functions, and before that what researchers and agents named them."""
+        if artifact not in self._given:
+            self._given[artifact] = self._given_names(artifact)
+        return {**self.functions(artifact).names, **self._given[artifact]}
+
+    def functions(self, artifact: str) -> Functions:
+        """What a module says of its functions."""
+        if artifact not in self._functions:
+            names, imported, page = {}, 0, {"artifact_id": artifact, "limit": 2000}
+            while page and (document := self.read("the module's own names", "get_wasm_functions", **page)):
+                names.update(document["names"])
+                imported, page = document["imported_functions"], following(document)
+            if imported and self.shows_content:
+                try:
+                    names.update(enumerate(f"{one.module}.{one.field}" for one in self.module(artifact).imports()))
+                except Unread as error:
+                    self.miss("the names of what the module imports", str(error))
+            shown: dict[str, list[int]] = {}
+            for function, name in names.items():
+                shown.setdefault(name, []).append(function)
+                shown.setdefault(f'"{name}"', []).append(function)
+            self._functions[artifact] = Functions(names, imported, shown)
+        return self._functions[artifact]
+
+    def _calls(self, artifact: str, text: str, callees: dict[str, list[int]]) -> tuple:
+        """The functions a readable line calls. The answer lists them by name, but leaves out one that stands in the
+        condition of an `if`, which the module's own names then settle."""
+        out = []
+        for name in NAMED.findall(text):
+            out += [int(name[1:])] if re.fullmatch(r"f\d+", name) else \
+                callees.get(name) or self.functions(artifact).shown.get(name, [])
+        return tuple(out)
+
+    def _given_names(self, artifact: str) -> dict[int, str]:
         out, after = {}, {}
         while True:
             page = self.read("saved names", "get_wasm_annotations", artifact_id=artifact, filter="named",
@@ -199,7 +249,7 @@ class Session:
     def elements(self, artifact: str) -> tuple[dict[int, dict[int, int | None]], int]:
         """What the module's element segments place in each table: `{table: {slot: function or None}}`,
         and how many items have no slot that can be read from the bytes."""
-        rows = self.inspect(artifact, "table,element")
+        rows = self.inspect(artifact, "element")
         if rows is None:
             return {}, 0
         tables: dict[int, dict[int, int | None]] = {}
@@ -211,12 +261,28 @@ class Session:
                 unplaced += 1
             else:
                 tables.setdefault(row["table"], {})[row["slot"]] = row.get("target_function_index")
-        # A table may be declared longer than the segments fill. Its row text says so, when this level shows it.
-        sizes = [re.search(r"initial: (\d+)", str(row.get("text"))) for row in rows if row["kind"] == "table"]
-        if len(sizes) == 1 and sizes[0] and list(tables) == [0]:
-            for slot in range(min(int(sizes[0][1]), 1 << 16)):
-                tables[0].setdefault(slot, None)
+        # A table may be declared longer than the segments fill. The rest of it leads nowhere.
+        if tables and self.shows_content:
+            try:
+                sizes = self.module(artifact).tables()
+            except Unread as error:
+                self.miss("which table slots are empty", str(error))
+                sizes = {}
+            for table in tables:
+                for slot in range(min(sizes.get(table, 0), 1 << 16)):
+                    tables[table].setdefault(slot, None)
         return tables, unplaced
+
+    def module(self, artifact: str) -> Module:
+        """A captured module's own bytes."""
+        if artifact not in self._modules:
+            size = next((one["byte_size"] for one in self.artifacts("wasm") if one["artifact_id"] == artifact), 0)
+
+            def read_from(start: int, length: int) -> bytes | None:
+                text = self.content("the module's bytes", artifact, "hex", start + length, length, start)
+                return None if text is None else bytes.fromhex(text)
+            self._modules[artifact] = Module(size, read_from)
+        return self._modules[artifact]
 
     def content(self, what: str, artifact: str, encoding: str, size: int, limit: int | None = None,
                 start: int = 0) -> str | None:
@@ -261,9 +327,13 @@ class Session:
             if omitted(page["text"]):
                 out = None
                 break
+            callees: dict[str, list[int]] = {}
+            for called, name, _ in page["callees"]:
+                callees.setdefault(name, []).append(called)
             for line, text in zip(page["lines"], page["text"].split("\n")):
                 first, end = line[3][0] if line[3] else (0, 0)
-                out.append(Row(first, end, page["line_kinds"][line[1]], text))
+                kind = page["line_kinds"][line[1]]
+                out.append(Row(first, end, kind, text, () if kind == "header" else self._calls(artifact, text, callees)))
             offset = page["window"]["next_line_offset"]
         self._code[artifact, function] = out
         return out

@@ -22,6 +22,7 @@
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
+#include "brave/components/reverse_engineering_browser/common/native_session_expiry.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_recording_sink.h"
@@ -64,23 +65,50 @@ void EndWasmSkipsAfter(const std::uint64_t budget_epoch, const std::uint64_t del
       base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
 }
 
-// The answer to AwaitStreamEnd. `queue` is in a mapping that is kept for the
-// life of the process.
-void WriteLastWasmCounts(const std::uint64_t generation,
-                         NativeProbeQueue* const queue,
-                         const bool write_counts) {
-  if (!write_counts)
+// On the IO thread. Writes what the sink holds for `generation` now and again
+// every settle time, because the page runs on and a full ring refuses, until
+// the browser closes `queue` or the time limit passes. The queue is in a mapping
+// that is kept for the life of the process.
+void WriteHeldCountsUntilClosed(const std::uint64_t generation,
+                                NativeProbeQueue* const queue,
+                                const bool browser_waits) {
+  const auto held = NativeProbeSink::Get().WriteHeldCounts(generation);
+  if (held == NativeProbeSink::HeldCounts::kEnded || !queue || queue->IsClosed())
     return;
-  NativeProbeSink::Get().EndNativeWasmSampling(generation);
+  if (browser_waits && held == NativeProbeSink::HeldCounts::kWritten)
+    queue->NoteLastCountsWritten();
+  blink::Platform::Current()->GetIOTaskRunner()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&WriteHeldCountsUntilClosed, generation, base::Unretained(queue),
+                     browser_waits),
+      base::Nanoseconds(static_cast<std::int64_t>(NativeProbeSink::kNativeWasmFinalCountSettleNs)));
+}
+
+// `delay_ns` from now, which is when the counted sampling has settled.
+void WriteLastCountsAfter(const std::uint64_t delay_ns,
+                          const std::uint64_t generation,
+                          NativeProbeQueue* const queue,
+                          const bool browser_waits) {
   blink::Platform::Current()->GetIOTaskRunner()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(
-          [](const std::uint64_t ended, NativeProbeQueue* const counted) {
+          [](const std::uint64_t ended, NativeProbeQueue* const open, const bool waits) {
             NativeProbeSink::Get().FinishNativeWasmSampling(ended);
-            counted->NoteLastCountsWritten();
+            WriteHeldCountsUntilClosed(ended, open, waits);
           },
-          generation, base::Unretained(queue)),
-      base::Nanoseconds(static_cast<std::int64_t>(NativeProbeSink::kNativeWasmFinalCountSettleNs)));
+          generation, base::Unretained(queue), browser_waits),
+      base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
+}
+
+// The answer to AwaitStreamEnd.
+void AnswerLastCounts(const std::uint64_t generation,
+                      NativeProbeQueue* const queue,
+                      const bool write_counts) {
+  if (!write_counts)
+    return;
+  NativeProbeSink::Get().EndCountedSampling(generation);
+  WriteLastCountsAfter(NativeProbeSink::kNativeWasmFinalCountSettleNs, generation, queue,
+                       /*browser_waits=*/true);
 }
 
 template <std::atomic<std::uint64_t> v8::WasmDispatchSkipCounts::*kCount>
@@ -110,28 +138,26 @@ NativeProbeTransport::NativeProbeTransport() = default;
 NativeProbeTransport::~NativeProbeTransport() = default;
 
 // static
-void NativeProbeTransport::FinishWasmSamplingAfter(const std::uint64_t generation,
+void NativeProbeTransport::WriteLastCountsAtTheEnd(const std::uint64_t generation,
                                                    const std::uint64_t delay_ns) noexcept {
-  const auto io = blink::Platform::Current()->GetIOTaskRunner();
-  io->PostDelayedTask(
-      FROM_HERE,
-      base::BindOnce(
-          [](const std::uint64_t ended) { NativeProbeSink::Get().FinishNativeWasmSampling(ended); },
-          generation),
-      base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
   // Configure stored this configuration's queue before it gave the sink its
   // emitters, which is what calls this.
   auto* const queue = Get().queue_.load(std::memory_order_acquire);
+  // A session without a time limit has nothing to be before, and its delay is
+  // past what a timer takes.
+  if (delay_ns <= kNativeLongestExpiryTimerNs)
+    WriteLastCountsAfter(delay_ns, generation, queue, /*browser_waits=*/false);
   if (!queue || !Get().host_.is_bound())
     return;
   // A SharedRemote answers on the sequence that asked, so the IO thread asks.
-  io->PostTask(FROM_HERE, base::BindOnce(
-                              [](const mojo::SharedRemote<mojom::NativeProbeHost>& host,
-                                 const std::uint64_t asked, NativeProbeQueue* const counted) {
-                                host->AwaitStreamEnd(base::BindOnce(&WriteLastWasmCounts, asked,
-                                                                    base::Unretained(counted)));
-                              },
-                              Get().host_, generation, base::Unretained(queue)));
+  blink::Platform::Current()->GetIOTaskRunner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](const mojo::SharedRemote<mojom::NativeProbeHost>& host, const std::uint64_t asked,
+             NativeProbeQueue* const open) {
+            host->AwaitStreamEnd(base::BindOnce(&AnswerLastCounts, asked, base::Unretained(open)));
+          },
+          Get().host_, generation, base::Unretained(queue)));
 }
 
 // The first call in the process sets them; later ones change nothing.
@@ -157,7 +183,7 @@ void NativeProbeTransport::InstallWasmHooks() noexcept {
   call_indirect.skip_site = &SkipWasmSite<&v8::WasmDispatchSkipCounts::call_indirect>;
   NativeProbeSink::Get().SetNativeWasmHostCalls(&v8::CurrentWasmHostCall, &v8::EnsureWasmHostCall);
   NativeProbeSink::Get().SetNativeWasmSkips(br_table, call_indirect, &EndWasmSkipsAfter,
-                                            &NativeProbeTransport::FinishWasmSamplingAfter);
+                                            &NativeProbeTransport::WriteLastCountsAtTheEnd);
 }
 
 void NativeProbeTransport::Connect(mojo::PendingRemote<mojom::NativeProbeHost> pending_host) {

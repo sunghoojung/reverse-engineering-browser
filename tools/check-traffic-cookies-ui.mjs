@@ -183,6 +183,21 @@ const rows = [...received.querySelectorAll('tbody tr')];
 assert.match(rows[0].querySelector('.traffic-cookie-col-blocked').title, /This Set-Cookie was blocked because it is SameSite=None without Secure/);
 assert.equal(rows[1].querySelector('.traffic-cookie-col-name').textContent, '(unparsed)');
 assert.equal(rows[1].querySelector('.traffic-cookie-col-value').textContent, 'bad\u0001=1');
+// A table wider than its pane says how many columns are outside it, and where.
+{
+  const wrap = received.querySelector('.traffic-cookie-table-wrap'), hint = received.querySelector('.traffic-cookie-more');
+  assert.equal(hint.hidden, true, 'nothing is outside before the table is measured');
+  [...received.querySelectorAll('th')].forEach((cell, index) => Object.defineProperties(cell, {
+    offsetLeft: {configurable: true, value: index * 100}, offsetWidth: {configurable: true, value: 100}}));
+  wrap.clientWidth = 520;
+  for (const [scrolled, text] of [[0, '8 more columns \u2192'], [200, '\u2190 2 more columns \u00b7 6 more columns \u2192'], [880, '\u2190 9 more columns']]) {
+    wrap.scrollLeft = scrolled;
+    wrap.dispatchEvent(new window.Event('scroll'));
+    assert.equal(hint.textContent, text); assert.equal(hint.hidden, false);
+  }
+  wrap.clientWidth = 1400; wrap.scrollLeft = 0; wrap.dispatchEvent(new window.Event('scroll'));
+  assert.equal(hint.hidden, true);
+}
 // Sorting toggles direction and is announced.
 const byName = () => [...panel.querySelectorAll('details')][2].querySelector('button[data-column="name"]');
 byName().dispatchEvent(new window.Event('click'));

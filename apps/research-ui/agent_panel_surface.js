@@ -28,7 +28,7 @@ function createAgentPanelSurface(ctx) {
       }
       return view.status.reason === 'offline-workspace'
         ? {kind: 'message', title: 'Needs a live or opened session', text: 'The agent reads evidence through a session\'s local API. This offline workspace has none. Start a live capture to use it.'}
-        : {kind: 'message', title: 'Tool server missing', text: 'This build has no OriginTraceAPI helper. Rebuild the app with make app-build.'};
+        : {kind: 'message', title: 'Tool server missing', text: 'The agent\'s tool server (OriginTraceAPI) is missing from this copy of Origin Trace. Install Origin Trace again to use the agent. Captured evidence can be read without it.'};
     }
     if (view.consenting) return {kind: 'consent'};
     if (view.phase === 'off') return {kind: 'setup'};

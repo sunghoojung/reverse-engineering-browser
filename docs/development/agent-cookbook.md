@@ -543,7 +543,7 @@ then `report` records whose `document_id` is a target id and whose
 `frame_id` filters `get_events` for that frame's evidence. Pass the last
 `sequence` as `after_sequence` for newer records. A 503 means this session
 does not permit document-start scripts; its message says whether the start
-lacked `document_start` or the Brave lacks the Native Console v3 overlay
+lacked `document_start` or the browser is older than v0.5.1
 (`capture_options.document_start: permitted` with
 `document_start_supported: false`). Finish with `clear_document_start`
 and `stop` before `session_action` `end`. Details:

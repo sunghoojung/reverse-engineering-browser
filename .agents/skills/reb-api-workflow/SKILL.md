@@ -190,7 +190,8 @@ Arm a document-start snippet for a child frame (the session needs
 `document_start`: `start_live_session {"document_start": true, ...}`, and
 `get_native_console` must report `document_start_supported: true`;
 `capture_options.document_start: permitted` with support false means this
-Brave was built without the Native Console v3 overlay, so say so and stop):
+browser is older than v0.5.1 and has no document-start scripts, so say so and
+stop):
 
 ```text
 native_console_action {"body": {"action": "arm_document_start", "session_id": "<session_id>",

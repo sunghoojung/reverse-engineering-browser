@@ -7,7 +7,7 @@
   const history = [];
   let historyIndex = null, draft = '';
   let session = null, available = false, pending = 0, disconnected = false, initialized = false, documentSource = 'disposable';
-  let liveListing = null, liveAvailable = false, listingRunning = false;
+  let liveListing = null, liveAvailable = false, listingRunning = false, missing = '';
   let liveBinding = null, selectedBinding = null;
   controls.mode.value = 'disposable';
   const selectedDocument = () => !!controls.target.value && [...controls.target.options].some(option => option.value === controls.target.value && !option.disabled);
@@ -66,10 +66,10 @@
     controls.run.hidden = commandRunning; controls.interrupt.hidden = !commandRunning;
     controls.interrupt.disabled = stopping; controls.interrupt.textContent = stopping ? 'Stopping…' : 'Stop';
     const liveNotice = 'These documents come from the live capture. Select one, explicitly authorize mutation, then connect. Commands can change that captured page. This console cannot set breakpoints, step, or inspect paused frames.';
-    element('composer-status').textContent = commandRunning ? (stopping ? 'Stopping · changes already made stay' : 'Running until it returns · Stop ends it · next draft stays editable') : submitting ? 'Running · next draft stays editable' : disconnected ? 'Connection lost · refresh documents to recover' : !session ? (live ? (controls.target.value ? 'Connect to evaluate in the selected live document' : 'Select a live capture document') : 'Connect a disposable browser to begin') : !controls.target.value ? 'Select the document to execute in' : `Document ${controls.target.value} · ${formatBytes(sourceSize())}`;
+    element('composer-status').textContent = commandRunning ? (stopping ? 'Stopping · changes already made stay' : 'Running until it returns · Stop ends it · next draft stays editable') : submitting ? 'Running · next draft stays editable' : disconnected ? 'Connection lost · refresh documents to recover' : !session ? (live ? (controls.target.value ? 'Connect to evaluate in the selected live document' : 'Select a live capture document') : initialized && !available ? 'Not available in this window' : 'Connect a disposable browser to begin') : !controls.target.value ? 'Select the document to execute in' : `Document ${controls.target.value} · ${formatBytes(sourceSize())}`;
     const emptyTitle = element('empty-title'), emptyText = element('empty-text'), emptyAction = element('empty-action');
     emptyTitle.textContent = checking ? 'Checking native Console' : disconnected ? 'Connection interrupted' : !available && initialized && !live ? 'Native Console unavailable' : !session ? (live ? (controls.target.value ? 'Connect to the live capture' : 'Select a live capture document') : 'Connect a disposable browser') : !controls.target.value ? 'Choose an execution document' : 'Ready for your first command';
-    emptyText.textContent = disconnected ? 'Your output and draft are preserved. Refresh the document list before continuing; commands are never retried.' : !available && initialized && !live ? 'A rebuilt custom Brave and live backend are required. Check availability after they are ready.' : !session ? (live ? liveNotice : 'Enter an authorized page in Session settings. Commands run in a separate disposable profile.') : !controls.target.value ? 'Select a document above. If the page just opened or navigated, refresh the document list.' : 'Enter an expression below. Expand returned objects to inspect bounded native properties; getters remain unevaluated.';
+    emptyText.textContent = disconnected ? 'Your output and draft are preserved. Refresh the document list before continuing; commands are never retried.' : !available && initialized && !live ? missing || 'Its state could not be read. Captured evidence can be read without it.' : !session ? (live ? liveNotice : 'Enter an authorized page in Session settings. Commands run in a separate disposable profile.') : !controls.target.value ? 'Select a document above. If the page just opened or navigated, refresh the document list.' : 'Enter an expression below. Expand returned objects to inspect bounded native properties; getters remain unevaluated.';
     emptyAction.textContent = checking ? 'Checking…' : !session ? (live ? (controls.target.value ? 'Connect' : 'Select a document') : available ? 'Session settings' : 'Check availability') : !controls.target.value ? 'Refresh documents' : 'Focus command';
     const privacy = root.querySelector('.native-console-private');
     if (privacy) privacy.textContent = live ? 'Ephemeral · live capture' : 'Ephemeral · disposable profile';
@@ -350,8 +350,10 @@
       if (!response.ok || !validState(value) || typeof value.available !== 'boolean') throw new TypeError('Native console unavailable');
       available = value.available; session = value.session_id; initialized = true;
       captureState(value);
-      if (documentSource !== 'live_capture') notice(available ? '' : value.message, !available);
-    } catch (error) { initialized = true; available = false; notice(`${error.message}. Use Check availability to try again.`, true); }
+      // The empty state below says what is missing, so the notice does not repeat it.
+      missing = available ? '' : value.message || '';
+      if (documentSource !== 'live_capture') notice('');
+    } catch (error) { initialized = true; available = false; missing = ''; notice(`${error.message}. Use Check availability to try again.`, true); }
     checking = false; renderControls();
     if (!root.hidden && root.contains(document.activeElement) && controls.source.disabled) focusPrompt();
   }

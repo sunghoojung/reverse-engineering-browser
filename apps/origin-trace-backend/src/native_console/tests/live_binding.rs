@@ -219,7 +219,7 @@ async fn live_selection_goes_stale_visibly_and_refusals_name_the_next_step() {
     assert!(
         unsupported
             .message
-            .contains("without the Native Console v3 overlay")
+            .contains("Brave Browser Development has them from v0.5.1 on")
     );
     let read = console.document_start(0).await.unwrap();
     assert_eq!(read["document_start"]["status"], "unavailable");
@@ -227,7 +227,7 @@ async fn live_selection_goes_stale_visibly_and_refusals_name_the_next_step() {
         read["document_start"]["message"]
             .as_str()
             .unwrap()
-            .contains("without the Native Console v3 overlay")
+            .contains("Brave Browser Development has them from v0.5.1 on")
     );
     console.stop().await;
 }

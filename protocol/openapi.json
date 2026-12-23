@@ -10716,7 +10716,7 @@
             }
           },
           "503": {
-            "description": "Rebuilt browser or native helper unavailable.",
+            "description": "Brave Browser Development or the Console helper is missing; the error says which one, which release has it and what works without it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -40422,7 +40422,7 @@
                 },
                 {
                   "id": "native-document-start-permitted",
-                  "condition": "The browser must advertise document-start support on its target listing, which requires the rebuilt overlay and the browser-session switch."
+                  "condition": "The browser must advertise document-start support on its target listing, which needs Brave Browser Development v0.5.1 or later and the browser-session switch."
                 }
               ],
               "confirmations": [
@@ -40545,7 +40545,7 @@
                 },
                 {
                   "id": "native-document-start-permitted",
-                  "condition": "The browser must advertise document-start support on its target listing, which requires the rebuilt overlay and the browser-session switch."
+                  "condition": "The browser must advertise document-start support on its target listing, which needs Brave Browser Development v0.5.1 or later and the browser-session switch."
                 }
               ],
               "confirmations": [
@@ -40627,7 +40627,7 @@
                 },
                 {
                   "id": "native-document-start-permitted",
-                  "condition": "The browser must advertise document-start support on its target listing, which requires the rebuilt overlay and the browser-session switch."
+                  "condition": "The browser must advertise document-start support on its target listing, which needs Brave Browser Development v0.5.1 or later and the browser-session switch."
                 }
               ],
               "confirmations": [],
@@ -51901,7 +51901,7 @@
           },
           "available": {
             "type": "boolean",
-            "description": "Whether the bundled helper and a rebuilt custom Brave are present."
+            "description": "Whether the bundled helper and Brave Browser Development are present; message says which one is missing."
           },
           "state": {
             "type": "string",
@@ -56896,7 +56896,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Increments the session's Wasm sample-budget reset file. The capture browser restarts both sample indexes at 0 without closing the profile, changing the session id, or replacing the capture configuration. It does not change the module, function, or per-key policy. A rebuilt Brave with this overlay is required before a live browser honors the file.",
+              "notes": "Increments the session's Wasm sample-budget reset file. The capture browser restarts both sample indexes at 0 without closing the profile, changing the session id, or replacing the capture configuration. It does not change the module, function, or per-key policy. Brave Browser Development reads the file from v0.6.0 on; an older browser ignores it.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",

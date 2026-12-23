@@ -179,8 +179,9 @@ pub(super) const LIVE_CAPTURE_MESSAGE: &str =
 pub(super) const LIVE_CONNECTING: &str = "Waiting for the capture browser to connect its Console binding. \
      Its documents appear here once it answers. No second browser profile is opened.";
 
-pub(super) const LIVE_UNAVAILABLE: &str = "Live capture console binding unavailable. Rebuild the matching browser and backend, \
-     then restart the capture. No second browser profile was launched.";
+pub(super) const LIVE_UNAVAILABLE: &str = "This capture runs without its Console: the Console helper is missing from this copy of Origin Trace, or \
+     it could not start. Releases from v0.3.2 on include it, so install Origin Trace again and start a new capture. \
+     Recording is not affected, and no second browser profile was launched.";
 
 // Why a live binding ended, completing `lost_message`.
 pub(super) const LOST_EXCHANGE: &str =

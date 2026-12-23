@@ -5,7 +5,7 @@ use super::{
     document_start::DOCUMENT_START_UNCONFIRMED,
     live::{LOST_EXCHANGE, LOST_EXITED},
     process::OwnedProcess,
-    refusals::stale_message,
+    refusals::{BROWSER_LOST, stale_message},
     running::{Running, RunningSlot},
     wire::{
         LATE_WAIT, MAGIC, ResponseHeader, VERSION, answer_deadline, no_answer, read_head,
@@ -306,7 +306,7 @@ impl Session {
             Ok(Some(value))
         }.await
           .map_err(|mut e: Error| {
-              if e.status == 500 { e.message = "Native browser or console disconnected; rebuild Brave with native console support".to_owned(); }
+              if e.status == 500 { e.message = BROWSER_LOST.to_owned(); }
               if e.reason.code != Code::CommandOutcomeUnknown {
                   let cause = if e.reason.code == Code::ProtocolError { Cause::InvalidReply } else { Cause::TransportFailure };
                   e = e.with_reason(Reason::uncertain(cause));

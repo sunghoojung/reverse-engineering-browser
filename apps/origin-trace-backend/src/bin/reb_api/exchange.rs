@@ -59,7 +59,7 @@ pub(super) fn ignored_filters(
         return None;
     }
     Some(format!(
-        "The backend ignored the filters for {} and returned unfiltered records, so it predates filtered reads. Rebuild or update Origin Trace. The unfiltered result was discarded.",
+        "The backend ignored the filters for {} and returned unfiltered records, so it predates filtered reads. Update Origin Trace. The unfiltered result was discarded.",
         definition["operationId"]
             .as_str()
             .unwrap_or("this operation")

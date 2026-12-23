@@ -122,9 +122,26 @@ pub fn now_ms() -> u64 {
         .min(u128::from(MAX_SAFE_INTEGER)) as u64
 }
 
+/// `schema` without `x-reb-content`. The mark says what `reb-api mcp` may
+/// show, so only the OpenAPI copy of a protocol schema carries it: the file
+/// under `protocol/` describes the data alone, and a comparison of the two
+/// leaves the mark out of the copy.
+#[cfg(test)]
+pub(crate) fn without_content_marks(schema: &Value) -> Value {
+    match schema {
+        Value::Object(members) => members
+            .iter()
+            .filter(|(key, _)| *key != "x-reb-content")
+            .map(|(key, item)| (key.clone(), without_content_marks(item)))
+            .collect(),
+        Value::Array(items) => items.iter().map(without_content_marks).collect(),
+        other => other.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::SPEC;
+    use super::{SPEC, without_content_marks};
     use serde_json::{Value, json};
     use std::{
         collections::{BTreeMap, BTreeSet},
@@ -294,9 +311,10 @@ mod tests {
     /// fixtures read its protocol file. A copy that drifts describes one
     /// document two ways (#593), so each copy must be its file: every
     /// keyword, bound, required list and description. Only `$schema` and
-    /// `$id`, which name the standalone document, and `x-source`, which
-    /// must name the file when present, may differ. Every other difference
-    /// is reported by component and JSON pointer.
+    /// `$id`, which name the standalone document, `x-source`, which must
+    /// name the file when present, and the copy's content marks
+    /// (`without_content_marks`) may differ. Every other difference is
+    /// reported by component and JSON pointer.
     #[test]
     fn every_openapi_schema_copy_is_its_standalone_schema() {
         fn point_refs(value: &mut Value, prefix: &str) {
@@ -376,7 +394,8 @@ mod tests {
                 files.insert(format!("protocol/{name}"), file);
             }
         }
-        let components = SPEC["components"]["schemas"].as_object().unwrap();
+        let components = without_content_marks(&SPEC["components"]["schemas"]);
+        let components = components.as_object().unwrap();
         let mut copies = BTreeSet::new();
         for (name, component) in components {
             for (path, file) in &files {

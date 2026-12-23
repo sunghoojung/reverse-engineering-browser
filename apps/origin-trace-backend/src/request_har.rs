@@ -784,7 +784,8 @@ pub struct Export<'a> {
 /// after the first byte closes it with `_reb.complete` false and the error,
 /// since the status line has already been sent. `_reb.complete` is also false
 /// when an entry misses something, counted by part and reason in
-/// `_reb.missing`, or when the index had not read the whole store.
+/// `_reb.missing`, or when the index had not read the whole store or found
+/// records in it that it could not read.
 pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     let header = json!({"name": "Origin Trace", "version": env!("CARGO_PKG_VERSION")});
     let opening = format!(
@@ -843,7 +844,8 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
         Ok(true) => Value::Null,
         Err(error) => json!(error.message),
     };
-    let complete = error.is_null() && incomplete == 0 && index["complete"] == true;
+    let read = index["complete"] == true && index["malformed_records"] == "0";
+    let complete = error.is_null() && incomplete == 0 && read;
     let missing: Vec<Value> = missing
         .into_iter()
         .map(

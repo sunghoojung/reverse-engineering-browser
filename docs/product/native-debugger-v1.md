@@ -290,11 +290,10 @@ well as its value, so `x-reb-mcp.paused_values` names both keys and the
 projection omits them below `--allow-content` while identifiers, positions
 and counts are still returned.
 
-The gate is content admission itself, not the `--omit-content` flag: the raw
-flag path, `--allow-effects` with neither content flag, omits them too. At
-Full access the in-app agent may send them to its model, but its transcript
-file keeps a debugger result without that result body, so no paused value
-outlives the pause in a file.
+As for all captured content, `--allow-effects` alone omits them too. At Full
+access the in-app agent may send them to its model, but its transcript file
+keeps a debugger result without that result body, so no paused value outlives
+the pause in a file.
 
 A session that did not turn on the experiment, or whose Brave does not serve
 the peer, makes both report `availability: unsupported`, the way the live

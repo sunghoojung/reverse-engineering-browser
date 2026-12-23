@@ -63,6 +63,9 @@ function createTrafficIndex({fetcher = (input, init) => fetch(input, init), onCh
       etag = response.headers.get('ETag');
       etagUrl = target;
       error = null;
+      // The backend reads the scripts of a page's rows for a bounded time per
+      // answer, and each answer names more of them than the last.
+      stale ||= document.requests.some(row => row.initiator_frame?.reason === 'not_resolved_yet');
     } catch (failure) {
       etag = null;
       error = deadline.aborted ? 'the request index did not answer within 10 seconds' : String(failure?.message ?? failure);

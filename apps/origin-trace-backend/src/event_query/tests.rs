@@ -226,7 +226,7 @@ fn a_damaged_line_is_counted_and_read_past() {
         Cursor::After(0),
         10,
         SCAN_BYTES,
-        DAMAGED_LINE_BYTES,
+        EVENT_RECORD_BYTES,
         event_visitor(&filter, &mut tally),
     )
     .unwrap();
@@ -234,6 +234,75 @@ fn a_damaged_line_is_counted_and_read_past() {
     assert_eq!(tally.malformed_lines(), 1);
     let document = events_document(&page, &tally, &filter, Cursor::After(0), 10);
     assert_eq!(document["query"]["malformed_lines"], 1);
+}
+
+/// A line of any length past the record bound, anywhere in the store, is
+/// counted once in both directions, and paging with cursors reads every other
+/// line once, however the budget divides them.
+#[test]
+fn a_line_past_the_record_bound_hides_only_itself() {
+    const MAXIMUM: usize = 100;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.jsonl");
+    let sizes = [
+        vec![5, 101, 7],
+        vec![101, 5, 100],
+        vec![5, 6, 200_000],
+        vec![5, 70_000, 200_000, 6, 7],
+        vec![65_535, 5, 65_536, 65_537, 9],
+        vec![3 * 65_536],
+        vec![0, 5, 0, 300, 0],
+    ];
+    for sizes in &sizes {
+        for unterminated in [0, 5, 150_000] {
+            let mut bytes = Vec::new();
+            let mut ends = vec![0];
+            for size in sizes {
+                bytes.extend(vec![b'x'; *size]);
+                bytes.push(b'\n');
+                ends.push(bytes.len() as u64);
+            }
+            bytes.extend(vec![b'y'; unterminated]);
+            fs::write(&path, &bytes).unwrap();
+            // What a visitor sees of each line that is not blank.
+            let expected: Vec<usize> = sizes
+                .iter()
+                .filter(|size| **size > 0)
+                .map(|size| (*size).min(MAXIMUM + 1))
+                .collect();
+            for budget in [102, 1_000, 70_000, 66_000, u64::MAX] {
+                let read = |cursor, seen: &mut Vec<usize>| {
+                    let name = format!("{sizes:?} {unterminated} {budget} {cursor:?}");
+                    let page = read_page(&path, cursor, usize::MAX, budget, MAXIMUM, |line| {
+                        seen.push(line.len());
+                        Ok(None)
+                    })
+                    .unwrap();
+                    assert!(ends.contains(&page.scan_start), "{name}");
+                    assert!(ends.contains(&page.scan_end), "{name}");
+                    (page, name)
+                };
+                let (mut forward, mut at) = (Vec::new(), 0);
+                while at < *ends.last().unwrap() {
+                    let (page, name) = read(Cursor::After(at), &mut forward);
+                    assert!(page.scan_end > at, "{name}");
+                    at = page.scan_end;
+                }
+                assert_eq!(forward, expected, "{sizes:?} {unterminated} {budget}");
+                let (mut backward, mut cursor) = (Vec::new(), Cursor::Tail);
+                loop {
+                    let (page, name) = read(cursor, &mut backward);
+                    assert!(page.scan_start < page.scan_end, "{name}");
+                    if page.scan_start == 0 {
+                        break;
+                    }
+                    cursor = Cursor::Before(page.scan_start);
+                }
+                backward.reverse();
+                assert_eq!(backward, expected, "{sizes:?} {unterminated} {budget}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -27,7 +27,8 @@ repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly minimum_javascript=135
 # Light recordings (outside inputs and no step) from test-reb-light-recording.cc,
 # beside those: one for each program it runs in TurboFan and two of single tests.
-readonly minimum_light=40
+# Seven more are from test-reb-light-wasm.cc.
+readonly minimum_light=47
 readonly minimum_wasm=60
 javascript="$(find "${folder}/javascript" -mindepth 2 -maxdepth 2 -name streams -type d | wc -l | tr -d ' ')"
 wasm="$(find "${folder}/wasm" -maxdepth 1 -name '*.words' -type f | wc -l | tr -d ' ')"

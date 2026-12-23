@@ -36,7 +36,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 17;
+const VERSION: i64 = 18;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -356,7 +356,7 @@ impl Index {
                 v8_version: n[1],
                 flag_hash: n[2],
                 coverage: n[3],
-                light: n[4] != 0,
+                version: n[4],
             })
         }))
     }
@@ -600,11 +600,7 @@ impl Index {
                 "INSERT OR REPLACE INTO meta VALUES ('begin', ?1)",
                 [format!(
                     "{},{},{},{},{}",
-                    begin.time,
-                    begin.v8_version,
-                    begin.flag_hash,
-                    begin.coverage,
-                    u8::from(begin.light)
+                    begin.time, begin.v8_version, begin.flag_hash, begin.coverage, begin.version
                 )],
             )
             .map_err(sql)?;
@@ -1026,7 +1022,7 @@ fn put_frame(out: &mut Vec<u8>, f: &Frame) {
 
 fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + s.frames.len() * 24);
-    out.push(4);
+    out.push(5);
     out.extend_from_slice(&s.pos.word.to_le_bytes());
     out.extend_from_slice(&s.pos.bits.to_le_bytes());
     out.extend_from_slice(&s.step.to_le_bytes());
@@ -1073,6 +1069,8 @@ fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
         i.lost,
         i.places,
         i.place,
+        i.wasm_call,
+        i.wasm_named,
     ] {
         put(&mut out, v);
     }
@@ -1183,7 +1181,7 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
     let bad = || StreamError::new(Reason::Index, "a checkpoint is not a snapshot");
     let mut reader = Take { bytes, at: 0 };
     let mut take = |n: usize| reader.take(n);
-    if take(1)?[0] != 4 {
+    if take(1)?[0] != 5 {
         return Err(bad());
     }
     let u64_ = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
@@ -1245,6 +1243,8 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
         lost: u64_(take(8)?),
         places: u64_(take(8)?),
         place: u64_(take(8)?),
+        wasm_call: u64_(take(8)?),
+        wasm_named: u64_(take(8)?),
         ..Inputs::default()
     };
     if take(1)?[0] != 0 {

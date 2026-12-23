@@ -10,7 +10,7 @@ connection lists.
 **Level** is the lowest permission level at which the in-app agent, or a
 client started with `reb-api mcp --permission`, can use the feature:
 
-- **R**: Read only. Structural reads, with captured content omitted.
+- **R**: Read only. Structural reads, with captured content withheld.
 - **A**: Ask for actions, and Auto-approve actions. The same tools; Ask needs
   Allow once per action, Auto-approve does not.
 - **F**: Full access. Content reads, local store paths and drafts, and the
@@ -37,7 +37,7 @@ Recipes for the calls are in the [agent cookbook](agent-cookbook.md).
 | Wait for new activity after an action | `wait_for_events` | R | Covered |
 | Start a live capture session with named options | `start_live_session` (MCP) or `reb-api session start` | F | Covered for outside clients; Added for the in-app agent |
 | Open a URL, click, type, press, scroll, list inputs in that session | `session_action` | F | Covered for outside clients; Added for the in-app agent |
-| Read the session's tabs and the active page as a snapshot with element refs | `get_browser_tabs`, `get_browser_snapshot` (page text with Full access) | F | Added; acts only on a session the agent started, needs Accessibility |
+| Read the session's tabs and popup windows, and the active page as a snapshot with element refs | `get_browser_tabs`, `get_browser_snapshot` (page text with Full access) | F | Added; acts only on a session the agent started, needs Accessibility |
 | Screenshot of the active page, with refs drawn | `get_browser_screenshot` | F | Added; a content read, needs Screen Recording; the in-app LangGraph loop passes text only, so its model is told the image was not shown |
 | Click or type by ref, navigate, new tab, back, forward, reload, switch or close a tab, wait for the page to settle | `browser_action` | F | Added; each result's `events_after` reads the records stored since that action started |
 | Reset both Wasm sample budgets without a new session | `session_action` `reset_wasm_sample_budgets` | F | Covered for outside clients; Added for the in-app agent |
@@ -84,7 +84,7 @@ Every option is off unless the start names it, and none is inherited.
 | Browser tabs and request owners | `get_requests` `tab_id`; `get_events` | R | Covered |
 | Timing strip (request starts over time) and its range filter | `get_requests` (`since`, start times in rows) | R | Covered; the chart itself is drawn by the page |
 | General tab | `get_requests`, `get_events` per member | R | Covered |
-| Headers tab | `get_request_headers` | R | Covered; credential header values are returned at Full access and withheld below it, and the text reads return header blocks only at Full |
+| Headers tab | `get_request_headers` | R | Covered; header values are returned at Full access and withheld below it, and the text reads return header blocks only at Full |
 | Payload tab (request body) | `get_artifact_text` on the `request_body` artifact | F | Added (before: binary only, refused by MCP) |
 | Preview and Response tabs (response body) | `get_artifact_text` on the `response_body` artifact; `get_source_format` for JSON and JavaScript bodies | F | Added; Preview's rendered image or page is drawn by the page and stays there |
 | Cookies tab and cookie provenance | `get_request_cookies`, `get_cookie_provenance` | R | Covered; cookie values and received lines are returned at Full access and withheld below it, and the text reads return cookie lists only at Full |
@@ -184,7 +184,7 @@ Every option is off unless the start names it, and none is inherited.
 | --- | --- | --- | --- |
 | Decoder chain | `get_decoder_state`, `decoder_action` `transform` | R to read, A to run | Covered |
 | JWT inspect, verify and create | `decoder_action` `jwt_inspect`, `jwt_verify`, `jwt_create` | A | Covered |
-| Float32 comparison | `compare_float32` | R | Covered |
+| Float32 comparison | `compare_float32` | R (words or bytes the caller sends), F (a stored artifact, whose words are its bytes) | Covered |
 | Analysis catalog | `get_analysis_catalog` | R | Covered |
 
 ## Docks and panels

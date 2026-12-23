@@ -58,7 +58,7 @@ Rows also carry what the lifecycle records hold beyond the row model:
 | `error_code` | The last non-zero `error_code` |
 | `loader_observed` | Any lifecycle record other than `request_initiated` and `memory_cache_reuse` |
 | `initiator` | `worker` when `request_started` has flag 4; else, for a `request_initiated` record or a non-zero `initiator_process_id` whose version 3 `request_initiator_stack` names a dedicated, shared or service worker (thread 2 to 4), `worker_loader` when no script was on that worker's stack, `worker_unwalked` when the renderer's 32 worker stack tables were in use (state 6), else `worker_script`; else `script` when its `request_initiator_stack` walked frames, `parser` when no script was on the stack, else `renderer` ([native network v3](native-network-v3.md#request-initiator-stacks)); else `script` for a navigation with a `navigation_initiator_link`; else `browser` for a versioned browser record, else null |
-| `initiator_frame` | The innermost frame of that walked stack resolved alone through its `script_identity` and retained source, as `get_request_stack` resolves frames: URL, line, column and function name, or a reason; the handler resolves at most 64 new frames per answer, from the whole artifact manifest, and keeps settled outcomes, so a later source artifact shows once the index next changes; else null |
+| `initiator_frame` | The innermost frame of that walked stack resolved alone through its `script_identity` and retained source, as `get_request_stack` resolves frames: URL, line, column and function name, or a reason. The handler reads the scripts of new frames for at most one second per answer, from the whole artifact manifest, and keeps settled outcomes, so a later source artifact shows once the index next changes. A row whose script it did not reach has the reason `not_resolved_yet`; such an answer has no `ETag`, and asking again resolves more. Null without a walked stack |
 | `tab_ids`, `tab_link` | The row's own `tab_id` plus the tabs of the set its newest `request_tab_link` names, from the `tab_set` parts indexed so far, and that link's kind, tab count and whether every part arrived ([native network v3](native-network-v3.md#request-owners-and-tabs)) |
 | `extension_id` | The extension its `request_extension_link` names, else null |
 | `watch` | The row's first `request_watch_match` ([native debugger observation v1](native-debugger-observation-v1.md)): its `session_id`, `process_id`, `sequence_number` and `frame_id`, and the `rule` slot and `method_matched` the debugger decoder reads, both null for a record the core refuses; else null. The renderer records at most one match per request, for the first rule that matches; a row holding more (a replayed or merged store) names its first |
@@ -95,7 +95,7 @@ request content (protocol/native-network-v2.md). Consumers insert them as text.
 | Bound | Value | When reached |
 | --- | --- | --- |
 | Folding per read | 200 ms | `index.complete` is false; the backend's indexer folds the rest in 250 ms slices, so a read waits for the index at most one slice |
-| Record size | 4,096 bytes | Counted in `index.malformed_records` |
+| Record size | 4,096 bytes | A longer line is counted in `index.malformed_records` and hides nothing else |
 | Page | 500 rows | `limit` is clamped; `offset` pages the rest |
 | Tab facet preview | 8 domains | The tab's `domains_truncated`; `facets.domains` with that `tab_id` lists every one |
 
@@ -113,7 +113,9 @@ for a later position.
 
 A record that names `network` and is not valid JSON or fails event validation
 is counted in `index.malformed_records`, and so is any line that is not a whole
-JSON object, since it may have lost those bytes. A complete object without the
+JSON object or is longer than a record, since it may have lost those bytes. The
+rows before and after such a line are served as ever, and the `malformed_lines`
+check of `get_session_summary` names its byte range. A complete object without the
 bytes `network` is not parsed and is not counted: it cannot be told from a
 record of another category.
 
@@ -159,19 +161,42 @@ index that matches its offset, and reads never wait for a periodic write. It
 holds one row per request (the folded row, plus the columns that queries
 filter, sort and count by), the members of each row, the correlation keys, the
 worker tab sets, the script identities, the `script_cookie` byte ranges, the
-indexed byte offset, the store's device and inode, and SHA-256 digests of the
-first and the last 4 KiB before that offset. An index of another row layout is
-rebuilt. A version 1 `<store>.requests-v1` file is removed.
+indexed byte offset, the store's device and inode, SHA-256 digests of the
+first and the last 4 KiB before that offset, and the store's length and times
+when it was read. A script identity is kept per process, isolate and script
+ID, as its record names them (since layout 5; earlier ones kept those of a
+worker under the main isolate, where workers with the same script ID replaced
+each other). An index of another row layout is rebuilt. A version 1 `<store>.requests-v1` file
+is removed.
 
 On every call the backend checks that identity and both digests against the
 store. A truncated, rewritten or replaced store discards the index, rebuilds it
 from byte 0 and changes `index.epoch`, also when the change lands while the
 index is reading the store: the digests it records are those of the bytes it
-indexed, never a later read of the file. A matching index is reopened after a
+indexed, never a later read of the file. So does an edit in place, which keeps
+the length and changes the times. The time the file's metadata changed is one
+of them, so an edit that puts the modification time back is noticed too, and a
+store whose permissions changed is indexed again although its bytes did not. An
+edit that is followed by an append before the next call is noticed only when a
+read reaches a record it moved. A matching index is reopened after a
 restart (`index.reopened`), so reopening a session reads only records appended
 since. When the store's directory cannot hold the database, such as read-only
-evidence, the index lives in a private temporary directory for as long as the
-backend runs: `index.persisted` is false and `index.persist_error` says why.
+evidence or a full disk, the index lives in a private temporary directory for as
+long as the backend runs: it starts from a copy of the index the folder already
+has, `index.persisted` is false and `index.persist_error` says why. When that
+directory cannot hold it either, as on a machine whose only disk is full, the
+index is kept in memory. A disk that fills while the index grows does the same,
+and the read that met it is answered.
+
+The index is a cache of the store, so it never stands in the way of it. A file
+that is damaged, cut off or another program's is deleted and built again, when
+it is opened or, for damage that only a later read reaches, before that read is
+answered. An action (POST) is never run twice for it: only its look into the
+index is. The same holds for the other indexes: `<store>.events-v1`,
+`<trace store>.edges-v1`, `<signal store>.profiles-v1` and
+`manifest.jsonl.lookup-v1`. Each can be deleted at any time while no backend
+runs; the next one builds it again.
+
 Capture clear removes the index before it truncates the stores. The index holds
 the same sensitive paths as the store and is never exported.
 

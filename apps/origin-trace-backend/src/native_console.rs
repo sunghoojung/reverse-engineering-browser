@@ -47,11 +47,14 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 use tokio::{process::Command, sync::Mutex};
-use wire::RECORD_LIMIT;
+use wire::{RECORD_LIMIT, timed_out};
 
 // Chromium refuses a URL longer than this (url::kMaxURLChars), so a Console
 // URL can be any URL the browser can open.
 const URL_LIMIT: usize = 2 * 1024 * 1024;
+
+// A Stop that a page holds up is not confirmed, so the connection stays open.
+const STOP_AGAIN: &str = " The Console is still connected; send stop again then.";
 
 pub struct NativeConsole {
     // Every operation runs to completion on its own task. An HTTP client that
@@ -253,10 +256,12 @@ impl Inner {
             let result = session.exchange(1, 0, "").await;
             if result.is_ok() {
                 *guard = Some(session);
-            } else {
-                self.retire(session).await;
+                return result;
             }
-            return result;
+            // Its browser is stopped with it, so no late answer is waited for.
+            let late = session.late.is_some();
+            self.retire(session).await;
+            return if late { Err(timed_out()) } else { result };
         }
         if action == "connect_live" {
             validation::fields(
@@ -294,6 +299,10 @@ impl Inner {
                 let ended = session.ended();
                 if session.live && ended.is_none() {
                     if let Err(error) = session.release_live_values().await {
+                        if session.late.is_some() {
+                            *guard = Some(session);
+                            return Err(error.with_note(STOP_AGAIN));
+                        }
                         self.end(session, LOST_CLEANUP).await;
                         return Err(error);
                     }
@@ -303,6 +312,10 @@ impl Inner {
                     if session.document_start_armed
                         && let Err(error) = session.clear_document_start().await
                     {
+                        if session.late.is_some() {
+                            *guard = Some(session);
+                            return Err(error.with_note(STOP_AGAIN));
+                        }
                         self.end(session, LOST_DOCUMENT_START).await;
                         return Err(error);
                     }
@@ -360,7 +373,7 @@ impl Inner {
         }
         if action == "targets" && session.live {
             let result = session.list_live().await;
-            if result.is_err() {
+            if result.is_err() && session.late.is_none() {
                 self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
             }
             return result;
@@ -447,7 +460,9 @@ impl Inner {
                 return Ok(stale_document(&session.id, target));
             }
             if let Err(error) = session.list_live().await {
-                self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
+                if session.late.is_none() {
+                    self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
+                }
                 return Err(error);
             }
             if !session.native_targets.contains(&target) {
@@ -493,7 +508,7 @@ impl Inner {
         } else if session.watch.as_ref().map(|(armed, _)| *armed) == session.stale_target {
             session.watch = None;
         }
-        if result.is_err() {
+        if result.is_err() && session.late.is_none() {
             self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
         }
         result
@@ -519,8 +534,9 @@ impl Inner {
             self.lose(&mut live, None, why).await;
             return Err(Error::conflict(lost_message(why)));
         }
-        let mut listing = match session.list_live().await {
-            Ok(listing) => listing,
+        match session.list_live().await {
+            Ok(_) => {}
+            Err(error) if session.late.is_some() => return Err(error),
             Err(error) => {
                 self.lose(&mut live, None, LOST_EXCHANGE).await;
                 return Err(error);
@@ -543,9 +559,7 @@ impl Inner {
         session.id = next;
         session.live_target = Some(selected);
         session.stale_target = None;
-        listing["session_id"] = json!(session.id);
-        listing["selected_target_id"] = json!(selected.to_string());
-        listing["selection"] = session.selection();
+        let listing = session.last_listing();
         let LiveBridge::Ready(session) = std::mem::replace(&mut *live, LiveBridge::Connected)
         else {
             unreachable!("the binding was ready above");

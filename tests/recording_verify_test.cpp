@@ -293,7 +293,14 @@ void TestRecordRules() {
   ExpectFails("a stream_begin of version 2 with the coverage of version 1", StreamState::kEnded,
               wrong_version, 3);
   wrong_version.front() = Header(0x01, 3, 4);
-  ExpectFails("a stream_begin of version 3", StreamState::kEnded, WithEnd(wrong_version), 3);
+  ExpectFails("a stream_begin of version 3 with the coverage of version 1", StreamState::kEnded,
+              WithEnd(wrong_version), 3);
+  for (const std::uint64_t version : {0U, 4U}) {
+    std::vector<std::uint64_t> unknown_version = Begin(4);
+    unknown_version.front() = Header(0x01, version, 4);
+    ExpectFails("a stream_begin of version " + std::to_string(version), StreamState::kEnded,
+                WithEnd(unknown_version), 3);
+  }
   std::vector<std::uint64_t> short_begin = {Header(0x01, 1, 2), 1, 2};
   ExpectFails("a stream_begin with two words", StreamState::kEnded, short_begin, 3);
   std::vector<std::uint64_t> three_word_begin = {Header(0x01, 1, 3), 1, 2, 3};
@@ -349,10 +356,12 @@ void TestRecordRules() {
   ExpectWhole("producer_gone with the same words", StreamState::kProducerGone, good);
 }
 
-// A light stream: stream_begin of version 2 that covers outside inputs alone.
-std::vector<std::uint64_t> LightBegin(const std::uint64_t coverage = 4) {
+// A light stream: stream_begin of version 2 or 3 that covers outside inputs
+// alone.
+std::vector<std::uint64_t> LightBegin(const std::uint64_t coverage = 4,
+                                      const std::uint64_t version = 2) {
   std::vector<std::uint64_t> words = Begin(coverage);
-  words.front() = Header(0x01, 2, 4);
+  words.front() = Header(0x01, version, 4);
   return words;
 }
 
@@ -489,9 +498,25 @@ void TestLightRecordings() {
   Check(report.inputs_only(), "a killed producer's light stream ends in a prepared 1");
 
   for (const std::uint64_t coverage : {0U, 1U, 2U, 3U, 5U, 6U, 7U, 12U}) {
-    ExpectFails("a light stream of coverage " + std::to_string(coverage), StreamState::kEnded,
-                WithEnd(LightBegin(coverage)), 3);
+    for (const std::uint64_t version : {2U, 3U}) {
+      ExpectFails("a light stream of coverage " + std::to_string(coverage) + ", version " +
+                      std::to_string(version),
+                  StreamState::kEnded, WithEnd(LightBegin(coverage, version)), 3);
+    }
   }
+  // The page compiled a module, whose bytes the stream leaves out, and the
+  // number of the page's call is no cell, whatever it looks like.
+  const std::uint64_t kModule = std::uint64_t{10} << 56 | std::uint64_t{8} << 48;
+  const std::uint64_t kInt = std::uint64_t{0x04} << 56;
+  std::vector<std::uint64_t> named = LightBegin(4, 3);
+  Append(named, {Header(0x39, 12, 1), std::uint64_t{0x0d} << 56 | std::uint64_t{4} << 48});
+  Append(named, {Header(0x20, 1, 6), 1, 2, 3, 4, 8, 0});
+  Append(named, {Header(0x30, 1, 5), kModule, 0, kInt | 1, kInt | 1, kInt | 1});
+  Append(named, {Header(0x37, 0, 2), 0, std::uint64_t{0x0c} << 56 | std::uint64_t{10} << 48 | 1});
+  report = judge({{1, StreamState::kEnded, WithEnd(named)}});
+  Check(report.inputs_only() && report.streams[0].not_held.empty(),
+        "a light stream of version 3 names a WebAssembly module");
+
   for (const auto& [name, step] :
        std::initializer_list<std::pair<const char*, std::vector<std::uint64_t>>>{
            {"a decision", {0b10}},
@@ -499,10 +524,19 @@ void TestLightRecordings() {
            {"a task", {Header(0x09, 0, 1), 5}},
            {"a JavaScript function", {Header(0x10, 1, 1), 5}},
            {"js_uncovered", {Header(0x16, 1, 0)}},
-           {"a Wasm record", {Header(0x20, 1, 1), 5}}}) {
-    std::vector<std::uint64_t> words = LightBegin();
-    Append(words, step);
-    ExpectFails(std::string("a light stream with ") + name, StreamState::kEnded, WithEnd(words), 4);
+           {"a Wasm module", {Header(0x20, 1, 1), 5}},
+           {"a Wasm instance", {Header(0x21, 1, 1), 5}},
+           {"a Wasm entry", {Header(0x22, 1, 1), 5}}}) {
+    for (const std::uint64_t version : {2U, 3U}) {
+      if (version == 3 && step.front() == Header(0x20, 1, 1)) {
+        continue;
+      }
+      std::vector<std::uint64_t> words = LightBegin(4, version);
+      Append(words, step);
+      ExpectFails(
+          std::string("a light stream with ") + name + ", version " + std::to_string(version),
+          StreamState::kEnded, WithEnd(words), 4);
+    }
     std::vector<std::uint64_t> full = Begin(7);
     Append(full, step);
     ExpectWhole(std::string("a full stream with ") + name, StreamState::kEnded, WithEnd(full));

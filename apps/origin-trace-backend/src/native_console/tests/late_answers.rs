@@ -1,0 +1,136 @@
+//! An answer the browser holds back, as while a page has a dialog open: the
+//! connection waits for it and goes on, and nothing is sent twice.
+use super::*;
+use crate::{error::Code, native_console::wire::answer_deadline};
+
+fn hold(directory: &TempDir) {
+    std::fs::write(directory.path().join("held"), "").unwrap();
+}
+fn release(directory: &TempDir) {
+    std::fs::remove_file(directory.path().join("held")).unwrap();
+}
+fn evaluate(identity: &str) -> Value {
+    json!({"action":"runtime","session_id":identity,"target_id":"22",
+        "command":{"operation":"evaluate","source":"1"}})
+}
+/// How many requests of one kind the browser was sent.
+fn sent(directory: &TempDir, operation: u64) -> usize {
+    requests(directory)
+        .iter()
+        .filter(|request| request["operation"] == operation)
+        .count()
+}
+
+#[tokio::test]
+async fn reading_the_console_under_a_dialog_says_busy_and_ends_nothing() {
+    let (console, directory) = live_fixture().await;
+    hold(&directory);
+    let listed = sent(&directory, 1);
+    for _ in 0..2 {
+        let state = console.state().await;
+        assert_eq!(state["binding_state"], "ready", "{state}");
+        assert_eq!(state["busy"], true);
+        assert_eq!(state["live_available"], true);
+        assert_eq!(state["binding_id"], "42");
+        assert_eq!(
+            state["targets"].as_array().unwrap().len(),
+            2,
+            "the last list is kept"
+        );
+        let message = state["message"].as_str().unwrap();
+        assert!(message.contains("a dialog is open"), "{message}");
+        assert!(message.contains("connection is kept"), "{message}");
+        crate::validation::schema("NativeConsoleState", &state, 500).unwrap();
+    }
+    assert_eq!(sent(&directory, 1), listed + 1, "one request is in flight");
+    let error = console
+        .action(&json!({"action":"connect_live","binding_id":"42","target_id":"22","confirm_live":true}))
+        .await
+        .unwrap_err();
+    assert_eq!((error.status, error.reason.code), (408, Code::Timeout));
+    release(&directory);
+    let state = console.state().await;
+    assert_eq!(state["binding_state"], "ready");
+    assert!(state.get("busy").is_none(), "{state}");
+    // The late answer was dropped, so each later one belongs to its request.
+    let identity = connect_fixture(&console, "22").await;
+    let result = console.action(&evaluate(&identity)).await.unwrap();
+    assert_eq!(result["runtime"]["value"]["text"], "22", "{result}");
+    console.stop().await;
+}
+
+#[tokio::test]
+async fn a_connected_console_and_its_stop_wait_out_a_dialog() {
+    let (console, directory) = live_fixture().await;
+    let identity = connect_fixture(&console, "22").await;
+    let evaluate = evaluate(&identity);
+    console.action(&evaluate).await.unwrap();
+    let evaluated = sent(&directory, 3);
+    hold(&directory);
+    let error = console.action(&evaluate).await.unwrap_err();
+    assert_eq!((error.status, error.reason.code), (408, Code::Timeout));
+    assert!(
+        error.message.contains("nothing was sent"),
+        "{}",
+        error.message
+    );
+    assert_eq!(sent(&directory, 3), evaluated, "the page was sent nothing");
+    let state = console.state().await;
+    assert_eq!(state["binding_state"], "connected");
+    assert_eq!(state["busy"], true);
+    assert_eq!(state["session_id"], identity.as_str());
+    assert_eq!(state["selected_target_id"], "22");
+    let stop = json!({"action":"stop","session_id":identity});
+    let error = console.action(&stop).await.unwrap_err();
+    assert_eq!(error.status, 408);
+    assert!(
+        error.message.contains("send stop again"),
+        "{}",
+        error.message
+    );
+    release(&directory);
+    let state = console.state().await;
+    assert_eq!(state["binding_state"], "connected");
+    assert_eq!(state["session_id"], identity.as_str());
+    // The values are still to be cleared, and are.
+    console.action(&stop).await.unwrap();
+    assert_eq!(
+        requests(&directory).last().unwrap()["source"],
+        r#"{"operation":"clear"}"#
+    );
+    assert_eq!(console.state().await["binding_state"], "ready");
+    console.stop().await;
+}
+
+#[tokio::test]
+async fn a_dialog_at_the_start_delays_the_handshake_and_does_not_fail_it() {
+    let (mut session, directory) = live_peer();
+    // Past the longer deadline that only the first request has.
+    session.next_request = 2;
+    hold(&directory);
+    let mut options = Options::try_parse_from(["origin-trace-backend"]).unwrap();
+    options.native_console_live_directory = Some(directory.path().into());
+    let console = NativeConsole::new(&options);
+    console.inner.handshake(session).await;
+    tokio::time::sleep(answer_deadline(false, 0) + Duration::from_millis(1500)).await;
+    assert_eq!(binding(&console), "connecting");
+    release(&directory);
+    settle(&console).await;
+    assert_eq!(console.state().await["binding_state"], "ready");
+    console.stop().await;
+}
+
+#[tokio::test]
+async fn a_browser_gone_while_it_owed_an_answer_is_lost_and_not_busy() {
+    let (console, directory) = live_fixture().await;
+    let identity = connect_fixture(&console, "22").await;
+    hold(&directory);
+    assert_eq!(console.state().await["busy"], true);
+    if let Some(session) = console.inner.session.lock().await.as_mut() {
+        session.bridge.stop().await;
+    }
+    let state = console.state().await;
+    assert_eq!(state["binding_state"], "lost", "{state}");
+    assert!(state.get("busy").is_none());
+    assert_ne!(state["session_id"], identity.as_str());
+}

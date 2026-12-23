@@ -282,39 +282,36 @@ async fn session_summary_counts_a_long_store_whole_and_is_tagged_by_its_bytes() 
     }
     let (status, tag, _) = summary(Some(complete.clone())).await;
     assert_eq!((status, tag), (304, Some(complete)));
-    // A first line longer than any record stops both indexes there: the
-    // summary says what it cannot read rather than failing.
+    // A first line longer than any record hides only itself: the records after
+    // it are counted, and the summary names its bytes.
     let mut store = Vec::with_capacity(132 * MIB);
     store.resize(65 * MIB, b'x');
     store.push(b'\n');
+    let long = store.len();
     blank(65, &mut store);
     store.extend_from_slice(&jsonl(&[window_event(1, "wasm", "module_compiled", "")]));
     server.file("events.jsonl", &store);
     drop(store);
-    server
-        .wait_until("/api/session/summary", |summary| {
-            summary["events"]["scope"] == "stopped"
-        })
-        .await;
+    server.wait_for_summary().await;
     let (status, tag, body) = summary(None).await;
     let body = body.unwrap();
     assert_eq!(status, 200);
     assert!(tag.is_some());
-    assert_eq!(body["events"]["scope"], "stopped");
-    assert_eq!(body["events"]["total"], "0");
-    let unreadable = body["checks"]
+    assert_eq!(body["events"]["total"], "1");
+    let named = body["checks"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|check| check["code"] == "events_unreadable")
+        .find(|check| check["code"] == "malformed_lines")
         .unwrap_or_else(|| panic!("{body}"));
-    assert_eq!(unreadable["severity"], "error");
-    let bodies = &body["response_bodies"];
-    assert_eq!(bodies["available"], false);
+    assert_eq!(named["severity"], "warning");
+    assert_eq!(named["count"], "1");
+    let bytes = format!("bytes 0 to {long} (longer than any record)");
     assert!(
-        bodies["reason"].as_str().unwrap().contains("oversized"),
-        "{bodies}"
+        named["message"].as_str().unwrap().contains(&bytes),
+        "{named}"
     );
+    assert_eq!(body["response_bodies"]["available"], true);
 }
 
 #[tokio::test]

@@ -11,6 +11,8 @@ mod browser_control;
 mod capture;
 mod cli;
 mod cookie_provenance;
+#[cfg(unix)]
+mod damaged_indexes;
 mod decoder;
 mod deobfuscator_worker;
 mod events;

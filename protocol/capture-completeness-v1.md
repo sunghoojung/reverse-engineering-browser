@@ -194,7 +194,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/16`) folds each record
+remains refused. The event index (`reb-event-index-v1/17`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 
@@ -361,7 +361,9 @@ says there ever was one, and the answer is `no_event_store` (unproven).
 An index beside the store describes it as it was read. A store that is as long
 as it was and was written since was changed in place, so it is indexed again,
 and what the change broke is counted as it would have been the first time. The
-index keeps the store's times once it has been still for two seconds.
+store's times are kept with the lines they describe, and the time its metadata
+changed is one of them, so an edit that puts the modification time back is
+noticed too ([how](request-index-v2.md#index-file)).
 
 ### The derived stores
 
@@ -517,10 +519,10 @@ running:
   lowercase 64 hex `sha256` and `content_path` equal to
   `blobs/<sha256>.bin`), a line longer than a manifest line can be, a last
   line that never ended and a line that repeats an artifact id are
-  `artifact_manifest_damaged` (unproven). The cause names the first such line
-  and says that no artifact can be read by its id until it is repaired. A manifest
-  that cannot be opened, or is a link, is `artifact_manifest_unreadable`
-  (unproven).
+  `artifact_manifest_damaged` (unproven). The cause names the first such line.
+  An artifact it names cannot be read by its id; every other artifact can. A
+  manifest that cannot be opened, or is a link, is
+  `artifact_manifest_unreadable` (unproven).
 - **The blobs.** Every blob the manifest names must be a regular file of the
   size the entry names: a missing one is `artifact_blobs_missing` (loss), one
   of another size, a link or one that cannot be read is
@@ -861,14 +863,14 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `store_missing` | loss | The event store is gone and the broker's stop record says it wrote one. |
 | `store_extended` | unproven | The store is longer than the broker wrote: something wrote after the stop. |
 | `derived_store_missing`, `derived_store_damaged`, `derived_store_unchecked` | unproven | `origin-trace.jsonl` or `request-signals.jsonl` is gone, is not what the broker wrote, or was not read to its end in the time given. |
-| `torn_last_record` | loss | The store ends with a record that was never completed, and no writer is active. |
-| `store_unreadable` | loss | The index cannot read past a record; later records are not counted. |
+| `torn_last_record` | loss | The store ends with a record that was never completed, and no writer is active. A last line already longer than any record is `malformed_records` instead. |
+| `store_unreadable` | loss | The event index could not be brought up to the store, for a full disk or a read error; later records are not counted. |
 | `index_behind` | unproven | The event index has not caught up. Nothing computed from the events is reported until it has: only what the session's files say. |
 | `duplicate_event_identity` | unproven | Records carry a session, process and sequence number an earlier record held: a line written twice, or a process id reused. |
 | `broker_line_counts_disagree` | unproven | The stop record's `accepted` plus `refusals_recorded` is not its `events_lines`. |
 | `store_lines_missing` | loss | The store holds fewer lines than the broker says it wrote. |
 | `store_lines_extra`, `refusal_records_differ` | unproven | The store holds more lines than the broker wrote, or other `broker_refusal` records than it recorded. |
-| `malformed_records` | loss | Stored lines that are not valid events. |
+| `malformed_records` | loss | Stored lines that are not valid events, with the bytes of the first three. The records around them are counted. |
 | `evidence_cleared` | loss | The clear journal exists. |
 | `records_expired` | loss | Records arrived after the session deadline and were not stored. |
 | `refusals_unrecorded` | loss | The broker refused more records than it stored refusals for. |
@@ -1002,9 +1004,10 @@ so it can show only what those records and the store agree on:
   says so in its qualifier and does not decode the recording's streams. A
   recording whose files and manifest were both written again after the report,
   with the manifest's time put back, is not seen.
-- A store changed in place before any backend had seen it still for two seconds
-  is not indexed again: only a change of its length or of its first or last
-  4 KiB is seen then. The line counts above still are compared.
+- A store changed in place and then appended to before the backend looks at it
+  again is not indexed again at once: only a change of its first or last
+  indexed 4 KiB is seen then, and a read of a line the change moved. The line
+  counts above still are compared.
 - Renderers of a browser context the session does not own have no ring and no
   record in the event timeline, so a recording cannot be shown to lack them or
   to have them. Only the browser's own pages are named

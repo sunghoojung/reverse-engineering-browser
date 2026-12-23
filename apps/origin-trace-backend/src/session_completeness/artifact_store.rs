@@ -510,9 +510,8 @@ fn advance(
     }
 }
 
-/// The entry a line holds. A line every reader of the manifest refuses is not
-/// one, whatever part of it reads: the artifact it names cannot be read, and
-/// neither can any other by its id.
+/// The entry a line holds. A line every reader of the manifest leaves out is
+/// not one, whatever part of it reads: the artifact it names cannot be read.
 fn entry(line: &[u8]) -> Result<(Entry, u64), &'static str> {
     let mut value: Value = serde_json::from_slice(line).map_err(|_| "it is not JSON")?;
     let field = |name: &str| value[name].as_str().unwrap_or_default().to_owned();

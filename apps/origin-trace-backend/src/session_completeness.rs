@@ -114,6 +114,9 @@ pub struct IndexState {
     pub indexed_to: u64,
     pub scanned_to: u64,
     pub file_end: u64,
+    /// The last line has no newline and is already longer than any record. The
+    /// totals count it as a line that is no event.
+    pub long_line: bool,
     /// Why the index cannot read past `indexed_to`, when it cannot.
     pub stopped: Option<String>,
 }
@@ -370,12 +373,13 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 "malformed_records",
                 Certainty::Loss,
                 format!(
-                    "{} and not counted as evidence.",
+                    "{} and not counted as evidence: {}.",
                     plural(
                         totals.malformed_lines,
                         "line of the event store is not a valid event",
                         "lines of the event store are not valid events"
-                    )
+                    ),
+                    totals.unreadable.places()
                 ),
             )
             .count(totals.malformed_lines),

@@ -15,6 +15,8 @@ mod admission;
 mod call;
 #[path = "mcp/content.rs"]
 mod content;
+#[path = "mcp/fields.rs"]
+mod fields;
 #[path = "mcp/guide.rs"]
 mod guide;
 #[path = "mcp/listing.rs"]
@@ -33,14 +35,15 @@ mod summary;
 mod transport;
 
 pub use admission::Admission;
-use admission::{CONTENT_REFUSED, admitted};
+use admission::{admitted, refusal};
 use call::call_tool;
 use guide::instructions;
 use listing::{binary_response, listed_tools};
 use results::tool_message;
 use schema::{input_schema, schema_violation};
 use session::{
-    NOT_STARTED_HERE, START_TOOL, UNBOUND, end_started, session_operations, start_session,
+    NOT_STARTED_HERE, Over, START_TOOL, Session, UNBOUND, end_started, is_gone, session_operations,
+    start_session,
 };
 use transport::{
     Frame, decode_request, read_frame, request_id, retire, rpc_error, rpc_result, write_message,
@@ -118,7 +121,6 @@ async fn dispatch(
     message: &Value,
 ) -> Value {
     let admission = connection.admission;
-    let allow_effects = admission.allow_effects;
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     let method = message["method"].as_str().unwrap_or("");
     let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -176,21 +178,36 @@ async fn dispatch(
                     "Unknown OpenAPI operationId. No request was sent",
                 );
             };
-            if !allow_effects && !read_only_eligible(spec, definition) {
-                return rpc_error(
-                    id,
-                    -32602,
-                    "Operation is outside the read-only OpenAPI projection. No request was sent",
-                );
-            }
-            if !admitted(spec, admission, name, definition) {
-                return rpc_error(id, -32602, CONTENT_REFUSED);
+            if let Some(refusal) = refusal(spec, admission, name, definition) {
+                return rpc_error(id, -32602, refusal);
             }
             rpc_result(&id, call_tool(spec, ops, connection, &params).await)
         }
         "" => rpc_error(id, -32600, "Invalid Request"),
         _ => rpc_error(id, -32601, "Method not found"),
     }
+}
+
+/// A connection's API root, endpoint file and backend instance.
+type Binding = (String, Option<std::path::PathBuf>, Option<String>);
+
+/// Back to the session the connection was opened on, or to none.
+fn go_home(home: &Option<Binding>, base: &mut Option<String>, guard: &mut super::McpEndpointGuard) {
+    let (root, file, instance) = match home.clone() {
+        Some((root, file, instance)) => (Some(root), file, instance),
+        None => (None, None, None),
+    };
+    *base = root;
+    guard.endpoint_file = file;
+    guard.instance_id = instance;
+    guard.retired = false;
+}
+
+fn over(session: &Option<Session>, why: Over, home: bool) -> String {
+    session.as_ref().map_or_else(
+        || UNBOUND.to_owned(),
+        |session| format!("{} No request was sent.", session.over(why, home)),
+    )
 }
 
 pub async fn serve(
@@ -204,7 +221,7 @@ pub async fn serve(
     let Admission {
         allow_effects,
         allow_session_start,
-        omit_content,
+        allow_content,
         ..
     } = admission;
     let projection = projection(spec)?;
@@ -215,18 +232,21 @@ pub async fn serve(
     // The session this connection was opened on. Ending a session it started
     // returns it there, so an in-app agent goes back to the researcher's
     // evidence. Every later call is checked against that binding again.
-    let home = base.clone().map(|base| {
+    let home: Option<Binding> = base.clone().map(|base| {
         (
             base,
             endpoint_guard.endpoint_file.clone(),
             endpoint_guard.instance_id.clone(),
         )
     });
+    // The session started last, and the answer while there is none.
+    let mut session: Option<Session> = None;
+    let mut unbound = UNBOUND.to_owned();
     // Each compiled schema costs several megabytes, so this eager check peaked
     // near 360 MB. The in-app agent starts this server on demand and needs that
     // to stay small: every call still compiles and enforces its own schema, and
     // the test suite compiles every listed schema.
-    for tool in listed.iter().filter(|_| !omit_content) {
+    for tool in listed.iter().filter(|_| allow_content) {
         jsonschema::validator_for(&tool["inputSchema"]).map_err(|error| {
             format!(
                 "OpenAPI MCP input schema for {} did not compile: {error}",
@@ -316,6 +336,7 @@ pub async fn serve(
             let (result, started) = start_session(spec, &message["params"]).await;
             #[cfg(unix)]
             if let Some(started) = started {
+                session = Some(Session::of(&started));
                 // The only rebinding: to the exact instance this call started.
                 base = Some(started.endpoint.clone());
                 endpoint_guard.rebind(started.endpoint_file, started.instance_id);
@@ -330,9 +351,23 @@ pub async fn serve(
             message["method"].as_str(),
             Some("initialize" | "tools/list" | "tools/call")
         ) {
+            // The session this connection started is its own to lose: a browser
+            // closed by hand ends the session and never the connection.
+            if started_here
+                && let Some(current) = base.as_deref()
+                && endpoint_guard.verify_endpoint(current).is_err()
+            {
+                unbound = over(&session, Over::Stopped, home.is_some());
+                go_home(&home, &mut base, &mut endpoint_guard);
+                started_here = false;
+                if tool.is_some_and(|name| ops.contains_key(name)) {
+                    write_message(&rpc_result(&id, tool_message(&*unbound, true)))?;
+                    continue;
+                }
+            }
             let Some(current) = base.as_deref() else {
                 if tool.is_some_and(|name| ops.contains_key(name)) {
-                    write_message(&rpc_result(&id, tool_message(UNBOUND, true)))?;
+                    write_message(&rpc_result(&id, tool_message(&*unbound, true)))?;
                     continue;
                 }
                 let response = dispatch(
@@ -419,7 +454,7 @@ pub async fn serve(
                 }
             }
         }
-        let response = dispatch(
+        let mut response = dispatch(
             spec,
             ops,
             Connection {
@@ -432,6 +467,30 @@ pub async fn serve(
             &message,
         )
         .await;
+        // The browser can be closed while a call is under way, too.
+        if started_here
+            && response["result"]["isError"] == true
+            && let Some(current) = base.as_deref()
+        {
+            let closed = response["result"]["content"][0]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("The capture browser is not running"));
+            let patience = std::time::Duration::from_secs(if closed { 5 } else { 0 });
+            if is_gone(&mut endpoint_guard, current, patience).await {
+                unbound = over(&session, Over::Stopped, home.is_some());
+                if let Some(session) = &session {
+                    let error = response["result"]["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or_default();
+                    response["result"] = tool_message(
+                        format!("{error} {}", session.over(Over::Stopped, home.is_some())),
+                        true,
+                    );
+                }
+                go_home(&home, &mut base, &mut endpoint_guard);
+                started_here = false;
+            }
+        }
         // An ended session's backend is about to stop. Never send it more
         // work: wait for a new start, or retire the connection.
         if tool == Some("session_action")
@@ -439,18 +498,8 @@ pub async fn serve(
             && response["result"]["isError"] == false
         {
             if allow_session_start {
-                match &home {
-                    Some((home_base, file, instance)) => {
-                        base = Some(home_base.clone());
-                        endpoint_guard.endpoint_file = file.clone();
-                        endpoint_guard.instance_id = instance.clone();
-                        endpoint_guard.retired = false;
-                    }
-                    None => {
-                        base = None;
-                        endpoint_guard.instance_id = None;
-                    }
-                }
+                unbound = over(&session, Over::Ended, home.is_some());
+                go_home(&home, &mut base, &mut endpoint_guard);
             } else {
                 endpoint_guard.retired = true;
             }

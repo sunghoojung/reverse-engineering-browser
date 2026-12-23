@@ -726,6 +726,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn refused_records_take_no_rows_from_accepted_ones() {
+        // Position 1 is inside the surrogate pair, so no site of this text.
+        let source = "\u{1d535}switch (x) {}";
+        let artifact = json!({"kind":"javascript","session_id":"1","frame_id":"1"});
+        let events = (1..=4200u64)
+            .map(|sequence| {
+                let accepted = sequence == 3 || sequence > 4100;
+                event(sequence, &record(source, if accepted { 2 } else { 1 }, 7))
+            })
+            .collect::<Vec<_>>();
+        let output = collect(&artifact, source.as_bytes(), &events);
+        assert_eq!((output.count, output.invalid), (101, 4099));
+        let listed = output
+            .rows
+            .iter()
+            .map(|row| row["event"]["sequence_number"].as_str().unwrap().parse())
+            .collect::<std::result::Result<Vec<u64>, _>>()
+            .unwrap();
+        assert_eq!(
+            listed,
+            [3].into_iter().chain(4101..=4200).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn a_busy_document_cannot_take_a_workers_rows() {
         let source = "switch (x) {}";
         let limit = crate::vm_opcode::MAX_SAMPLES;

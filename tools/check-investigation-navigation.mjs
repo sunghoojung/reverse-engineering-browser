@@ -253,10 +253,12 @@ export async function checkSidebarNavigation(root) {
     holdRequestRowFocus:id=>focused.push(`row ${id}`),
     elements:{requestRows:{contains:node=>node?.id==='row in the list'},requestFilter:destination}};
   for(const name of ['renderRequests','updateSelectionSummary','renderInspector','renderFingerprintActivity','renderBacktrace','renderApiCollection','refreshApiCollection','renderLocalAnalyst','refreshLocalAnalyst','renderTools','refreshDecoderEngine','renderSources','renderVmLab'])context[name]=noop;
+  const analyses=[];context.followVmAnalysis=now=>{analyses.push([current,now]);};
   const showScreen=runInNewContext(source+';showScreen',context);
   const flush=()=>{for(const callback of frames.splice(0))callback();};
   for(const name of ['traffic','backtraces','sources','tools','sources','backtrace','traffic','evidence','vm','analyst','api-collection','signals']) {
     showScreen(name);flush();
+    assert.deepEqual(analyses.splice(0),['vm','analyst'].includes(name)?[[name,true]]:[],'Only the screens that show the VM analysis read it as they open');
     assert.equal(screens.filter(screen=>!screen.hidden).length,1);
     const currentButtons=buttons.filter(button=>button['aria-current']==='page');
     assert.equal(currentButtons.length,1,'Exactly one workspace entry is current');

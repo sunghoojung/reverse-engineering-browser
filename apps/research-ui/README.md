@@ -56,6 +56,18 @@ A failed VM analysis keeps the last valid evidence and displays the worker reaso
 detail (`timeout`, `crash`, `spawn` or `protocol`), omitted-artifact count and retry
 guidance as text. An unchanged-input retry reruns the worker.
 
+The page reads the VM analysis only while something shows it: the VM workspace,
+the Analyst with **VM analysis** ticked, or a search typed in the command
+palette. A view that opens reads it at once. While it stays open in a growing
+session, each poll that found new evidence reads it again, but never sooner than
+ten times what the last read took, at most 30 seconds, so the page's cost does
+not follow the capture rate. The end of the VM menu row says which part of the
+session the findings hold for: **Whole session analyzed**, or **Analyzed up to**
+the time of the read when records came after it. While the backend is still
+analyzing, the notice says how far it is, and leaving the view ends the
+questions, not the analysis. An Analyst script that takes the VM analysis waits
+for the one of what is stored when it starts.
+
 ## VM desktop workspace
 
 The compact Analysis, Navigation, Search and Window menus invoke the existing
@@ -151,7 +163,8 @@ exact identity are selected the way a click on the row or Quick Open does, and
 a VM finding is selected through its own list row. Captured titles and details
 are inserted as text. Typing in the palette reads what the workspaces already
 hold and the request index, one read at a time: newer text or closing the palette
-stops it. It never captures or runs anything; only choosing **Search all sources**
+stops it. The first text also reads the VM analysis, whose findings and handler
+names join the results when it is there. It never captures or runs anything; only choosing **Search all sources**
 reads retained artifact text, through Sources.
 
 Other modules can add result groups through one registry:
@@ -1807,9 +1820,10 @@ viewer. Broker gaps, queue drops, and network-window evictions remain visible.
 Failed refreshes request a complete validated response on retry, so an unchanged
 ETag cannot leave the connection warning stuck after recovery. The event poll
 waits at most 10 seconds; a backend that does not answer is shown as not
-responding, with the last valid evidence kept. Signal profile, artifact and VM
+responding, with the last valid evidence kept. Signal profile and artifact
 reads follow a valid poll as one chain that later polls neither wait for nor
-restart, so a long cold VM analysis cannot hide a disconnect.
+restart. The VM analysis is read beside that chain while a view shows it, so a
+long one cannot hide a disconnect.
 Short windows keep at least one request row visible when status warnings wrap.
 
 A healthy live Traffic view leaves the status line hidden. The line appears for

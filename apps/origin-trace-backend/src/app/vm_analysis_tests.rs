@@ -163,3 +163,26 @@ async fn an_experiment_without_its_workspace_says_that_nothing_was_run() {
     );
     app.stop().await;
 }
+
+/// `reb-api` and the MCP tools add the declared wait to their own timeout, so
+/// a read without `wait_ms` is answered before they give up.
+#[test]
+fn the_declared_wait_is_the_one_a_read_makes() {
+    let contract: Value =
+        serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
+    for route in ROUTES {
+        let read = &contract["paths"][route]["get"];
+        assert_eq!(read["x-reb-wait-parameter"], "wait_ms", "{route}");
+        let wait = read["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|parameter| parameter["name"] == "wait_ms")
+            .unwrap();
+        assert_eq!(
+            wait["schema"]["default"],
+            crate::vm::service::DEFAULT_WAIT_MS,
+            "{route}"
+        );
+    }
+}

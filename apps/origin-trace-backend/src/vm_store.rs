@@ -180,14 +180,16 @@ impl Store {
 
     /// Whether the open store is the one this read stopped in, only grown. A
     /// store that shrank, was replaced, was cleared and written again or was
-    /// changed in place is not.
+    /// changed in place is not. Only Unix names a file and its change time.
     fn goes_on(&self, file: &mut File, stamp: Stamp) -> Result<bool> {
         let Some(stopped) = &self.stopped else {
             return Ok(false);
         };
-        Ok(!stopped.unfinished
+        Ok(cfg!(unix)
+            && !stopped.unfinished
             && stopped.stamp.inode == stamp.inode
-            && (stamp.bytes > stopped.stamp.bytes || stamp == stopped.stamp)
+            && stamp.bytes >= stopped.stamp.bytes
+            && !stopped.stamp.changed_in_place(file, stamp)?
             && anchor(file, stopped.cursor.offset)? == stopped.anchor)
     }
 

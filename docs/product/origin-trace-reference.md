@@ -391,7 +391,8 @@ supports entity-tag revalidation. Observed parent chains and correlated same-con
 visibly distinct.
 
 Captured JavaScript and WebAssembly artifacts are analyzed automatically on
-the cold path. The UI reads `/api/analysis/vm` for the automatic scan and
+the cold path. While a view shows it, the UI reads `/api/analysis/vm` for the
+automatic scan and
 `/api/analysis/vm?request_id=ID` for request-first correlation. Inspector-free
 opcode characterization is available separately at
 `/api/analysis/vm/opcodes`; its derived workspace never replaces or hides the

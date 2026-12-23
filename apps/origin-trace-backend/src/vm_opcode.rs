@@ -27,6 +27,8 @@ mod wasm;
 mod workspace;
 
 pub(crate) use facts::{Again, Facts};
+#[cfg(test)]
+pub(crate) use native_wasm::tests as wasm_dispatch;
 pub(crate) use snapshots::{SnapshotArtifacts, is_snapshot_candidate, validate_snapshot_artifact};
 pub(crate) use workspace::{Evidence, Recovered, has_workspace, recover, workspace};
 

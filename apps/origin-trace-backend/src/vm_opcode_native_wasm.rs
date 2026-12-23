@@ -441,4 +441,4 @@ impl Observations {
 
 #[cfg(test)]
 #[path = "vm_opcode_native_wasm/tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;

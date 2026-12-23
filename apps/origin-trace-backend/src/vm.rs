@@ -269,6 +269,9 @@ pub fn store(root: &Path, event_store: &Path) -> Result<Value> {
 mod chain_tests;
 
 #[cfg(test)]
+mod continuation_tests;
+
+#[cfg(test)]
 mod profile_tests;
 
 #[cfg(test)]

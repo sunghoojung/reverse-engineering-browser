@@ -351,6 +351,7 @@ void Page::DeleteHosts(Frame& frame) {
       // RenderFrameHostImpl::ResetChildren. Only a child is told of as hidden.
       Hide(*child, content::RenderFrameHost::LifecycleState::kPendingDeletion);
       DeleteHosts(*child);
+      std::erase(content::RenderProcessHost::frames, &child->host);
     }
   }
   if (!std::exchange(frame.host.live, false)) {
@@ -395,6 +396,12 @@ void Page::Kill() {
     }
   }
   mojo::internal::PipeEnds::LoseRenderer();
+}
+
+// RenderProcessHostImpl::FastShutdown.
+void Page::EndProcess() {
+  content::RenderProcessHost::ended_by_browser = true;
+  Kill();
 }
 
 }  // namespace stand_in

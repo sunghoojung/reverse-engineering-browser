@@ -378,6 +378,7 @@ class RenderProcessHost {
   };
   static iterator AllHostsIterator() { return iterator(); }
   bool IsInitializedAndNotDead() const { return alive; }
+  bool FastShutdownStarted() { return ended_by_browser; }
   template <typename Callback>
   void ForEachRenderFrameHost(Callback callback) {
     for (RenderFrameHost* const frame : frames) {
@@ -386,6 +387,7 @@ class RenderProcessHost {
   }
   static inline std::vector<RenderFrameHost*> frames;
   static inline bool alive = true;
+  static inline bool ended_by_browser = false;
 };
 
 RenderProcessHost* RenderFrameHost::GetProcess() const {

@@ -211,11 +211,7 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     // The page of a closed tab never stops being the shown one: it is deleted
     // with the tab, while its process can live on for another tab.
     void RenderFrameDeleted(content::RenderFrameHost* frame) override {
-      // Said of a process that ended as well. The document did not go then, and
-      // the end of the pipes says which of the two it was.
-      if (frame->GetProcess()->IsInitializedAndNotDead()) {
-        host_->OnFrameGone(*frame);
-      }
+      host_->OnFrameGone(*frame);
     }
 
     const base::raw_ref<Host> host_;
@@ -339,6 +335,15 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     if (!attached_ || frame.GetGlobalId() != frame_) {
       return;
     }
+    content::RenderProcessHost& process = *frame.GetProcess();
+    if (!process.IsInitializedAndNotDead()) {
+      // The process ended first. That ends the pipes too, after whatever the
+      // renderer said last, and their end says why. By then the child frame of
+      // a page that crashed has left the tree like a removed one, so the crash
+      // is kept.
+      crashed_ = !process.FastShutdownStarted();
+      return;
+    }
     // Navigated away from, kept for the back button, removed or closed.
     // Dropping the pipes resumes and disarms it whatever its main thread is
     // doing.
@@ -359,8 +364,8 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     // of a process does, or under it, which is a lost connection and nothing
     // else is.
     if (attached_) {
-      last_clear_ = Resolve(selected_target_) ? kNativeDebuggerPauseClearPeerLost
-                                              : kNativeDebuggerPauseClearNavigated;
+      last_clear_ = crashed_ || Resolve(selected_target_) ? kNativeDebuggerPauseClearPeerLost
+                                                          : kNativeDebuggerPauseClearNavigated;
       Disarm();
     }
     observer_.reset();
@@ -381,6 +386,7 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     selected_target_ = 0;
     document_ = base::UnguessableToken::Null();
     frame_ = content::GlobalRenderFrameHostId();
+    crashed_ = false;
     told_state_.reset();
     watch_.Observe(nullptr);
     // Whoever is still waiting on a renderer that dropped its answer.
@@ -550,6 +556,8 @@ class Host : public mojom::NativeDebuggerPauseObserver {
   std::uint8_t last_clear_ = kNativeDebuggerPauseClearNone;
   base::UnguessableToken document_ = base::UnguessableToken::Null();
   content::GlobalRenderFrameHostId frame_;
+  // The process of the selected document ended, and not because its tab closed.
+  bool crashed_ = false;
   DocumentWatch watch_{*this};
   // The state the renderer last pushed, and when it arrived.
   std::optional<base::DictValue> told_state_;

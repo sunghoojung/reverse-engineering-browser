@@ -47,12 +47,14 @@ enum class Way {
   kCloseWithChildSelected,
   // The last tab of its process, which the browser ends with it.
   kCloseEndsTheProcess,
+  kCloseEndsTheProcessOfAChild,
   kChildRemoved,
   // A frame of another site, removed by its parent's script.
   kChildRemovedByItsParent,
   kRootGoesWithChildSelected,
   kStoredForBack,
   kProcessLost,
+  kProcessLostWithChildSelected,
   kOtherSelected,
   kSelectedAgain,
   kReleased,
@@ -66,11 +68,14 @@ constexpr std::pair<Way, const char*> kWays[] = {
     {Way::kCloseWaitsForThePage, "a closed tab whose process lives on"},
     {Way::kCloseWithChildSelected, "a closed tab over a selected child frame"},
     {Way::kCloseEndsTheProcess, "a closed tab that ends its process"},
+    {Way::kCloseEndsTheProcessOfAChild,
+     "a closed tab that ends the process of a selected child frame"},
     {Way::kChildRemoved, "a removed frame"},
     {Way::kChildRemovedByItsParent, "a frame removed by a parent in another process"},
     {Way::kRootGoesWithChildSelected, "a reload over a selected child frame"},
     {Way::kStoredForBack, "the back-forward cache"},
     {Way::kProcessLost, "a lost renderer process"},
+    {Way::kProcessLostWithChildSelected, "a lost renderer process over a selected child frame"},
     {Way::kOtherSelected, "another document selected"},
     {Way::kSelectedAgain, "the same document selected again"},
     {Way::kReleased, "a release"},
@@ -78,11 +83,17 @@ constexpr std::pair<Way, const char*> kWays[] = {
 
 bool ChildIsSelected(const Way way) {
   return way == Way::kChildRemoved || way == Way::kChildRemovedByItsParent ||
-         way == Way::kRootGoesWithChildSelected || way == Way::kCloseWithChildSelected;
+         way == Way::kRootGoesWithChildSelected || way == Way::kCloseWithChildSelected ||
+         way == Way::kCloseEndsTheProcessOfAChild || way == Way::kProcessLostWithChildSelected;
+}
+
+bool LosesTheProcess(const Way way) {
+  return way == Way::kProcessLost || way == Way::kProcessLostWithChildSelected;
 }
 
 bool EndsTheProcess(const Way way) {
-  return way == Way::kProcessLost || way == Way::kCloseEndsTheProcess;
+  return LosesTheProcess(way) || way == Way::kCloseEndsTheProcess ||
+         way == Way::kCloseEndsTheProcessOfAChild;
 }
 
 // What a way does in each process. Main thread.
@@ -111,10 +122,11 @@ Halves HalvesOf(Tab& tab, const Way way) {
     case Way::kCloseWithChildSelected:
       return {[&tab] { tab.page.Close(); }, [&tab] { tab.page.Detach(*tab.top); }};
     case Way::kCloseEndsTheProcess:
+    case Way::kCloseEndsTheProcessOfAChild:
       return {[&tab] {
                 // TabStripModel ends a process nobody else needs before it
                 // destroys the tab.
-                tab.page.Kill();
+                tab.page.EndProcess();
                 tab.page.Close();
               },
               nullptr};
@@ -127,6 +139,7 @@ Halves HalvesOf(Tab& tab, const Way way) {
       return {[&tab] { tab.page.Hide(*tab.top, Lifecycle::kInBackForwardCache); },
               [&tab] { tab.page.StoreForBack(*tab.top); }};
     case Way::kProcessLost:
+    case Way::kProcessLostWithChildSelected:
       return {[&tab] { tab.page.Kill(); }, nullptr};
     case Way::kOtherSelected:
     case Way::kSelectedAgain:
@@ -269,9 +282,9 @@ void LeaveFrom(Tab& tab, const State state, const Way way) {
   } else {
     Check(after.Null("document"), "no document");
     CheckWord(after, "last_clear",
-              way == Way::kReleased      ? "released"
-              : way == Way::kProcessLost ? "peer_lost"
-                                         : "navigated");
+              way == Way::kReleased  ? "released"
+              : LosesTheProcess(way) ? "peer_lost"
+                                     : "navigated");
   }
   if (EndsTheProcess(way)) {
     return;

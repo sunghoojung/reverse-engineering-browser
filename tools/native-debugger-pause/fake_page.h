@@ -84,9 +84,12 @@ class Page {
   void Close();
   // Kept for the back button.
   void StoreForBack(Frame& frame);
-  // The renderer process ends with nothing of it run. The browser hears of it
-  // for each frame, which stays the one its tab shows, and by the pipes.
+  // The renderer process crashes, with nothing of it run. The browser hears of
+  // it by the pipes and for each frame. The top one stays the one its tab shows,
+  // and its children leave the tree like removed ones.
   void Kill();
+  // The browser ends the process, for a tab it is about to delete.
+  void EndProcess();
 
   struct Call {
     std::string method;

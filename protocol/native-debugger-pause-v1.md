@@ -128,6 +128,8 @@ it rather than by asking a session that no longer exists.
 navigation, being stored into the back-forward cache, the frame being removed
 and the tab being closed. `peer_lost` is for one thing only, the renderer
 process ending while its document was still the one shown, which a crash does.
+A crashed page takes its child frames out of the tab, and a selected one reads
+`peer_lost` like the page does: the crash ended it, not a page that moved on.
 `idle` is the authorization ending on its own. A client told `peer_lost` for a
 document that navigated would look for a broken connection when the page simply
 moved on.
@@ -183,11 +185,11 @@ its lease ran out.
 | a swap to another frame or process, a reload included, whichever process is first | either | null | `navigated` |
 | a swap whose message waits for the stopped page | browser | null | `navigated` |
 | a closed tab or window, however it was closed | browser, or the renderer of a running page | null | `navigated` |
-| the last tab of a process, which ends with it | browser | null | `navigated` |
+| the last tab of a process, which ends with it, a selected child frame included | browser | null | `navigated` |
 | a removed frame | renderer, or the browser when a parent in another process removes it | null | `navigated` |
 | the parent of a selected child frame reloads | browser | null | `navigated` |
 | the back-forward cache | browser | null | `navigated` |
-| the renderer process ends | browser | null | `peer_lost` |
+| the renderer process crashes or is killed, a selected child frame of its page included | browser | null | `peer_lost` |
 | another document is selected | browser | the new one, `replaced_document` the old | null |
 | the same document is selected again | nobody | unchanged | unchanged |
 | `release_document` | renderer | null | `released` |

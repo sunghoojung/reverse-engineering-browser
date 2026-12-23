@@ -429,7 +429,22 @@ impl Batch {
                 }
                 _ if CHILD_TYPES.contains(&kind) => {
                     let id = self.identity(transaction, &event)?;
-                    if let Some(ordinal) = self.ordinal(transaction, &id)? {
+                    let known = self.ordinal(transaction, &id)?;
+                    if known.is_none() && websocket::store::of_connection(&event) {
+                        // The start of this connection was lost and the end has
+                        // not come, or was lost too. What it says of itself makes
+                        // its row, so that no connection the session counts is
+                        // missing from Traffic.
+                        let ordinal = self.create(transaction, id, kind, start, end)?;
+                        fold_lifecycle(
+                            self.row(transaction, ordinal)?,
+                            &event,
+                            kind,
+                            0,
+                            start,
+                            end,
+                        );
+                    } else if let Some(ordinal) = known {
                         fold_child(self.row(transaction, ordinal)?, &event, kind, start, end);
                         if kind == "cookie_list" {
                             transaction

@@ -394,13 +394,21 @@ function trafficFailureText(request) {
   return request.errorCode ? `Failed: ${trafficNetError(request.errorCode)}` : 'Failed · no error code was recorded';
 }
 
+// What to call a connection whose own record says that it ended, when the
+// record that ends its row was lost and the row reads pending; else null.
+function trafficSocketEnd(request) {
+  return request.status === 'pending' ? {closed: 'Closed', failed: 'Failed'}[request.socket?.state] ?? null : null;
+}
+
 // Pending, Failed and a renderer-only row read differently; 3xx, 4xx and 5xx have their own colors.
 function trafficStatusCell(request) {
   const code = Number(request.status);
   if (request.socket && request.shields !== 'blocked') {
     const title = trafficSocketState(request.socket, request.shields);
     if (request.socket.state === 'refused') return {text: 'Blocked', className: 'status-error', title};
-    if (!request.failed) return {text: String(request.status === 'pending' ? 'Pending' : request.status), className: 'status-neutral', title};
+    if (!request.failed && request.socket.state !== 'failed') {
+      return {text: trafficSocketEnd(request) ?? String(request.status === 'pending' ? 'Pending' : request.status), className: 'status-neutral', title};
+    }
     return {text: 'Failed', className: 'status-error', title};
   }
   if (request.shields === 'blocked') {
@@ -542,6 +550,7 @@ function renderTrafficDetails(container, request, notice = '', targetView = null
     request.documentUrl ?? 'Not captured', request.method, request.shields === 'replaced' ? 'Answered by Shields with a stand-in'
       : request.failed ? trafficFailureText(request) : request.endLost ? 'End lost'
       : request.status === 'finished' ? `Finished · no HTTP status${request.staticData ? ' (archive resource)' : ''}`
+      : trafficSocketEnd(request) ? trafficSocketEnd(request)
       : request.status === 'pending'
       ? `${Number.isInteger(request.provisionalStatus) ? `Pending · provisional HTTP ${request.provisionalStatus}` : 'Pending'}${
         unchecked ? ' · not yet checked against the request index' : ''}`
@@ -551,6 +560,8 @@ function renderTrafficDetails(container, request, notice = '', targetView = null
       ? 'Blink decoded this data: URL or MHTML archive resource in the renderer and made no request, so no headers, request body or response body exist for it.'
       : 'Blink answered this load from a resource it already held (the memory cache) and made no request, so no headers, request body or response body exist for it.'}${
         request.hostOnly ? ' Its URL path and query are recorded only in content capture sessions.' : ''}`
+      : request.socket && request.targetKind === 'unknown'
+      ? 'The records of how this connection started were lost, so its address is not known. The Messages tab shows what was sent and received.'
       : request.socket ? request.hostOnly
       ? 'Native capture recorded method, host, status and timing, and the size and time of each message (Messages tab). URL path, query, headers and what the messages said are recorded only in content capture sessions.'
       : 'Native capture recorded method, URL, status and timing. The Headers tab shows the handshake, the Messages tab what was sent and received.'

@@ -110,9 +110,11 @@ assert.deepEqual({...bare.watch}, {...watched[0].watch, rule: null, methodMatche
 assert.match(view.trafficWatchText(bare.watch), /not read here/, 'an undecoded rule reads as not read here');
 assert.match(view.trafficWatchText({...bare.watch, ruleRead: true}), /names no rule it could decode/, 'a refused record names no rule');
 // A WebSocket the browser opened, one that was lost and one the page refused
-// are rows of one type, and an end without a byte is known, not unknown.
+// are rows of one type, and an end without a byte is known, not unknown. So are
+// three whose start was lost, which what a connection says of itself tells.
 const sockets = shownRows.filter(row => row.type === 'socket');
-assert.deepEqual(sockets.map(row => [row.failed, row.transferSize]), [[true, 0], [false, 120], [true, 0], [true, 0]], 'four WebSockets');
+assert.deepEqual(sockets.map(row => [row.failed, row.transferSize]), [[true, 0], [false, 120], [true, 0], [true, 0],
+  [false, null], [false, null], [false, 0]], 'seven WebSockets');
 // An MHTML archive reuse has no HTTP status, yet it finished: never No loader.
 const archive = shownRows.find(row => row.memoryCache && row.status === 'finished');
 const archiveCell = archive && view.trafficStatusCell(archive);

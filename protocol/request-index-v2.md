@@ -100,8 +100,12 @@ request content (protocol/native-network-v2.md). Consumers insert them as text.
 A WebSocket ([native WebSocket v1](native-websocket-v1.md)) is a row like any
 other, of type `socket`: its `request_started` has loader kind 12, or it is a
 renderer start with the scheme `ws` or `wss` that the page's own security
-refused, which the browser never saw. Its `response_body` case is `websocket`,
-since a handshake has no body, and its messages are in the log.
+refused, which the browser never saw. When a full queue lost the start, the first
+`websocket_opened`, `websocket_messages` or `websocket_closed` of the request
+makes the row or its type, so every connection the session counts has a row:
+without any start its `path` says that it is unidentified and its `root` is that
+record. Its `response_body` case is `websocket`, since a handshake has no body,
+and its messages are in the log.
 
 | `socket` field | Meaning |
 | --- | --- |

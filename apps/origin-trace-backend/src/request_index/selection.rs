@@ -152,17 +152,33 @@ impl RequestIndex {
         Ok(self.document_of(ordinal)?.0)
     }
 
-    /// The connection of a WebSocket's row, by the request its records carry.
+    /// The connection of a WebSocket's row: of the browser's request, or of the
+    /// page's when its own security refused it. The browser's start may be lost,
+    /// so every request of the row is asked for, not only the one it began with.
     fn connection(&self, row: &Row) -> Result<Option<store::Connection>> {
-        let Some(root) = root(row).filter(|_| row.resource == "socket") else {
+        if row.resource != "socket" {
             return Ok(None);
-        };
-        let key = store::Key {
-            session: root.session.parse().unwrap_or(0),
-            process: u64::from(root.process),
-            request: root.request.parse().unwrap_or(0),
-        };
-        store::load(self.db(), key)
+        }
+        self.connection_of(row.members.iter().map(|member| {
+            let number = |text: &str| text.parse().ok();
+            Some(store::Key {
+                session: number(&member.session)?,
+                process: u64::from(member.process),
+                request: number(&member.request)?,
+            })
+        }))
+    }
+
+    fn connection_of(
+        &self,
+        members: impl Iterator<Item = Option<store::Key>>,
+    ) -> Result<Option<store::Connection>> {
+        for key in members.flatten() {
+            if let Some(found) = store::load(self.db(), key)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     fn socket(&self, row: &Row) -> Result<Value> {
@@ -180,21 +196,16 @@ impl RequestIndex {
         &mut self,
         document: &Value,
     ) -> Result<Option<(store::Connection, Vec<store::Part>)>> {
-        let root = &document["root"];
         let number = |value: &Value| value.as_str().and_then(|text| text.parse().ok());
-        let (Some(session), Some(process), Some(request)) = (
-            number(&root["session_id"]),
-            root["process_id"].as_u64(),
-            number(&root["request_id"]),
-        ) else {
-            return Ok(None);
-        };
-        let key = store::Key {
-            session,
-            process,
-            request,
-        };
-        let Some(connection) = store::load(self.db(), key)? else {
+        let members = document["members"].as_array().into_iter().flatten();
+        let keys = members.map(|member| {
+            Some(store::Key {
+                session: number(&member["session_id"])?,
+                process: member["process_id"].as_u64()?,
+                request: number(&member["request_id"])?,
+            })
+        });
+        let Some(connection) = self.connection_of(keys)? else {
             return Ok(None);
         };
         let parts = store::parts(self.db(), &connection)?;

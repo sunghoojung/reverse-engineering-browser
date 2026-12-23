@@ -11,6 +11,7 @@ mod bodies;
 mod body_fixtures;
 mod fixtures;
 mod lost_headers;
+mod lost_starts;
 mod preflights;
 mod queries;
 mod rows;
@@ -156,6 +157,7 @@ fn request_index_ui_parity_golden() {
         json!({"error_code": -20}),
     );
     sockets(&mut store);
+    lost_starts::lost_starts(&mut store);
     write(&path, &store);
     let mut index = RequestIndex::new(&path);
     let mut document = page(&mut index, "limit=500");

@@ -279,7 +279,8 @@
         }
         elements.selectedMethod.textContent = request.method;
         if (elements.selectedMethod.dataset) elements.selectedMethod.dataset.method = typeof trafficMethodClass === 'function' ? trafficMethodClass(request.method) : 'safe';
-        elements.selectedStatus.textContent = request.shields ?? (request.blockedReason ? 'blocked' : request.endLost ? 'end lost' : request.status);
+        const ended = typeof trafficSocketEnd === 'function' ? trafficSocketEnd(request)?.toLowerCase() : undefined;
+        elements.selectedStatus.textContent = request.shields ?? (request.blockedReason ? 'blocked' : request.endLost ? 'end lost' : ended ?? request.status);
         // Until an index answer holds the row, its Pending is the window's alone.
         elements.selectedStatus.title = request.status === 'pending' && !request.endLost &&
           typeof trafficIndexUnchecked === 'function' && trafficIndexUnchecked(request)

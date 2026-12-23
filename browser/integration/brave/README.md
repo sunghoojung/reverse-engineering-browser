@@ -1012,6 +1012,15 @@ lines that begin with `REB_LIGHT_WASM_COST`. In the x64 job a module of 32 MiB t
 it 0.44 ms instead of 0.34 ms. The patch needs no Chromium change and applies on
 top of `0043`.
 
+V8 patch `0045` lets `reb-replay` play a light recording. The program feeds the
+inputs, runs with every step recorded, and compares each outside input and the place
+of each call with the recording. What it writes is a complete stream. See
+[a light recording](../../../docs/product/replay-tool-v1.md#a-light-recording). In
+the V8 of a browser it adds one hook to the asynchronous WebAssembly functions,
+behind the pointer that only a replay sets. The tests of `0035` now leave each light
+recording with a complete recording of the same run, for `tools/check-native-replays.py`
+to compare. The patch needs no Chromium change and applies on top of `0044`.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

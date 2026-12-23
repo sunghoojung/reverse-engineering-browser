@@ -1,8 +1,8 @@
 # The replay tool, v1
 
-`reb-replay` runs the page code of a complete recording again, offline, and
-writes what the live run could not afford to write: the values of a guest VM at
-each dispatch. It is a small program built from the same patched V8 as the
+`reb-replay` runs the page code of a recording again, offline, and writes what the
+live run could not afford to write: the values of a guest VM at each dispatch, and
+for a [light recording](#a-light-recording) every step as well. It is a small program built from the same patched V8 as the
 browser. It answers every outside input from the recording, has no network code,
 and says for every run whether it was the same run.
 
@@ -23,10 +23,9 @@ root `BUILD.gn`:
 
 The cctests of patches `0031`, `0033` and `0036` had this code inside them. They
 now use the library, so the tests and the program run the same code. (The cctest
-of patch `0035` keeps a small replayer of its own: its light recordings hold no
-scripts, so the library cannot play them yet.) The
-standalone V8 jobs build the program and run it on every recording the cctests
-write.
+of patch `0035` keeps a small replayer of its own.) V8 patch `0045` adds the part
+that plays a light recording. The standalone V8 jobs build the program and run it
+on every recording the cctests write.
 
 A replay needs the V8 revision, patches and flags that recorded, so the program
 is built by the browser build, from the same checkout and arguments. It is not a
@@ -67,6 +66,9 @@ blobs, by digest.
 | `replay.json` | The verdict and what it rests on |
 
 ## What "matched" means
+
+This is about a complete recording. A light one holds less, so its replay
+[compares less](#what-is-compared).
 
 The replay records itself. Its stream is compared with the recording while it
 runs, word by word, and the run **matched** only when every word was compared and
@@ -137,7 +139,9 @@ Before running:
 - a recording whose chunks are missing or are not what the manifest's digests say.
   A stream that was cut short is played to its last word, and ends as
   `matched_incomplete`;
-- a coverage word without JavaScript, Wasm or outside inputs;
+- a coverage word without JavaScript, Wasm or outside inputs, or in a light stream
+  any other than 4 (outside inputs alone);
+- a stream of a version this program does not know (it plays 1, 2 and 3);
 - another V8 version;
 - a script whose text the stream does not hold;
 - a global dump that is malformed or was cut short.
@@ -153,6 +157,8 @@ While running, at the word that needs it:
   page reached depends on how its process was laid out, so one program's
   recordings can replay and another's be refused;
 - memory shared with another thread, and dropped crossings;
+- a run that the browser itself ended in the middle of page code, in a light
+  recording: nothing says at which instruction;
 - a second global in one thread, such as a frame of the same site;
 - a Wasm module the browser compiled or started itself;
 - a record this version has no player for, by its name;
@@ -247,45 +253,89 @@ anyone knows which question it should answer.
 
 ## A light recording
 
-An inputs-only recording (stream version 2 or 3,
+A light recording (stream version 2 or 3,
 [the light stream](../../protocol/native-recording-stream-v1.md#the-light-stream))
-is one more kind of input, not a second program. **`reb-replay` does not play one
-yet: it refuses it at the first word and says why.** Its stream already holds what
-a player needs: the text and number of every script, and the place in the page's
-code of each call, which is how a replay can tell that it took another path. What
-is left to build in the program is to feed those inputs, to map its own script
-numbers to the stream's by text, name and origin, to compare the places
-(`v8::NativeInputSource::ChecksCallPlaces`) in place of the steps, and to throw a
-stack overflow at the recorded depth.
+holds what came into the page from outside and none of its steps. That is what
+makes it cheap to record. The replay takes the same way with the same inputs and
+records every step of its own run, so what it writes under `recording/` is a
+complete stream of version 1. Every reader of a complete recording takes it:
+`get_recording_steps`, `get_recording_functions`, `get_recording_dispatchers`,
+and the values at each dispatch.
 
-A page that compiles Wasm behind a promise needs one more thing, and version 3
-has what it takes
-([WebAssembly in a light stream](../../protocol/native-recording-stream-v1.md#webassembly-in-a-light-stream)).
-The player numbers the page's calls of the four asynchronous functions, holds what
-its own V8 makes for each, and lets a call go on only when the `host_read` of kind
-12 with its number stands next. The settle after it then takes the module or
-instance of that call. The bytes of a streaming compilation are fed from the
-`WasmStreaming` records with the same number, and a module of call 0 is compiled
-from its `wasm_module` record, with the URL and imports its entity gives. The
-SHA-256 of every module it makes must be that of the record. A version 2 stream
-cannot say any of this, so a page of that kind cannot be played from one.
+That stream can be replayed again, with one exception. V8 itself settles the
+promises of the page's asynchronous WebAssembly calls, a light recording of version
+3 leaves that out, and so does its replay. Play the light recording again instead.
 
-### A worker's light stream
+### How it is played
 
-A worker's stream follows the same rules as a page's. The one real one, of a
-dedicated worker (2,518 words) beside its page, reads `inputs_complete` in the
-recording reader, with conditions 1 to 5 passing and nothing marked, and
-`reb-recording-verify` counts the same. It has not been replayed. Replaying it
-needs these, none of which exists:
+- **Inputs.** The records are fed as those of a complete stream are.
+- **Scripts.** The numbers of the two runs differ. A script of the replay is the
+  one of the recording with the same text, name and origin. `replay.json` lists
+  the pairs under `light.scripts`.
+- **A stack overflow** is thrown when as many functions of the page are on the
+  stack as the recording says, whatever the size of a frame here.
+- **Microtasks of the browser.** A light stream does not say where one ends. What
+  the browser did after a microtask began is taken as its work until page code
+  runs that was next in the queue. `light.microtasks_without_an_end` counts them.
+- **WebAssembly behind a promise.** Version 3 numbers the page's calls of
+  `compile`, `compileStreaming`, `instantiate` and `instantiateStreaming`. V8
+  holds what it made for each, and goes on with a call only when the recording
+  did, so several that compile at once end in the recorded order. The module or
+  instance the browser then hands over is the one of that call. A module that no
+  call of the page made is compiled from the bytes in the stream. Version 2 says
+  none of this, so what V8 made first is handed over first, and
+  `light.wasm_objects_without_a_name` counts the objects the recording did not
+  name.
 
-1. The light player above, in V8 (`src/reb-replay`): the program refuses every
-   light stream. This is the only part that is known to need V8 changes.
-2. A dump of a worker's global for `--global`. `tools/global-shape/collect.mjs`
-   dumps a window, which has `document` and lacks `importScripts`. Its `full`
-   page does walk a worker's scope, to check the walk, and no replay has been
-   given that dump.
-3. A first try. No worker stream has been replayed in either version, so
-   what the program lacks for a thread that is not a page's main one, such as
-   the scripts `importScripts` runs, is not known.
+### What is compared
 
-`--stream N` already picks the stream.
+`replay.json` has `"compares": "inputs and call places"`, and under `light` how
+many of each:
+
+- every outside input record, in order and value by value. The records the page
+  causes are among them: which function of the browser it called, with which
+  arguments, and what an entry of the browser gave back;
+- **the place of each call**: script, function and instruction, whether the code
+  that called had been compiled or not;
+- the SHA-256 of each WebAssembly module that crosses, where the stream has it.
+
+A run that differs is `left` at the first record or place that does, with both
+places in the text: `the page called the browser from another place: the function
+at 36 of script 3, bytecode offset 227 in the recording, and ... offset 226 in the
+replay`.
+
+**A light `matched` says less than a full one.** An input that differs and changes
+no later call, no argument, no answer and no place is not seen. Neither is one that
+only goes into an object which the browser reads later without a call. With the
+same browser build, the same inputs and nothing marked as not held there is no
+known way to get there, but the replay alone does not prove it, as it does for a
+complete recording. The digests of the chunk files are checked first here too.
+
+What the recording does not hold ends the replay by name, as it does for a
+complete one. The `stack` of an error is different: V8 makes one here too, and
+the page gets that. Where the recording does not hold the text (version 2 never
+does, version 3 not when the browser gave one that looks like V8's),
+`recording_lacks` says how many, and the verdict is `matched_incomplete`. The
+steps after the last record of a stream that was cut are the replay's own: there
+is nothing left to compare them with.
+
+### How it is checked
+
+V8's test programs are recorded light in compiled code, and once more complete with
+the same inputs. CI plays each light recording, compares the stream the replay wrote
+with the complete one word by word, and replays that stream again
+(`tools/check-native-replays.py`). It also breaks light recordings: a changed input,
+a missing call, another instruction, a missing script.
+
+The seven owned pages of `tools/first-real-recording.py` were recorded light with
+v0.6.1 (version 2). Every record and every place of all their streams matched, those
+of the worker and of the frame of another site included. On four of the pages the
+verdict is `matched_incomplete` for a reason the recorder gave: a page process had
+claimed no ring. The program was made of these sources and the V8 of v0.6.1, which
+lacks patches `0043` (a test) and `0044`. No browser has written version 3 yet: only
+the recordings of V8's tests above are of that version. The program that ships with
+the next browser has to show both again.
+
+A worker's stream is played like a page's. A page whose worker uses the interfaces
+of its own global needs a dump of such a global for `--global`;
+`tools/global-shape/collect.mjs` makes one of a window only.

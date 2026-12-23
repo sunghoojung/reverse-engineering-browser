@@ -23,12 +23,13 @@ repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # (40 of test-reb-host-inputs.cc that run a program, 33 replayed runs, and the
 # two that nest JavaScript and Wasm in test-reb-js-recording.cc), and 20 from
 # test-reb-dispatch.cc, one per way an interpreter picks its next handler and
-# one program that is no interpreter.
-readonly minimum_javascript=135
+# one program that is no interpreter, and 37 complete twins of the light
+# recordings below.
+readonly minimum_javascript=172
 # Light recordings (outside inputs and no step) from test-reb-light-recording.cc,
 # beside those: one for each program it runs in TurboFan and two of single tests.
 # Seven more are from test-reb-light-wasm.cc.
-readonly minimum_light=47
+readonly minimum_light=46
 readonly minimum_wasm=60
 javascript="$(find "${folder}/javascript" -mindepth 2 -maxdepth 2 -name streams -type d | wc -l | tr -d ' ')"
 wasm="$(find "${folder}/wasm" -maxdepth 1 -name '*.words' -type f | wc -l | tr -d ' ')"

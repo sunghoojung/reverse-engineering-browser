@@ -179,10 +179,6 @@ impl<'m> Window<'m> {
     pub fn track(&self, cell: Cell) -> Vec<Value> {
         track(self.machine, cell, self.from, self.steps)
     }
-
-    pub fn list(&self, place: u32) -> Option<&List> {
-        self.lists.iter().find(|list| list.place == place && !list.text)
-    }
 }
 
 impl List {

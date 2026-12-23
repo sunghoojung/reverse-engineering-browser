@@ -77,6 +77,7 @@ mod vm_host_links;
 mod vm_opcode;
 pub mod vm_pack;
 mod vm_reachability;
+mod vm_replay;
 mod vm_request_links;
 mod vm_state;
 pub mod wasm;

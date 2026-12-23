@@ -148,9 +148,10 @@ impl WasmMeanings {
         Some(Self { pointers, ops, boxed })
     }
 
-    /// Operations it has a rule for, and all.
-    pub fn count(&self) -> (usize, usize) {
-        (self.ops.values().filter(|one| one.rule.is_some()).count(), self.ops.len())
+    /// What a slot at an address holds.
+    pub fn shown(&self, machine: &Machine, reading: &WasmReading, at: i64, size: i64, step: u32) -> String {
+        let reader = Reader { machine, reading, pointers: &self.pointers, boxed: self.boxed };
+        reader.raw(at, size, step).map_or_else(|| "nothing".into(), |raw| reader.raw_words(raw))
     }
 
     /// What the instruction at a step did. The last step's effect is not known.

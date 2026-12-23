@@ -1,0 +1,392 @@
+//! A machine with what was found out about it: one way to ask what an instruction
+//! did, whether the interpreter was written in JavaScript or compiled to
+//! WebAssembly.
+use super::{
+    finder::{self, Chosen, Found, Sure, Verdict, What, window::Window},
+    finder_wasm::{self, Region, WasmFound},
+    machine::{Cell, Key, Machine, Part, Write},
+    meaning::{Meanings, Told, wasm::WasmMeanings},
+    value::{Tag, Value},
+};
+
+/// Letters of a text that a line shows. The whole text is read on its own.
+pub const SHOWN: u64 = 120;
+/// Windows that are looked at when the first says little: the start of a run is
+/// often a loader that is another machine than the rest.
+const WINDOWS: u32 = 3;
+
+pub enum Kind {
+    JavaScript { found: Found, meanings: Option<Meanings> },
+    WebAssembly { found: WasmFound, meanings: Option<WasmMeanings> },
+    /// Nothing says what a dispatcher in WebAssembly picked, or it has no memory.
+    Unread,
+}
+
+pub struct Model {
+    pub kind: Kind,
+}
+
+impl Model {
+    pub fn new(machine: &Machine, chosen: Chosen) -> Self {
+        let last = machine.steps().saturating_sub(finder::window::STEPS);
+        let starts = (0..WINDOWS).map(|nth| (u64::from(last) * u64::from(nth) / u64::from(WINDOWS - 1)) as u32);
+        let mut starts: Vec<u32> = starts.collect();
+        starts.dedup();
+        let kind = if machine.site.wasm { of_wasm(machine, &starts) } else { of_js(machine, &starts, chosen) };
+        Self { kind }
+    }
+
+    pub fn verdict(&self) -> (&Verdict, &str) {
+        match &self.kind {
+            Kind::JavaScript { found, .. } => (&found.verdict, &found.note),
+            Kind::WebAssembly { found, .. } => (&found.verdict, &found.note),
+            Kind::Unread => (&Verdict::No, "The replay has no memory of this instance, or not what its dispatcher picked."),
+        }
+    }
+
+    /// How much speaks for its being a machine, to compare two dispatchers.
+    pub fn weight(&self) -> f64 {
+        let sure = match self.verdict().0 {
+            Verdict::Vm(Sure::Strong) => 1.0,
+            Verdict::Vm(Sure::Likely) => 0.5,
+            Verdict::Vm(Sure::Unsure) => 0.1,
+            Verdict::No => return 0.0,
+        };
+        let (told, steps) = match &self.kind {
+            Kind::JavaScript { found, .. } => (found.roles.len() as f64, f64::from(found.steps)),
+            Kind::WebAssembly { found, .. } => {
+                (found.reading.as_ref().map_or(0, |one| one.regions.len()) as f64, f64::from(found.steps))
+            }
+            Kind::Unread => return 0.0,
+        };
+        sure * (1.0 + told.min(8.0) / 8.0) * steps
+    }
+
+    /// The steps the finder looked at: the first, and how many.
+    pub fn looked(&self) -> (u32, u32) {
+        match &self.kind {
+            Kind::JavaScript { found, .. } => (found.from, found.steps),
+            Kind::WebAssembly { found, .. } => (found.from, found.steps),
+            Kind::Unread => (0, 0),
+        }
+    }
+
+    pub fn position(&self) -> Option<Cell> {
+        match &self.kind {
+            Kind::JavaScript { found, .. } => found.reading.as_ref().map(|one| one.position),
+            Kind::WebAssembly { found, .. } => found.reading.as_ref().map(|one| one.position),
+            Kind::Unread => None,
+        }
+    }
+
+    /// Where in the program the instruction of a step stands.
+    pub fn place(&self, machine: &Machine, step: u32) -> Option<i64> {
+        match &self.kind {
+            Kind::JavaScript { found, .. } => found.reading.as_ref()?.at(machine, step),
+            Kind::WebAssembly { found, .. } => found.reading.as_ref()?.at(machine, step),
+            Kind::Unread => None,
+        }
+    }
+
+    /// The operation of a step, as a value that can be told from others.
+    pub fn op(&self, machine: &Machine, step: u32) -> Option<Value> {
+        match &self.kind {
+            Kind::JavaScript { found, .. } => found.reading.as_ref()?.op(machine, step),
+            Kind::WebAssembly { found, .. } => found.reading.as_ref()?.op(machine, step).map(Value::whole),
+            Kind::Unread => None,
+        }
+    }
+
+    pub fn op_words(&self, machine: &Machine, op: Value) -> String {
+        words(machine, op)
+    }
+
+    /// Whether the operations are what the dispatcher picked, as the program could
+    /// not be read.
+    pub fn is_sealed(&self) -> bool {
+        matches!(&self.kind, Kind::WebAssembly { found, .. } if found.reading.as_ref().is_some_and(|one| one.sealed))
+    }
+
+    pub fn told(&self, machine: &Machine, step: u32) -> Told {
+        match &self.kind {
+            Kind::JavaScript { found, meanings: Some(meanings) } => match &found.reading {
+                Some(reading) => meanings.at(machine, reading, step),
+                None => Told::default(),
+            },
+            Kind::WebAssembly { found, meanings: Some(meanings) } => match &found.reading {
+                Some(reading) => meanings.at(machine, reading, step),
+                None => Told::default(),
+            },
+            _ => Told::default(),
+        }
+    }
+
+    pub fn regions(&self) -> &[Region] {
+        match &self.kind {
+            Kind::WebAssembly { found, .. } => found.reading.as_ref().map_or(&[], |one| &one.regions),
+            _ => &[],
+        }
+    }
+
+    /// The memory a machine in WebAssembly works in.
+    pub fn memory(&self) -> Option<u32> {
+        match &self.kind {
+            Kind::WebAssembly { found, .. } => found.reading.as_ref().map(|one| one.memory),
+            _ => None,
+        }
+    }
+
+    /// The region an address of a memory is in, and the first address of its slot.
+    pub fn slot_of(&self, at: i64) -> Option<(&Region, i64)> {
+        let region = self.regions().iter().find(|one| (one.from..one.to).contains(&at))?;
+        Some((region, region.from + (at - region.from) / region.size * region.size))
+    }
+
+    /// The cell a slot of a memory starts with, and any other cell itself.
+    pub fn slot_cell(&self, machine: &Machine, cell: Cell) -> Cell {
+        match cell {
+            (place, Part::Item(word)) if machine.is_memory(place) => {
+                let slot = self.slot_of(word as i64 * 4);
+                slot.map_or(cell, |(_, at)| (place, Part::Item(at as u64 / 4)))
+            }
+            _ => cell,
+        }
+    }
+
+    /// Whether two cells are of one value.
+    pub fn is_same(&self, machine: &Machine, a: Cell, b: Cell) -> bool {
+        a == b || self.slot_cell(machine, a) == self.slot_cell(machine, b)
+    }
+
+    /// The last instruction that changed what a cell is about. A slot of a memory
+    /// can be more than the four bytes of a cell.
+    pub fn last_write(&self, machine: &Machine, cell: Cell, step: u32) -> Option<Write> {
+        let words = self.words_of(machine, cell);
+        words.into_iter().filter_map(|word| machine.last_write(word, step)).max_by_key(|write| write.step)
+    }
+
+    pub fn next_write(&self, machine: &Machine, cell: Cell, step: u32) -> Option<Write> {
+        let words = self.words_of(machine, cell);
+        words.into_iter().filter_map(|word| machine.next_write(word, step)).min_by_key(|write| write.step)
+    }
+
+    fn words_of(&self, machine: &Machine, cell: Cell) -> Vec<Cell> {
+        if let (place, Part::Item(word)) = cell
+            && machine.is_memory(place)
+            && let Some((region, at)) = self.slot_of(word as i64 * 4)
+        {
+            let first = at as u64 / 4;
+            return (first..first + region.size.min(8) as u64 / 4).map(|word| (place, Part::Item(word))).collect();
+        }
+        vec![cell]
+    }
+
+    /// What a cell holds at a step, for people.
+    pub fn value(&self, machine: &Machine, cell: Cell, step: u32) -> String {
+        if let (place, Part::Item(word)) = cell
+            && machine.is_memory(place)
+            && let Kind::WebAssembly { found, meanings: Some(meanings) } = &self.kind
+            && let Some(reading) = &found.reading
+            && let Some((region, at)) = self.slot_of(word as i64 * 4)
+        {
+            return meanings.shown(machine, reading, at, region.size, step);
+        }
+        let value = machine.at(cell, step);
+        match value.tag() {
+            Tag::Same => format!("same as {}", machine.path((value.bits() as u32, Part::Itself))),
+            Tag::List | Tag::Object => match place_of(machine, cell) {
+                Some(place) => holds_words(machine, place, value.tag() == Tag::List, step),
+                None => words(machine, value),
+            },
+            _ => words(machine, value),
+        }
+    }
+
+    /// How a cell is called at a step: by its slot, when it is one. A frame of a
+    /// machine counts its registers from its own first one.
+    pub fn name(&self, machine: &Machine, cell: Cell, step: u32) -> String {
+        let (place, part) = cell;
+        match part {
+            Part::Item(word) if machine.is_memory(place) => {
+                let at = word as i64 * 4;
+                match self.slot_of(at) {
+                    Some((region, slot)) => slot_name(machine, region, slot, step),
+                    None => format!("memory[{at}]"),
+                }
+            }
+            Part::Item(at) => format!("{}[{at}]", machine.short(place)),
+            Part::Length => format!("{}.length", machine.short(place)),
+            Part::Itself => machine.short(place),
+        }
+    }
+}
+
+/// The name of the slot at an address, as the instructions of a step have it.
+pub fn slot_name(machine: &Machine, region: &Region, slot: i64, step: u32) -> String {
+    let number = if region.is_stack() { None } else { region.number(machine, step, slot) };
+    format!("{}[{}]", region_name(region), number.unwrap_or((slot - region.from) / region.size))
+}
+
+pub fn region_name(region: &Region) -> &'static str {
+    match region.what {
+        What::Stack => "stack",
+        What::Variables => "variables",
+        _ => "registers",
+    }
+}
+
+fn of_js(machine: &Machine, starts: &[u32], chosen: Chosen) -> Kind {
+    let mut best: Option<Found> = None;
+    for from in starts {
+        let window = Window::new(machine, *from, finder::window::STEPS);
+        let found = finder::find(&window, None, chosen);
+        let sure = matches!(found.verdict, Verdict::Vm(Sure::Strong));
+        if best.as_ref().is_none_or(|best| found.weight > best.weight) {
+            best = Some(found);
+        }
+        if sure {
+            break;
+        }
+    }
+    match best {
+        Some(found) => {
+            let meanings = found.reading.as_ref().map(|reading| Meanings::new(machine, &found, reading));
+            Kind::JavaScript { found, meanings }
+        }
+        None => Kind::Unread,
+    }
+}
+
+fn of_wasm(machine: &Machine, starts: &[u32]) -> Kind {
+    let mut best: Option<WasmFound> = None;
+    for from in starts {
+        let Some(found) = finder_wasm::find(machine, *from, finder_wasm::STEPS) else { continue };
+        let named = found.reading.as_ref().is_some_and(|reading| !reading.regions.is_empty());
+        let sure = matches!(found.verdict, Verdict::Vm(Sure::Strong)) && named;
+        if best.as_ref().is_none_or(|best| found.weight > best.weight) {
+            best = Some(found);
+        }
+        if sure {
+            break;
+        }
+    }
+    match best {
+        Some(mut found) => {
+            let meanings = WasmMeanings::new(machine, &mut found);
+            Kind::WebAssembly { found, meanings }
+        }
+        None => Kind::Unread,
+    }
+}
+
+/// The place that holds what is inside a cell's object.
+pub fn place_of(machine: &Machine, (place, part): Cell) -> Option<u32> {
+    match part {
+        Part::Itself => Some(place),
+        Part::Item(at) => machine.child(place, Key::Item, at),
+        Part::Length => None,
+    }
+}
+
+/// Items and names of an object that a line shows.
+const PREVIEW: u64 = 6;
+
+/// What a list or an object is, with the start of what it holds.
+fn holds_words(machine: &Machine, place: u32, list: bool, step: u32) -> String {
+    if list {
+        let long = machine.length(place, step);
+        let mut out: Vec<String> =
+            (0..long.min(PREVIEW)).map(|at| words(machine, machine.at((place, Part::Item(at)), step))).collect();
+        if long > PREVIEW {
+            out.push("...".into());
+        }
+        let cut: String = out.join(", ").chars().take(SHOWN as usize).collect();
+        return format!("list of {long}: [{cut}]");
+    }
+    let mut names = Vec::new();
+    for child in machine.children(place) {
+        let value = machine.at((*child, Part::Itself), step);
+        if matches!(machine.place(*child).kind, Key::Name | Key::Private | Key::Item) && !value.is_absent() {
+            if names.len() as u64 == PREVIEW {
+                names.push("...".into());
+                break;
+            }
+            names.push(machine.own_name(*child));
+        }
+    }
+    format!("object {{{}}}", names.join(", "))
+}
+
+/// A value as a page would write it. What JSON has no word for is in words.
+pub fn words(machine: &Machine, value: Value) -> String {
+    match value.tag() {
+        Tag::Absent => "nothing".into(),
+        Tag::Undefined => "undefined".into(),
+        Tag::Null => "null".into(),
+        Tag::True => "true".into(),
+        Tag::False => "false".into(),
+        Tag::NotSet => "not set yet".into(),
+        Tag::Whole | Tag::Word => value.as_whole().unwrap_or(0).to_string(),
+        Tag::Int64 => machine.integer(value).unwrap_or(0).to_string(),
+        Tag::Number => machine.number(value).map_or_else(|| "?".into(), number_words),
+        Tag::BigInt => format!("{}n", machine.texts.shown(value.bits(), SHOWN)),
+        Tag::Text => {
+            let text = machine.texts.shown(value.bits(), SHOWN);
+            let quoted = serde_json::Value::from(text).to_string();
+            match machine.texts.unit_count(value.bits()) {
+                Some(units) if units as u64 > SHOWN => format!("{quoted}... ({units} characters)"),
+                _ => quoted,
+            }
+        }
+        Tag::Symbol => format!("symbol {}", machine.texts.shown(value.bits(), SHOWN)),
+        Tag::Function => match machine.texts.shown(value.bits(), SHOWN) {
+            name if name.is_empty() => "a function".into(),
+            name => format!("function {name}"),
+        },
+        Tag::Object => "an object".into(),
+        Tag::List => "a list".into(),
+        Tag::Same => "the same object as elsewhere".into(),
+        Tag::Accessor => "a getter".into(),
+        Tag::Outside => "an object of the browser".into(),
+        Tag::LeftOut => "left out".into(),
+        Tag::Other => "something else".into(),
+    }
+}
+
+pub fn number_words(number: f64) -> String {
+    if number.is_nan() {
+        "NaN".into()
+    } else if number.is_infinite() {
+        if number > 0.0 { "Infinity".into() } else { "-Infinity".into() }
+    } else if number != 0.0 && !(1e-7..1e21).contains(&number.abs()) {
+        format!("{number:e}")
+    } else {
+        number.to_string()
+    }
+}
+
+/// A cell in an answer and back: `12` is what stands at place 12, `12.length`,
+/// `12[7]` an item, and `12@4096` four bytes of a memory.
+pub fn id(machine: &Machine, (place, part): Cell) -> String {
+    match part {
+        Part::Itself => place.to_string(),
+        Part::Length => format!("{place}.length"),
+        Part::Item(at) if machine.is_memory(place) => format!("{place}@{}", at * 4),
+        Part::Item(at) => format!("{place}[{at}]"),
+    }
+}
+
+pub fn parse_id(machine: &Machine, text: &str) -> Option<Cell> {
+    let (place, part) = if let Some(place) = text.strip_suffix(".length") {
+        (place, Part::Length)
+    } else if let Some((place, at)) = text.split_once('@') {
+        (place, Part::Item(at.parse::<u64>().ok()? / 4))
+    } else if let Some((place, at)) = text.strip_suffix(']').and_then(|text| text.split_once('[')) {
+        (place, Part::Item(at.parse().ok()?))
+    } else {
+        (text, Part::Itself)
+    };
+    let place = place.parse().ok().filter(|place| *place < machine.places())?;
+    let memory = machine.is_memory(place);
+    (memory == text.contains('@') || part == Part::Length || memory && part == Part::Itself).then_some((place, part))
+}

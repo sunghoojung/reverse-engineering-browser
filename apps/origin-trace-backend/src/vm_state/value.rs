@@ -1,7 +1,6 @@
 //! What one place of a guest VM holds at one step, in eight bytes: a small whole
 //! number itself, and for anything longer the number of an entry in a table.
 //! Two values are the same exactly when these bytes are.
-use serde_json::{Value as Json, json};
 
 /// The kinds of protocol/vm-states-v1.md, and `Word`, four bytes of a memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -128,19 +127,6 @@ impl std::fmt::Debug for Value {
             None => write!(f, "{:?}:{}", self.tag(), self.bits()),
         }
     }
-}
-
-/// How an answer names a value that JSON has no word for.
-pub fn kind(tag: Tag) -> Json {
-    json!({"kind": match tag {
-        Tag::Absent => "absent",
-        Tag::Undefined => "undefined",
-        Tag::NotSet => "not_set",
-        Tag::Accessor => "getter",
-        Tag::Outside => "browser_object",
-        Tag::LeftOut => "left_out",
-        _ => "other",
-    }})
 }
 
 #[cfg(test)]

@@ -33,6 +33,7 @@ mod tests;
 mod vm_analysis;
 #[cfg(all(test, unix))]
 mod vm_analysis_tests;
+mod vm_states;
 mod wasm_modules;
 mod work;
 
@@ -332,6 +333,8 @@ pub struct App {
     /// The recording streams of the session, one reader each and one index
     /// worker; `capture clear` removes them with the evidence.
     recordings: Arc<crate::recording_stream::service::Service>,
+    /// The states of the session's guest VMs, and the replays that write them.
+    vm_replay: Arc<crate::vm_replay::VmReplay>,
     /// Researcher names and comments on Wasm functions, reread only when a
     /// file changes.
     annotations: Arc<crate::wasm_annotations::Store>,
@@ -367,6 +370,8 @@ impl App {
     pub async fn stop(&self) {
         self.analyst.stop();
         self.vm_analysis.close();
+        let replays = self.vm_replay.clone();
+        let _ = tokio::task::spawn_blocking(move || replays.stop()).await;
         self.native_console.stop().await;
         if self.owned_vm_debugger.stop().await.is_err() {
             eprintln!("Owned VM helper shutdown could not be confirmed");
@@ -388,6 +393,7 @@ impl App {
             &invocation_sites,
         ));
         let workspace = Arc::new(Store::new(options.local_analyst.clone(), Kind::Analyst));
+        let recordings = Arc::new(crate::recording_stream::service::Service::new());
         let app = Arc::new(Self {
             port,
             ui_root: options.ui_root(),
@@ -449,6 +455,7 @@ impl App {
             invocation_sites,
             invocation_session,
             text_digests: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            vm_replay: Arc::new(crate::vm_replay::VmReplay::new(&options, recordings.clone())),
             options,
             capture: Mutex::new(()),
             io: Arc::new(Semaphore::new(READER_SLOTS)),
@@ -459,7 +466,7 @@ impl App {
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),
-            recordings: Arc::default(),
+            recordings,
             analyst_etag: Arc::default(),
             events: Arc::new(Mutex::new(event_window::EventWindowCache::default())),
             artifact_lookup: Arc::default(),
@@ -633,6 +640,7 @@ impl App {
             "/api/recording/dispatchers" => self.recording_dispatchers_route(q).await?,
             "/api/recording/source" => self.recording_source_route(q).await?,
             "/api/recording/locate" => self.recording_locate_route(q).await?,
+            _ if path.starts_with("/api/recording/states") => self.vm_states_route(path, q).await?,
             "/api/requests/har" => {
                 let credentials = q.credentials()?;
                 let query = request_index::RequestQuery::parse_export(
@@ -816,6 +824,7 @@ impl App {
     async fn post(&self, path: &str, value: &Value) -> Result<Value> {
         match path {
             "/api/live-wasm/actions" => self.live_wasm.action(value),
+            "/api/recording/states/actions" => self.vm_state_action(value).await,
             "/api/wasm/annotations/actions" => {
                 let (value, root) = (value.clone(), self.options.artifacts.clone());
                 // A carry compares two modules, as heavy as the module diff.
@@ -914,8 +923,11 @@ impl App {
             // fails can leave them behind. A clear that refused above removed
             // nothing, and both stay with the recording they describe.
             if let Some(folder) = self.options.store.parent().map(std::path::PathBuf::from) {
-                let recordings = self.recordings.clone();
+                let (recordings, states) = (self.recordings.clone(), self.vm_replay.clone());
                 self.blocking(move || {
+                    // A replay that still runs would write into what is cleared.
+                    states.stop();
+                    states.machines.forget();
                     recordings.clear_derived(&folder).map_err(|error| {
                         Error::storage(format!("Clear removed the recording but not what was made from it (its index and its replays): {error}. Clear again to finish."))
                     })

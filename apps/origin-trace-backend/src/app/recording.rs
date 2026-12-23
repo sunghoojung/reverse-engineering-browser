@@ -140,7 +140,7 @@ impl App {
     }
 
     /// The session folder the recording sits in: the event store's own.
-    fn session_folder(&self) -> Result<PathBuf> {
+    pub(super) fn session_folder(&self) -> Result<PathBuf> {
         self.options
             .store
             .parent()
@@ -258,7 +258,7 @@ impl App {
     }
 
     /// A slot for a request that waits, shared with the event waits.
-    fn recording_waiter(
+    pub(super) fn recording_waiter(
         &self,
         wait: Option<Duration>,
     ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {

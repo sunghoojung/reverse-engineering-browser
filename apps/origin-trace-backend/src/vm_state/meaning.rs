@@ -96,7 +96,6 @@ pub struct Meaning {
     byte: bool,
     /// Runs the rule was right on.
     pub checks: usize,
-    pub runs: usize,
     /// How far the position goes on when it does not jump.
     usual: Option<i64>,
     /// It goes to different places, or nothing else is known of it.
@@ -670,7 +669,6 @@ impl Reader<'_> {
             rule: found.map(|found| found.0),
             byte,
             checks: found.map_or(0, |found| found.1),
-            runs: all.len(),
             usual: sizes.first().copied(),
             jumps: target.is_none() && leaps,
             condition: self.find_condition(&runs, long),
@@ -865,15 +863,4 @@ impl Reader<'_> {
         out.dedup();
         out
     }
-}
-
-/// The way an operand is named in an answer.
-pub fn operand_words(which: Operand) -> String {
-    let place = match (which.part, which.ahead) {
-        (true, part) => format!("part {part} of the instruction"),
-        (false, 0) => "the number itself".into(),
-        (false, 1) => "the number behind it".into(),
-        (false, ahead) => format!("the {ahead}. number behind it"),
-    };
-    if which.cut == Cut::WHOLE { place } else { format!("{} of {place}", which.cut.words()) }
 }

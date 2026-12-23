@@ -271,7 +271,8 @@ impl Machine {
         &self.of_list[self.of_first[at] as usize..self.of_first[at + 1] as usize]
     }
 
-    fn step_of(&self, event: u32) -> u32 {
+    /// The step an event leads to.
+    pub fn step_of(&self, event: u32) -> u32 {
         (self.first.partition_point(|first| *first <= event) - 1) as u32
     }
 
@@ -438,6 +439,13 @@ impl Machine {
         for place in names.iter().rev() {
             self.write_key(*place, &mut out);
         }
+        out
+    }
+
+    /// The key of a place alone.
+    pub fn own_name(&self, place: u32) -> String {
+        let mut out = String::new();
+        self.write_key(place, &mut out);
         out
     }
 

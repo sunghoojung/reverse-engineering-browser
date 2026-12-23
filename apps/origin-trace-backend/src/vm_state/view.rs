@@ -1,5 +1,6 @@
 //! The answers about a machine: what it is made of, what one instruction did, what
 //! it held at a step, and what is behind one value.
+mod copies;
 mod look;
 mod state;
 mod steps;
@@ -16,6 +17,7 @@ use super::{
     silent::Silent,
     trace,
 };
+use copies::Copies;
 use serde_json::{Value as Json, json};
 use std::{
     collections::HashSet,
@@ -38,6 +40,9 @@ pub struct Open {
     /// Cells that say nothing about the program: its position, and what the
     /// dispatcher itself works with.
     noise: HashSet<Cell>,
+    /// Those of them that a second variable of the program looks like.
+    scratch: HashSet<Cell>,
+    copies: Copies,
     listing: OnceLock<Listing>,
     silent: OnceLock<Silent>,
     frames: OnceLock<Frames>,
@@ -58,6 +63,15 @@ impl Open {
         let open = Self {
             machine,
             model,
+            scratch: rows
+                .iter()
+                .filter(|row| row.what == What::Scratch)
+                .filter_map(|row| match row.holds {
+                    Holds::Value(cell) => Some(cell),
+                    _ => None,
+                })
+                .collect(),
+            copies: Copies::default(),
             rows,
             noise,
             listing: OnceLock::new(),

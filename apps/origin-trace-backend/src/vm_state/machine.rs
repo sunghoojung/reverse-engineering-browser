@@ -12,6 +12,7 @@
 //! first sight of a memory, is kept as a *bulk*: its values one behind the other,
 //! without a cell for each.
 mod build;
+pub mod still;
 #[cfg(test)]
 mod tests;
 mod texts;

@@ -10,6 +10,8 @@ pub(super) fn best_pointer<'a>(
     slots: &[Slot],
 ) -> Option<(&'a Pointer, usize)> {
     let mut best: Option<(&Pointer, usize)> = None;
+    // An instruction that changes two slots at once has one of them beside it.
+    let steps = slots.iter().map(|slot| slot.t).collect::<BTreeSet<_>>();
     let position = search.reading.map(|one| one.position);
     for pointer in search.pointers.iter().filter(|one| one.steady) {
         let own = pointer.cell.0 == list.place && pointer.cell.1 != Part::Itself;
@@ -22,7 +24,7 @@ pub(super) fn best_pointer<'a>(
             };
             let at = |slot: &Slot| pointer.at(slot.t + later);
             let seen = slots.iter().map(at).collect::<BTreeSet<_>>().len();
-            let enough = seen >= 3 || seen == 2 && hits >= 10 && hits == slots.len();
+            let enough = seen >= 3 || seen == 2 && hits >= 10 && hits == steps.len();
             if enough && best.is_none_or(|(_, most)| hits > most) {
                 best = Some((pointer, hits));
             }

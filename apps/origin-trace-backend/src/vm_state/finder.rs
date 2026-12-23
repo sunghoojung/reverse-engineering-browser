@@ -20,6 +20,7 @@ pub mod window;
 
 use super::{
     machine::{Cell, Machine, Part},
+    spread::spread,
     value::Value,
 };
 use code::{Candidate, Code, Cut, Operand};
@@ -163,7 +164,7 @@ pub struct Found {
     /// Where the operation can be as well, counted from the position.
     pub other_offset: Option<i64>,
     pub roles: Vec<Role>,
-    /// Lists that never changed and are neither of the above.
+    /// Lists that never changed in the whole run and are neither of the above.
     pub constants: Vec<u32>,
     pub weight: f64,
 }
@@ -567,20 +568,33 @@ impl<'a> Finder<'a> {
                 || self.is_twin(&self.window.lists[a.list], &self.window.lists[b.list]))
     }
 
-    /// One list that was copied into another.
+    /// One list that was copied into another, and that is the same to the end: both
+    /// changed at the same steps, or neither did.
     fn is_twin(&self, a: &List, b: &List) -> bool {
-        let at = |list: &List, item| self.window.at((list.place, Part::Item(item)), 0);
+        let still = a.touched() + b.touched() == 0 && !a.turns && !b.turns;
         a.length == b.length
+            && a.moves.keys().eq(b.moves.keys())
+            && self.is_alike(a, b, 0)
+            && (still || self.is_alike(a, b, self.window.steps - 1))
+    }
+
+    fn is_alike(&self, a: &List, b: &List, t: usize) -> bool {
+        let at = |list: &List, item| self.window.at((list.place, Part::Item(item)), t);
+        let length = |list: &List| {
+            let step = self.window.from + t as u32;
+            self.window.machine.length(list.place, step)
+        };
+        length(a) == length(b)
             && if a.text || b.text {
                 a.text && b.text && {
                     let own =
-                        |list: &List| self.window.at(standing(self.window.machine, list.place), 0);
+                        |list: &List| self.window.at(standing(self.window.machine, list.place), t);
                     own(a) == own(b)
                 }
             } else {
                 // Two lists of objects hold different ones, or say so themselves.
-                (0..a.length.min(1 << 16)).all(|item| {
-                    let (x, y) = (at(a, item), at(b, item));
+                spread(a.length as usize, 1 << 16).all(|item| {
+                    let (x, y) = (at(a, item as u64), at(b, item as u64));
                     x == y && !x.holds()
                 })
             }

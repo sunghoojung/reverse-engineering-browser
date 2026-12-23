@@ -279,7 +279,7 @@ impl Reader<'_> {
     }
 
     /// Whether an item of the stack's list is behind its top at a step.
-    fn is_off(&self, at: u64, step: u32) -> bool {
+    pub(super) fn is_off(&self, at: u64, step: u32) -> bool {
         let Some(stack) = self.parts.stack else {
             return false;
         };

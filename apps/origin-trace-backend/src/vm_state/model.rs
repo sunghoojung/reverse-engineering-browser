@@ -180,6 +180,38 @@ impl Model {
         }
     }
 
+    /// The numbers of the instruction of a step, from its operation on, and the parts of
+    /// them that can be one.
+    pub fn numbers(&self, machine: &Machine, step: u32, most: i64) -> Vec<Option<Value>> {
+        let whole = |number: Option<i64>| number.map(Value::whole);
+        match &self.kind {
+            Kind::JavaScript { found, .. } => {
+                let Some((one, at)) = found
+                    .reading
+                    .as_ref()
+                    .and_then(|one| Some((one, one.at(machine, step)?)))
+                else {
+                    return Vec::new();
+                };
+                let all = (0..most).map(|ahead| one.code.read(machine, step, at + ahead));
+                let parts = one.operands.iter();
+                let parts = parts.map(|which| whole(one.operand(machine, step, *which)));
+                all.chain(parts).collect()
+            }
+            Kind::WebAssembly { found, .. } => {
+                let Some(one) = &found.reading else {
+                    return Vec::new();
+                };
+                let number = |ahead| one.number(machine, step, ahead, one.width);
+                let number = |ahead| whole(number(ahead).map(|number| number as i64));
+                let fields = one.regions.iter().filter_map(|region| region.field);
+                let fields = fields.map(|field| whole(one.field(machine, step, field)));
+                (0..most).map(number).chain(fields).collect()
+            }
+            Kind::Unread => Vec::new(),
+        }
+    }
+
     pub fn op_words(&self, machine: &Machine, op: Value) -> String {
         words(machine, op)
     }
@@ -222,6 +254,20 @@ impl Model {
                 told.writes.filter(|_| told.right.is_some() && told.sure)
             }
             _ => None,
+        }
+    }
+
+    /// Whether a cell is a slot of a stack that a number points into, behind its top.
+    pub fn is_off(&self, machine: &Machine, cell: Cell, step: u32) -> bool {
+        match &self.kind {
+            Kind::JavaScript {
+                found,
+                meanings: Some(meanings),
+            } => {
+                let reading = found.reading.as_ref();
+                reading.is_some_and(|one| meanings.is_off(machine, one, cell, step))
+            }
+            _ => false,
         }
     }
 

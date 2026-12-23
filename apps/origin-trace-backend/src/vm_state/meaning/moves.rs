@@ -567,6 +567,7 @@ pub(super) fn tell<L: Look>(
     if jumped != Some(false) || !on {
         told.jump = Some(look.shown(to));
     }
+    told.jumped = jumped.filter(|jumped| *jumped || on);
     let when = moves
         .when
         .filter(|when| jumped.is_some() && holds(look, when.rule, step) == jumped);

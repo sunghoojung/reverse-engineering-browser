@@ -1,5 +1,5 @@
 //! The steps of a run, one line for each: what the instruction was and what it did.
-use super::{Cell, Event, GONE, Holds, Open, Part, Told, Turn, WROTE, Way, model, value_words};
+use super::{Cell, Event, GONE, Holds, Open, Part, Told, Turn, WROTE, model, value_words};
 use crate::vm_state::{
     finder::window::is_write,
     rows::{list_at, moves},
@@ -19,6 +19,8 @@ enum Change {
     Many(u32, u64, u64),
     /// Of the position, or of what else the interpreter keeps for itself.
     Interpreter,
+    /// Of a variable the interpreter keeps for itself, to what it had not worked with.
+    Another(Cell),
 }
 
 /// What a row says that an instruction changed.
@@ -157,8 +159,8 @@ impl Open {
     }
 
     /// Whether a step changed something besides what it is known to write. What was
-    /// taken off a list does not count, and neither does what a function in
-    /// WebAssembly keeps outside the machine's own slots.
+    /// taken off a list or cleared behind the top of a stack does not count, and neither do copies of what the instruction
+    /// worked with. What a function in WebAssembly has in its locals is not looked at.
     fn leaves_more(&self, step: u32, own: Option<Cell>) -> bool {
         if step >= self.last() {
             return false;
@@ -174,12 +176,19 @@ impl Open {
                     return;
                 }
                 Change::One(cell) => cell,
+                Change::Another(_) => {
+                    more = true;
+                    return;
+                }
                 Change::Interpreter => return,
             };
             let outside = matches!(cell.1, Part::Item(word)
                 if machine.is_memory(cell.0) && self.model.slot_of(word as i64 * 4).is_none());
             let own = own.is_some_and(|own| self.model.is_same(machine, own, cell));
-            more |= !outside && !own && !machine.at(cell, step + 1).is_absent();
+            more |= !own
+                && !machine.at(cell, step + 1).is_absent()
+                && !self.model.is_off(machine, cell, step + 1)
+                && !(outside && self.copies.is_copy(self, cell, step));
         });
         more
     }
@@ -219,7 +228,9 @@ impl Open {
                 Event::One(cell, value) => (cell, value),
             };
             let local = machine.site.wasm && !machine.is_memory(cell.0);
-            if self.noise.contains(&cell) || local {
+            if self.scratch.contains(&cell) && !self.copies.is_copy(self, cell, step) {
+                see(Change::Another(cell));
+            } else if self.noise.contains(&cell) || local {
                 see(Change::Interpreter);
             } else if cell.1 == Part::Length {
                 lengths.push(cell);
@@ -246,8 +257,6 @@ impl Open {
         let told = self.model.told(machine, step);
         let (word, bits) = machine.position(step);
         let wrote = self.wrote(step, told.writes);
-        let jumped =
-            (told.condition.is_some() || told.way == Way::Unknown).then_some(told.jump.is_some());
         json!({
             "step": step, "code": self.model.code(step), "at": self.model.place(machine, step),
             "op": self.model.op(machine, step).map(|op| self.model.op_words(machine, op)),
@@ -258,7 +267,7 @@ impl Open {
                 "cell": model::id(machine, *cell), "name": self.model.name(machine, *cell, step),
                 "value": value_words(self, *cell, step),
             })).collect::<Vec<_>>(),
-            "went_to": told.jump, "jumped": jumped,
+            "went_to": told.jump, "jumped": told.jumped,
             "depth": machine.depth(step),
             "stream_word": word, "stream_bits": bits,
         })
@@ -273,7 +282,7 @@ impl Open {
         }
         let after = step + 1;
         let mut cells: Vec<Cell> = own.into_iter().collect();
-        let mut many = Vec::new();
+        let (mut many, mut others) = (Vec::new(), Vec::new());
         self.changes(step, |change| match change {
             Change::Many(place, _, count) => many.push(json!({
                 "cell": place.to_string(),
@@ -281,6 +290,7 @@ impl Open {
                 "value": format!("{count} items at once"),
             })),
             Change::Interpreter => wrote.interpreter += 1,
+            Change::Another(cell) => others.push(cell),
             Change::One(cell) => {
                 let is_there = |one: &Cell| self.model.is_same(machine, *one, cell);
                 if cells.iter().any(is_there) {
@@ -291,6 +301,10 @@ impl Open {
                 }
             }
         });
+        // What the program is known to have comes first.
+        let room = WROTE.saturating_sub(cells.len()).min(others.len());
+        wrote.more += others.len() - room;
+        cells.extend(others.drain(..room));
         let row = |cell: &Cell| {
             let value = machine.at(*cell, after);
             json!({

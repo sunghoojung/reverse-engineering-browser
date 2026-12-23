@@ -187,6 +187,9 @@ pub struct Told {
     pub jump: Option<i64>,
     pub code: Option<u32>,
     pub way: Way,
+    /// Whether it jumped, for one that does so only sometimes. `None` when nothing is
+    /// known of it.
+    pub jumped: Option<bool>,
     /// Where it goes when it jumps, for one that does so only sometimes.
     pub goal: Option<i64>,
     /// When it jumps, and another condition that fits as well.
@@ -308,6 +311,18 @@ impl Meanings {
         let cell = reader.target(meaning.target?, step)?;
         let goal = reader.identity(cell, step + 1)?;
         reader.gives(claim.rule, step, goal).then_some(cell)
+    }
+
+    /// Whether a cell is a slot of the stack behind its top.
+    pub fn is_off(&self, machine: &Machine, reading: &Reading, cell: Cell, step: u32) -> bool {
+        let of_stack = self
+            .parts
+            .stack
+            .is_some_and(|stack| stack.top.is_some() && stack.list == cell.0);
+        match cell.1 {
+            Part::Item(at) if of_stack => self.reader(machine, reading).is_off(at, step),
+            _ => false,
+        }
     }
 
     /// What the instruction at a step did. The last step's effect is not known.

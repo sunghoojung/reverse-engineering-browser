@@ -10,13 +10,16 @@ use super::{
     window::{List, Map, Slot, Window, standing},
 };
 use crate::vm_state::{
-    machine::{Cell, Machine, NONE, Part},
+    machine::{
+        Cell, Machine, NONE, Part,
+        still::{ASKED, Around},
+    },
     spread::{some_of, spread},
     value::{Tag, Value},
 };
 use links::*;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, ops::Range};
 pub use top::Top;
 use top::top;
 
@@ -95,6 +98,10 @@ impl Pointer {
 
 struct Said<'a> {
     machine: &'a Machine,
+    /// The steps that were looked at.
+    steps: Range<u32>,
+    /// Cells that can still be asked for their changes at other steps.
+    left: u64,
     roles: Vec<Role>,
     done: BTreeSet<(u32, Option<u64>)>,
 }
@@ -160,8 +167,11 @@ pub(super) fn assign(
     verdict: &Verdict,
 ) -> (Vec<Role>, Vec<u32>) {
     let machine = finder.window.machine;
+    let window = finder.window;
     let mut said = Said {
         machine,
+        steps: window.from..window.from + window.steps as u32,
+        left: ASKED,
         roles: Vec::new(),
         done: BTreeSet::new(),
     };
@@ -259,12 +269,16 @@ pub(super) fn assign(
         let functions = |item: &u64| {
             finder.window.at((list.place, Part::Item(*item)), 0).tag() == Tag::Function
         };
+        let still = said.still(list.place);
         if !list.text && (0..look).filter(functions).count() as u64 * 2 > look {
             let why = format!(
-                "It never changed, and holds {} functions.",
-                grouped(list.length as usize)
+                "{} It holds {}.",
+                still.unwrap_or(NEVER.into()),
+                some(list.length as usize, "function", "functions")
             );
             said.say(whole(list.place), What::Handlers, Sure::Likely, why);
+        } else if let Some(why) = still {
+            said.say(whole(list.place), What::Unknown, Sure::Unsure, why);
         } else {
             constants.push(list.place);
         }
@@ -272,6 +286,8 @@ pub(super) fn assign(
     said.same_as(finder);
     (said.finish(reading.is_some(), verdict), constants)
 }
+
+const NEVER: &str = "It never changed.";
 
 /// Numbers that move, and items that changed.
 pub(super) fn pointers(window: &Window) -> Vec<Pointer> {
@@ -327,6 +343,42 @@ fn by_op<'s>(reading: &Reading, slots: &'s [Slot]) -> Vec<Vec<&'s Slot>> {
 }
 
 impl Said<'_> {
+    /// Says when a list changed in which nothing did at the steps that were looked at.
+    /// `None` when nothing ever changed it.
+    fn still(&mut self, list: u32) -> Option<String> {
+        let (from, to) = (self.steps.start, self.steps.end);
+        if from == 0 && to == self.machine.steps() {
+            return None;
+        }
+        let looked = format!(
+            "It did not change at the steps that were looked at, {} to {}",
+            grouped(from as usize),
+            grouped(to as usize - 2)
+        );
+        match self.machine.around(list, from..to, &mut self.left) {
+            None => Some(format!("{looked}.")),
+            Some(Around {
+                after: Some(step), ..
+            }) => Some(format!(
+                "{looked}, but it did at step {}.",
+                grouped(step as usize - 1)
+            )),
+            Some(Around { before: 0, .. }) => None,
+            Some(Around { before, .. }) => Some(format!(
+                "Step {} was the last that changed it.",
+                grouped(before as usize - 1)
+            )),
+        }
+    }
+
+    /// The next change of a list after the steps that were looked at.
+    fn after(&mut self, list: u32) -> Option<Option<u32>> {
+        let around = self
+            .machine
+            .around(list, self.steps.clone(), &mut self.left);
+        around.map(|around| around.after)
+    }
+
     fn program(&mut self, finder: &Finder, one: &Reading, sure: Sure) {
         let machine = self.machine;
         let (position, program) = (
@@ -362,7 +414,11 @@ impl Said<'_> {
         self.say(one.position, What::Position, sure, why);
         let list = &finder.window.lists[one.list];
         for other in &finder.window.lists {
-            if other.place != list.place && finder.is_twin(list, other) {
+            if other.place != list.place && !finder.is_ended() && finder.is_twin(list, other) {
+                let (one, two) = (self.after(list.place), self.after(other.place));
+                if one.is_none() || one != two {
+                    continue;
+                }
                 let why = format!("It holds the same as {program}.");
                 if let Some(role) = self.say(whole(other.place), What::Alias, Sure::Strong, why) {
                     role.twin = Some(whole(list.place));
@@ -383,7 +439,8 @@ impl Said<'_> {
                 some(one.writes, "step", "steps")
             );
         } else if one.codes.is_one() {
-            changed = " It never changed.".into();
+            let still = self.still(list.place);
+            changed = format!(" {}", still.unwrap_or(NEVER.into()));
         }
         let why = format!(
             "{position} walks through it.{changed} {} different instructions ran.",

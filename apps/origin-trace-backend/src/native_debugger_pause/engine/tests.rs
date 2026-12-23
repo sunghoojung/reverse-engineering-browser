@@ -768,3 +768,28 @@ fn the_pause_button_stops_at_the_next_statement() {
     assert_eq!(engine.state_value()["pause"]["reason"], "pause");
     assert_eq!(engine.state_value()["pause"]["frames"][0]["line"], 11);
 }
+
+#[test]
+fn a_waiting_pause_is_taken_back_without_a_lease_and_the_breakpoints_stay() {
+    let mut engine = authorized();
+    conditional(&mut engine, "item === 2");
+    let resume =
+        |engine: &mut Engine, lease| run(engine, OP_RESUME, lease, json!({"action": "resume"}));
+    assert_eq!(resume(&mut engine, 0).status, Status::NotPaused);
+    let pause = json!({"action": "pause", "confirm_pause": true});
+    run(&mut engine, OP_PAUSE, 0, pause);
+    // A lease names one stop, so an old one takes nothing back.
+    let old = resume(&mut engine, 7);
+    assert_eq!(old.status, Status::NotPaused);
+    assert!(old.reason.unwrap().contains("without a lease_id"));
+    assert_eq!(engine.state_value()["pause_pending"], true);
+    let taken = resume(&mut engine, 0);
+    assert_eq!((taken.status, taken.resumed), (Status::Ok, false));
+    assert!(taken.reason.unwrap().contains("taken back"));
+    assert_eq!(engine.state_value()["pause_pending"], false);
+    // The next stop is the breakpoint's, and only its lease ends it.
+    engine.run();
+    assert_eq!(engine.state_value()["pause"]["reason"], "breakpoint");
+    assert_eq!(resume(&mut engine, 0).status, Status::StaleLease);
+    assert!(engine.is_paused());
+}

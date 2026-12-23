@@ -82,6 +82,9 @@ impl Engine {
             };
             return Outcome::refused(Status::NotAuthorized, selected);
         }
+        if op == OP_RESUME && lease == 0 {
+            return self.take_pause_back();
+        }
         let needs_pause = matches!(
             op,
             OP_RESUME
@@ -94,7 +97,12 @@ impl Engine {
         );
         if needs_pause {
             let Some(pause) = &self.pause else {
-                return Outcome::refused(Status::NotPaused, "The page is not paused.");
+                let reason = if self.pause_on_next {
+                    "The page is not paused. A pause is waiting: resume without a lease_id takes it back."
+                } else {
+                    "The page is not paused."
+                };
+                return Outcome::refused(Status::NotPaused, reason);
             };
             if pause.lease != lease {
                 return Outcome::refused(
@@ -224,6 +232,27 @@ impl Engine {
             OP_GET_PROPERTIES => self.properties_command(body),
             _ => Outcome::refused(Status::Malformed, "This browser has no such command."),
         }
+    }
+
+    /// A `resume` that names no lease: only a pause that was asked for and has
+    /// not stopped the page. The breakpoints stay.
+    fn take_pause_back(&mut self) -> Outcome {
+        if self.pause.is_some() {
+            return Outcome::refused(
+                Status::StaleLease,
+                "The page has stopped. Name the lease of the stop.",
+            );
+        }
+        if !std::mem::take(&mut self.pause_on_next) {
+            return Outcome::refused(
+                Status::NotPaused,
+                "The page is not paused, and no pause is waiting.",
+            );
+        }
+        let mut outcome = Outcome::ok();
+        outcome.reason =
+            Some("The waiting pause was taken back. The page had not stopped.".to_owned());
+        outcome
     }
 
     fn add_breakpoint(&mut self, body: &Value) -> Outcome {

@@ -223,8 +223,10 @@ and the browser replaces only a socket this user already owns. One request
 and one reply per connection. Read and write deadlines are two seconds, and
 a command the browser could not answer inside them does not run afterwards.
 A `state` read never waits that long for a page: a renderer that has not
-answered within 500 ms, because it is busy or shows a dialog, is answered for by
-the browser, with the state it was last told and `renderer: not_answering`.
+answered within 500 ms, because it is in a long native call or shows a dialog, is
+answered for by the browser, with the state it was last told and `renderer:
+not_answering`. A long script is no such thing: commands interrupt it, so a page
+in a loop answers at once, takes a breakpoint and stops in the loop for `pause`.
 
 That deadline is derived from the moment the connection was accepted, less a
 margin for writing the reply, and it is carried to whatever runs the command.
@@ -329,14 +331,14 @@ and `wait_for_events` still return them at `read-only`.
 | `detectable` | Always true. The page can tell. |
 | `active_indication` | The words the interface shows wherever the debugger is on, carried by every state read and every action result so an HTTP or MCP client holds the same notice. Null when no document is authorized. |
 | `quiet_mode` | True when the browser ignores the page's own `debugger;`, so those never pause. Null when it is not known. |
-| `renderer` | `answering`, or `not_answering` when the page's thread is busy or shows a dialog and the rest is what the browser was last told. Null with no document. |
+| `renderer` | `answering`, or `not_answering` when the page's thread is in a long native call or shows a dialog and the rest is what the browser was last told. Null with no document. |
 | `document` | The authorized selection and whether it is the top frame or a same-process iframe, or null. |
 | `replaced_document` | The document this selection took the debugger from, or null. |
 | `last_clear` | Why the authorization being read ended: `navigated`, `released`, `replaced`, `peer_lost`, `idle`, or null. A fresh selection has none, so replacing a document leaves this null on the one that replaced it. |
 | `exceptions` | `none`, `uncaught` or `all`. |
 | `breakpoints` | At most 64, each with its id, kind, script, bound position and hit count. A hit is a stop, the only thing either side can observe, so a logpoint's stays zero. |
 | `lease` | The current or last lease, with its state, or null. |
-| `pause_pending` | True after `pause` until the selected document stops. |
+| `pause_pending` | True after `pause` until the selected document stops or the pause is taken back. |
 | `stopped_elsewhere` | True while the thread is stopped in another document of the same process and that stop is being ended. |
 | `paused` | True while the page is stopped. Null when `availability` is `unknown`: a state that was not read does not say that the page runs. |
 | `pause` | The current pause: reason, lease, call frames, async frames and scopes, or null. |
@@ -399,6 +401,7 @@ or by the browser.
 | `pause_on_exceptions` | `mode`, `confirm_pause` | no |
 | `pause` | `confirm_pause` | no |
 | `resume`, `step_over`, `step_into`, `step_out`, `release_lease` | `lease_id` | yes |
+| `resume` without `lease_id`, which takes back a waiting `pause` | | no |
 | `evaluate_on_frame` | `lease_id`, `call_frame_index`, `expression` | yes |
 | `get_properties` | `lease_id`, `object_id`, `offset`, optional `limit` | yes |
 
@@ -430,8 +433,24 @@ takes it back, so the condition may have worked since.
 
 `pause` stops the selected document at the next JavaScript it runs. A stop
 that another document of the same process makes first does not use it up: that
-stop is ended, the request is made again, and `pause_pending` stays true until
-the selected document stops.
+stop is ended, the request is made again once that script is over, and
+`pause_pending` stays true until the selected document stops.
+
+A waiting pause costs the documents beside it time. V8 stops at the next script
+of any of them, so while the selected document runs nothing, every script that a
+busy one runs, each call of a timer for instance, is stopped once and let go at
+once. Each of these stops writes a `debugger_paused` and a `debugger_resumed`
+record, and the page can measure it. It goes on until
+the selected document runs a script, the pause is taken back, or the
+authorization ends, which is at the latest five minutes after the last command.
+
+`resume` without a `lease_id` takes a waiting pause back. It answers `ok` with
+`resumed` false and says so in `reason`, `pause_pending` is false from then on,
+and the selection, its breakpoints and the exception mode stay. A step that has
+not landed ends with it. It never ends a stop: when the page has stopped in the
+meantime it is `stale_lease`, and the reply's lease names that stop. With no
+pause waiting it is `not_paused`. A `resume` that does name a lease never takes
+a pause back, because a lease names one stop.
 
 A result object carries the action, the status, `reason`, `active_indication`,
 `paused`, `resumed`, the lease, and `pause`, `breakpoint`, `value` and
@@ -453,6 +472,7 @@ against this table:
 | `pause_on_exceptions` | false | unchanged | none |
 | `pause` | false | false; the stop is a later fact read from the state | none |
 | `resume`, `step_over`, `step_into`, `step_out` | true | false | none |
+| `resume` without `lease_id` | false | false | none; `reason` says that the waiting pause was taken back |
 | `release_lease` | true | false | none |
 | `evaluate_on_frame` | false, or true when the expression took its own document away | true, or false then | `value`, with `kind` `error` and `threw` true when the expression failed |
 | `get_properties` | false | true | `properties` |
@@ -504,6 +524,12 @@ measured with this V8 on an Apple silicon Mac under load, 2026-12-23:
 | The same array after `delete a[7]` | 0.9 to 2.1 s |
 | Object of 1,000,000 properties | 0.3 to 0.5 s |
 
+The length of a text costs nothing: a string, a description, a symbol, a source
+and the key and value of an entry are cut before they are copied or joined, so a
+Map of two texts of 64,000,000 characters reads in under 1 ms. Two values are
+still made whole first: the `stack` of an Error once the page has read it, 50 ms
+at that length, and a BigInt, 40 ms at 1,000,000 bits.
+
 A page that takes longer than the two seconds of the socket is answered `408`
 `command_outcome_unknown`. The page keeps its stop and its lease, and nothing of
 it changed. Until V8 is done, a state read says `renderer: not_answering` and
@@ -537,8 +563,10 @@ would need it is refused instead of made. So:
 - The text of an Error is made of its stored `name` and `message`, looked up along
   its prototypes, and of the frames V8 captured when it was made. The page's
   `Error.prepareStackTrace` is not called. A part that a getter or a Proxy stands
-  in front of is left out, and the text says so: `[name not read]`,
-  `[message not read]` or `[stack not read]`. Once the page has read `stack`
+  in front of is left out, and so is a stored `name` or `message` that is no
+  string. The text says so: `[name not read]`, `[message not read]` or
+  `[stack not read]`. What the page stored is in the rows of the Error. Once the
+  page has read `stack`
   itself, the text it got is stored in the Error, and that one is shown.
 - The browser's own objects answer their `name`, `message` and `length`, a
   `DOMException` and a `NodeList` for instance. That is code of the browser, and
@@ -725,7 +753,7 @@ compiles, and `make native-debugger-pause-compile` links the real host, agent
 and session with a stand-in page, task runners and pipes and runs them on real
 threads under the address and undefined-behaviour sanitizers: every way a
 document goes in every state, stops that cannot be read, a page that does not
-answer, breakpoints, and values. `tools/check-native-v8-runtime.py` runs the V8
+answer, commands that arrive in the middle of a script, breakpoints, and values. `tools/check-native-v8-runtime.py` runs the V8
 half (`test-reb-inspector-pages`) in the pinned V8. The stand-in page is not
 Blink, so none of this is evidence that a Brave build works; the live checks
 below are what show that one does.

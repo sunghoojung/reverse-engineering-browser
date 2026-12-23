@@ -11,6 +11,7 @@
 #define REB_TOOLS_NATIVE_DEBUGGER_PAUSE_FAKE_PAGE_H_
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -25,9 +26,14 @@ namespace stand_in {
 
 class Inspector;
 
-// The inspector task runner of the tab's local root.
+// The inspector task runner of the tab's local root. A task that interrupts is
+// taken by whichever comes first: the main thread's next task, or V8 between
+// two statements of a script.
 struct InspectorRunner {
   bool disposed = false;
+  std::deque<base::OnceClosure> interrupting;
+
+  void RunNext();
 };
 
 struct Frame {
@@ -50,6 +56,10 @@ class Page {
   // One statement of the frame's own script. A pause that was asked for stops
   // here, whichever frame it is.
   void RunStatement(Frame& at);
+  // One script of the frame, statement after statement until `ended`. The
+  // browser and the renderer's other threads go on beside it, and a command
+  // posted with an interrupt runs between two statements.
+  void RunScript(Frame& at, const std::function<bool()>& ended);
   // A message of V8's own, a breakpoint that bound for instance.
   void Tell(std::string_view method, std::string_view params);
 
@@ -80,6 +90,7 @@ class Page {
 
   bool stopped = false;
   bool pause_requested = false;
+  std::size_t statements = 0;
   bool dead = false;
   content::WebContents contents;
 
@@ -96,6 +107,8 @@ class Page {
   std::vector<std::unique_ptr<Frame>> gone_;
   std::shared_ptr<InspectorRunner> runner_ = std::make_shared<InspectorRunner>();
   Inspector* inspector_ = nullptr;
+  // V8 is in the loop of a stop, which it leaves after what let the page go.
+  bool in_stop_ = false;
   bool quit_ = false;
   int next_breakpoint_ = 1;
 };

@@ -1,8 +1,19 @@
 diff --git a/include/js_protocol.pdl b/include/js_protocol.pdl
-index 7f1e082..e2c3e1c 100644
+index 7f1e082..31105f3 100644
 --- a/include/js_protocol.pdl
 +++ b/include/js_protocol.pdl
-@@ -418,6 +418,9 @@ domain Debugger
+@@ -307,6 +307,10 @@ domain Debugger
+     returns
+       Runtime.StackTrace stackTrace
+ 
++  # Takes back a `pause` that has not stopped anything yet, and a step that has not. Breakpoints
++  # stay as they are.
++  experimental command cancelPause
++
+   # Stops on the next JavaScript statement.
+   command pause
+ 
+@@ -418,6 +422,9 @@ domain Debugger
        # Expression to use as a breakpoint condition. When specified, debugger will only stop on the
        # breakpoint if this expression evaluates to true.
        optional string condition
@@ -12,7 +23,7 @@ index 7f1e082..e2c3e1c 100644
      returns
        # Id of the created breakpoint for further reference.
        BreakpointId breakpointId
-@@ -455,6 +458,8 @@ domain Debugger
+@@ -455,6 +462,8 @@ domain Debugger
        # Expression to use as a breakpoint condition. When specified, debugger will only stop on the
        # breakpoint if this expression evaluates to true.
        optional string condition
@@ -21,7 +32,7 @@ index 7f1e082..e2c3e1c 100644
      returns
        # Id of the created breakpoint for further reference.
        BreakpointId breakpointId
-@@ -583,6 +588,14 @@ domain Debugger
+@@ -583,6 +592,14 @@ domain Debugger
        # Actual breakpoint location.
        Location location
  
@@ -36,7 +47,7 @@ index 7f1e082..e2c3e1c 100644
    # Fired when the virtual machine stopped on breakpoint or exception or any other stop criteria.
    event paused
      parameters
-@@ -1619,6 +1632,13 @@ domain Runtime
+@@ -1619,6 +1636,13 @@ domain Runtime
        experimental optional boolean generatePreview
        # If true, returns non-indexed properties only.
        experimental optional boolean nonIndexedPropertiesOnly
@@ -50,7 +61,7 @@ index 7f1e082..e2c3e1c 100644
      returns
        # Object properties.
        array of PropertyDescriptor result
-@@ -1628,6 +1648,8 @@ domain Runtime
+@@ -1628,6 +1652,8 @@ domain Runtime
        experimental optional array of PrivatePropertyDescriptor privateProperties
        # Exception details.
        optional ExceptionDetails exceptionDetails
@@ -59,7 +70,7 @@ index 7f1e082..e2c3e1c 100644
  
    # Returns all let, const and class variables from global scope.
    command globalLexicalScopeNames
-@@ -1706,6 +1728,14 @@ domain Runtime
+@@ -1706,6 +1732,14 @@ domain Runtime
      parameters
        integer size
  
@@ -777,10 +788,19 @@ index db03343..22b72f8 100644
  V8_EXPORT_PRIVATE String16 toString16(const StringView&);
  V8_EXPORT_PRIVATE StringView toStringView(const String16&);
 diff --git a/src/inspector/v8-debugger-agent-impl.cc b/src/inspector/v8-debugger-agent-impl.cc
-index eb5621c..c4f9184 100644
+index eb5621c..f63a16e 100644
 --- a/src/inspector/v8-debugger-agent-impl.cc
 +++ b/src/inspector/v8-debugger-agent-impl.cc
-@@ -373,7 +373,7 @@ Response buildScopes(v8::Isolate* isolate, v8::debug::ScopeIterator* iterator,
+@@ -73,6 +73,8 @@ static const char kBacktraceObjectGroup[] = "backtrace";
+ static const char kDebuggerNotEnabled[] = "Debugger agent is not enabled";
+ static const char kDebuggerNotPaused[] =
+     "Can only perform operation while paused.";
++static const char kDebuggerPaused[] =
++    "Can only perform operation while not paused.";
+ 
+ static const size_t kBreakpointHintMaxLength = 128;
+ static const intptr_t kBreakpointHintMaxSearchOffset = 80 * 10;
+@@ -373,7 +375,7 @@ Response buildScopes(v8::Isolate* isolate, v8::debug::ScopeIterator* iterator,
  
      String16 name = toProtocolStringWithTypeCheck(
          isolate, iterator->GetFunctionDebugName());
@@ -789,7 +809,7 @@ index eb5621c..c4f9184 100644
  
      if (iterator->HasLocationInfo()) {
        String16 scriptId = String16::fromInteger(iterator->GetScriptId());
-@@ -565,6 +565,7 @@ Response V8DebuggerAgentImpl::disable() {
+@@ -565,6 +567,7 @@ Response V8DebuggerAgentImpl::disable() {
    }
    m_breakpointIdToDebuggerBreakpointIds.clear();
    m_debuggerBreakpointIdToBreakpointId.clear();
@@ -797,7 +817,7 @@ index eb5621c..c4f9184 100644
    m_wasmDisassemblies.clear();
    m_debugger->setAsyncCallStackDepth(this, 0);
    clearBreakDetails();
-@@ -688,7 +689,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
+@@ -688,7 +691,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
      std::optional<String16> optionalScriptHash,
      std::optional<int> optionalColumnNumber,
      std::optional<String16> optionalCondition,
@@ -807,7 +827,7 @@ index eb5621c..c4f9184 100644
      std::unique_ptr<protocol::Array<protocol::Debugger::Location>>* locations) {
    if (!enabled()) return Response::ServerError(kDebuggerNotEnabled);
  
-@@ -728,6 +730,10 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
+@@ -728,6 +732,10 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
    breakpoint_info.selector = selector;
    String16 condition = optionalCondition.value_or(String16());
    breakpoint_info.condition = condition;
@@ -818,7 +838,7 @@ index eb5621c..c4f9184 100644
  
    String16 breakpointId =
        embedderBreakpointId.isEmpty()
-@@ -738,6 +744,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
+@@ -738,6 +746,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
          "Breakpoint at specified location already exists.");
    }
  
@@ -827,7 +847,7 @@ index eb5621c..c4f9184 100644
    Matcher matcher(m_inspector, type, selector);
  
    std::vector<String16> allScriptIds;
-@@ -808,7 +816,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
+@@ -808,7 +818,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
  
  Response V8DebuggerAgentImpl::setBreakpoint(
      std::unique_ptr<protocol::Debugger::Location> location,
@@ -837,7 +857,7 @@ index eb5621c..c4f9184 100644
      std::unique_ptr<protocol::Debugger::Location>* actualLocation) {
    String16 breakpointId = generateBreakpointId(
        BreakpointType::kByScriptId, location->getScriptId(),
-@@ -820,6 +829,10 @@ Response V8DebuggerAgentImpl::setBreakpoint(
+@@ -820,6 +831,10 @@ Response V8DebuggerAgentImpl::setBreakpoint(
      return Response::ServerError(
          "Breakpoint at specified location already exists.");
    }
@@ -848,7 +868,7 @@ index eb5621c..c4f9184 100644
    *actualLocation = setBreakpointImpl(breakpointId, location->getScriptId(),
                                        optionalCondition.value_or(String16()),
                                        location->getLineNumber(),
-@@ -827,10 +840,38 @@ Response V8DebuggerAgentImpl::setBreakpoint(
+@@ -827,10 +842,38 @@ Response V8DebuggerAgentImpl::setBreakpoint(
    if (!*actualLocation) {
      return Response::ServerError("Could not resolve breakpoint");
    }
@@ -887,7 +907,7 @@ index eb5621c..c4f9184 100644
  Response V8DebuggerAgentImpl::setBreakpointOnFunctionCall(
      const String16& functionObjectId, std::optional<String16> optionalCondition,
      String16* outBreakpointId) {
-@@ -943,6 +984,7 @@ void V8DebuggerAgentImpl::removeBreakpointImpl(
+@@ -943,6 +986,7 @@ void V8DebuggerAgentImpl::removeBreakpointImpl(
      const String16& breakpointId,
      const std::vector<std::shared_ptr<V8DebuggerScript>>& scripts) {
    DCHECK(enabled());
@@ -895,7 +915,22 @@ index eb5621c..c4f9184 100644
    BreakpointIdToDebuggerBreakpointIdsMap::iterator
        debuggerBreakpointIdsIterator =
            m_breakpointIdToDebuggerBreakpointIds.find(breakpointId);
-@@ -1958,8 +2000,8 @@ Response V8DebuggerAgentImpl::currentCallFrames(
+@@ -1554,6 +1598,14 @@ void V8DebuggerAgentImpl::cancelPauseOnNextStatement() {
+   popBreakDetails();
+ }
+ 
++Response V8DebuggerAgentImpl::cancelPause() {
++  if (!enabled()) return Response::ServerError(kDebuggerNotEnabled);
++  if (m_debugger->isPaused()) return Response::ServerError(kDebuggerPaused);
++  clearBreakDetails();
++  m_debugger->cancelPause(m_session->contextGroupId());
++  return Response::Success();
++}
++
+ Response V8DebuggerAgentImpl::pause() {
+   if (!enabled()) return Response::ServerError(kDebuggerNotEnabled);
+ 
+@@ -1958,8 +2010,8 @@ Response V8DebuggerAgentImpl::currentCallFrames(
  
      auto frame = CallFrame::create()
                       .setCallFrameId(callFrameId)
@@ -906,7 +941,7 @@ index eb5621c..c4f9184 100644
                       .setLocation(std::move(location))
                       .setUrl(String16())
                       .setScopeChain(std::move(scopes))
-@@ -1996,8 +2038,17 @@ V8DebuggerAgentImpl::currentAsyncStackTrace() {
+@@ -1996,8 +2048,17 @@ V8DebuggerAgentImpl::currentAsyncStackTrace() {
    std::shared_ptr<AsyncStackTrace> asyncParent =
        m_debugger->currentAsyncParent();
    if (!asyncParent) return nullptr;
@@ -927,7 +962,7 @@ index eb5621c..c4f9184 100644
  
  std::unique_ptr<protocol::Runtime::StackTraceId>
 diff --git a/src/inspector/v8-debugger-agent-impl.h b/src/inspector/v8-debugger-agent-impl.h
-index ef1cb28..9d39fc0 100644
+index ef1cb28..7aa97c3 100644
 --- a/src/inspector/v8-debugger-agent-impl.h
 +++ b/src/inspector/v8-debugger-agent-impl.h
 @@ -72,12 +72,14 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
@@ -947,7 +982,15 @@ index ef1cb28..9d39fc0 100644
        std::unique_ptr<protocol::Debugger::Location>* actualLocation) override;
    Response setBreakpointOnFunctionCall(
        const String16& functionObjectId,
-@@ -179,6 +181,9 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
+@@ -136,6 +138,7 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
+       override;
+   Response getWasmBytecode(const String16& scriptId,
+                            protocol::Binary* bytecode) override;
++  Response cancelPause() override;
+   Response pause() override;
+   Response resume(std::optional<bool> terminateOnResume) override;
+   Response stepOver(
+@@ -179,6 +182,9 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
  
    bool enabled() const { return m_enableState == kEnabled; }
  
@@ -957,7 +1000,7 @@ index ef1cb28..9d39fc0 100644
    void setBreakpointFor(v8::Local<v8::Function> function,
                          v8::Local<v8::String> condition,
                          BreakpointSource source);
-@@ -230,6 +235,8 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
+@@ -230,6 +236,8 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
  
    void setPauseOnExceptionsImpl(int);
  
@@ -966,7 +1009,7 @@ index ef1cb28..9d39fc0 100644
    std::unique_ptr<protocol::Debugger::Location> setBreakpointImpl(
        const String16& breakpointId, const String16& scriptId,
        const String16& condition, int lineNumber, int columnNumber);
-@@ -284,6 +291,8 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
+@@ -284,6 +292,8 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
    ScriptsMap m_scripts;
    BreakpointIdToDebuggerBreakpointIdsMap m_breakpointIdToDebuggerBreakpointIds;
    DebuggerBreakpointIdToBreakpointIdMap m_debuggerBreakpointIdToBreakpointId;
@@ -976,10 +1019,34 @@ index ef1cb28..9d39fc0 100644
        m_wasmDisassemblies;
    size_t m_nextWasmDisassemblyStreamId = 0;
 diff --git a/src/inspector/v8-debugger.cc b/src/inspector/v8-debugger.cc
-index 4ca9548..cfda760 100644
+index 4ca9548..a19f55d 100644
 --- a/src/inspector/v8-debugger.cc
 +++ b/src/inspector/v8-debugger.cc
-@@ -777,6 +777,15 @@ void V8Debugger::BreakpointConditionEvaluated(
+@@ -223,6 +223,23 @@ void V8Debugger::setPauseOnNextCall(bool pause, int targetContextGroupId) {
+   }
+ }
+ 
++void V8Debugger::cancelPause(int targetContextGroupId) {
++  if (m_targetContextGroupId &&
++      m_targetContextGroupId != targetContextGroupId) {
++    // What is armed now belongs to another page.
++    return;
++  }
++  // Kept, it would make V8 skip the breakpoints of every other page.
++  m_targetContextGroupId = 0;
++  m_pauseOnNextCallRequested = false;
++  // The script of another page that ran since has turned the request into a
++  // step, and optimized Wasm turns it into a break at the next call.
++  v8::debug::ClearStepping(m_isolate);
++  if (hasScheduledBreakOnNextFunctionCall()) {
++    v8::debug::SetBreakOnNextFunctionCall(m_isolate);
++  }
++}
++
+ bool V8Debugger::canBreakProgram() {
+   return v8::debug::CanBreakProgram(m_isolate);
+ }
+@@ -777,6 +794,15 @@ void V8Debugger::BreakpointConditionEvaluated(
        message->GetLineNumber(context).FromMaybe(0),
        message->GetStartColumn() + 1, createStackTrace(message->GetStackTrace()),
        origin.ScriptId());
@@ -995,7 +1062,7 @@ index 4ca9548..cfda760 100644
  }
  
  void V8Debugger::AsyncEventOccurred(v8::debug::DebugAsyncActionType type,
-@@ -940,7 +949,8 @@ v8::MaybeLocal<v8::Value> V8Debugger::generatorScopes(
+@@ -940,7 +966,8 @@ v8::MaybeLocal<v8::Value> V8Debugger::generatorScopes(
  }
  
  v8::MaybeLocal<v8::Array> V8Debugger::collectionsEntries(
@@ -1005,7 +1072,7 @@ index 4ca9548..cfda760 100644
    v8::Isolate* isolate = v8::Isolate::GetCurrent();
    v8::Local<v8::Array> entries;
    bool isKeyValue = false;
-@@ -956,7 +966,16 @@ v8::MaybeLocal<v8::Array> V8Debugger::collectionsEntries(
+@@ -956,7 +983,16 @@ v8::MaybeLocal<v8::Array> V8Debugger::collectionsEntries(
             .FromMaybe(false)) {
      return v8::MaybeLocal<v8::Array>();
    }
@@ -1023,7 +1090,7 @@ index 4ca9548..cfda760 100644
      v8::Local<v8::Value> item;
      if (!entries->Get(context, i).ToLocal(&item)) continue;
      v8::Local<v8::Value> value;
-@@ -1028,14 +1047,15 @@ v8::MaybeLocal<v8::Array> V8Debugger::privateMethods(
+@@ -1028,14 +1064,15 @@ v8::MaybeLocal<v8::Array> V8Debugger::privateMethods(
  }
  
  v8::MaybeLocal<v8::Array> V8Debugger::internalProperties(
@@ -1042,7 +1109,7 @@ index 4ca9548..cfda760 100644
                         toV8StringInternalized(m_isolate, "[[Entries]]"));
      createDataProperty(context, properties, properties->Length(), entries);
 diff --git a/src/inspector/v8-debugger.h b/src/inspector/v8-debugger.h
-index b4a35c9..6466c53 100644
+index b4a35c9..2779d37 100644
 --- a/src/inspector/v8-debugger.h
 +++ b/src/inspector/v8-debugger.h
 @@ -5,11 +5,14 @@
@@ -1091,7 +1158,16 @@ index b4a35c9..6466c53 100644
  struct WrapSerializationOptions {
    int maxDepth = v8::internal::kMaxInt;
    v8::Global<v8::Object> additionalParameters;
-@@ -110,11 +137,44 @@ class V8Debugger : public v8::debug::DebugDelegate,
+@@ -74,6 +101,8 @@ class V8Debugger : public v8::debug::DebugDelegate,
+   void breakProgramOnAssert(int targetContextGroupId);
+ 
+   void setPauseOnNextCall(bool, int targetContextGroupId);
++  // Drops the pause that was asked for, however V8 carries it by now.
++  void cancelPause(int targetContextGroupId);
+   void stepIntoStatement(int targetContextGroupId, bool breakOnAsyncCall);
+   void stepOverStatement(int targetContextGroupId, bool enterFunctions);
+   void stepOutOfFunction(int targetContextGroupId);
+@@ -110,11 +139,44 @@ class V8Debugger : public v8::debug::DebugDelegate,
  
    std::shared_ptr<StackFrame> symbolize(v8::Local<v8::StackFrame> v8Frame);
  
@@ -1137,7 +1213,7 @@ index b4a35c9..6466c53 100644
  
    v8::Local<v8::Array> queryObjects(v8::Local<v8::Context> context,
                                      v8::Local<v8::Object> prototype);
-@@ -184,8 +244,6 @@ class V8Debugger : public v8::debug::DebugDelegate,
+@@ -184,8 +246,6 @@ class V8Debugger : public v8::debug::DebugDelegate,
                                             v8::Local<v8::Function>);
    v8::MaybeLocal<v8::Value> generatorScopes(v8::Local<v8::Context>,
                                              v8::Local<v8::Value>);
@@ -1146,7 +1222,7 @@ index b4a35c9..6466c53 100644
    v8::MaybeLocal<v8::Array> privateMethods(v8::Local<v8::Context> context,
                                             v8::Local<v8::Value> value);
  
-@@ -332,6 +390,7 @@ class V8Debugger : public v8::debug::DebugDelegate,
+@@ -332,6 +392,7 @@ class V8Debugger : public v8::debug::DebugDelegate,
    std::unique_ptr<TerminateExecutionCallback> m_terminateExecutionCallback;
    v8::Global<v8::Context> m_terminateExecutionCallbackContext;
    bool m_terminateExecutionReported = true;
@@ -1337,7 +1413,7 @@ index b0efbe6..13f0f1b 100644
    Response compileScript(
        const String16& expression, const String16& sourceURL, bool persistScript,
 diff --git a/src/inspector/value-mirror.cc b/src/inspector/value-mirror.cc
-index ac78cea..f65c2de 100644
+index ac78cea..79147b6 100644
 --- a/src/inspector/value-mirror.cc
 +++ b/src/inspector/value-mirror.cc
 @@ -6,6 +6,7 @@
@@ -1348,8 +1424,8 @@ index ac78cea..f65c2de 100644
  #include <optional>
  
  #include "include/v8-container.h"
-@@ -268,6 +269,14 @@ bool isBuiltinGetter(v8::Local<v8::Function> function) {
-   return function->ScriptId() == v8::UnboundScript::kNoScriptId;
+@@ -196,6 +197,20 @@ V8InternalValueType v8InternalValueTypeFrom(v8::Local<v8::Context> context,
+   return inspectedContext->getInternalType(value.As<v8::Object>());
  }
  
 +// How much of a text the session is told that is described now, 0 for all. When
@@ -1360,10 +1436,38 @@ index ac78cea..f65c2de 100644
 +      ->textLimit();
 +}
 +
- v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
-                                            v8::Local<v8::Object> object,
-                                            v8::Local<v8::String> name) {
-@@ -275,6 +284,9 @@ v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
++// The part of a text that the session is told. The rest is not copied.
++String16 toldText(v8::Isolate* isolate, v8::Local<v8::Value> text) {
++  if (text.IsEmpty() || !text->IsString()) return String16();
++  return toProtocolString(isolate, text.As<v8::String>(), textLimit(isolate));
++}
++
+ enum AbbreviateMode { kMiddle, kEnd };
+ 
+ String16 abbreviateString(const String16& value, AbbreviateMode mode) {
+@@ -213,10 +228,8 @@ String16 abbreviateString(const String16& value, AbbreviateMode mode) {
+ String16 descriptionForSymbol(v8::Local<v8::Context> context,
+                               v8::Local<v8::Symbol> symbol) {
+   v8::Isolate* isolate = v8::Isolate::GetCurrent();
+-  return String16::concat(
+-      "Symbol(",
+-      toProtocolStringWithTypeCheck(isolate, symbol->Description(isolate)),
+-      ")");
++  return String16::concat("Symbol(",
++                          toldText(isolate, symbol->Description(isolate)), ")");
+ }
+ 
+ String16 descriptionForBigInt(v8::Local<v8::Context> context,
+@@ -244,7 +257,7 @@ String16 descriptionForRegExp(v8::Isolate* isolate,
+                               v8::Local<v8::RegExp> value) {
+   String16Builder description;
+   description.append('/');
+-  description.append(toProtocolString(isolate, value->GetSource()));
++  description.append(toldText(isolate, value->GetSource()));
+   description.append('/');
+   v8::RegExp::Flags flags = value->GetFlags();
+   if (flags & v8::RegExp::Flags::kHasIndices) description.append('d');
+@@ -275,6 +288,9 @@ v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
    v8::TryCatch tryCatch(isolate);
    v8::MicrotasksScope microtasksScope(context,
                                        v8::MicrotasksScope::kDoNotRunMicrotasks);
@@ -1373,20 +1477,21 @@ index ac78cea..f65c2de 100644
    v8::Local<v8::Value> descriptor;
    if (!object->GetOwnPropertyDescriptor(context, name).ToLocal(&descriptor)) {
      tryCatch.Reset();
-@@ -309,21 +321,26 @@ v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
+@@ -309,31 +325,43 @@ v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
  //     Error subclasses don't overwrite the "name" property.
  //   * The rest is the content of the "stack" property but only with the actual
  //     stack trace part.
 +// A session that describes without the page has the frames V8 captured while
 +// the page has not read `stack`, and the text names each part that only a
-+// function of the page can tell.
++// function of the page can tell, and each that is stored and not a string.
  String16 descriptionForError(v8::Local<v8::Context> context,
                               v8::Local<v8::Object> object) {
    v8::Isolate* isolate = v8::Isolate::GetCurrent();
    v8::TryCatch tryCatch(isolate);
 +  const size_t limit = textLimit(isolate);
  
-   String16 name = toProtocolString(isolate, object->GetConstructorName());
+-  String16 name = toProtocolString(isolate, object->GetConstructorName());
++  String16 name = toldText(isolate, object->GetConstructorName());
    {
      v8::Local<v8::Value> nameValue;
 -    if (getErrorProperty(context, object, toV8String(isolate, "name"))
@@ -1400,11 +1505,13 @@ index ac78cea..f65c2de 100644
        if (nameString->Length() > 0 &&
            !nameString->StringEquals(toV8String(isolate, "Error"))) {
 -        name = toProtocolString(isolate, nameString);
-+        name = toProtocolString(isolate, nameString, limit);
++        name = toldText(isolate, nameString);
        }
++    } else if (limit != 0 && !nameValue->IsUndefined()) {
++      name += " [name not read]";
      }
    }
-@@ -331,9 +348,14 @@ String16 descriptionForError(v8::Local<v8::Context> context,
+ 
    std::optional<String16> stack;
    {
      v8::Local<v8::Value> stackValue;
@@ -1414,7 +1521,7 @@ index ac78cea..f65c2de 100644
 +    v8::Local<v8::String> frames;
 +    if (limit != 0 &&
 +        v8::debug::GetCapturedFrames(isolate, object).ToLocal(&frames)) {
-+      stack = toProtocolString(isolate, frames, limit);
++      stack = toldText(isolate, frames);
 +    } else if (!getErrorProperty(context, object, toV8String(isolate, "stack"))
 +                    .ToLocal(&stackValue)) {
 +      if (limit != 0) stack = "\n    [stack not read]";
@@ -1422,7 +1529,7 @@ index ac78cea..f65c2de 100644
        String16 stackString =
            toProtocolString(isolate, stackValue.As<v8::String>());
        size_t pos = stackString.find("\n    at ");
-@@ -346,10 +368,12 @@ String16 descriptionForError(v8::Local<v8::Context> context,
+@@ -346,11 +374,14 @@ String16 descriptionForError(v8::Local<v8::Context> context,
    std::optional<String16> message;
    {
      v8::Local<v8::Value> messageValue;
@@ -1434,21 +1541,147 @@ index ac78cea..f65c2de 100644
 +             .ToLocal(&messageValue)) {
 +      if (limit != 0) message = "[message not read]";
 +    } else if (messageValue->IsString()) {
-+      String16 msg =
-+          toProtocolString(isolate, messageValue.As<v8::String>(), limit);
++      String16 msg = toldText(isolate, messageValue);
        if (!msg.isEmpty()) message = msg;
++    } else if (limit != 0 && !messageValue->IsUndefined()) {
++      message = "[message not read]";
      }
    }
-@@ -462,7 +486,7 @@ String16 descriptionForEntry(v8::Local<v8::Context> context,
+ 
+@@ -367,7 +398,7 @@ String16 descriptionForError(v8::Local<v8::Context> context,
+ 
+ String16 descriptionForObject(v8::Isolate* isolate,
+                               v8::Local<v8::Object> object) {
+-  return toProtocolString(isolate, object->GetConstructorName());
++  return toldText(isolate, object->GetConstructorName());
+ }
+ 
+ String16 descriptionForProxy(v8::Isolate* isolate, v8::Local<v8::Proxy> proxy) {
+@@ -405,7 +436,7 @@ String16 descriptionForScope(v8::Local<v8::Context> context,
+ 
+ String16 descriptionForCollection(v8::Isolate* isolate,
+                                   v8::Local<v8::Object> object, size_t length) {
+-  String16 className = toProtocolString(isolate, object->GetConstructorName());
++  String16 className = toldText(isolate, object->GetConstructorName());
+   return String16::concat(className, '(', String16::fromInteger(length), ')');
+ }
+ 
+@@ -418,6 +449,37 @@ String16 descriptionForWasmValueObject(
+ }
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
++// What an entry says of its key or its value.
++String16 descriptionInEntry(v8::Local<v8::Context> context,
++                            v8::Local<v8::Value> value) {
++  auto wrapper = ValueMirror::create(context, value);
++  if (!wrapper) return String16();
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  if (textLimit(isolate) != 0) {
++    // A preview copies the whole text and reads what an object has, and only
++    // its description is told.
++    if (value->IsString()) {
++      return String16::concat('\"', toldText(isolate, value), '\"');
++    }
++    if (value->IsNullOrUndefined() || value->IsBoolean()) {
++      return descriptionForPrimitiveType(context, value);
++    }
++    std::unique_ptr<RemoteObject> described;
++    Response response = wrapper->buildRemoteObject(
++        context, WrapOptions({WrapMode::kIdOnly}), &described);
++    return response.IsSuccess() ? described->getDescription(String16())
++                                : String16();
++  }
++  std::unique_ptr<ObjectPreview> preview;
++  int limit = 5;
++  wrapper->buildEntryPreview(context, &limit, &limit, &preview);
++  if (!preview) return String16();
++  String16 description = preview->getDescription(String16());
++  return preview->getType() == RemoteObject::TypeEnum::String
++             ? String16::concat('\"', description, '\"')
++             : description;
++}
++
+ String16 descriptionForEntry(v8::Local<v8::Context> context,
+                              v8::Local<v8::Object> object) {
+   v8::Isolate* isolate = v8::Isolate::GetCurrent();
+@@ -425,35 +487,13 @@ String16 descriptionForEntry(v8::Local<v8::Context> context,
+   v8::Local<v8::Value> tmp;
+   if (object->GetRealNamedProperty(context, toV8String(isolate, "key"))
+           .ToLocal(&tmp)) {
+-    auto wrapper = ValueMirror::create(context, tmp);
+-    if (wrapper) {
+-      std::unique_ptr<ObjectPreview> preview;
+-      int limit = 5;
+-      wrapper->buildEntryPreview(context, &limit, &limit, &preview);
+-      if (preview) {
+-        key = preview->getDescription(String16());
+-        if (preview->getType() == RemoteObject::TypeEnum::String) {
+-          key = String16::concat('\"', key, '\"');
+-        }
+-      }
+-    }
++    key = descriptionInEntry(context, tmp);
+   }
+ 
+   String16 value;
+   if (object->GetRealNamedProperty(context, toV8String(isolate, "value"))
+           .ToLocal(&tmp)) {
+-    auto wrapper = ValueMirror::create(context, tmp);
+-    if (wrapper) {
+-      std::unique_ptr<ObjectPreview> preview;
+-      int limit = 5;
+-      wrapper->buildEntryPreview(context, &limit, &limit, &preview);
+-      if (preview) {
+-        value = preview->getDescription(String16());
+-        if (preview->getType() == RemoteObject::TypeEnum::String) {
+-          value = String16::concat('\"', value, '\"');
+-        }
+-      }
+-    }
++    value = descriptionInEntry(context, tmp);
+   }
+ 
+   return key.length() ? ("{" + key + " => " + value + "}") : value;
+@@ -462,7 +502,7 @@ String16 descriptionForEntry(v8::Local<v8::Context> context,
  String16 descriptionForFunction(v8::Local<v8::Function> value) {
    v8::Isolate* isolate = v8::Isolate::GetCurrent();
    v8::Local<v8::String> description = v8::debug::GetFunctionDescription(value);
 -  return toProtocolString(isolate, description);
-+  return toProtocolString(isolate, description, textLimit(isolate));
++  return toldText(isolate, description);
  }
  
  String16 descriptionForPrivateMethodList(v8::Local<v8::Array> list) {
-@@ -1530,7 +1554,8 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
+@@ -922,8 +962,8 @@ class FunctionMirror final : public ValueMirrorBase {
+     } else {
+       *result = RemoteObject::create()
+                     .setType(RemoteObject::TypeEnum::Function)
+-                    .setClassName(toProtocolStringWithTypeCheck(
+-                        v8::Isolate::GetCurrent(), value->GetConstructorName()))
++                    .setClassName(toldText(v8::Isolate::GetCurrent(),
++                                           value->GetConstructorName()))
+                     .setDescription(descriptionForFunction(value))
+                     .build();
+     }
+@@ -1213,12 +1253,12 @@ class ObjectMirror final : public ValueMirrorBase {
+                     .setValue(std::move(protocolValue))
+                     .build();
+     } else {
+-      *result = RemoteObject::create()
+-                    .setType(RemoteObject::TypeEnum::Object)
+-                    .setClassName(
+-                        toProtocolString(isolate, value->GetConstructorName()))
+-                    .setDescription(m_description)
+-                    .build();
++      *result =
++          RemoteObject::create()
++              .setType(RemoteObject::TypeEnum::Object)
++              .setClassName(toldText(isolate, value->GetConstructorName()))
++              .setDescription(m_description)
++              .build();
+       if (m_hasSubtype) (*result)->setSubtype(m_subtype);
+       if (wrapOptions.mode == WrapMode::kPreview) {
+         std::unique_ptr<ObjectPreview> previewValue;
+@@ -1530,7 +1570,8 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
                                  v8::Local<v8::Object> object,
                                  bool ownProperties, bool accessorPropertiesOnly,
                                  bool nonIndexedPropertiesOnly,
@@ -1458,7 +1691,7 @@ index ac78cea..f65c2de 100644
    v8::Isolate* isolate = v8::Isolate::GetCurrent();
    v8::TryCatch tryCatch(isolate);
    v8::Local<v8::Set> set = v8::Set::New(isolate);
-@@ -1547,33 +1572,54 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
+@@ -1547,38 +1588,59 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
        object = value.As<v8::Object>();
      }
    }
@@ -1528,7 +1761,13 @@ index ac78cea..f65c2de 100644
  
      String16 name;
      std::unique_ptr<ValueMirror> symbolMirror;
-@@ -1636,8 +1682,10 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
+     if (v8Name->IsString()) {
+-      name = toProtocolString(isolate, v8Name.As<v8::String>());
++      name = toldText(isolate, v8Name);
+     } else {
+       v8::Local<v8::Symbol> symbol = v8Name.As<v8::Symbol>();
+       name = descriptionForSymbol(context, symbol);
+@@ -1636,8 +1698,10 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
              setterMirror = ValueMirror::create(context, descriptor.set);
            }
            isAccessorProperty = getterMirror || setterMirror;
@@ -1541,7 +1780,7 @@ index ac78cea..f65c2de 100644
                !doesAttributeHaveObservableSideEffectOnGet(context, object,
                                                            v8Name)) {
              v8::TryCatch tryCatchFunction(isolate);
-@@ -1682,7 +1730,7 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
+@@ -1682,7 +1746,7 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
  // static
  void ValueMirror::getInternalProperties(
      v8::Local<v8::Context> context, v8::Local<v8::Object> object,
@@ -1550,7 +1789,7 @@ index ac78cea..f65c2de 100644
    v8::Isolate* isolate = v8::Isolate::GetCurrent();
    v8::MicrotasksScope microtasksScope(context,
                                        v8::MicrotasksScope::kDoNotRunMicrotasks);
-@@ -1711,7 +1759,8 @@ void ValueMirror::getInternalProperties(
+@@ -1711,7 +1775,8 @@ void ValueMirror::getInternalProperties(
        static_cast<V8InspectorImpl*>(v8::debug::GetInspector(isolate))
            ->debugger();
    v8::Local<v8::Array> properties;
@@ -1560,7 +1799,7 @@ index ac78cea..f65c2de 100644
      for (uint32_t i = 0; i < properties->Length(); i += 2) {
        v8::Local<v8::Value> name;
        if (!properties->Get(context, i).ToLocal(&name) || !name->IsString()) {
-@@ -1731,6 +1780,29 @@ void ValueMirror::getInternalProperties(
+@@ -1731,6 +1796,29 @@ void ValueMirror::getInternalProperties(
        }
      }
    }
@@ -1660,10 +1899,10 @@ index 35267c9..7936ed2 100644
    CurrentHost current(&host);
 diff --git a/test/cctest/test-reb-inspector-pages.cc b/test/cctest/test-reb-inspector-pages.cc
 new file mode 100644
-index 0000000..b6f3523
+index 0000000..1dc115e
 --- /dev/null
 +++ b/test/cctest/test-reb-inspector-pages.cc
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,849 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1673,7 +1912,9 @@ index 0000000..b6f3523
 +// asks for: an object read in pages, texts cut before they are copied, and a
 +// breakpoint condition that cannot work named instead of swallowed.
 +
++#include <algorithm>
 +#include <functional>
++#include <limits>
 +#include <set>
 +#include <string>
 +#include <vector>
@@ -1813,6 +2054,38 @@ index 0000000..b6f3523
 +            ->Run(context_));
 +  }
 +
++  // Runs a script in another page of this isolate, which this session does not
++  // debug. It calls `middle()` where `middle` is to run.
++  void RunElsewhere(const std::string& source, std::function<void()> middle) {
++    if (elsewhere_.IsEmpty()) {
++      elsewhere_ = v8::Context::New(isolate_);
++      inspector_->contextCreated(
++          v8_inspector::V8ContextInfo(elsewhere_, 2, StringView()));
++    }
++    middle_ = std::move(middle);
++    v8::Context::Scope scope(elsewhere_);
++    v8::Local<v8::Function> call =
++        v8::Function::New(
++            elsewhere_,
++            [](const v8::FunctionCallbackInfo<v8::Value>& info) {
++              static_cast<Session*>(info.Data().As<v8::External>()->Value(
++                                        v8::kExternalPointerTypeTagDefault))
++                  ->middle_();
++            },
++            v8::External::New(isolate_, this,
++                              v8::kExternalPointerTypeTagDefault))
++            .ToLocalChecked();
++    elsewhere_->Global()
++        ->Set(elsewhere_, v8::String::NewFromUtf8Literal(isolate_, "middle"),
++              call)
++        .Check();
++    v8::Local<v8::String> text =
++        v8::String::NewFromUtf8(isolate_, source.c_str()).ToLocalChecked();
++    USE(v8::Script::Compile(elsewhere_, text)
++            .ToLocalChecked()
++            ->Run(elsewhere_));
++  }
++
 +  static std::string Quote(const std::string& text) {
 +    std::string quoted = "\"";
 +    for (const char c : text) {
@@ -1866,6 +2139,8 @@ index 0000000..b6f3523
 +  v8::HandleScope scope_;
 +  v8::Local<v8::Context> context_;
 +  v8::Context::Scope context_scope_;
++  v8::Local<v8::Context> elsewhere_;
++  std::function<void()> middle_;
 +  std::unique_ptr<V8Inspector> inspector_;
 +  std::unique_ptr<v8_inspector::V8InspectorSession> session_;
 +  std::string answer_;
@@ -1998,9 +2273,9 @@ index 0000000..b6f3523
 +// when that takes longer than an answer may.
 +TEST(RebInspectorPageCostIsPrinted) {
 +#ifdef USE_SIMULATOR
-+  const std::string entries = "1000000";
++  const size_t entries = 1000000;
 +#else
-+  const std::string entries = "10000000";
++  const size_t entries = 10000000;
 +#endif
 +  Session session;
 +  for (const std::string& expression : std::vector<std::string>{
@@ -2008,11 +2283,13 @@ index 0000000..b6f3523
 +           "(n=>new Array(n).fill(1))",
 +           "(n=>{const a=new Array(n).fill(1);delete a[7];return a})",
 +           "(n=>{const o={};for(let i=0;i<n/10;++i)o['k'+i]=i;return o})"}) {
-+    const std::string object = session.Object(expression + "(" + entries + ")");
++    const std::string object =
++        session.Object(expression + "(" + std::to_string(entries) + ")");
 +    v8::base::ElapsedTimer timer;
 +    timer.Start();
-+    const std::string page = session.Page(object, 500000, 64);
-+    printf("REB_PAGE_COST n=%s page_ms=%.1f %s\n", entries.c_str(),
++    // The middle of the last object, which has a tenth of the rows.
++    const std::string page = session.Page(object, entries / 20, 64);
++    printf("REB_PAGE_COST n=%zu page_ms=%.1f %s\n", entries,
 +           timer.Elapsed().InMillisecondsF(), expression.c_str());
 +    fflush(stdout);
 +    CHECK_LE(64, Names(page).size());
@@ -2042,7 +2319,10 @@ index 0000000..b6f3523
 +  }
 +}
 +
-+// A text of any size costs what is told of it.
++// A session with a text limit is told the beginning of a text, and pays for
++// that beginning alone wherever the text stands. Two are still read whole: the
++// `stack` of an error once the page has read it, where the frames begin after
++// the message, and a BigInt, whose digits V8 has to make.
 +TEST(RebInspectorCutsTexts) {
 +  Session session;
 +  session.Send("Runtime.setMaxTextLength", "{\"maxLength\":100}");
@@ -2062,6 +2342,36 @@ index 0000000..b6f3523
 +  CHECK_NE(std::string::npos, page.find("\"value\":{\"type\":\"undefined\"}"));
 +  CHECK_NE(std::string::npos,
 +           page.find("\"value\":{\"type\":\"boolean\",\"value\":true}"));
++
++  // An entry is cut as the one text it is.
++  const std::string entry = session.Page(
++      session.Object("new Map([['k','v'.repeat(5000)]])"), 0, 1000);
++  CHECK_NE(std::string::npos,
++           entry.find("\"{\\\"k\\\" => \\\"" + std::string(91, 'v') + "\""));
++
++  // The first read of a text makes it flat, which is V8's own work.
++  double cost = 0;
++  for (const char* expression :
++       {"new Map([['k'.repeat(6e7),'v'.repeat(6e7)]])",
++        "new Set(['k'.repeat(6e7)])", "({s:Symbol('s'.repeat(6e7))})",
++        "({[Symbol('s'.repeat(6e7))]:1})", "({['s'.repeat(6e7)]:1})",
++        "({o:{[Symbol.toStringTag]:'t'.repeat(6e7)}})",
++        // Nor is what a key or a value has read for the text of its entry.
++        "new Map([[new Array(5000000).fill(1),1]])"}) {
++    const std::string long_text = session.Object(expression);
++    double fastest = std::numeric_limits<double>::max();
++    for (int i = 0; i < 3; ++i) {
++      v8::base::ElapsedTimer timer;
++      timer.Start();
++      CHECK_GT(5000, session.Page(long_text, 0, 1000).size());
++      fastest = std::min(fastest, timer.Elapsed().InMillisecondsF());
++    }
++    printf("REB_TEXT_COST ms=%.1f %s\n", fastest, expression);
++    cost += fastest;
++  }
++  // Copied whole these take well over a second, and cut less than one
++  // millisecond.
++  CHECK_GT(300, cost);
 +
 +  // The stop message as well: the name of a function and what was thrown.
 +  session.Send("Debugger.setPauseOnExceptions", "{\"state\":\"all\"}");
@@ -2130,6 +2440,10 @@ index 0000000..b6f3523
 +      "const kept=made();"
 +      "const text=Object.defineProperty(made(),'stack',{value:'s\\n    at K'});"
 +      "const byStack=own(made(),'name',stackOf);"
++      "const odd=Object.assign(new RangeError('r'),{message:5,name:{toString(){"
++      "calls.push('text')}}});"
++      "const bare=Object.assign(new EvalError('e'),{message:undefined,"
++      "name:undefined});"
 +      "const args=(function(){return arguments})(1,2);"
 +      "own(args,'length',()=>{calls.push('length')});"
 +      "own(Object.prototype,'value',function(){calls.push('value');return 3});"
@@ -2142,7 +2456,7 @@ index 0000000..b6f3523
 +      session.Object(
 +          "({a:kept,b:new Named('n'),c:new Quiet(),d:proxied,e:shown,f:early,"
 +          "g:text,h:byStack,i:new HostError(),j:args,"
-+          "k:new Map([[kept,new Named('m')]])})"),
++          "k:new Map([[kept,new Named('m')]]),l:odd,m:bare})"),
 +      0, 100);
 +  const std::string entry =
 +      session.Page(session.Object("new Map([[kept,new Named('m')]])"), 0, 100);
@@ -2160,6 +2474,10 @@ index 0000000..b6f3523
 +  says("\"Quiet: [message not read]\\n    at ");
 +  says("[name not read]: [message not read]\\n    at made ");
 +  says("\"TypeError [name not read]: told\\n    at made ");
++  // What is stored there and is no string is a part that was not read as well.
++  // Nothing is stored where undefined is.
++  says("\"RangeError [name not read]: [message not read]\\n    at ");
++  says("\"EvalError\\n    at ");
 +  says("\"NotFoundError\"");
 +  // What the page stored under `stack` is a row like any other.
 +  says("\"value\":\"s\\n    at K\"");
@@ -2182,7 +2500,7 @@ index 0000000..b6f3523
 +  // A session without a limit is answered as ever, and that runs the page.
 +  session.Send("Runtime.setMaxTextLength", "{\"maxLength\":0}");
 +  const std::string whole =
-+      session.Page(session.Object("[made(),new Named('n')]"), 0, 100);
++      session.Page(session.Object("[made(),new Named('n'),odd]"), 0, 100);
 +  CHECK_EQ(std::string::npos, whole.find("not read"));
 +  CHECK_EQ("true", session.Value("calls.length>1"));
 +}
@@ -2377,4 +2695,60 @@ index 0000000..b6f3523
 +  session.events.clear();
 +  session.Run("run()");
 +  CHECK(failures().empty());
++}
++
++// A pause that waits can be taken back, whatever ran in the isolate since, and
++// the breakpoints stay.
++TEST(RebInspectorTakesAWaitingPauseBack) {
++  const std::string calls = "function f() { let a = 1; return a; } f(); f();";
++  const std::string elsewhere =
++      "function g() { let a = 1; return a; } middle(); g(); g();";
++  Session session;
++  std::vector<std::string> stops;
++  session.on_pause = [&](const std::string& message) {
++    stops.push_back(message);
++    CHECK_NE(std::string::npos,
++             session.Send("Debugger.cancelPause", "{}").find("not paused"));
++    session.Send("Debugger.resume", "{}");
++  };
++  session.Send("Debugger.setBreakpointByUrl",
++               "{\"url\":\"http://owned/a.js\",\"lineNumber\":1}");
++  const auto pause = [&] { session.Send("Debugger.pause", "{}"); };
++  const auto cancel = [&] {
++    const std::string answer = session.Send("Debugger.cancelPause", "{}");
++    CHECK_NE(std::string::npos, answer.find("\"result\":{}"));
++  };
++
++  // The request works, so that taking it back is what stops nothing below.
++  pause();
++  session.Run(calls);
++  CHECK_EQ(1, stops.size());
++  pause();
++  session.RunElsewhere(elsewhere, [] {});
++  CHECK_EQ(1, stops.size());
++  session.Run(calls);
++  CHECK_EQ(2, stops.size());
++
++  // Nothing ran since.
++  pause();
++  pause();
++  cancel();
++  session.Run(calls);
++  // Another page ran since.
++  pause();
++  session.RunElsewhere(elsewhere, [] {});
++  cancel();
++  session.Run(calls);
++  // The request came in the middle of another page's script.
++  session.RunElsewhere(elsewhere, pause);
++  cancel();
++  session.Run(calls);
++  // Nothing was asked for.
++  cancel();
++  session.Run(calls);
++  CHECK_EQ(2, stops.size());
++
++  session.Run("\nfunction h() { return 1; } h();");
++  CHECK_EQ(3, stops.size());
++  CHECK_EQ(std::string::npos, stops.back().find("\"hitBreakpoints\":[]"));
 +}

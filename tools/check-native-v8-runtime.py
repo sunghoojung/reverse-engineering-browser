@@ -157,6 +157,7 @@ TEST_NAMES = [
     "test-reb-inspector-pages/RebInspectorStopsAtAnErrorThatNeverEnds",
     "test-reb-inspector-pages/RebInspectorNamesAnExportThatHasNotRun",
     "test-reb-inspector-pages/RebInspectorNamesConditionsThatCannotWork",
+    "test-reb-inspector-pages/RebInspectorTakesAWaitingPauseBack",
     "test-reb-inspector-pages/RebInspectorReadsWasmLocalsWithoutThePage",
     "test-reb-recording-cost/RebCloneHasNoHashOfItsSource",
     "test-reb-recording-cost/RebCloneOfAHashedObjectIsTheSameToAPage",

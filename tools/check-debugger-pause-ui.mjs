@@ -392,6 +392,12 @@ function paused(overrides = {}) {
     lease: null, pause_pending: true, document: {target_id: '23', frame: 'child'}})});
   assert(waiting.textContent.includes('running; stops at this document’s next JavaScript'));
   assert(buttonNamed(waiting, 'Pause').disabled);
+  // It can be taken back, which names no lease because nothing has stopped.
+  sent.length = 0;
+  buttonNamed(waiting, 'Cancel pause').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent, [{action: 'resume', target_id: '23'}]);
+  assert.equal(buttonNamed(body, 'Cancel pause'), undefined, 'nothing to take back while the page is stopped');
 }
 
 // Adding a breakpoint: the form checks what it can before anything is sent,

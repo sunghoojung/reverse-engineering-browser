@@ -33,9 +33,9 @@ bool World::MayRun(const Queue queue) const {
     case Queue::kObserver:
       return !observer_held;
     case Queue::kPage:
-      return page_paused == 0 && !renderer_blocked;
+      return page_paused == 0 && page_running == 0 && !renderer_blocked;
     case Queue::kInspector:
-      return !renderer_blocked;
+      return (page_running == 0 || page_paused != 0) && !renderer_blocked;
     default:
       return true;
   }

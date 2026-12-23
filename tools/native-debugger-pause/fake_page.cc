@@ -56,9 +56,18 @@ class Poster final : public blink::WebNativeDebuggerPoster {
  public:
   explicit Poster(std::shared_ptr<InspectorRunner> runner) : runner_(std::move(runner)) {}
 
-  bool Post(bool, base::OnceClosure task) override {
+  // InspectorTaskRunner::AppendTask and AppendTaskDontInterrupt.
+  bool Post(const bool interrupt, base::OnceClosure task) override {
     if (runner_->disposed) {
       return false;
+    }
+    if (interrupt) {
+      runner_->interrupting.push_back(std::move(task));
+      World::Get().Post(
+          Queue::kInspector,
+          base::BindOnce([](std::shared_ptr<InspectorRunner> runner) { runner->RunNext(); },
+                         runner_));
+      return true;
     }
     World::Get().Post(Queue::kInspector,
                       base::BindOnce(
@@ -77,6 +86,18 @@ class Poster final : public blink::WebNativeDebuggerPoster {
 };
 
 }  // namespace
+
+void InspectorRunner::RunNext() {
+  if (interrupting.empty()) {
+    return;
+  }
+  base::OnceClosure next = std::move(interrupting.front());
+  interrupting.pop_front();
+  // A disposed runner destroys what it still holds.
+  if (!disposed) {
+    std::move(next).Run();
+  }
+}
 
 Page::Page() = default;
 
@@ -121,7 +142,9 @@ void Page::Stop(Frame& at, const std::string_view params) {
   // V8 enters the loop whatever the notification did, so a request to leave it
   // that was made before this line is lost.
   quit_ = false;
+  in_stop_ = true;
   World::Get().RunUntil([this] { return quit_ || dead; }, "the stopped page was let go");
+  in_stop_ = false;
   blink::WebLocalFrame::current_context = outer;
   if (!dead) {
     Tell("Debugger.resumed", "{}");
@@ -129,9 +152,26 @@ void Page::Stop(Frame& at, const std::string_view params) {
 }
 
 void Page::RunStatement(Frame& at) {
+  ++statements;
   if (std::exchange(pause_requested, false)) {
     Stop(at, R"({"reason":"other","callFrames":[]})");
   }
+}
+
+void Page::RunScript(Frame& at, const std::function<bool()>& ended) {
+  blink::WebLocalFrame* const outer = std::exchange(blink::WebLocalFrame::current_context, &at.web);
+  ++World::Get().page_running;
+  World::Get().RunUntil(
+      [&] {
+        while (!runner_->interrupting.empty()) {
+          runner_->RunNext();
+        }
+        RunStatement(at);
+        return dead || ended();
+      },
+      "the script ended");
+  --World::Get().page_running;
+  blink::WebLocalFrame::current_context = outer;
 }
 
 void Page::Continue() {
@@ -161,7 +201,15 @@ std::string Page::Answer(const std::string& method, const base::DictValue& param
     return R"("result":{})";
   }
   if (method == "Debugger.pause") {
-    pause_requested = true;
+    // V8 takes no pause while it is in one, not even after it was let go.
+    pause_requested = pause_requested || !in_stop_;
+    return R"("result":{})";
+  }
+  if (method == "Debugger.cancelPause") {
+    if (in_stop_) {
+      return R"("error":{"code":-32000,"message":"Can only perform operation while not paused."})";
+    }
+    pause_requested = false;
     return R"("result":{})";
   }
   if (const auto found = answers.find(method); found != answers.end()) {

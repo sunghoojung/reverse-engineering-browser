@@ -48,6 +48,9 @@ class World {
 
   // The page stopped in the debugger: its own tasks wait.
   int page_paused = 0;
+  // A script of the page is running: every task of its thread waits, but for
+  // what the loop of a stop inside that script runs.
+  int page_running = 0;
   // The renderer's main thread is inside a native call or a dialog: nothing of
   // it runs, the inspector's tasks included.
   bool renderer_blocked = false;

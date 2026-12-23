@@ -355,6 +355,37 @@ async fn stepping_and_resume_run_the_page_on() {
 }
 
 #[tokio::test]
+async fn a_waiting_pause_is_taken_back_and_nothing_else_changes() {
+    let peer = Peer::spawn(Engine::new()).unwrap();
+    let server = Server::start(Some(peer.socket())).await;
+    select(&server).await;
+    let breakpoint = conditional_breakpoint(&server).await;
+    let resume = command(json!({"action": "resume"}));
+    let (_, nothing) = server.post(&resume).await;
+    assert_eq!(nothing["status"], "not_paused");
+
+    let pause = command(json!({"action": "pause", "confirm_pause": true}));
+    assert_eq!(server.post(&pause).await.1["status"], "ok");
+    assert_eq!(server.state().await["pause_pending"], true);
+    let (status, taken) = server.post(&resume).await;
+    assert_eq!(status, 200, "{taken}");
+    assert_eq!(taken["status"], "ok");
+    assert_eq!(taken["resumed"], false, "the page never stopped");
+    assert_eq!(
+        taken["reason"],
+        "The waiting pause was taken back. The page had not stopped."
+    );
+    let state = server.state().await;
+    assert_eq!(state["pause_pending"], false);
+    assert_eq!(state["document"]["target_id"], target());
+    assert_eq!(state["breakpoints"][0]["breakpoint_id"], breakpoint);
+
+    // Only `resume` may leave the lease out.
+    let step = command(json!({"action": "step_over"}));
+    assert_eq!(server.post(&step).await.0, 400);
+}
+
+#[tokio::test]
 async fn navigation_clears_the_authorization_and_the_old_generation_is_gone() {
     let peer = Peer::spawn(Engine::new()).unwrap();
     let server = Server::start(Some(peer.socket())).await;

@@ -1095,7 +1095,7 @@ property from a `private` field and from `internal` content, such as the
 `[[Entries]]` of a Map. `kind: unavailable` is a variable V8 kept no value for,
 which is not `undefined`. Reading runs nothing of the page: `kind: accessor` is a
 getter nobody called, and an Error says `[message not read]` where a getter or a
-Proxy holds the message. Ask for either with `evaluate_on_frame`, which does run
+Proxy holds the message or it is no string. Ask for either with `evaluate_on_frame`, which does run
 page code.
 
 A step returns no pause: read the state again for where it landed and the
@@ -1113,11 +1113,15 @@ was removed, so select a current id from `get_native_console`;
 `not_authorized` names a document other than the selected one; and
 `last_clear: idle` follows five minutes without a command.
 `replaced_document` names the document whose selection yours ended.
-`renderer: not_answering` means the page runs a long task or shows a dialog, and
-the rest of the state is what the browser was last told; answer the dialog with
-`browser_action`. A `pause` waits for the selected document: a stop in another
+`renderer: not_answering` means the page is in a long native call or shows a
+dialog, and the rest of the state is what the browser was last told; answer the
+dialog with `browser_action`. A script that runs for long is no such page:
+commands interrupt it. A `pause` waits for the selected document: a stop in another
 document of the same process is ended at once and the request made again, and
 `pause_pending` stays true until the selected one runs JavaScript and stops.
+Until then each script of a busy document beside it is stopped once and let go,
+so take a pause that does not come back with `resume` and no `lease_id`: the
+breakpoints stay.
 With quiet mode on, as it is by default, the page's own `debugger;` never stops
 it; start with `"quiet": false` to let it.
 

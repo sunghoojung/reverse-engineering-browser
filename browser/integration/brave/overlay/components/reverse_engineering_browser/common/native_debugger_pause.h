@@ -352,7 +352,9 @@ static_assert(offsetof(NativeDebuggerPauseReply, payload_size) == 20);
          operation == NativeDebuggerPauseOperation::kGetProperties;
 }
 
-// A command that needs the current pause and the lease the caller named.
+// A command that needs the current pause and the lease the caller named. A
+// `kResume` with no lease, 0 in the header, is the one exception: it takes back
+// a pause that was asked for and has not stopped the page.
 [[nodiscard]] constexpr bool NativeDebuggerPauseNeedsLease(
     const NativeDebuggerPauseOperation operation) noexcept {
   switch (operation) {

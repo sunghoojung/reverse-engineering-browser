@@ -165,6 +165,9 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
   // The browser's expire-lease and release-idle operations, which never
   // cross the socket.
   Result RunDeadline(NativeDebuggerPauseOperation operation, std::uint64_t lease_id);
+  // A `resume` that names no lease: there is no stop to name, only a pause that
+  // was asked for and has not stopped the page. Breakpoints stay.
+  Result TakePauseBack(std::string_view action);
   Result EndLease(std::uint64_t lease_id, bool deadline);
   Result Evaluate(std::uint64_t lease_id, const base::DictValue& command);
   Result Properties(std::uint64_t lease_id, const base::DictValue& command);

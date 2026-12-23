@@ -630,7 +630,9 @@ dimmed when a read fails. Other sessions never show it.
   (**None**, **Uncaught**, **All**), **Pause**, **Release document**, the
   lease countdown while paused, and **Resume**, **Step over**, **Step into**
   and **Step out**. A Pause aimed at an iframe says it stops the next
-  JavaScript the renderer runs, which is often another document's.
+  JavaScript the renderer runs, which is often another document's. While a
+  Pause waits for its document, **Cancel pause** takes it back and keeps the
+  breakpoints.
 - **Breakpoints** lists the armed breakpoints with their hits and adds one
   from a form: script id, line, column, and **Line**, **Conditional** or
   **Logpoint** with its text (at most 1,024 UTF-8 bytes). A logpoint never

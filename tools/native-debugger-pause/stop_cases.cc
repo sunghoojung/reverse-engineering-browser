@@ -5,6 +5,7 @@
 
 // Stops, breakpoints and deadlines: that a page is never held without the
 // state saying so, and that every refusal says why.
+#include <atomic>
 #include <chrono>
 #include <string>
 
@@ -15,6 +16,7 @@ namespace stand_in {
 namespace {
 
 constexpr char kPlainStop[] = R"({"reason":"exception","callFrames":[{"callFrameId":"f0"}]})";
+constexpr char kPause[] = R"({"action":"pause","confirm_pause":true})";
 
 void CheckHeldAndLetGo(Tab& tab) {
   Check(tab.StoppedState().arrived, "a state of a stopped page");
@@ -153,8 +155,7 @@ void StateOfAStoppedPageThatDoesNotAnswer(Tab& tab) {
 void CommandThatComesTooLate(Tab& tab) {
   tab.Select(Tab::kTop);
   tab.Do([] { World::Get().renderer_blocked = true; });
-  const Reply late =
-      tab.Ask(Operation::kPause, Tab::kTop, 0, R"({"action":"pause","confirm_pause":true})");
+  const Reply late = tab.Ask(Operation::kPause, Tab::kTop, 0, kPause);
   Check(!late.arrived, "no answer made up for a command that did not run in time");
   tab.Do([] { World::Get().renderer_blocked = false; });
   tab.Settle();
@@ -163,8 +164,7 @@ void CommandThatComesTooLate(Tab& tab) {
 
 void PauseIsNotUsedUpByAnotherDocument(Tab& tab) {
   tab.Select(Tab::kTop);
-  const Reply reply =
-      tab.Ask(Operation::kPause, Tab::kTop, 0, R"({"action":"pause","confirm_pause":true})");
+  const Reply reply = tab.Ask(Operation::kPause, Tab::kTop, 0, kPause);
   CheckWord(reply, "status", "ok");
   Check(tab.State().Is("pause_pending", true), "a pause that is still to come");
   for (int round = 0; round < 3; ++round) {
@@ -177,6 +177,135 @@ void PauseIsNotUsedUpByAnotherDocument(Tab& tab) {
   const Reply state = tab.StoppedState();
   CheckWord(state, "pause.reason", "pause");
   Check(state.Is("pause_pending", false), "a pause that came");
+  tab.Resume(Tab::kTop);
+}
+
+// A script of `at` that runs until the case ends it.
+class LongScript {
+ public:
+  LongScript(Tab& tab, Frame& at) : tab_(tab) {
+    tab_.Script([this, &at] { tab_.page.RunScript(at, [this] { return over_.load(); }); });
+    RunOn();
+  }
+  void RunOn() {
+    std::size_t from = 0;
+    tab_.Do([&] { from = tab_.page.statements; });
+    tab_.Eventually([&] { return !tab_.page.stopped && tab_.page.statements > from + 100; },
+                    "the script went on");
+  }
+  void End() {
+    over_ = true;
+    tab_.Eventually([] { return World::Get().page_running == 0; }, "the script ended");
+  }
+
+ private:
+  Tab& tab_;
+  std::atomic<bool> over_ = false;
+};
+
+// The thread is in the middle of a script, so a command reaches it by an
+// interrupt or not at all.
+void CommandsInTheMiddleOfAScript(Tab& tab) {
+  tab.Select(Tab::kTop);
+  LongScript script(tab, *tab.top);
+  const Reply set = tab.Ask(Operation::kSetBreakpoint, Tab::kTop, 0,
+                            R"({"action":"set_breakpoint","script_id":7,"line":3,"column":0,
+                               "confirm_pause":true})");
+  CheckWord(set, "status", "ok");
+  const Reply state = tab.State();
+  CheckWord(state, "renderer", "answering");
+  Check(state.Is("paused", false) && state.Number("breakpoints.0.line") == 3,
+        "a running page and its breakpoint");
+  CheckWord(tab.Ask(Operation::kPause, Tab::kTop, 0, kPause), "status", "ok");
+  // It stops right there, not after the script.
+  CheckWord(tab.StoppedState(), "pause.reason", "pause");
+  tab.Resume(Tab::kTop);
+  script.RunOn();
+  const Reply release =
+      tab.Ask(Operation::kReleaseDocument, Tab::kTop, 0, R"({"action":"release_document"})");
+  CheckWord(release, "status", "ok");
+  script.RunOn();
+  Check(tab.State().Null("document"), "no document");
+  script.End();
+}
+
+// The pause lands in the middle of another document's script. That script is
+// stopped once, not at each of its statements, and the pause still comes.
+void PauseInTheMiddleOfAnotherScript(Tab& tab) {
+  tab.Select(Tab::kTop);
+  LongScript script(tab, *tab.child);
+  CheckWord(tab.Ask(Operation::kPause, Tab::kTop, 0, kPause), "status", "ok");
+  tab.Eventually([&] { return tab.page.Count("Debugger.resume") != 0 && !tab.page.stopped; },
+                 "the other document runs again");
+  script.RunOn();
+  Check(tab.State().Is("pause_pending", true), "a pause that is still to come");
+  tab.Do([&] {
+    Check(tab.page.Count("Debugger.resume") == 1, "one stop of one script");
+    Check(!tab.page.pause_requested, "nothing asked for again inside that script");
+  });
+  script.End();
+  tab.Eventually([&] { return tab.page.pause_requested; }, "the pause is asked for again");
+  tab.Script([&] { tab.page.RunStatement(*tab.top); });
+  CheckWord(tab.StoppedState(), "pause.reason", "pause");
+  tab.Resume(Tab::kTop);
+}
+
+Reply TakeBack(Tab& tab) {
+  return tab.Ask(Operation::kResume, Tab::kTop, 0, R"({"action":"resume"})");
+}
+
+void PauseTakenBack(Tab& tab) {
+  tab.Select(Tab::kTop);
+  CheckWord(tab.Ask(Operation::kSetBreakpoint, Tab::kTop, 0,
+                    R"({"action":"set_breakpoint","script_id":7,"line":3,"column":0,
+                       "confirm_pause":true})"),
+            "status", "ok");
+  const Reply nothing = TakeBack(tab);
+  CheckWord(nothing, "status", "not_paused");
+  CheckWord(nothing, "reason", "The page is not paused, and no pause is waiting.");
+
+  CheckWord(tab.Ask(Operation::kPause, Tab::kTop, 0, kPause), "status", "ok");
+  // A lease names a stop, so the end of an old one takes nothing back.
+  const Reply old = tab.Ask(Operation::kResume, Tab::kTop, 7, R"({"action":"resume"})");
+  CheckWord(old, "status", "not_paused");
+  Check(old.Word("reason").find("without a lease_id") != std::string::npos, "what does");
+  Check(tab.State().Is("pause_pending", true), "a pause that is still to come");
+  const Reply taken = TakeBack(tab);
+  CheckWord(taken, "status", "ok");
+  Check(!taken.resumed && !taken.paused, "a page that ran all the time");
+  CheckWord(taken, "reason", "The waiting pause was taken back. The page had not stopped.");
+  const Reply state = tab.State();
+  Check(state.Is("pause_pending", false), "no pause to come");
+  Check(state.Number("breakpoints.0.line") == 3, "the breakpoint is still there");
+  tab.Do([&] {
+    tab.page.RunStatement(*tab.child);
+    tab.page.RunStatement(*tab.top);
+    Check(tab.page.Count("Debugger.resume") == 0, "a page that nothing stopped");
+  });
+
+  // Another document used the request up, and its stop has not ended yet.
+  CheckWord(tab.Ask(Operation::kPause, Tab::kTop, 0, kPause), "status", "ok");
+  tab.Do([] { World::Get().renderer_blocked = true; });
+  std::future<Reply> late = tab.AskSoon(Operation::kResume, Tab::kTop, 0, R"({"action":"resume"})");
+  tab.Eventually([] { return World::Get().Waiting(Queue::kInspector) != 0; },
+                 "the command reached the renderer");
+  tab.Do([&] {
+    World::Get().renderer_blocked = false;
+    tab.page.pause_requested = false;
+    tab.page.Stop(*tab.child, R"({"reason":"step","callFrames":[]})");
+  });
+  CheckWord(late.get(), "status", "ok");
+  tab.Settle();
+  tab.Do([&] {
+    Check(!tab.page.pause_requested && tab.page.Count("Debugger.stepOut") == 0,
+          "nothing that goes on looking for the selected document");
+  });
+
+  tab.StopAt(*tab.top, kPlainStop);
+  tab.StoppedState();
+  const Reply stopped = TakeBack(tab);
+  CheckWord(stopped, "status", "stale_lease");
+  Check(stopped.paused, "a stop that only its lease ends");
   tab.Resume(Tab::kTop);
 }
 
@@ -307,14 +436,12 @@ void RefusalsSayWhy(Tab& tab) {
     Check(!reply.resumed && reply.Word("reason").size() > 10 && reply.Word("reason") != "(no text)",
           "a refusal that says why");
   };
-  refused(tab.Ask(Operation::kPause, Tab::kTop, 0, R"({"action":"pause","confirm_pause":true})"),
-          "not_authorized");
+  refused(tab.Ask(Operation::kPause, Tab::kTop, 0, kPause), "not_authorized");
   refused(tab.Ask(Operation::kSelectDocument, 999, 0,
                   R"({"action":"select_document","confirm_pause":true})"),
           "stale_document");
   tab.Select(Tab::kTop);
-  refused(tab.Ask(Operation::kPause, Tab::kChild, 0, R"({"action":"pause","confirm_pause":true})"),
-          "not_authorized");
+  refused(tab.Ask(Operation::kPause, Tab::kChild, 0, kPause), "not_authorized");
   refused(tab.Ask(Operation::kPause, Tab::kTop, 0, R"({"action":"pause"})"), "invalid_input");
   refused(tab.Ask(Operation::kPause, Tab::kTop, 0, "{"), "malformed");
   refused(tab.Ask(Operation::kResume, Tab::kTop, 1, R"({"action":"resume"})"), "not_paused");
@@ -356,6 +483,9 @@ void AddStopCases(std::vector<Case>& cases) {
        {"the state of a stopped page that does not answer", StateOfAStoppedPageThatDoesNotAnswer},
        {"a command that comes too late", CommandThatComesTooLate},
        {"a pause is not used up by another document", PauseIsNotUsedUpByAnotherDocument},
+       {"commands in the middle of a script", CommandsInTheMiddleOfAScript},
+       {"a pause in the middle of another script", PauseInTheMiddleOfAnotherScript},
+       {"a pause that is taken back", PauseTakenBack},
        {"a step through another document", StepThroughAnotherDocument},
        {"a release of a stop in another document", ReleaseOfAStopElsewhere},
        {"a lease that runs out", LeaseRunsOut},

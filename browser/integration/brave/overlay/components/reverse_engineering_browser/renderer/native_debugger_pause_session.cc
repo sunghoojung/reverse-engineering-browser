@@ -536,7 +536,11 @@ bool NativeDebuggerPauseSession::HoldsLease(const std::uint64_t lease_id,
                                             const std::string_view action,
                                             Result& refusal) {
   if (!paused_) {
-    refusal = Refuse(Status::kNotPaused, action, "The page is not paused.");
+    refusal =
+        Refuse(Status::kNotPaused, action,
+               pause_requested_ ? "The page is not paused. A pause is waiting: resume without "
+                                  "a lease_id takes it back."
+                                : "The page is not paused.");
     return false;
   }
   if (lease_id != lease_) {
@@ -850,17 +854,43 @@ NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::Step(
     const NativeDebuggerPauseOperation operation,
     const std::uint64_t lease_id) {
   const char* const action = NativeDebuggerPauseOperationName(operation);
+  const bool resume = operation == NativeDebuggerPauseOperation::kResume;
+  if (resume && lease_id == 0) {
+    return TakePauseBack(action);
+  }
   Result refusal;
   if (!HoldsLease(lease_id, action, refusal)) {
     return refusal;
   }
-  const bool resume = operation == NativeDebuggerPauseOperation::kResume;
   EndStop(resume                                                 ? "Debugger.resume"
           : operation == NativeDebuggerPauseOperation::kStepOver ? "Debugger.stepOver"
           : operation == NativeDebuggerPauseOperation::kStepInto ? "Debugger.stepInto"
                                                                  : "Debugger.stepOut",
           resume ? kNativeDebuggerPauseEndResume : kNativeDebuggerPauseEndStep, "released");
   return Reply(Status::kOk, action, true, base::DictValue());
+}
+
+NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::TakePauseBack(
+    const std::string_view action) {
+  if (paused_) {
+    // It stopped the page before this command came. That stop has a lease, and
+    // only its lease ends it.
+    return Refuse(Status::kStaleLease, action, "The page has stopped. Name the lease of the stop.");
+  }
+  if (!pause_requested_) {
+    return Refuse(Status::kNotPaused, action, "The page is not paused, and no pause is waiting.");
+  }
+  pause_requested_ = false;
+  // A stop in another document has used V8's request up, and ends as a stop
+  // nothing asked for.
+  foreign_.step = false;
+  if (foreign_.lease == 0) {
+    inspector_.Send("Debugger.cancelPause");
+  }
+  PushState();
+  base::DictValue extra;
+  extra.Set("reason", "The waiting pause was taken back. The page had not stopped.");
+  return Reply(Status::kOk, action, false, std::move(extra));
 }
 
 NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::EndLease(

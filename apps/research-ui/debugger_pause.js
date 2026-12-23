@@ -127,6 +127,13 @@ function pauseCommand(answer, action, extra = {}) {
   return body;
 }
 
+/* A resume that names no lease takes back a pause that has not stopped the
+ * page yet, and keeps the breakpoints. */
+function pauseTakeBack(answer) {
+  return answer?.document && answer.pause_pending && !answer.paused
+    ? {action: 'resume', target_id: answer.document.target_id} : null;
+}
+
 function pauseLeaseText(lease) {
   if (!lease) return 'no lease';
   if (lease.state === 'expired') return 'expired; the browser resumed the page';
@@ -432,6 +439,11 @@ function createDebuggerPause(hooks = {}) {
     const pauseNow = pauseCommand(answer, 'pause', {confirm_pause: true});
     controls.append(pauseButton('Pause', 'debugger-pause-control',
       () => { void send(pauseNow); }, frozen || paused || answer.pause_pending || !pauseNow));
+    const takeBack = pauseTakeBack(answer);
+    if (takeBack) {
+      controls.append(pauseButton('Cancel pause', 'debugger-pause-control',
+        () => { void send(takeBack); }, frozen));
+    }
     const release = pauseCommand(answer, 'release_document');
     controls.append(pauseButton('Release document', 'debugger-pause-control',
       () => { void send(release); }, frozen || !release));

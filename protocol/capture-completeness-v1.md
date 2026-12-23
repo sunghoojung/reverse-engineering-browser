@@ -56,7 +56,12 @@ A `count` is what the message says it is. Where that is not lost records the
 cause has a `unit`: a `named_gap` or `sample_policy_excluded` counts `records`,
 `sampling_windows` (the renderer names a Wasm sampling reason once per window,
 however many executions the window left out), `guest_adapter_configurations` or
-`evicted_answers`. A cause about a file of the session names it (`file` or
+`evicted_answers`. For windows of `br_table` or `call_indirect` the cause also
+has `stream_executions_left_out`: how many executions all windows of that stream
+refused, from its [overflow records](native-wasm-dispatch-v1.md#overflow-identities).
+Those name neither a reason nor, past a window's first 32, a site, so the number
+is of the stream and not of the reason or a site. It is a lower bound, and when no
+record holds one the message says so. A cause about a file of the session names it (`file` or
 `files`, paths in the session folder).
 
 ## The browser's end record: `capture_stream_end` (type 54)
@@ -194,7 +199,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/17`) folds each record
+remains refused. The event index (`reb-event-index-v1/18`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 

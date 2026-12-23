@@ -949,7 +949,9 @@ replace it. Each identity is written when the execution is seen. The omitted
 record is one cumulative snapshot of one window, written when that window
 closes: its second passes, `reset_wasm_sample_budgets`, or the configuration
 retires (the renderer emitter is replaced or cleared). If several omitted
-records exist for one window, the count is the maximum, not the sum. The count
+records exist for one window, the count is the maximum, not the sum: all of them
+carry the time of the admission that opened the window's count, and no other
+window's do, so a reader can add the windows of a session up. The count
 saturates at 2^32−1 and does not wrap; at that point the hook stops until the
 window's second has passed, and the next execution opens a new window. The
 portable tests do not reach saturation, which needs 2^32−1 refused executions

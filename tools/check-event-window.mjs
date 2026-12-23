@@ -502,11 +502,13 @@ console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, p
   // What the session's own policy left out is counted apart, with the overflow records it explains.
   const owner = {gaps: [{reason: 'native_wasm_dispatch_filtered', weight: 0n}, {reason: 'native_wasm_indirect_filtered', weight: 0n},
     {reason: 'native_wasm_indirect_budget_incomplete', weight: 0n}],
-  overflow: [{kind: 'br_table', function_index: 4, offset: 9}, {kind: 'call_indirect', function_index: 5, offset: 9}]};
+  overflow: [{kind: 'br_table', function_index: 4, offset: 9}, {kind: 'call_indirect', function_index: 5, offset: 9},
+    // Two counts of one window, and one of the next.
+    {kind: 'call_indirect', omitted: 500, window: '1000'}, {kind: 'call_indirect', omitted: 3, window: '1000'}, {kind: 'call_indirect', omitted: 7, window: '9000'}]};
   const mixed = flow.flowGapSummary(owner);
-  assert.deepEqual([mixed.excluded, mixed.lost, {...mixed.streams}], [3, 2, {calls: false, requests: false, br_table: false, call_indirect: true}]);
+  assert.deepEqual([mixed.excluded, mixed.lost, {...mixed.streams}], [3, 5, {calls: false, requests: false, br_table: false, call_indirect: true}]);
   assert.deepEqual(Array.from(flow.flowGapNotes(mixed)).slice(-2), ['br_table executions the sample policy left out: 1 named in overflow records',
-    'call_indirect executions their sample window refused: 1 named in overflow records']);
+    'call_indirect executions their sample window refused: 1 named in overflow records, at least 507 more omitted']);
 }
 console.log('PASS Flow timeline gap meanings name each module backlog unit and the window that refused an overflow record');
 

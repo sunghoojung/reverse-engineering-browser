@@ -3754,8 +3754,8 @@ focus stays on the item it was on.
   names it, another budget such as `native_js_invocation_budget_incomplete`'s
   call budget, an unavailable stage, missing linkage, code outside Liftoff,
   else a refusal. It also counts the executions `wasm_dispatch_overflow` and
-  `wasm_indirect_overflow` say their sample window refused (identities, and
-  at least the largest omitted count) and the queue-drop markers. It names
+  `wasm_indirect_overflow` say their sample windows refused (identities, and
+  each window's omitted count added up) and the queue-drop markers. It names
   other renderers that have gaps, which the renderer picker also marks, and
   the page counters `sequence_gaps` and `queue_drops`, which cover the whole
   scanned store range, every session and type. A Gaps lane marks each record

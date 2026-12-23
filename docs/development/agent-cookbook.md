@@ -240,6 +240,8 @@ For Wasm `br_table` and `call_indirect`, `get_events` with `type`
 compact identities for samples a function, module, call-site, or stream
 budget refused. The response adds `wasm_overflow` beside the hex. Those
 records are not full observations and have no parent edge or artifact id.
+`get_session_summary` adds them up: a check about full windows has
+`stream_executions_left_out`, the executions the whole stream left out.
 To sample something else, start a new session with narrower capture options
 or reset the budgets.
 

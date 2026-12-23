@@ -369,14 +369,17 @@ fn headers_and_cookie_lists_on_no_request_are_a_loss() {
 
 #[test]
 fn a_named_gap_says_what_its_count_counts() {
-    let told = |reason: &str, count: u64| {
+    let case = |reason: &str, count: u64| {
         let mut case = Case::complete();
         case.totals.named_gaps = vec![NamedGap {
             category: "vm".to_owned(),
             reason: reason.to_owned(),
             count,
         }];
-        let verdict = case.verdict();
+        case
+    };
+    let told = |reason: &str, count: u64| {
+        let verdict = case(reason, count).verdict();
         assert_eq!(verdict["verdict"], "incomplete");
         let found = cause(&verdict, "named_gap");
         assert_eq!(found["count"], count.to_string());
@@ -385,34 +388,30 @@ fn a_named_gap_says_what_its_count_counts() {
             found["message"].as_str().unwrap().to_owned(),
         )
     };
-    for (reason, overflow) in [
-        (
-            "native_wasm_dispatch_budget_incomplete",
-            Some("wasm_dispatch_overflow"),
-        ),
-        (
-            "native_wasm_indirect_site_budget_incomplete",
-            Some("wasm_indirect_overflow"),
-        ),
-        (
-            "native_wasm_indirect_module_backlog",
-            Some("wasm_indirect_overflow"),
-        ),
+    // The executions its windows left out are of the whole stream.
+    for (reason, executions) in [
+        ("native_wasm_dispatch_budget_incomplete", Some("521")),
+        ("native_wasm_indirect_site_budget_incomplete", Some("40")),
+        ("native_wasm_indirect_module_backlog", Some("40")),
         ("native_wasm_execution_budget_incomplete", None),
-        ("native_wasm_dispatch_input_unavailable", None),
+        ("native_wasm_execution_input_unavailable", None),
     ] {
-        let (unit, message) = told(reason, 5);
-        assert_eq!(unit, "sampling_windows", "{reason}");
+        let mut case = case(reason, 5);
+        case.totals.refused_executions = [(2, 519), (0, 40)]
+            .map(|(named, counted)| crate::event_index::RefusedExecutions { named, counted });
+        let verdict = case.verdict();
+        let found = cause(&verdict, "named_gap");
+        assert_eq!(found["unit"], "sampling_windows", "{reason}");
+        let message = found["message"].as_str().unwrap();
         assert!(
-            message.contains("5 sampling windows") && !message.contains("records"),
+            message.contains("5 sampling windows") && !message.contains("5 vm records"),
             "{message}"
         );
-        assert_eq!(
-            message.contains("omitted_count"),
-            overflow.is_some(),
-            "{message}"
-        );
-        assert!(overflow.is_none_or(|kind| message.contains(kind)));
+        assert_eq!(found["stream_executions_left_out"].as_str(), executions);
+        let said = executions.map_or("No record says how many executions".to_owned(), |count| {
+            format!("at least {count} executions in all")
+        });
+        assert!(message.contains(&said), "{message}");
     }
     let (unit, message) = told("native_wasm_dispatch_transport_unavailable", 5);
     assert_eq!(unit, "records");
@@ -462,7 +461,7 @@ fn what_the_sample_policy_left_out_is_an_exclusion_and_no_loss() {
             (
                 "sampling_windows",
                 "5",
-                "This session's own sample policy left out Wasm executions in 5 sampling windows (native_wasm_dispatch_filtered). This is a named exclusion, not a loss."
+                "This session's own sample policy left out Wasm executions in 5 sampling windows (native_wasm_dispatch_filtered). This is a named exclusion, not a loss. No record says how many executions that is."
             ),
             (
                 "records",

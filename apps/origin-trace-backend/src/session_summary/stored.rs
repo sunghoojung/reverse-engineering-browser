@@ -85,6 +85,7 @@ impl Stored {
                 unreadable: crate::index_db::Unreadable::default(),
                 lines: 0,
                 duplicate_identities: 0,
+                refused_executions: Default::default(),
             },
             total: 0,
             first: None,

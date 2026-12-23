@@ -146,7 +146,7 @@ function flowReadOverflow(event, record, owner, counts) {
   if (row !== undefined && row?.status !== 'decoded') { counts.invalid += 1; return; }
   let entry = null;
   if (!row) entry = {...record, kind, undecoded: true};
-  else if (row.kind === 'omitted' && Number.isSafeInteger(row.omitted_count) && row.omitted_count > 0) entry = {...record, kind, omitted: row.omitted_count};
+  else if (row.kind === 'omitted' && Number.isSafeInteger(row.omitted_count) && row.omitted_count > 0) entry = {...record, kind, omitted: row.omitted_count, window: String(event.monotonic_time_ns)};
   else if (row.kind === 'identity' && Number.isSafeInteger(row.function_index) && Number.isSafeInteger(row.module_byte_offset)) entry = {...record, kind, function_index: row.function_index, offset: row.module_byte_offset};
   if (!entry) { counts.invalid += 1; return; }
   counts.overflow += 1;
@@ -207,7 +207,7 @@ function flowReadInvocation(event, record, owner, model) {
 function flowGapSummary(owner) {
   const named = new Map(), overflow = {br_table: {identities: 0, omitted: 0, undecoded: 0}, call_indirect: {identities: 0, omitted: 0, undecoded: 0}};
   const streams = {calls: false, requests: false, br_table: false, call_indirect: false};
-  const policy = new Set();
+  const policy = new Set(), windows = new Map();
   let dropped = 0n, excluded = 0;
   for (const gap of owner.gaps) {
     if (!gap.reason) { dropped += gap.weight; continue; }
@@ -219,9 +219,13 @@ function flowGapSummary(owner) {
   for (const kind of policy) if (streams[kind]) policy.delete(kind);
   for (const item of owner.overflow) {
     const tally = overflow[item.kind];
-    // Several omitted records of one budget epoch hold the same running
-    // count, so the largest is a floor, never a sum.
-    if (item.omitted) tally.omitted = Math.max(tally.omitted, item.omitted);
+    // Repeated counts of one window carry the same time and its largest
+    // stands for it; the windows add up.
+    if (item.omitted) {
+      const held = windows.get(`${item.kind}:${item.window}`) ?? 0;
+      windows.set(`${item.kind}:${item.window}`, Math.max(held, item.omitted));
+      tally.omitted += Math.max(0, item.omitted - held);
+    }
     else if (item.undecoded) tally.undecoded += 1;
     else tally.identities += 1;
     if (policy.has(item.kind)) excluded += 1;

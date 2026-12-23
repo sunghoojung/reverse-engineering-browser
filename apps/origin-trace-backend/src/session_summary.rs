@@ -465,7 +465,18 @@ pub fn build(
         } else {
             ("named_gap", "warning")
         };
-        let mut item = check(code, severity, gap_meaning(&gap.reason));
+        let mut meaning = gap_meaning(&gap.reason).to_owned();
+        let mut executions = None;
+        if counts_windows(&gap.reason) {
+            let (count, told) =
+                event_index::refused_executions_told(&totals.refused_executions, &gap.reason);
+            meaning = format!("{meaning} {told}");
+            executions = count;
+        }
+        let mut item = check(code, severity, meaning);
+        if let Some(count) = executions {
+            item["stream_executions_left_out"] = json!(count.to_string());
+        }
         item["category"] = json!(gap.category);
         item["reason"] = json!(gap.reason);
         item["count"] = json!(gap.count.to_string());

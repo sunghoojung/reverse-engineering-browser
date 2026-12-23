@@ -1127,8 +1127,8 @@ plain message:
 | `final_headers_missing` | `count` requests of a content session ended with provisional headers and no cookie lists, one check per `reason`: `download`, `service_worker`, `from_cache` or `failed` (`info`, no request reached the network or it failed first), `not_reported` (`warning`, no observer or an untracked block) and `record_dropped` (`warning`, a full queue dropped records while it ran, so the block may have been lost). See [missing final blocks](native-network-v3.md#missing-final-blocks). |
 | `queue_drops` | Records lost to a full queue. Named gap markers are not among them. |
 | `sequence_gaps` | Sequence numbers missing inside the stored events. Browsers through v0.6.0 also skip one for each request body they read, and nothing is lost there. |
-| `named_gap` | A producer named why it stopped, with `category`, `reason` and `count`. A reason containing `budget` or `limit` means a sampling budget filled. A reason ending in `_module_backlog`, from the next paired Brave build, means a renderer's 256 MiB artifact credit had less room left than those Wasm records' module copies needed, so they were not sent (a smaller module could still be); its `count` is not records but sample windows (one per stream per window; a budget reset or a new configuration also opens one) or, for `native_guest_module_backlog`, guest adapter configurations, and those records took no slot. `native_wasm_module_backlog`, from builds through v0.6.0, counts the refused records themselves. |
-| `sample_policy_excluded` | Severity `info`: the session's own sample policy left executions out before they took a sample slot, with `category`, `reason` (it ends in `_filtered`) and `count`: windows, or for a `_browser_filtered` reason records. Not a gap. |
+| `named_gap` | A producer named why it stopped, with `category`, `reason` and `count`. A reason containing `budget` or `limit` means a sampling budget filled. A reason ending in `_module_backlog`, from the next paired Brave build, means a renderer's 256 MiB artifact credit had less room left than those Wasm records' module copies needed, so they were not sent (a smaller module could still be); its `count` is not records but sample windows (one per stream per window; a budget reset or a new configuration also opens one) or, for `native_guest_module_backlog`, guest adapter configurations, and those records took no slot. `native_wasm_module_backlog`, from builds through v0.6.0, counts the refused records themselves. Where `count` is sample windows, `stream_executions_left_out` is how many executions every window of that `br_table` or `call_indirect` stream refused, whichever reason they name; the records hold no number by reason or by site. It is a lower bound, and the message says when no record holds one. |
+| `sample_policy_excluded` | Severity `info`: the session's own sample policy left executions out before they took a sample slot, with `category`, `reason` (it ends in `_filtered`) and `count`: windows, with `stream_executions_left_out` as above, or for a `_browser_filtered` reason records. Not a gap. |
 | `broker_refusal` | Severity `error`: the broker refused `count` records of `category` at validation, for `reason`, the first check they failed ([broker refusal v1](broker-refusal-v1.md#reasons)). Each is lost except for the `broker_refusal` record in its place. A capture bug. |
 | `browser_internal_excluded` | Capture counted `chrome:`, `devtools:` and other browser-internal requests, requests WebUI renderers sent (`webui_request`), or WebUI renderers, instead of recording them; `count` is the requests. Not a gap. |
 | `no_tab_traffic_excluded` | Capture counted extension-worker requests, DevTools loads, requests of service workers no page used in this browser, and browser-initiated prefetches with no page, instead of recording them; `count` is the requests. Not a gap. `REB_CAPTURE_EXTENSION_TRAFFIC=1` records the extension requests instead. |
@@ -1650,11 +1650,12 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/17`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/18`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
-every broker refusal pair, every `capture_stream_end` record (one row each, so
-every span of a stream is kept) and the unreadable-line count, so a poll reads them
-without scanning the store. Once the index has caught up, `scope` is `"store"`, `scan_start` is
+every broker refusal pair, the Wasm executions each stream's windows refused,
+every `capture_stream_end` record (one row each, so every span of a stream is
+kept) and the unreadable-line count, so a poll reads them without scanning the
+store. Once the index has caught up, `scope` is `"store"`, `scan_start` is
 `"0"` and `scan_end` is where the index ends, which can be far past
 `scan_limit`; both windows then end at that same record boundary, so a record
 counted is a record the windows could show. The index reads only complete

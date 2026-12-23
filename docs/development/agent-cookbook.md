@@ -364,22 +364,26 @@ For one module across two sessions, run this recipe on each session's endpoint.
 ## 13. Read decoded VM analysis
 
 These need `--allow-effects` because they write a derived cache file (from the
-shell, leave out `--read-only`). They read retained samples and decode guest records against the module:
+shell, leave out `--read-only`). They read retained samples and decode guest
+records against the module:
 
 ```text
 get_vm_opcode_workspace {}
 get_vm_host_links {}
 ```
 
-When `workspaces` is empty, `summary.empty_reason` says why:
-`nothing-recorded` (no script or module is stored), `not-analyzed` (one could
-not be read or analyzed; `get_vm_analysis` names it) or
-`no-interpreter-found`. `state: unknown` with
-`reason: dispatch-samples-unavailable` means no dispatch samples were retained, not an empty program. Below Full access an
-opcode seen in the page is returned without the byte position it was read at,
-since the two together are the bytecode. `status: running` means the analysis
-of a long session is not done: send the same call again. A large workspace is
-cut to its start; read on with the `part` each cut value names.
+When `workspaces` is empty, `summary.empty_reason` says why: `nothing-recorded`
+(no script or module is stored), `not-analyzed` (one could not be read or
+analyzed; `get_vm_analysis` names it) or `no-interpreter-found`. The search
+reads the stored code, so a recording can still show a dispatcher it did not
+find (recipe 36).
+
+`state: unknown` with `reason: dispatch-samples-unavailable` means no dispatch
+samples were retained, not an empty program. Below Full access an opcode seen
+in the page is returned without the byte position it was read at, since the two
+together are the bytecode. `status: running` means the analysis of a long
+session is not done: send the same call again. A large workspace is cut to its
+start; read on with the `part` each cut value names.
 
 ## 14. Start a session with capture options
 

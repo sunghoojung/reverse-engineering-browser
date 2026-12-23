@@ -72,6 +72,9 @@ readonly probe_objects=(
   "obj/brave/browser/core/brave_content_browser_client.o"
   "obj/brave/browser/core/resource_context_data.o"
   "obj/content/browser/browser/network_service_devtools_observer.o"
+  # Content makes its own class from V8's protocol file, which patches change.
+  "obj/content/browser/browser/debugger_handler.o"
+  "obj/content/browser/browser/render_frame_devtools_agent_host.o"
   "obj/content/browser/browser/child_process_security_policy_impl.o"
   "obj/content/browser/browser/embedded_worker_instance.o"
   "obj/content/browser/browser/navigation_request.o"

@@ -242,7 +242,9 @@ it.
   unless whoever starts it turns them on; the app keeps that choice until it
   quits and never saves it. A session records whether Brave loaded them and
   which version (`capture_options.shields_lists`), and a localhost-only session
-  refuses them. With them the browser changes what is observed: a blocked script
+  refuses them. A profile's own custom filters and subscribed lists apply beside
+  them. The session records how many there are and never their text or address,
+  which can name the sites a person visits. With them the browser changes what is observed: a blocked script
   does not run and its request is recorded as failed, and Brave edits pages and
   runs scripts of its own in them. A browser with patch `0029` names Shields on
   the request it refused and on the scripts it ran; an older one stores them like

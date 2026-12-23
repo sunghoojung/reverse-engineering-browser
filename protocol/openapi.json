@@ -44542,7 +44542,7 @@
                   "default_list_sha256",
                   "components"
                 ],
-                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled them at this start, by the version and digest named here. not_confirmed: given to Brave, which did not compile them in time, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Off unless the session was started with shields_lists, the app's Shields filter lists option or REB_BRAVE_COMPONENTS for make live. Not required: a backend from before this object omits it.",
+                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled all of them at this start, the default list by the version and digest named here. A folder or a browser profile with which Shields would not block by the default list refuses the start. not_confirmed: given to Brave, which had not compiled every one when the start went on, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Off unless the session was started with shields_lists, the app's Shields filter lists option or REB_BRAVE_COMPONENTS for make live. Not required: a backend from before this object omits it.",
                 "properties": {
                   "state": {
                     "type": "string",
@@ -44573,6 +44573,22 @@
                     "type": "integer",
                     "minimum": 0,
                     "description": "List and resource components copied into the profile."
+                  },
+                  "custom_filters": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Rules the researcher wrote in this browser profile (brave://settings/shields/filters), which Shields applies beside the lists. Only how many: no answer has their text, which can name the sites a person visits. 0 without lists, because Brave then applies none. null: not counted, as in a session from before this field. Not required: a backend from before this field omits it."
+                  },
+                  "subscribed_lists": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Lists this browser profile subscribes to by address, which Shields applies beside the prepared ones. Only how many, never an address. 0, null and absent as in custom_filters."
                   }
                 }
               },
@@ -57789,7 +57805,7 @@
             "type": "string",
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Turn on Shields' filter lists for this session, from the prepared folder of this name: ~/.config/origin-trace/shields-lists/<name>, which the researcher makes with tools/check-brave-parity.py components --out. It is a name and never a path, so a start cannot hand Brave lists from anywhere else: the lists decide what is blocked and which of Brave's scripts run in pages. The folder must be a folder, not a link, holding Brave's catalog of lists with the default list enabled and the default list itself, one version of each. Off by default and never inherited from the environment. With lists, blocked scripts do not run and Brave changes pages and runs scripts of its own in them; capture_options.shields_lists says what the session had. Not with localhost_only."
+            "description": "Turn on Shields' filter lists for this session, from the prepared folder of this name: ~/.config/origin-trace/shields-lists/<name>, which the researcher makes with tools/check-brave-parity.py components --out. It is a name and never a path, so a start cannot hand Brave lists from anywhere else: the lists decide what is blocked and which of Brave's scripts run in pages. The folder must be a folder, not a link, holding Brave's catalog of lists with the default list enabled, the default list itself, one version of each, and every other list the browser profile turns on. A start is refused, with the cause, when the folder lacks one of them or when the browser profile turned Shields' blocking off. Off by default and never inherited from the environment. With lists, blocked scripts do not run and Brave changes pages and runs scripts of its own in them; capture_options.shields_lists says what the session had. Not with localhost_only."
           },
           "js_invocation_sites": {
             "type": "string",

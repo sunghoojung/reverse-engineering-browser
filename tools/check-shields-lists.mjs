@@ -21,6 +21,9 @@ const section = (from, to) => {
 const defaultList = 'iodkpdagapdfkphljnddpjlldadblomo';
 const catalog = 'gkboaolpopklhgplhaaiboijnklogmbc';
 const otherList = 'mfddibmblmbccpadfndgakiopmmhebop';
+// The key Brave's public catalog has for its default list. Brave derives the list's folder from it.
+const defaultKey = 'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsD/B/MGdz0gh7WkcFARnZTBX9KAw2fuGeogijoI+fET38IK0L+P/trCT2NshqhRNmrDpLzV2+Dmes6PvkA+OdQkUV6VbChJG+baTfr3Oo5PdE0WxmP9Xh8XD7p85DQrk0jJilKuElxpK7Yq0JhcTSc3XNHeTwBVqCnHwWZZ+XysYQfjuDQ0MgQpS/s7U04OZ63NIPe/iCQm32stvS/pEya7KdBZXgRBQ59U6M1n1Ikkp3vfECShbBld6VrrmNrl59yKWlEPepJ9oqUc2Wf2Mq+SDNXROG554RnU4BnDJaNETTkDTZ0Pn+rmLmp1qY5Si0yGsfHkrv3FS3vdxVozOPQIDAQAB';
+const analyzer = join(root, 'apps/origin-trace-backend/target/debug/origin-trace-vm');
 const folder = await realpath(await mkdtemp(join(tmpdir(), 'reb-shields-lists-')));
 const at = (...names) => join(folder, ...names);
 const put = async (path, text) => { await mkdir(dirname(path), {recursive:true}); await writeFile(path, text); };
@@ -64,21 +67,23 @@ try {
     files.sort((a, b) => a.written - b.written);
     return JSON.parse(await readFile(files.at(-1).file, 'utf8')).shields_lists;
   };
-  const off = {state:'off', default_list_version:null, default_list_sha256:null, components:0};
-  const catalogText = enabled => JSON.stringify([{default_enabled:enabled, list_text_component:{component_id:defaultList}}]);
+  const off = {state:'off', default_list_version:null, default_list_sha256:null, components:0, custom_filters:0, subscribed_lists:0};
+  const defaultEntry = {uuid:'default', title:'Default Filters', hidden:true, default_enabled:true,
+    list_text_component:{component_id:defaultList, base64_public_key:defaultKey}};
+  const catalogText = (entry, ...others) => JSON.stringify([{...defaultEntry, ...entry}, ...others]);
   const prepare = async (path, version, text) => {
     await put(join(path, defaultList, version, 'manifest.json'), '{}');
     await put(join(path, defaultList, version, 'list.txt'), text);
     await put(join(path, catalog, '1.0.3', 'manifest.json'), '{}');
-    await put(join(path, catalog, '1.0.3', 'list_catalog.json'), catalogText(true));
+    await put(join(path, catalog, '1.0.3', 'list_catalog.json'), catalogText());
     await put(join(path, otherList, '1.0.7', 'manifest.json'), '{}');
   };
   const lists = at('prepared lists');
   await prepare(lists, '1.0.10', '||synthetic.test^\n');
   const profile = at('profile');
-  const compiled = join(profile, 'Default/adblock_cache/engine0.dat');
+  const [compiled, compiledOthers] = [0, 1].map(engine => join(profile, `Default/adblock_cache/engine${engine}.dat`));
   const withLists = {REB_BRAVE_PROFILE:profile, REB_BRAVE_COMPONENTS:lists};
-  const loading = {state:'loading', default_list_version:'1.0.10', components:3,
+  const loading = {state:'loading', default_list_version:'1.0.10', components:3, custom_filters:0, subscribed_lists:0,
     default_list_sha256:createHash('sha256').update('||synthetic.test^\n').digest('hex')};
 
   // The profile gets exactly the prepared version, whatever it held: a newer one, which Brave would read
@@ -105,7 +110,7 @@ try {
     assert.equal(await exists(join(profile, otherList)), false);
     assert.deepEqual(await recorded(), off);
   }
-  assert.deepEqual((await readdir(profile)).filter(name => name.includes('origin-trace') && !name.startsWith('.origin-trace-launch.')), [], 'nothing of a launch stays behind but its released claim');
+  assert.deepEqual((await readdir(profile)).filter(name => name.includes('origin-trace')), ['.origin-trace-launch.lock'], 'nothing of a launch stays behind but the file it locked');
   console.log('PASS filter lists: the profile holds exactly the prepared version, and a session without lists, localhost-only too, finds none on a used profile');
 
   // A read-only prepared folder does not make the profile read-only, and a read-only tree an older start left is removed.
@@ -158,15 +163,21 @@ try {
   await writeFile(names, `${defaultList}\n${otherList}`);
   started(launch(plain));
   assert.equal(await exists(join(linked, otherList)), false);
-  for (const name of await readdir(linked)) if (name.startsWith('.origin-trace-launch')) await rm(join(linked, name));
-  const claim = join(linked, '.origin-trace-launch.3');
-  await mkdir(claim);
-  stops(plain, /\.origin-trace-launch\.3 is not a link a live session made/);
-  assert.deepEqual(await readdir(claim), []);
-  await rm(claim, {recursive:true});
+  // Neither the claim nor its lock may be anything a launch did not make: a link would name a file elsewhere.
+  const claim = join(linked, '.origin-trace-launch');
+  const lock = `${claim}.lock`;
+  await rm(lock);
+  for (const [path, make] of [[claim, () => mkdir(claim)], [claim, () => writeFile(claim, 'mine')], [lock, () => mkdir(lock)],
+    [lock, () => symlink(at('locked outside'), lock)]]) {
+    await make();
+    stops(plain, new RegExp(`${path.split('/').at(-1).replaceAll('.', '\\.')} was not made by a live session`));
+    assert.equal(await exists(at('locked outside')), false);
+    await rm(path, {recursive:true});
+  }
   started(launch(plain));
   console.log('PASS filter lists: links and stray entries in the profile are refused or repaired, and nothing outside it is touched');
 
+  const claims = async directory => (await readdir(directory)).filter(name => name.startsWith('.origin-trace-launch')).sort();
   // A folder that would block nothing is refused before anything starts, and names what it lacks.
   const refused = (settings, cause) => {
     const result = launch({REB_BRAVE_PROFILE:profile, ...settings});
@@ -191,19 +202,66 @@ try {
   await mkdir(join(uncataloged, catalog, '1.0.3'), {recursive:true});
   await writeFile(join(uncataloged, catalog, '1.0.3/manifest.json'), '{}');
   refused({REB_BRAVE_COMPONENTS:uncataloged}, /does not hold Brave's catalog of filter lists/);
-  // Brave compiles the other lists and reports them, so a disabled default list would read as loaded.
-  const disabled = at('disabled');
-  await prepare(disabled, '1.0.10', 'a');
-  for (const text of [catalogText(false), '[]', 'not a catalog']) {
-    await writeFile(join(disabled, catalog, '1.0.3/list_catalog.json'), text);
-    refused({REB_BRAVE_COMPONENTS:disabled}, /catalog that does not enable Brave's default filter list/);
+  // Brave compiles the other lists and reports them, so a session that would block nothing by the default
+  // one would read as loaded. Every cause ends the start before the profile is touched.
+  const doubtful = at('doubtful');
+  await prepare(doubtful, '1.0.10', 'a');
+  const chosen = at('chosen');
+  const uses = {REB_BRAVE_COMPONENTS:doubtful, REB_BRAVE_PROFILE:chosen};
+  const kept = join(chosen, 'Default/adblock_cache/engine0.dat');
+  await put(kept, 'compiled by an earlier session');
+  const turnedOff = {brave:{ad_block:{regional_filters:{default:{enabled:false}}}}};
+  const allowedEverywhere = {profile:{content_settings:{exceptions:{shieldsAds:{'*,*':{setting:1}}}}}};
+  const region = {uuid:'REGION', title:'A Region', list_text_component:{base64_public_key:Buffer.from('a region').toString('base64')}};
+  for (const [text, state, preferences, cause] of [
+    ['not a catalog', {}, {}, /a catalog of filter lists that is not JSON/],
+    ['[]', {}, {}, /does not name Brave's default list/],
+    [catalogText({default_enabled:false}), {}, {}, /names Brave's default list and does not enable it/],
+    [catalogText({platforms:['IOS']}), {}, {}, /has Brave's default list for IOS only/],
+    [catalogText({hidden:false}), turnedOff, {}, /The browser profile turned Brave's default filter list off/],
+    [catalogText(), {}, allowedEverywhere, /has Shields' blocking of trackers and ads disabled for every site/],
+    [catalogText({}, {...region, default_enabled:true}), {}, {}, /lacks 1 of the filter lists .* Missing: A Region \([a-p]{32}\)\./],
+    [catalogText({}, region), {brave:{ad_block:{regional_filters:{REGION:{enabled:true}}}}}, {}, /Missing: A Region/],
+  ]) {
+    await writeFile(join(doubtful, catalog, '1.0.3/list_catalog.json'), text);
+    await put(join(chosen, 'Local State'), JSON.stringify(state));
+    await put(join(chosen, 'Default/Preferences'), JSON.stringify(preferences));
+    refused(uses, cause);
+    assert(await exists(kept), 'a refused start changes nothing in the profile');
+    assert.deepEqual(await claims(chosen), ['.origin-trace-launch.lock'], 'and gives it up');
+    // The same profile without lists is not refused.
+    started(launch({REB_BRAVE_PROFILE:chosen}));
+    await put(kept, 'compiled by an earlier session');
   }
+  // Settings with which Shields does block: Brave ignores a choice against its hidden default list.
+  await writeFile(join(doubtful, catalog, '1.0.3/list_catalog.json'), catalogText({}, region));
+  await writeFile(join(chosen, 'Local State'), JSON.stringify(turnedOff));
+  await writeFile(join(chosen, 'Default/Preferences'), '{}');
+  started(launch(uses));
+  console.log('PASS filter lists: a catalog, a profile or a folder with which Shields would not block by the default list is refused with its cause');
+
+  // The filters of the profile's own apply beside the lists. The record says how many, and nothing has their text.
+  await writeFile(join(chosen, 'Local State'), JSON.stringify({brave:{ad_block:{
+    custom_filters:'! mine\n||private-custom.test^\nprivate-custom.test##.ad\n\n',
+    list_subscriptions:{'https://private-list.test/a':{enabled:true}, 'https://private-list.test/b':{enabled:false}}}}}));
+  const counted = launch(uses);
+  started(counted);
+  const record = await recorded();
+  assert.deepEqual([record.custom_filters, record.subscribed_lists], [2, 1]);
+  started(launch({REB_BRAVE_PROFILE:chosen}));
+  assert.deepEqual(await recorded(), off, 'without lists Brave applies none of them');
+  assert.doesNotMatch(counted.stdout + counted.stderr, /private-/);
+  for (const name of await readdir(at('sessions'))) {
+    const file = at('sessions', name, 'capture-configuration-v1.json');
+    if (await exists(file)) assert.doesNotMatch(await readFile(file, 'utf8'), /private-/);
+  }
+  console.log('PASS filter lists: the custom filters and subscribed lists of a profile are counted in the record, never written');
+
   refused({REB_BRAVE_COMPONENTS:'relative'}, /must name an absolute folder/);
   refused({REB_BRAVE_COMPONENTS:at('missing')}, /must name an absolute folder/);
   refused({...withLists, REB_LOCALHOST_ONLY:'1'}, /takes no filter lists/);
   console.log('PASS filter lists: an empty, damaged, ambiguous or missing folder is refused before any helper');
 
-  const claims = async directory => (await readdir(directory)).filter(name => name.startsWith('.origin-trace-launch'));
   // Two first starts on one profile at one moment: the second waits for the first, and neither fails over its files.
   const start = settings => new Promise(resolve => {
     const [argv, spawning] = options(settings);
@@ -217,16 +275,17 @@ try {
     const fresh = {...withLists, REB_BRAVE_PROFILE:at(`shared-${round}`)};
     for (const result of await Promise.all([start(fresh), start(fresh)])) started(result);
     assert.deepEqual(await readdir(join(fresh.REB_BRAVE_PROFILE, defaultList)), ['1.0.10']);
-    const [left] = await claims(fresh.REB_BRAVE_PROFILE);
-    assert.equal(await readlink(join(fresh.REB_BRAVE_PROFILE, left)).catch(() => 'free'), 'free');
+    for (const left of (await claims(fresh.REB_BRAVE_PROFILE)).filter(name => !name.endsWith('.lock'))) {
+      assert.notEqual(await readlink(join(fresh.REB_BRAVE_PROFILE, left)), identity(process.pid));
+    }
   }
   // A claim is its launcher's PID and start time. One whose launcher is gone does not hold the profile,
   // whatever now runs under its PID, and a live one is named.
   const identity = pid => `${pid}@${spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)],
     {encoding:'utf8', env:{LC_ALL:'C', TZ:'UTC0'}}).stdout.replace(/\n+$/, '')}`;
   const claimAs = async (directory, holder) => {
-    const numbers = (await claims(directory)).map(name => Number(name.split('.').at(-1)));
-    await symlink(holder, join(directory, `.origin-trace-launch.${Math.max(0, ...numbers) + 1}`));
+    await rm(join(directory, '.origin-trace-launch'), {force:true});
+    await symlink(holder, join(directory, '.origin-trace-launch'));
   };
   await claimAs(profile, '999999@gone');
   started(launch(withLists));
@@ -242,22 +301,56 @@ try {
   } finally {
     other.kill('SIGKILL');
   }
-  // Four starts at once on a dead claim: one at a time holds the profile.
+  // Two, three and four starts at once on a dead claim: one at a time holds the profile, however they interleave.
   const claimLibrary = at('claim.sh');
   await writeFile(claimLibrary, section('# One launch at a time holds a profile', '# Remove a file or folder of the profile'));
-  const holder = `set -u; fail_live_session() { echo "$2" >&2; exit "$1"; }; profile_path="$2"; profile_release_wait_seconds=30
-source "$1"; claim_profile || exit 1
-if mkdir "$2.held" 2>/dev/null; then sleep 0.05; rmdir "$2.held"; else exit 9; fi
-release_profile`;
-  const contend = profilePath => new Promise(resolve => spawn(shell, ['-c', holder, 'run-live-session.sh', claimLibrary, profilePath],
-    {stdio:'ignore'}).on('close', resolve));
-  for (let round = 0; round < 50; round += 1) {
-    const contended = at(`contended-${round}`);
-    await mkdir(contended);
-    await claimAs(contended, '999999@gone');
-    assert.deepEqual(await Promise.all([1, 2, 3, 4].map(() => contend(contended))), [0, 0, 0, 0], `round ${round}`);
-    assert.equal((await claims(contended)).length, 1, 'one released claim stays, so no number is made twice');
+  const claiming = `set -u; fail_live_session() { echo "$2" >&2; exit "$1"; }; start_is_late() { return 1; }; profile_path="$2"; vm_analyzer="$3"
+profile_release_wait_seconds="$4"; source "$1"`;
+  const claimer = (body, profilePath, seconds = 30) => {
+    const child = spawn(shell, ['-c', `${claiming}\n${body}`, 'run-live-session.sh', claimLibrary, profilePath, analyzer, String(seconds)],
+      {stdio:['ignore', 'ignore', 'pipe']});
+    let said = '';
+    child.stderr.on('data', chunk => { said += chunk; });
+    return {child, ended:new Promise(resolve => child.on('close', status => resolve({status, said})))};
+  };
+  const contend = profilePath => claimer(`claim_profile || exit 1
+if mkdir "$2.held" 2>/dev/null; then sleep 0.0$((RANDOM % 5)); rmdir "$2.held"; else exit 9; fi
+release_profile`, profilePath).ended;
+  // More rounds are for a proof by hand: 500 of each took 8 minutes on 2026-12-22.
+  const rounds = Number(process.env.REB_CLAIM_ROUNDS ?? 20);
+  for (const starts of [2, 3, 4]) {
+    for (let round = 0; round < rounds; round += 1) {
+      const contended = at(`contended-${starts}-${round}`);
+      await mkdir(contended);
+      await claimAs(contended, '999999@gone');
+      const ends = await Promise.all(Array.from({length:starts}, () => contend(contended)));
+      assert.deepEqual(ends.map(({status}) => status), Array(starts).fill(0), `${starts} starts, round ${round}: ${ends.map(({said}) => said).join('')}`);
+      assert.deepEqual(await claims(contended), ['.origin-trace-launch.lock']);
+    }
   }
+  // Reading the claim and taking it are one step: a launch stopped between the two keeps every other out,
+  // and the kernel frees the profile when it dies there.
+  const stopped = at('stopped');
+  await mkdir(stopped);
+  await claimAs(stopped, '999999@gone');
+  const between = claimer('ln() { : > "${profile_path}.between"; while :; do sleep 0.05; done; }; claim_profile', stopped);
+  try {
+    while (!(await exists(`${stopped}.between`))) {
+      assert.equal(between.child.exitCode, null);
+      await new Promise(done => setTimeout(done, 10));
+    }
+    const locked = await claimer('claim_profile', stopped, 1).ended;
+    assert.equal(locked.status, 1, locked.said);
+    assert.match(locked.said, /^Another live session uses the browser profile/);
+    assert.equal(await readlink(join(stopped, '.origin-trace-launch')), '999999@gone');
+  } finally {
+    between.child.kill('SIGKILL');
+  }
+  await between.ended;
+  assert.equal((await claimer('claim_profile', stopped, 1).ended).status, 0);
+  // A profile whose disk or tools cannot lock is refused with what they said.
+  const unlocked = claimer('vm_analyzer=broken_lock; broken_lock() { echo "Operation not supported" >&2; return 1; }; claim_profile', stopped);
+  assert.match((await unlocked.ended).said, /^Could not lock .*\.origin-trace-launch\.lock \(Operation not supported\)/);
   console.log('PASS filter lists: launches on one profile take turns, a dead claim is dropped, and a held profile names its session');
 
   // A launcher stopped while it copies takes its copy with it, and what a killed one's copy still writes
@@ -267,7 +360,7 @@ release_profile`;
   const slow = at('slow');
   await mkdir(slow);
   // Stands in for a long copy: it goes on writing into its destination until it is stopped.
-  await writeFile(join(slow, 'cp'), `#!/bin/sh\neval "into=\\\${$#}"\necho $$ > '${at('copying')}'\ni=0\nwhile [ $i -lt 3000 ]; do : > "$into/f$i" 2>/dev/null; i=$((i+1)); done\nsleep 30\n`);
+  await writeFile(join(slow, 'cp'), `#!/bin/sh\neval "into=\\\${$#}"\necho $$ > '${at('copying')}'\ni=0\nwhile [ $i -lt 3000 ]; do : > "$into/f$i" 2>/dev/null; i=$((i+1)); done\nexec sleep 30\n`);
   await chmod(join(slow, 'cp'), 0o755);
   for (const signal of ['SIGTERM', 'SIGKILL']) {
     const interrupted = at(`interrupted-${signal}`);
@@ -291,36 +384,74 @@ release_profile`;
   }
   console.log('PASS filter lists: a stopped or killed launcher leaves a profile the next start can use');
 
-  // The two waits for the profile share their seconds.
+  // The app gives up on a start after 60 seconds and cannot say why. In a session it starts, the waits
+  // share a deadline before that, and a start that reaches it says what its seconds went to.
   assert.match(launcher, /profile_release_wait_seconds - \$\{profile_waited_seconds:-0\}/, 'the two profile waits share their seconds');
+  const coordinator = await readFile(join(root, 'apps/research-ui/macos/LiveSessionCoordinator.swift'), 'utf8');
+  const [, polls] = coordinator.match(/for _ in 0\.\.<(\d+) \{\n\s+if let text = try\? String\(contentsOf: handshakeURL/);
+  const [, seconds] = coordinator.slice(coordinator.indexOf(`0..<${polls}`)).match(/Thread\.sleep\(forTimeInterval: ([\d.]+)\)/);
+  const [, startDeadline] = launcher.match(/^  start_deadline=(\d+)$/m);
+  assert(Number(startDeadline) + 10 <= Number(polls) * Number(seconds), 'the launcher answers well before the app gives up');
+  const appStart = settings => {
+    const began = Date.now();
+    const result = launch({REB_EMBEDDED_SESSION:'1', REB_SESSION_HANDSHAKE:at('handshake'), REB_SESSION_OWNER_PID:String(process.pid),
+      REB_START_DEADLINE_SECONDS:'3', ...settings});
+    return {...result, seconds:(Date.now() - began) / 1000};
+  };
+  const late = (result, cause) => {
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, cause);
+    assert(result.seconds >= 2 && result.seconds < 15, `ended after ${result.seconds} s`);
+  };
+  await writeFile(at('bin/silent'), '#!/bin/sh\nexec sleep 60\n');
+  await chmod(at('bin/silent'), 0o755);
+  late(appStart({...withLists, REB_BROKER_BINARY:at('bin/silent')}),
+    /REB_LIVE_SESSION_FAILURE: Event broker socket did not become ready\. The start ran out of time after \d+ seconds: (?:.*, )?[1-4] s waiting for the event broker\. See: /);
+  await rm(at('copying'), {force:true});
+  late(appStart({...withLists, REB_BRAVE_PROFILE:at('late copy'), PATH:`${slow}:${process.env.PATH}`}),
+    /REB_LIVE_SESSION_FAILURE: The live session did not start\. The start ran out of time after \d+ seconds: (?:.*, )?[1-4] s copying the filter lists\. /);
+  const copier = Number(await readFile(at('copying'), 'utf8'));
+  assert.throws(() => process.kill(copier, 0), {code:'ESRCH'}, 'the copy ends with its launcher');
+  // Other starts have limits of their own, and a setting can only bring the deadline forward.
+  const clock = section('# The app gives up on a start 60 seconds after', '# Only one browser can hold a profile');
+  const deadline = (embedded, value) => spawnSync(shell, ['-c', `set -euo pipefail; embedded_session=${embedded}; ${clock}
+printf %s "$start_deadline"`], {encoding:'utf8', env:{...environment, REB_START_DEADLINE_SECONDS:value}}).stdout;
+  assert.deepEqual([deadline(1, ''), deadline(0, ''), deadline(1, '99'), deadline(1, '20'), deadline(0, '20')], [startDeadline, '0', startDeadline, '20', '20']);
+  console.log('PASS filter lists: a start the app is waiting for ends before the app gives up, and names what was late');
 
-  // Only the lists Brave compiled in this session make it "loaded".
+  // Only the lists Brave compiled in this session make it "loaded", and all of them.
   const wait = section('if [[ "${shields_lists_state:-off}" == loading ]]; then\n  shields_lists_state=not_confirmed', '# This launch never opens a DevTools');
-  const record = section('# Record whether Brave loaded the lists', 'broker_pid=""');
-  const summary = section('case "${shields_lists_state}" in', 'if [[ "${capture_canvas_images}" == 1 ]]; then\n  echo "Canvas');
-  const answer = async (compiledNow, second) => {
+  const recording = section('# Record whether Brave loaded the lists', 'broker_pid=""');
+  const summary = section('shields_own_filters=""', 'if [[ "${capture_canvas_images}" == 1 ]]; then\n  echo "Canvas');
+  const answer = async (engines, second, own = [0, 0], left = 45) => {
     await rm(dirname(compiled), {recursive:true, force:true});
-    if (compiledNow) await put(compiled, 'compiled');
+    for (const engine of engines) await put(engine, 'compiled');
     await writeFile(at('configuration'), '{"shields_lists": {\n    "state": "loading",\n    "components": 2\n  }}');
-    const result = spawnSync(shell, ['-c', `set -euo pipefail; brave_pid=$$; embedded_session=0; shields_lists_state=loading
+    const result = spawnSync(shell, ['-c', `set -euo pipefail; brave_pid=$$; embedded_session=1; shields_lists_state=loading
 shields_lists_version=1.0.10; profile_path="$1"; capture_configuration_path="$2"; capture_configuration_temporary="$2.tmp"
-${record}
-SECONDS=${second}
+shields_custom_filters=${own[0]}; shields_subscribed_lists=${own[1]}
+${clock}
+start_deadline=${left}
+${recording}
+SECONDS=${second}; start_took "checking Brave"
 ${wait}
 ((SECONDS <= ${second} + 5)) || { echo "waited until second \${SECONDS}" >&2; exit 1; }
 ${summary}`, 'sh', profile, at('configuration')], {encoding:'utf8'});
     assert.equal(result.status, 0, result.stderr);
     return [JSON.parse(await readFile(at('configuration'), 'utf8')).shields_lists.state, result.stdout];
   };
-  // The app gives up on a start after 60 seconds. However late the launch comes
-  // to this wait, it is over by second 50, and it looks at least once.
-  for (const second of [0, 49, 55]) assert.equal((await answer(true, second))[0], 'loaded', `${second}`);
-  const [, says] = await answer(true, 0);
-  assert.match(says, /^Shields filter lists: on, default list 1\.0\.10;/);
-  const [unconfirmed, doubts] = await answer(false, 49);
-  assert.equal(unconfirmed, 'not_confirmed');
-  assert.equal((await answer(false, 55))[0], 'not_confirmed');
-  assert.match(doubts, /^Shields filter lists: not confirmed;/);
+  // However late the launch comes to this wait, it ends by the deadline, and it looks at least once.
+  for (const second of [0, 44, 55]) assert.equal((await answer([compiled, compiledOthers], second))[0], 'loaded', `${second}`);
+  assert.match((await answer([compiled, compiledOthers], 0))[1], /^Shields filter lists: on, default list 1\.0\.10;/);
+  assert.match((await answer([compiled, compiledOthers], 0, [3, 1]))[1],
+    /^Shields filter lists: on, default list 1\.0\.10 and the profile's own: 3 custom filters, 1 subscribed lists;/);
+  // Brave compiles in two groups. One of them without the other is not the lists of this session.
+  for (const engines of [[], [compiled], [compiledOthers]]) {
+    const [unconfirmed, doubts] = await answer(engines, 43);
+    assert.equal(unconfirmed, 'not_confirmed');
+    assert.match(doubts, /^Shields filter lists: not confirmed;.* The start took 43 s checking Brave, [2-3] s waiting for Brave to compile the filter lists$/m);
+  }
+  assert.equal((await answer([], 55))[0], 'not_confirmed');
   assert.doesNotMatch(launcher, /as (?:in )?the official Brave/);
   // The updater never reaches Brave's server, with lists or without.
   const switches = section('if [[ "${shields_lists_state:-off}" == loading ]]; then\n  brave_arguments+=', 'if [[ ${#native_js_flags[@]} -gt 0 ]]; then\n  brave_arguments+=');

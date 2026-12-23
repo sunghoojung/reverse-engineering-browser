@@ -509,6 +509,11 @@ answer = () => ({ok: true});
   for (const [shields_lists, expected, state] of [
     [{state: 'off'}, 'Filter lists off', 'off'],
     [{state: 'loaded', default_list_version: '1.0.24557'}, 'Filter lists 1.0.24557', 'on'],
+    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 0, subscribed_lists: 0}, 'Filter lists 1.0.24557', 'on'],
+    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 1, subscribed_lists: 0}, 'Filter lists 1.0.24557 + 1 custom filter', 'on'],
+    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 3, subscribed_lists: 2},
+      'Filter lists 1.0.24557 + 3 custom filters and 2 subscribed lists', 'on'],
+    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: null, subscribed_lists: null}, 'Filter lists 1.0.24557', 'on'],
     [{state: 'not_confirmed', default_list_version: '1.0.24557'}, 'Filter lists not confirmed', 'unconfirmed'],
     [{state: 'loading', default_list_version: '1.0.24557'}, 'Filter lists not confirmed', 'unconfirmed'],
     [{state: 'unknown'}, null], [{state: 'toString'}, null], [undefined, null],
@@ -520,6 +525,7 @@ answer = () => ({ok: true});
     assert.equal(lists.textContent, expected);
     assert.equal(lists.dataset.state, state);
     assert(lists.getAttribute('aria-label').startsWith(`${expected}. `));
+    assert.equal(lists.title.includes('The browser profile adds'), shields_lists.custom_filters > 0, 'the profile’s own filters are named when it has any');
   }
   context.location.protocol = protocol;
 }

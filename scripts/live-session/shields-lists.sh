@@ -20,16 +20,19 @@ shields_lists_state=off
 shields_lists_version=""
 shields_lists_sha256=""
 shields_lists_count=0
+# The filters of the profile's own that apply beside the lists: only how many,
+# because their text can name the sites a person visits.
+shields_custom_filters=0
+shields_subscribed_lists=0
 shields_lists_problem=""
 
-# One launch at a time holds a profile. A claim is a symlink
-# <profile>/.origin-trace-launch.<number> to its launcher's PID and start time,
-# and the highest number is the one in force. Only one launch can make a number,
-# and one is taken over only by making the next, so two launches cannot both
-# take over a dead one. Cleanup gives a claim up once this session's Brave is
-# gone, by pointing it at nothing: removing it would let a number be made twice.
+# One launch at a time holds a profile. The claim is a symlink
+# <profile>/.origin-trace-launch to its launcher's PID and start time. A launch
+# reads it and takes it as one step, under a lock of the kernel on the file
+# beside it, so no two launches ever find a profile free, or its launcher gone,
+# at once. The lock of a launch that dies there ends with it. That file stays:
+# removed, two launches could each lock one of the same name.
 readonly profile_claim="${profile_path}/.origin-trace-launch"
-profile_claim_path=""
 # A PID is reused once its process exits, so a launcher is its PID and start
 # time, read in one locale and zone whatever each launch was started in.
 launcher_identity() {
@@ -37,67 +40,52 @@ launcher_identity() {
   started="$(LC_ALL=C TZ=UTC0 /bin/ps -o lstart= -p "$1" 2>/dev/null)" || return 1
   printf '%s@%s\n' "$1" "${started}"
 }
-# The highest number of a claim in the profile, or 0.
-highest_claim() {
-  local claim number highest=0
-  for claim in "${profile_claim}".*; do
-    number="${claim##*.}"
-    if [[ "${number}" =~ ^[1-9][0-9]{0,17}$ ]] && ((number > highest)) &&
-       [[ -e "${claim}" || -L "${claim}" ]]; then
-      highest="${number}"
-    fi
-  done
-  printf '%s\n' "${highest}"
-}
 claim_profile() {
-  local own top claim holder tries=0 older
+  local own holder path cause status
   local deadline=$((SECONDS + profile_release_wait_seconds - ${profile_waited_seconds:-0}))
+  local fresh="start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1)"
   own="$(launcher_identity "$$")" || return 1
   while :; do
-    # More failures than launches could cause: the profile takes no new file.
-    ((++tries <= 50)) || return 1
-    top="$(highest_claim)"
-    if ((top > 0)); then
-      claim="${profile_claim}.${top}"
-      if [[ -e "${claim}" && ! -L "${claim}" ]]; then
-        fail_live_session 1 "${claim} is not a link a live session made, so this one could not reserve the browser profile. Move it away, or start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1)."
-      fi
-      holder="$(readlink "${claim}" 2>/dev/null)" || continue
-      if [[ "${holder}" =~ ^([1-9][0-9]*)@ ]] &&
-         [[ "$(launcher_identity "${BASH_REMATCH[1]}")" == "${holder}" ]]; then
-        if ((SECONDS >= deadline)); then
-          fail_live_session 1 "Another live session (PID ${holder%%@*}) uses the browser profile ${profile_path}, so this one could not open it. End that session, or start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1)."
-        fi
-        tries=0
-        sleep 0.1 &
-        wait "$!"
-        continue
+    # ln would make its link inside a folder of the claim's name, and a link in
+    # place of the lock would name a file outside the profile.
+    path=""
+    if [[ -e "${profile_claim}" && ! -L "${profile_claim}" ]]; then
+      path="${profile_claim}"
+    elif [[ -L "${profile_claim}.lock" || ( -e "${profile_claim}.lock" && ! -f "${profile_claim}.lock" ) ]]; then
+      path="${profile_claim}.lock"
+    fi
+    if [[ -n "${path}" ]]; then
+      fail_live_session 1 "${path} was not made by a live session, so this one could not reserve the browser profile. Move it away, or ${fresh}."
+    fi
+    { exec 8>>"${profile_claim}.lock"; } 2>/dev/null || return 1
+    status=0
+    holder=""
+    cause="$("${vm_analyzer}" --lock-descriptor 8 2>&1)" || status=$?
+    if ((status == 0)); then
+      holder="$(readlink "${profile_claim}" 2>/dev/null)" || holder=""
+      if ! [[ "${holder}" =~ ^([1-9][0-9]*)@ ]] ||
+         [[ "$(launcher_identity "${BASH_REMATCH[1]}")" != "${holder}" ]]; then
+        ln -sfn "${own}" "${profile_claim}" 2>/dev/null || status=1
+        exec 8>&-
+        return "${status}"
       fi
     fi
-    claim="${profile_claim}.$((top + 1))"
-    ln -sn "${own}" "${claim}" 2>/dev/null || continue
-    # A launch that read the profile long ago can make a number that was
-    # removed since: a higher one says so.
-    if (($(highest_claim) > top + 1)); then
-      rm -f "${claim}"
-      continue
+    exec 8>&-
+    # 75: another launch is at this step.
+    if ((status != 0 && status != 75)); then
+      fail_live_session 1 "Could not lock ${profile_claim}.lock (${cause:-status ${status}}), so this session could not reserve the browser profile. Keep the profile on a disk of this Mac, or ${fresh}."
     fi
-    profile_claim_path="${claim}"
-    for older in "${profile_claim}".*; do
-      if [[ -L "${older}" && "${older##*.}" =~ ^[1-9][0-9]{0,17}$ ]] && ((${older##*.} < top + 1)); then
-        rm -f "${older}"
-      fi
-    done
-    return 0
+    if ((SECONDS >= deadline)) || start_is_late; then
+      fail_live_session 1 "Another live session${holder:+ (PID ${holder%%@*})} uses the browser profile ${profile_path}, so this one could not open it. End that session, or ${fresh}."
+    fi
+    sleep 0.1 &
+    wait "$!"
   done
 }
 release_profile() {
-  local released="${profile_path}/.origin-trace-released.$$"
-  if [[ -n "${profile_claim_path}" &&
-        "$(readlink "${profile_claim_path}" 2>/dev/null)" == "$$@"* ]]; then
-    ln -sfn free "${released}" 2>/dev/null && mv -f "${released}" "${profile_claim_path}"
+  if [[ "$(readlink "${profile_claim}" 2>/dev/null)" == "$$@"* ]]; then
+    rm -f "${profile_claim}" || true
   fi
-  profile_claim_path=""
 }
 
 # Remove a file or folder of the profile, one without write permission too. A
@@ -169,7 +157,7 @@ install_shields_lists() {
     # In the background, so the traps can stop it: a launcher that ends while
     # this runs must not leave it writing into the profile.
     cp -R "${folder}" "${staged}/${identifier}/" &
-    wait "$!" || return 1
+    wait_for_start_job "$!" "copying the filter lists" || return 1
   done
   # A prepared folder may be read-only; its copy has to move and be removed.
   chmod -R u+rwX "${staged}" || return 1
@@ -201,16 +189,6 @@ if [[ -n "${brave_components}" ]] &&
    ! prepared_component "${brave_components}" "${shields_default_list}" list.txt >/dev/null; then
   fail_live_session 2 "REB_BRAVE_COMPONENTS ${brave_components} does not hold Brave's default filter list (${shields_default_list}/<version>/list.txt beside its manifest.json, one version), so Shields would block nothing with it. Prepare the folder again, or leave the setting out."
 fi
-# Brave compiles none of a list its catalog does not enable, and would still
-# report the others as compiled.
-if [[ -n "${brave_components}" ]]; then
-  shields_catalog_version="$(prepared_component "${brave_components}" "${shields_list_catalog}" list_catalog.json)"
-  if ! "${vm_analyzer}" --check-filter-catalog \
-       "${brave_components}/${shields_list_catalog}/${shields_catalog_version}/list_catalog.json" \
-       --filter-list "${shields_default_list}" >/dev/null 2>&1; then
-    fail_live_session 2 "REB_BRAVE_COMPONENTS ${brave_components} holds a catalog that does not enable Brave's default filter list (${shields_default_list}), so Shields would block nothing by it. Prepare the folder again, or leave the setting out."
-  fi
-fi
 trap_preflight_signals
 if ! claim_profile; then
   fail_live_session 1 "Could not write to the browser profile ${profile_path}. Check its permissions and free disk space."
@@ -220,6 +198,17 @@ if profile_holder_pid="$(profile_holder)"; then
   release_profile
   fail_live_session 1 "The browser profile ${profile_path} is in use by a running Brave (PID ${profile_holder_pid}), so this session could not open it. End the session that uses it or quit that Brave, or start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1)."
 fi
+# Brave says that it compiled lists, never which it left out, and with its default
+# list off or its blocking off it would still report the others.
+if [[ -n "${brave_components}" ]]; then
+  if ! shields_answer="$("${vm_analyzer}" --check-filter-lists "${brave_components}" \
+       --filter-profile "${profile_path}" 2>&1)"; then
+    release_profile
+    fail_live_session 2 "${shields_answer//$'\n'/ }"
+  fi
+  read -r shields_custom_filters shields_subscribed_lists <<<"${shields_answer}"
+fi
+start_took "waiting for the browser profile"
 if ! clear_shields_lists; then
   release_profile
   fail_live_session 1 "Could not remove the filter lists of an earlier session from the browser profile, so Shields could still block by them: ${shields_lists_problem}, or start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1)."
@@ -234,4 +223,6 @@ if [[ -n "${brave_components}" ]]; then
   shields_lists_state=loading
 fi
 trap - TERM INT
+start_took "copying the filter lists"
 readonly shields_lists_version shields_lists_sha256 shields_lists_count
+readonly shields_custom_filters shields_subscribed_lists

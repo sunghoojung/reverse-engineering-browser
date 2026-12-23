@@ -35,10 +35,14 @@ case "${profile_kind}" in
   fresh) echo "Browser profile: a fresh profile for this session only, ${profile_path}" ;;
   *) echo "Browser profile: ${profile_path} (REB_BRAVE_PROFILE)" ;;
 esac
+shields_own_filters=""
+if ((shields_custom_filters > 0 || shields_subscribed_lists > 0)); then
+  shields_own_filters=" and the profile's own: ${shields_custom_filters} custom filters, ${shields_subscribed_lists} subscribed lists"
+fi
 case "${shields_lists_state}" in
-  loaded) echo "Shields filter lists: on, default list ${shields_lists_version}; blocked scripts do not run, and Brave changes pages and runs scripts of its own in them (docs/development/brave-filter-lists.md)" ;;
+  loaded) echo "Shields filter lists: on, default list ${shields_lists_version}${shields_own_filters}; blocked scripts do not run, and Brave changes pages and runs scripts of its own in them (docs/development/brave-filter-lists.md)" ;;
   off) echo "Shields filter lists: off; $(if [[ "${embedded_session}" == 1 ]]; then printf 'turn on Shields filter lists in New Live Session… for them'; else printf 'set REB_BRAVE_COMPONENTS to a folder of them'; fi)" ;;
-  *) echo "Shields filter lists: not confirmed; Brave was given default list ${shields_lists_version} and did not compile it, so whether Shields blocks is not known" ;;
+  *) echo "Shields filter lists: not confirmed; Brave was given default list ${shields_lists_version}${shields_own_filters} and had not compiled every list when the start went on, so whether Shields blocks is not known. The start took${start_times:+ ${start_times}}" ;;
 esac
 if [[ "${capture_canvas_images}" == 1 ]]; then
   echo "Canvas image capture: enabled for this session; outputs may contain sensitive page content"

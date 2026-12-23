@@ -607,7 +607,8 @@ socket, token or secret:
  "light_recording":false,"artifact_receiver":true,"category_mask":4095,"category_mask_complete":true,
  "duration_limited":false,"duration_seconds":null,
  "shields_lists":{"state":"off","default_list_version":null,
-  "default_list_sha256":null,"components":0},
+  "default_list_sha256":null,"components":0,
+  "custom_filters":0,"subscribed_lists":0},
  "captures":{"request_content":true,"canvas_images":true,"wasm_dispatch":true,
   "wasm_call_indirect":true,"wasm_every_record":false,"request_stacks":true,
   "promise_stacks":false,"js_invocation_sites":false,"browser_internal":false,
@@ -623,7 +624,9 @@ socket, token or secret:
 
 `shields_lists` says whether Shields blocked by filter lists. The launcher writes
 it as `off` or `loading`, and replaces the file once with `loaded` or
-`not_confirmed` when Brave has started. It does not change the verdict: a script
+`not_confirmed` when Brave has started. `custom_filters` and `subscribed_lists`
+count the filters of the profile's own that apply beside them, without their text;
+a configuration written before they were counted has neither. It does not change the verdict: a script
 that Shields blocked did not run, so nothing of it was captured or lost, and
 `complete` never says that a page behaved as it would in another browser. A
 configuration from before it has none and stays readable

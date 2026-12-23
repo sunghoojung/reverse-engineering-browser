@@ -47,8 +47,10 @@ elements and blocked WebSockets are not marked
 
 The launcher copies the lists into the profile as their only version, removes the
 lists Brave compiled in earlier sessions, starts Brave and waits up to 30 seconds
-for it to compile the new ones, but not past the 50th second of the launch: the
-app gives up on a start after 60. The answer is stored with the session as
+for it to compile the new ones. In a session the app started, every wait of the
+launcher ends by second 45, because the app gives up on a start after 60: a start
+that is late says what its time went to, and one that only lacks Brave's answer
+about the lists opens as `not_confirmed`. The answer is stored with the session as
 `shields_lists` in `capture-configuration-v1.json`, and `get_session_context`
 returns it as `capture_options.shields_lists`:
 
@@ -56,17 +58,38 @@ returns it as `capture_options.shields_lists`:
 | --- | --- |
 | `off` | No lists. |
 | `loading` | Given to Brave, which has not compiled them yet. |
-| `loaded` | Brave compiled them at this start. `default_list_version` and `default_list_sha256` name the default list. |
-| `not_confirmed` | Given to Brave, which did not compile them in time. Whether it blocks is not known. |
+| `loaded` | Brave compiled all of them at this start. `default_list_version` and `default_list_sha256` name the default list. |
+| `not_confirmed` | Given to Brave, which had not compiled every one when the start went on. Whether it blocks is not known. |
 | `unknown` | The session holds no such record, as every session before this one. |
 
-The session header shows the same: **Filter lists off**, **Filter lists** with
-the default list's version, or **Filter lists not confirmed**.
+The profile's own filters apply beside the lists: the custom filters written in
+brave://settings/shields/filters and the lists it subscribes to there. `custom_filters`
+and `subscribed_lists` say how many, counted in the profile before Brave started,
+and never which, because their text can name the sites a person visits. A rule
+Brave cannot read counts too: Brave leaves it out without a word. Both are 0
+without lists, because Brave then applies none, and null in a session from before
+they were counted.
 
-`loaded` says which lists Brave compiled, the default one included: a folder
-whose catalog does not enable it is refused. It does not say that a page was blocked
-as the official Brave would have blocked it: that one also has its own update
-time, its regional lists and its owner's settings.
+The session header shows the same: **Filter lists off**, **Filter lists** with
+the default list's version and the profile's own filters, or **Filter lists not
+confirmed**.
+
+`loaded` means that Shields blocks by the lists. Brave compiles them in two
+groups, those that may block a site's own requests and all others, each only once
+it has every list of the group, and writes `engine0.dat` and `engine1.dat`; the
+launcher waits for both. Brave never says which list it left out, so the launcher
+refuses a start, with the cause, when
+
+- the folder's catalog is damaged, does not name Brave's default list, does not
+  enable it, or has it for another system only;
+- the profile turned the default list off, where the catalog lets it;
+- the profile has Shields' blocking of trackers and ads disabled for every site;
+- the folder lacks a list that the catalog or the profile turns on. The message
+  names each one.
+
+It does not mean that a page was blocked as the official Brave would have blocked
+it: that one also has its own update time, its regional lists and its owner's
+settings. A site for which the profile turned Shields off is not blocked either.
 
 The compiled lists are in `<profile>/*/adblock_cache`. Brave loads them at startup
 even with `--disable-component-update`, so a session without lists removes them
@@ -74,6 +97,13 @@ as well. Brave writes them again whenever it has lists. This also happens in a
 profile named with `REB_BRAVE_PROFILE`. The launcher removes nothing outside the
 profile: one whose `Default` folder is a link gets no lists, and does not start
 while compiled lists are behind that link.
+
+One launch at a time holds a profile, from before it touches the lists until its
+Brave is gone: `<profile>/.origin-trace-launch` names its launcher by PID and
+start time. A start that finds a live one waits up to 10 seconds, then names the
+session. A start that finds a dead one takes the profile over. Looking and taking
+are one step under a kernel lock on `.origin-trace-launch.lock`, so two starts
+never both take it.
 
 ## Prepare the folder
 
@@ -89,7 +119,8 @@ The folder holds components as an official Brave downloaded them, each at
 session does not start: the default list,
 `iodkpdagapdfkphljnddpjlldadblomo/<version>/list.txt`, and the catalog that tells
 Brave which lists there are,
-`gkboaolpopklhgplhaaiboijnklogmbc/<version>/list_catalog.json`. The `components` command of
+`gkboaolpopklhgplhaaiboijnklogmbc/<version>/list_catalog.json`. Every other list
+the profile turns on has to be there too. The `components` command of
 `tools/check-brave-parity.py` prepares one from an official Brave with an empty
 profile, as the [parity document](brave-parity.md) describes.
 Nothing downloads lists during a session: Brave's updater is pointed at an unused

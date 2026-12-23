@@ -139,6 +139,55 @@ trap_preflight_signals() {
   trap 'stop_preflight_jobs; exit 130' INT
 }
 
+# The app gives up on a start 60 seconds after it asked for one
+# (LiveSessionCoordinator.swift) and cannot say what the start was waiting for.
+# So in a session it started every wait below shares one deadline, early enough
+# to say that or to open the session with its filter lists not confirmed. 0 is
+# none: `make live` and `reb-api session start` have limits of their own.
+# REB_START_DEADLINE_SECONDS can bring it forward, for the launcher's own tests;
+# it cannot put it off.
+start_deadline=0
+if [[ "${embedded_session}" == 1 ]]; then
+  start_deadline=45
+fi
+if [[ "${REB_START_DEADLINE_SECONDS:-}" =~ ^[1-9][0-9]?$ ]] &&
+   ((start_deadline == 0 || REB_START_DEADLINE_SECONDS < start_deadline)); then
+  start_deadline="${REB_START_DEADLINE_SECONDS}"
+fi
+start_is_late() {
+  ((start_deadline > 0 && SECONDS >= start_deadline))
+}
+# What the seconds of the start went to. Each step says so once it is over, and
+# one that took none is left out.
+start_times=""
+start_step_began=0
+start_took() {
+  if ((SECONDS > start_step_began)); then
+    start_times+="${start_times:+, }$((SECONDS - start_step_began)) s $1"
+    start_step_began="${SECONDS}"
+  fi
+}
+# Read as $(start_lateness "waiting for ...") into the message of a step that is
+# not ready: nothing while there is time, else what used it up, that step last.
+start_lateness() {
+  if start_is_late; then
+    start_took "$1"
+    printf 'The start ran out of time after %s seconds: %s. ' "${SECONDS}" "${start_times}"
+  fi
+}
+# Waits for background job $1 and answers with its status. A job that is not
+# done by the deadline of the start ends the launch, which says that it was $2.
+wait_for_start_job() {
+  while ((start_deadline > 0)) && kill -0 "$1" 2>/dev/null; do
+    if start_is_late; then
+      stop_preflight_jobs
+      fail_live_session 1 "The live session did not start. $(start_lateness "$2")Try again, or close what keeps this Mac or its disk busy."
+    fi
+    sleep 0.05
+  done
+  wait "$1"
+}
+
 # Only one browser can hold a profile: a second launch hands its window to the
 # first and exits, so this session would record nothing. Chromium's
 # SingletonLock names the holder as host-PID. A holder whose command line still
@@ -161,14 +210,14 @@ readonly profile_release_wait_seconds=10
 # 130 as one during the wait does.
 trap_preflight_signals
 # The wait here and the one for another launcher's claim (shields-lists.sh)
-# share these seconds, so together they leave a start most of the 60 seconds
-# the app gives it.
+# share these seconds.
+start_took "preparing the session"
 profile_waited_seconds=0
 if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; then
   echo "Waiting for the Brave that holds ${profile_path} (PID ${profile_holder_pid}) to close."
   profile_release_deadline=$((SECONDS + profile_release_wait_seconds))
   while profile_holder_pid="$(profile_holder)"; do
-    if ((SECONDS >= profile_release_deadline)); then
+    if ((SECONDS >= profile_release_deadline)) || start_is_late; then
       fail_live_session 1 "The browser profile ${profile_path} is in use by a running Brave (PID ${profile_holder_pid}), so this session could not open it. End the session that uses it or quit that Brave, or start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1)."
     fi
     sleep 0.2 &
@@ -177,6 +226,7 @@ if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; t
   profile_waited_seconds=$((SECONDS - profile_release_deadline + profile_release_wait_seconds))
 fi
 readonly profile_waited_seconds
+start_took "waiting for the browser profile"
 trap - TERM INT
 
 # The project V8 flags are assembled before any helper starts, so a build that
@@ -314,7 +364,7 @@ scan_brave_v8_image() {
   trap_preflight_signals
   LC_ALL=C grep -a -q -F -e "${name}" "${image}" &
   scan_pid=$!
-  wait "${scan_pid}" || status=$?
+  wait_for_start_job "${scan_pid}" "checking Brave" || status=$?
   trap - TERM INT
   return "${status}"
 }
@@ -352,7 +402,7 @@ require_brave_v8_flags() {
   # name, anything else means the file could not be read.
   for flag in "${native_js_flags[@]}"; do
     status=0
-    wait "${scan_pids[index]}" || status=$?
+    wait_for_start_job "${scan_pids[index]}" "checking Brave" || status=$?
     if (( status == 1 )); then
       missing+="${missing:+, }${flag} (from ${native_js_flag_settings[index]})"
       opt_outs+="${opt_outs:+, }${native_js_flag_opt_outs[index]}"
@@ -453,11 +503,11 @@ if [[ -n "${native_js_invocation_sites:-}" ]]; then
       revision_scan_pid=$!
     fi
     invocation_scan_status=0
-    wait "${invocation_scan_pid}" || invocation_scan_status=$?
+    wait_for_start_job "${invocation_scan_pid}" "checking Brave" || invocation_scan_status=$?
     revision_scan_status=1
     if [[ -n "${revision_scan_pid}" ]]; then
       revision_scan_status=0
-      wait "${revision_scan_pid}" || revision_scan_status=$?
+      wait_for_start_job "${revision_scan_pid}" "checking Brave" || revision_scan_status=$?
     fi
     trap - TERM INT
     # 1 is an absent name; an unreadable image is left to the check below.
@@ -606,3 +656,4 @@ if [[ "${recording_mode}" != off ]]; then
   fi
 fi
 readonly complete_recording_state light_recording_state
+start_took "checking Brave"

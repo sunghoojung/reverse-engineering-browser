@@ -580,7 +580,7 @@ no longer running:
 An id that is neither is `artifact_ids_unaccounted` (loss), counting the ids
 and naming the lowest eight. What explains an id: an `artifact_capture_failed`
 event that names it (the browser's own account, which is the cause
-`artifact_capture_failed`); the receiver's counts of what it refused or did not
+`artifact_capture_failed`, except for the reason below); the receiver's counts of what it refused or did not
 finish (`invalid`, `conflicts`, `io_errors`, `disk_reserve`,
 `sensitive_rejected`, `streams.abandoned`, `open_at_stop`,
 `dropped_after_refusal`, and `aborted` less `aborted_empty` and
@@ -590,6 +590,14 @@ and a named `artifact_channel_lost` gap, which says the browser lost the
 channel and stopped reporting each capture (the answer's
 `receiver.artifact_ids.explained_by`). The class is closed by the rule, not by a
 list of causes: whatever the receiver's counters do not account for is a loss.
+One reason of `artifact_capture_failed` says nothing was lost:
+`capture_ended_before_acknowledgment` names a transfer the receiver had not
+answered when the capture ended, such as the part of a response that was still
+open. The manifest settles it. An id it holds is stored and is no cause; an id
+it does not hold once the receiver has stopped is counted as
+`artifact_capture_failed` (loss) with that reason; and while the capture runs or
+the ids cannot be compared it is `artifact_answers_missing` (unproven).
+
 The reverse (a manifest entry no event names) is not a cause: an artifact the
 analyzers wrote, or one whose event was refused, is still stored.
 
@@ -932,6 +940,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `artifact_blobs_unreadable` | unproven | A stored file looked right to the plain read and could not be read when the contents were asked for. |
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records or repeat an artifact id, cannot be opened, or could not be read to its end in the time given. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
+| `artifact_answers_missing` | unproven | The receiver had not answered some transfers when the capture ended, and the manifest's ids cannot be compared yet, so whether those artifacts are stored is not known. |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |
 | `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or does not say there was a recording and the folder holds a `recording/` folder or its report, or a light session's recording holds steps. |
 | `recording_incomplete` | loss | A complete recording whose verification report says it is not complete, holds no stream, or whose browser wrote a recording gap event. |

@@ -446,8 +446,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
   function refusalOf(request) {
     const record = request?.responseBody;
     if (!record || record.malformed || record.artifactId === '0') return null;
-    const event = (getEvents() ?? []).find(item => item.type === 'artifact_capture_failed' && item.artifact_id === record.artifactId &&
-      item.session_id === record.sessionId && (record.shared || item.parent_event_id === record.parentEventId));
+    const event = (getEvents() ?? []).find(item => trafficArtifactRefused(item, record) && (record.shared || item.parent_event_id === record.parentEventId));
     return event ? decodePayload(event) || 'unknown reason' : null;
   }
 

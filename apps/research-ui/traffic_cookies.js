@@ -11,19 +11,6 @@ const trafficCookieViews = new Map();
 const trafficCookieProvenanceReads = new Map();
 const trafficCookieOptions = {showFiltered: false, sort: new Map(), provenance: null, opener: null, focusKey: null};
 
-const trafficCookieExclusions = ['unknown_error', 'http_only', 'secure_only', 'domain_mismatch', 'not_on_path',
-  'samesite_strict', 'samesite_lax', 'samesite_unspecified_treated_as_lax', 'samesite_none_insecure', 'user_preferences',
-  'failure_to_store', 'noncookieable_scheme', 'overwrite_secure', 'overwrite_http_only', 'invalid_domain', 'invalid_prefix',
-  'invalid_partitioned', 'name_value_pair_exceeds_max_size', 'attribute_value_exceeds_max_size', 'domain_non_ascii',
-  'third_party_blocked_within_first_party_set', 'port_mismatch', 'scheme_mismatch', 'shadowing_domain',
-  'disallowed_character', 'third_party_phaseout', 'no_cookie_content', 'anonymous_context', 'invalid_path',
-  'ambiguous_serialization'];
-const trafficCookieWarnings = ['samesite_unspecified_cross_site_context', 'samesite_none_insecure',
-  'samesite_unspecified_lax_allow_unsafe', 'strict_lax_downgrade_strict_samesite', 'strict_cross_downgrade_strict_samesite',
-  'strict_cross_downgrade_lax_samesite', 'lax_cross_downgrade_strict_samesite', 'lax_cross_downgrade_lax_samesite',
-  'secure_access_granted_non_cryptographic', 'cross_site_redirect_downgrade_changes_inclusion',
-  'attribute_value_exceeds_max_size', 'domain_non_ascii', 'port_mismatch', 'scheme_mismatch',
-  'tentatively_allowing_secure_source_scheme', 'shadowing_domain', 'third_party_phaseout'];
 const trafficCookieReasonText = {
   http_only: 'it is HttpOnly', secure_only: 'it is Secure and the connection was not',
   domain_mismatch: 'its domain does not match', not_on_path: 'its path does not match',
@@ -37,8 +24,8 @@ const trafficCookieReasonText = {
   name_value_pair_exceeds_max_size: 'its name and value exceed 4096 bytes', port_mismatch: 'its port does not match',
   scheme_mismatch: 'its scheme does not match'
 };
+// The probe's own codes; every other number is named by evidence_models_chromium.js.
 const trafficCookieSameSite = [null, 'Unspecified', 'None', 'Lax', 'Strict'];
-const trafficCookiePriority = [null, 'Low', 'Medium', 'High'];
 const trafficCookieStateNotes = {
   empty: 'No cookies.',
   not_captured_block_limit: 'Longer than its record can describe (4 GiB), or than the 2 MiB list limit of the browser that recorded this session, so only its counts and size were recorded.',
@@ -51,7 +38,7 @@ const trafficCookieStateNotes = {
 function trafficCookieReasons(bits, names) {
   const out = [];
   for (let bit = 0n; bits >> bit; bit += 1n) {
-    if ((bits >> bit) & 1n) out.push(names[Number(bit)] ?? `bit_${bit}`);
+    if ((bits >> bit) & 1n) out.push(names[bit] ?? `bit_${bit}`);
   }
   return out;
 }
@@ -77,11 +64,11 @@ function trafficCookieList(bytes, direction, count) {
     }
     const flags = bytes[offset + 24];
     const cookie = {
-      exclusions: trafficCookieReasons(view.getBigUint64(offset, true), trafficCookieExclusions),
-      warnings: trafficCookieReasons(view.getBigUint64(offset + 8, true), trafficCookieWarnings),
+      exclusions: trafficCookieReasons(view.getBigUint64(offset, true), chromiumNames.cookie_exclusions),
+      warnings: trafficCookieReasons(view.getBigUint64(offset + 8, true), chromiumNames.cookie_warnings),
       expiry: Number(view.getBigInt64(offset + 16, true)), parsed: Boolean(flags & 1), httpOnly: Boolean(flags & 2),
       secure: Boolean(flags & 4), partitioned: Boolean(flags & 8), crossSite: Boolean(flags & 16),
-      sameSite: trafficCookieSameSite[bytes[offset + 25]] ?? null, priority: trafficCookiePriority[bytes[offset + 26]] ?? null,
+      sameSite: trafficCookieSameSite[bytes[offset + 25]] ?? null, priority: chromiumNames.cookie_priorities[bytes[offset + 26] - 1] ?? null,
       sourcePort: view.getInt32(offset + 32, true), valueBytes: strings[1],
       name: decoder.decode(strings[0]), value: decoder.decode(strings[1]), domain: decoder.decode(strings[2]),
       path: decoder.decode(strings[3]), partitionSite: decoder.decode(strings[4]), line: decoder.decode(strings[5])
@@ -109,8 +96,7 @@ async function trafficCookieHex(bytes) {
 function trafficCookieView(list, rerender) {
   if (!['captured', 'captured_shared'].includes(list.state)) return null;
   if (typeof location === 'object' && location.protocol === 'file:') return {status: 'unavailable'};
-  const refusal = (typeof state === 'object' ? state.events ?? [] : []).find(event =>
-    event.type === 'artifact_capture_failed' && event.artifact_id === list.artifactId && event.session_id === list.sessionId);
+  const refusal = (typeof state === 'object' ? state.events ?? [] : []).find(event => trafficArtifactRefused(event, list));
   if (refusal) return {status: 'refused', reason: typeof decodePayload === 'function' ? decodePayload(refusal) : ''};
   const key = `${list.sessionId}:${list.artifactId}:${list.sha256}`;
   const view = trafficCookieViews.get(key);

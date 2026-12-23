@@ -45,7 +45,7 @@ use meanings::{
 };
 pub(crate) use meanings::{counts_windows, excluded_by_filter};
 use refusals::Refusals;
-pub(crate) use refusals::{kept_body, names_disk_reserve};
+pub(crate) use refusals::{kept_body, names_disk_reserve, names_no_answer};
 use script_sources::ScriptSources;
 use stored::Stored;
 
@@ -332,11 +332,21 @@ pub fn build(
     }
     // The most frequent reasons each have a check, in name order; the rest
     // share one, which says how many reasons it holds.
-    let mut failures = stored
-        .failures
-        .iter()
-        .take(REFUSAL_REASONS)
-        .collect::<Vec<_>>();
+    let (reasons, unanswered) =
+        completeness::failures(&stored, names.as_ref(), &files, state.broker_connected);
+    if unanswered > 0 {
+        let mut item = check(
+            "artifact_answers_missing",
+            "warning",
+            format!(
+                "The artifact receiver had not answered {} when the capture ended. The list of stored artifacts says whether those bytes are stored, once it is read to its end and the receiver has stopped.",
+                plural(unanswered, "transfer", "transfers")
+            ),
+        );
+        item["count"] = json!(unanswered.to_string());
+        checks.push(item);
+    }
+    let mut failures = reasons.iter().take(REFUSAL_REASONS).collect::<Vec<_>>();
     failures.sort_by(|a, b| a.0.cmp(&b.0));
     for (reason, count) in failures {
         let (severity, message) = match (exclusion_meaning(reason), failure_meaning(reason)) {
@@ -367,7 +377,7 @@ pub fn build(
         item["count"] = json!(count.to_string());
         checks.push(item);
     }
-    let rest = &stored.failures[stored.failures.len().min(REFUSAL_REASONS)..];
+    let rest = &reasons[reasons.len().min(REFUSAL_REASONS)..];
     if !rest.is_empty() {
         let count = rest
             .iter()

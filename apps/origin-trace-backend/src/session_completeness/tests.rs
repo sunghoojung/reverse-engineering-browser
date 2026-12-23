@@ -246,6 +246,7 @@ impl Case {
             names: self.names.as_ref(),
             left_out: &[],
             failures: &[],
+            unanswered: 0,
             content: &[],
             index: &self.index,
             broker_connected: self.connected,

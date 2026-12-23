@@ -7,6 +7,9 @@ use crate::count_text::plural;
 /// not say it. Unknown reasons are reported as they are.
 pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
     Some(match reason {
+        super::refusals::NO_ANSWER => {
+            "the artifact receiver had not answered when the capture ended, and the list of stored artifacts does not hold them"
+        }
         "disk_reserve" => {
             "storing them would have left less free disk than the artifact receiver's reserve (4 GiB by default). Free space on the store's volume: later artifacts are kept again once there is room"
         }

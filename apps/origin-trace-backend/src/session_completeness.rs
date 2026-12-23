@@ -158,6 +158,9 @@ pub struct ArtifactNames {
     /// Ids no manifest entry holds that an `artifact_capture_failed` event
     /// names: the browser's own account that they are not stored.
     pub failed: u64,
+    /// Failure events of the stored ids that say only that the receiver had
+    /// not answered when the capture ended: it answered later, by storing them.
+    pub answered_late: u64,
     /// Ids no manifest entry holds and no failure event names.
     pub unaccounted: u64,
     /// The first few of them, lowest first.
@@ -201,6 +204,9 @@ pub struct Inputs<'a> {
     /// and those that are failures.
     pub left_out: &'a [(String, u64)],
     pub failures: &'a [(String, u64)],
+    /// Transfers the receiver had not answered when the capture ended, that the
+    /// manifest does not say are stored and could not yet say are not.
+    pub unanswered: u64,
     pub content: &'a [(String, String, u64)],
     pub unattributed: Unattributed,
     pub index: &'a IndexState,
@@ -310,6 +316,19 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .count(total)
             .with("reasons", reasons)
             .with("reasons_omitted", json!(text(omitted))),
+        );
+    }
+    if inputs.unanswered > 0 {
+        causes.push(
+            Cause::new(
+                "artifact_answers_missing",
+                Certainty::Unproven,
+                format!(
+                    "The artifact receiver had not answered {} when the capture ended, and the list of stored artifacts could not be compared yet, so whether those bytes are stored is not known.",
+                    plural(inputs.unanswered, "transfer", "transfers")
+                ),
+            )
+            .count(inputs.unanswered),
         );
     }
     for (category, reason, count) in inputs.content {

@@ -1,6 +1,6 @@
 //! The session's completeness verdict (session_completeness), fed from the
 //! same index position the summary reads, so the two never disagree.
-use super::{Stored, exclusion_class, exclusion_meaning};
+use super::{Stored, exclusion_class, exclusion_meaning, refusals::NO_ANSWER};
 use crate::{
     error::Result,
     event_index::{self, Ends, Indexes},
@@ -101,7 +101,7 @@ pub(super) fn names(
     let manifest: HashSet<u64> = store.scan.ids.as_slice().iter().copied().collect();
     let mut names = ArtifactNames::default();
     let mut statement = connection
-        .prepare_cached("SELECT artifact, failed FROM artifact_refs ORDER BY artifact")
+        .prepare_cached("SELECT artifact, failed, unanswered FROM artifact_refs ORDER BY artifact")
         .sql()?;
     let mut rows = statement.query([]).sql()?;
     while let Some(row) = rows.next().sql()? {
@@ -110,6 +110,7 @@ pub(super) fn names(
         names.named += 1;
         if manifest.contains(&id) {
             names.stored += 1;
+            names.answered_late += row.get::<_, i64>(2).sql()? as u64;
         } else if failed {
             names.failed += 1;
         } else {
@@ -125,6 +126,38 @@ pub(super) fn names(
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((key, names.clone()));
     }
     Ok(Some(names))
+}
+
+/// The `artifact_capture_failed` reasons that are failures, and how many
+/// transfers may be stored or not. A failure that says only that the receiver
+/// had not answered when the capture ended is none once the manifest holds the
+/// artifact, and is one only when nothing can still store it.
+pub(super) fn failures(
+    stored: &Stored,
+    names: Option<&ArtifactNames>,
+    files: &Files,
+    broker_connected: bool,
+) -> (Vec<(String, u64)>, u64) {
+    let settled = names.is_some()
+        && !broker_connected
+        && files.broker_active != Some(true)
+        && files.receiver_active != Some(true);
+    let mut unknown = 0;
+    let failures = stored
+        .failures
+        .iter()
+        .filter_map(|(reason, count)| {
+            if reason != NO_ANSWER {
+                return Some((reason.clone(), *count));
+            }
+            let open = count.saturating_sub(names.map_or(0, |names| names.answered_late));
+            if !settled {
+                unknown = open;
+            }
+            (settled && open > 0).then(|| (reason.clone(), open))
+        })
+        .collect();
+    (failures, unknown)
 }
 
 /// The verdict at the position the index stands at.
@@ -143,10 +176,9 @@ pub(super) fn assess(
         *total = total.saturating_add(*count);
     }
     let exclusions: Vec<_> = kinds.into_iter().collect();
-    let (left_out, failures): (Vec<_>, Vec<_>) = stored
-        .failures
-        .iter()
-        .cloned()
+    let (failures, unanswered) = failures(stored, names, files, broker_connected);
+    let (left_out, failures): (Vec<_>, Vec<_>) = failures
+        .into_iter()
         .partition(|(reason, _)| exclusion_meaning(reason).is_some());
     let index = IndexState {
         present: true,
@@ -166,6 +198,7 @@ pub(super) fn assess(
         names,
         left_out: &left_out,
         failures: &failures,
+        unanswered,
         content: &stored.content,
         unattributed: Unattributed {
             blocks: stored.unattributed_blocks,
@@ -192,6 +225,7 @@ pub(super) fn without_store(files: &Files, broker_connected: bool) -> Value {
         names: None,
         left_out: &[],
         failures: &[],
+        unanswered: 0,
         content: &[],
         unattributed: Unattributed::default(),
         index: &IndexState::default(),

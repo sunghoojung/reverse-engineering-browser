@@ -5,6 +5,7 @@ use crate::recording::{whole_listing, write_recording};
 use crate::session_completeness::{Session, cause, codes, completeness, end, events_except};
 use crate::support::{Server, assert_contract_response, jsonl, window_event};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 async fn answer(server: &Server, path: &str, route: &str, status: u16) -> Value {
     let response = server.get(path).await;
@@ -165,5 +166,87 @@ async fn a_recording_file_that_is_gone_is_named_by_the_list_and_by_a_page_of_ste
             .unwrap()
             .contains("recording-verification.json"),
         "{refused:#}"
+    );
+}
+
+/// A transfer still open when the capture ended has a record that says only
+/// that the receiver had not answered. The list of stored artifacts settles
+/// it: a page with an open stream is not a damaged session.
+#[tokio::test]
+async fn a_response_open_at_the_end_is_lost_only_when_the_store_does_not_hold_it() {
+    let body = b"data: tick 0\n\nda";
+    let sha256 = hex::encode(Sha256::digest(body));
+    let manifest = jsonl(&[
+        json!({"protocol_version": 1, "session_id": "1", "artifact_id": "35",
+        "navigation_id": "1", "creator_event_id": "4", "frame_id": "1", "parent_artifact_id": "0",
+        "kind": "response_body", "sensitive": true, "byte_size": body.len(), "sha256": sha256,
+        "content_path": format!("blobs/{sha256}.bin"), "url": "http://127.0.0.1/stream",
+        "mime_type": "text/event-stream"}),
+    ]);
+    let ended = |sequence, artifact: &str| {
+        let mut event = window_event(
+            sequence,
+            "artifact",
+            "artifact_capture_failed",
+            "capture_ended_before_acknowledgment",
+        );
+        event["artifact_id"] = json!(artifact);
+        event
+    };
+    let session = |artifacts: &[&str]| {
+        let last = 10 + artifacts.len() as u64;
+        let mut events = events_except(1, 10, &[]);
+        events.extend(
+            (11..)
+                .zip(artifacts)
+                .map(|(sequence, id)| ended(sequence, id)),
+        );
+        events.push(end(last + 1, 100, 1, 1, last, [0; 4]));
+        let mut session = Session::of(events);
+        session.receiver["artifacts"] = json!({"accepted": 1, "manifest_bytes": manifest.len()});
+        session
+    };
+    let server = Server::start().await;
+    server.file(&format!("artifacts/blobs/{sha256}.bin"), body);
+    server.file("artifacts/manifest.jsonl", &manifest);
+    session(&["35"]).write(&server);
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "complete", "{verdict:#}");
+    assert_eq!(verdict["receiver"]["artifact_ids"]["stored"], "1");
+    let codes_of = |summary: &Value| summary["checks"].to_string();
+    let checks = codes_of(&summary(&server).await);
+    assert!(!checks.contains("artifact_capture_failed"), "{checks}");
+
+    // One of two never reached the store: that one is lost, and only that one.
+    let server = Server::start().await;
+    server.file(&format!("artifacts/blobs/{sha256}.bin"), body);
+    server.file("artifacts/manifest.jsonl", &manifest);
+    session(&["35", "38"]).write(&server);
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    let lost = cause(&verdict, "artifact_capture_failed");
+    assert_eq!(lost["count"], "1");
+    let reason = "capture_ended_before_acknowledgment";
+    assert_eq!(lost["reasons"][0]["reason"], reason);
+    let answer = summary(&server).await;
+    let named = check(&answer, "artifact_capture_failed");
+    assert_eq!(
+        (&named["count"], &named["reason"]),
+        (&json!("1"), &json!(reason))
+    );
+
+    // A list that cannot be compared does not say which, so neither is claimed.
+    let mut torn = manifest.clone();
+    torn.extend_from_slice(b"{\"protocol_version\":9}\n");
+    server.file("artifacts/manifest.jsonl", &torn);
+    let verdict = completeness(&server).await;
+    let open = cause(&verdict, "artifact_answers_missing");
+    assert_eq!(
+        (&open["certainty"], &open["count"]),
+        (&json!("unproven"), &json!("2"))
+    );
+    assert!(
+        !codes(&verdict).contains(&"artifact_capture_failed"),
+        "{verdict:#}"
     );
 }

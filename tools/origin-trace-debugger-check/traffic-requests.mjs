@@ -69,11 +69,6 @@ assert.match(details.textContent, /host only; path and query not captured/);
     "", {status: "ready", complete: true, url: "https://api.hcaptcha.test", text: "/checksiteconfig?v=1&full"});
   assert.match(bodyDetails.textContent, /https:\/\/api\.hcaptcha\.test\/checksiteconfig\?v=1&full/);
   assert.doesNotMatch(bodyDetails.textContent, /Request URL truncated/);
-  // The net error names are the list of the Chromium version the browser is
-  // built from: a new pin needs that version's net/base/net_error_list.h.
-  const pinned = (await readFile(join(root, "browser/config/chromium.rev"), "utf8")).trim();
-  const listed = /net_error_list\.h of\n\/\/ Chromium ([0-9.]+),/.exec(await readFile(join(root, "apps/research-ui/traffic_view.js"), "utf8"))?.[1];
-  assert.equal(listed, pinned, "traffic_view.js names the Chromium version its net errors come from: take the pinned version's list");
   assert.equal(trafficUI.trafficNetError(-10004), "ens offchain lookup not selected · net::ERR_ENS_OFFCHAIN_LOOKUP_NOT_SELECTED (-10004)");
   // Why a request failed is in words with its net error, not a bare code, and
   // a stored native row does not call itself live.

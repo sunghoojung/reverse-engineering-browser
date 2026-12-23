@@ -145,8 +145,10 @@ Non-browser events use zero for both halves. The token is session-local opaque
 correlation metadata and does not expose a profile path or captured content.
 
 For network events, `resource_type` carries the integral value from the pinned
-Chromium `blink::mojom::ResourceType` contract. Browser adapters must translate
-or version this field if upstream changes that enum. Protocol v2 uses value 13
+Chromium `blink::mojom::ResourceType` contract, which readers class from
+`apps/research-ui/evidence_models_chromium.js`; `make lint` fails when the pin
+moves past that list. Browser adapters must translate or version this field if
+upstream changes the number of a value. Protocol v2 uses value 13
 for XMLHttpRequest.
 
 Default network payload prefixes contain only the request method and

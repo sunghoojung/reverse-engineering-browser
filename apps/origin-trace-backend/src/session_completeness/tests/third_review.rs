@@ -23,6 +23,7 @@ fn names(named: u64, stored: u64, failed: u64, unaccounted: u64) -> ArtifactName
         named,
         stored,
         failed,
+        answered_late: 0,
         unaccounted,
         examples: (1..=unaccounted.min(8)).map(|id| 100 + id).collect(),
     }

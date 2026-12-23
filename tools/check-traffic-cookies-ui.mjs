@@ -10,11 +10,11 @@ import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {runInContext, createContext} from 'node:vm';
 import {setImmediate as nextTurn} from 'node:timers/promises';
-import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {chromiumNamesSource, evidenceModelsSource} from './evidence-models-source.mjs';
 
 const require = createRequire(import.meta.url);
 const {parseHTML} = require('./ui-startup-deps/node_modules/linkedom');
-const source = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
+const source = chromiumNamesSource + (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
   .map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   await readFile(new URL('../apps/research-ui/traffic_cookies.js', import.meta.url), 'utf8');
 const models = evidenceModelsSource();
@@ -92,7 +92,7 @@ const sentCookies = [
   {strings: ['pref', 'dark', 'echo.test', '/settings', '', ''], exclusions: 1n << 5n, sameSite: 4, priority: 3}];
 const receivedCookies = [
   {strings: ['track', '1', 'echo.test', '/', '', 'track=1; SameSite=None'], exclusions: 1n << 8n, sameSite: 2, flags: 0x01},
-  {strings: ['', '', '', '', '', 'bad\u0001=1'], exclusions: 1n << 24n, flags: 0}];
+  {strings: ['', '', '', '', '', 'bad\u0001=1'], exclusions: 1n << 23n, flags: 0}];
 
 // The list parser accepts the exact layout and refuses anything else.
 const sample = new Uint8Array(list('sent', sentCookies));
@@ -104,6 +104,13 @@ assert.equal(parsed[0].crossSite, true);
 assert.equal(parsed[0].sameSite, 'Lax');
 assert.equal(parsed[0].expiry, 1700000000000);
 assert.deepEqual([...parsed[1].exclusions], ['samesite_strict']);
+{
+  // Bits as the pinned net/cookies/cookie_inclusion_status.h counts them.
+  const [refused] = api.trafficCookieList(new Uint8Array(list('received', [
+    {strings: ['', '', '', '', '', 'bad\u0001=1'], exclusions: 1n << 23n | 1n << 40n, warnings: 1n << 3n | 1n << 8n, flags: 0}])), 'received', 1);
+  assert.deepEqual([...refused.exclusions], ['disallowed_character', 'bit_40']);
+  assert.deepEqual([...refused.warnings], ['secure_access_granted_non_cryptographic', 'port_mismatch']);
+}
 assert.equal(api.trafficCookieList(sample, 'sent', 3), null);
 assert.equal(api.trafficCookieList(sample, 'received', 2), null);
 assert.equal(api.trafficCookieList(sample.slice(0, -1), 'sent', 2), null);

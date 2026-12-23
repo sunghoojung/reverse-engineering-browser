@@ -122,7 +122,10 @@ function evidenceObservationOutcome(event) {
   if (event.type === 'request_failed') return `Failure recorded · error ${event.error_code}`;
   if (event.type === 'request_completed' || event.type === 'response_completed') return `Completion record${event.status_code > 0 ? ` · HTTP ${event.status_code}` : ''}`;
   if (event.type === 'artifact_captured') return 'Receiver acknowledgment recorded';
-  if (event.type === 'artifact_capture_failed') return 'Capture failure recorded';
+  if (event.type === 'artifact_capture_failed') {
+    return evidencePayload(event).text === 'capture_ended_before_acknowledgment'
+      ? 'Capture ended before the receiver answered; the artifact store says whether it is there' : 'Capture failure recorded';
+  }
   return 'This observation does not establish completion';
 }
 // The selected request's first lifecycle record, the zero of "after request start".

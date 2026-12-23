@@ -15,8 +15,9 @@
 /// what says whether an armed JavaScript dispatch site stayed quiet, and the
 /// seventeenth the byte range of every line it leaves out, as the second
 /// layouts of the other two do. The eighteenth keeps the Wasm executions the
-/// sample windows refused.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/18";
+/// sample windows refused, and the nineteenth the transfers the receiver had
+/// not answered when a capture ended.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/19";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
 
@@ -64,8 +65,11 @@ pub(crate) const EVENT_SCHEMA: &str = "
     -- `body` is the kind of body record that says the artifact holds its bytes
     -- (session_summary::kept_body), or 0, and `reserve` whether a failure names
     -- the disk reserve: a row with both is a body refused after it was read.
+    -- `unanswered` counts the failures that say only that the receiver had not
+    -- answered when the capture ended: the manifest says whether it is stored.
     CREATE TABLE IF NOT EXISTS artifact_refs(artifact INTEGER PRIMARY KEY,
-        failed INTEGER NOT NULL, body INTEGER NOT NULL, reserve INTEGER NOT NULL) WITHOUT ROWID;
+        failed INTEGER NOT NULL, body INTEGER NOT NULL, reserve INTEGER NOT NULL,
+        unanswered INTEGER NOT NULL) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS artifact_refs_refused_bodies ON artifact_refs(body)
         WHERE reserve = 1 AND body != 0;
     -- The capture_exclusion records, by the stream that carries each (`carrier`)

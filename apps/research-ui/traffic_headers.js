@@ -41,8 +41,7 @@ function trafficHeaderHops(request) {
 function trafficHeaderView(block, rerender) {
   if (!['captured', 'captured_shared'].includes(block.state)) return null;
   if (typeof location === 'object' && location.protocol === 'file:') return {status: 'unavailable'};
-  const refusal = (typeof state === 'object' ? state.events ?? [] : []).find(event =>
-    event.type === 'artifact_capture_failed' && event.artifact_id === block.artifactId && event.session_id === block.sessionId);
+  const refusal = (typeof state === 'object' ? state.events ?? [] : []).find(event => trafficArtifactRefused(event, block));
   if (refusal) return {status: 'refused', reason: typeof decodePayload === 'function' ? decodePayload(refusal) : ''};
   const key = `${block.sessionId}:${block.artifactId}:${block.sha256}`;
   const view = trafficHeaderViews.get(key);

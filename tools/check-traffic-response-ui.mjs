@@ -446,6 +446,14 @@ state.events.push({type: 'artifact_capture_failed', artifact_id: '900', session_
   payload: Buffer.from('sensitive_capture_disabled').toString('hex')});
 await show(request(refused));
 assert.match(panel.textContent, /not started for sensitive capture/);
+// A response still open when the capture ended has a record that the receiver
+// had not answered yet. It answered by storing the bytes, so they are shown.
+const openArtifact = retain('data: open at the end', 'text/event-stream');
+state.events.push({type: 'artifact_capture_failed', artifact_id: openArtifact.artifact_id, session_id: '7', parent_event_id: '30',
+  payload: Buffer.from('capture_ended_before_acknowledgment').toString('hex')});
+await show(request(record(openArtifact, {state: 'partial', partialIndex: 1})));
+await until(() => /open at the end/.test(panel.textContent), 'a stored body whose answer came late is shown');
+assert.doesNotMatch(panel.textContent, /did not retain it/);
 await show(request(record({artifact_id: '901', byte_size: 4, sha256: 'b'.repeat(64), mime_type: 'application/json'})));
 assert.match(panel.textContent, /not in the artifact manifest: its acknowledgment is pending/);
 

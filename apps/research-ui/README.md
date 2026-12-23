@@ -2544,6 +2544,7 @@ capture, fetch anything or change a row.
 | `color_system.css` | The color system that applies the tokens, and the rail's minimum-height spacing |
 | `app_state.js` | Initial state and DOM bindings |
 | `evidence_models.js` | Evidence validation and projection, loaded before its parts: the event vocabulary and field ranges, payload and integer checks, sequence gaps and queue drops, named gaps and their chip glossary, the capture gap classes and the event window |
+| `evidence_models_chromium.js` | Names of the Chromium enum values the browser records by number (cookie reasons, net errors, resource types, referrer policies, CSP directives), written from the pinned Chromium source by `tools/update-chromium-names.py` and compiled into the backend too |
 | `evidence_models_vm_records.js` | Native Wasm br_table, call_indirect and execution outcome, JavaScript dispatch, JavaScript invocation and Wasm guest record decoders |
 | `evidence_models_request_records.js` | Request child record decoders: request_target, request_body, response_body, header blocks, cookie lists, script cookies and memory_cache_reuse |
 | `evidence_models_responses.js` | Checks of what the backend serves: broker events and refusals, artifacts and canvas captures, the API Collection, the Origin Trace, request signal profiles and Wasm inspection windows |

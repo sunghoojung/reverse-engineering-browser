@@ -85,11 +85,6 @@
       const uint64Max = 18446744073709551615n;
       const int64Min = -9223372036854775808n;
       const int64Max = 9223372036854775807n;
-      // blink::mojom::ResourceType at the pin; 11 is a prefetch, not XHR.
-      const resourceTypeFilters = new Map([
-        [0, 'doc'], [1, 'doc'], [2, 'css'], [3, 'js'], [4, 'img'], [5, 'font'],
-        [8, 'media'], [9, 'js'], [10, 'js'], [12, 'img'], [13, 'xhr'], [15, 'js'], [19, 'doc'], [20, 'doc']
-      ]);
       const lifecycleRanks = new Map([
         ['request_initiated', 1], ['request_started', 2], ['request_redirected', 3],
         ['response_started', 4], ['response_completed', 5], ['request_completed', 5],
@@ -679,6 +674,7 @@
         artifact_blobs_unreadable: 'Stored files could not be read', artifact_manifest_grown: 'The list of stored files grew after the capture',
         artifact_manifest_damaged: 'The list of stored files is damaged', artifact_manifest_unreadable: 'The list of stored files could not be read',
         artifact_store_unchecked: 'Stored files not checked in time', artifact_capture_failed: 'Scripts, modules or buffers not stored',
+        artifact_answers_missing: 'Files whose arrival is not confirmed',
         request_content_not_retained: 'Request content not kept', configuration_missing: 'The session\'s settings are gone',
         configuration_unreadable: 'The session\'s settings are not readable', configuration_contradicts_store: 'The session\'s settings and files disagree',
         recording_incomplete: 'The recording is not whole', recording_not_judged_yet: 'The recording is not checked yet',

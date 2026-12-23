@@ -1,5 +1,5 @@
 diff --git a/include/js_protocol.pdl b/include/js_protocol.pdl
-index 7f1e082..c1903d3 100644
+index 7f1e082..e48d731 100644
 --- a/include/js_protocol.pdl
 +++ b/include/js_protocol.pdl
 @@ -418,6 +418,9 @@ domain Debugger
@@ -36,20 +36,21 @@ index 7f1e082..c1903d3 100644
    # Fired when the virtual machine stopped on breakpoint or exception or any other stop criteria.
    event paused
      parameters
-@@ -1619,6 +1632,12 @@ domain Runtime
+@@ -1619,6 +1632,13 @@ domain Runtime
        experimental optional boolean generatePreview
        # If true, returns non-indexed properties only.
        experimental optional boolean nonIndexedPropertiesOnly
 +      # Reads one page. What an object has is numbered: its own properties, its private members,
 +      # its internal properties, and last the entries of a collection, each an internal property
 +      # named `[[Entries]][index]`. A page is the `limit` of these that start at `offset`, and
-+      # nothing outside it is described. Needs `ownProperties`.
-+      experimental optional integer offset
++      # nothing outside it is described. Needs `ownProperties`. The offset is a whole number; a
++      # typed array has more rows than an integer counts.
++      experimental optional number offset
 +      experimental optional integer limit
      returns
        # Object properties.
        array of PropertyDescriptor result
-@@ -1628,6 +1647,8 @@ domain Runtime
+@@ -1628,6 +1648,8 @@ domain Runtime
        experimental optional array of PrivatePropertyDescriptor privateProperties
        # Exception details.
        optional ExceptionDetails exceptionDetails
@@ -58,7 +59,7 @@ index 7f1e082..c1903d3 100644
  
    # Returns all let, const and class variables from global scope.
    command globalLexicalScopeNames
-@@ -1706,6 +1727,12 @@ domain Runtime
+@@ -1706,6 +1728,12 @@ domain Runtime
      parameters
        integer size
  
@@ -308,7 +309,7 @@ index 410a2de..4d06c65 100644
  }  // namespace internal
  }  // namespace v8
 diff --git a/src/inspector/injected-script.cc b/src/inspector/injected-script.cc
-index 6999a35..20b2d3a 100644
+index 6999a35..118dea8 100644
 --- a/src/inspector/injected-script.cc
 +++ b/src/inspector/injected-script.cc
 @@ -451,7 +451,7 @@ class PropertyAccumulator : public ValueMirror::PropertyAccumulator {
@@ -514,9 +515,9 @@ index 6999a35..20b2d3a 100644
 +      static_cast<size_t>(value.As<v8::String>()->Length()) > m_maxTextLength) {
 +    // Only the part that is told is copied: the rest can be hundreds of MB.
 +    std::vector<uint16_t> units(m_maxTextLength);
-+    value.As<v8::String>()->WriteV2(isolate, 0,
-+                                    static_cast<uint32_t>(units.size()),
-+                                    units.data());
++    value.As<v8::String>()->Write(isolate, 0,
++                                  static_cast<uint32_t>(units.size()),
++                                  units.data());
 +    *result = RemoteObject::create()
 +                  .setType(RemoteObject::TypeEnum::String)
 +                  .setValue(protocol::StringValue::create(
@@ -993,20 +994,28 @@ index 8a87b95..db7eb40 100644
    protocol::UberDispatcher m_dispatcher;
    std::unique_ptr<protocol::DictionaryValue> m_state;
 diff --git a/src/inspector/v8-runtime-agent-impl.cc b/src/inspector/v8-runtime-agent-impl.cc
-index 0120bbd..3be21cf 100644
+index 0120bbd..e478ae3 100644
 --- a/src/inspector/v8-runtime-agent-impl.cc
 +++ b/src/inspector/v8-runtime-agent-impl.cc
-@@ -578,7 +578,8 @@ Response V8RuntimeAgentImpl::getProperties(
+@@ -32,6 +32,7 @@
+ 
+ #include <inttypes.h>
+ 
++#include <cmath>
+ #include <memory>
+ 
+ #include "../../third_party/inspector_protocol/crdtp/json.h"
+@@ -578,7 +579,8 @@ Response V8RuntimeAgentImpl::getProperties(
      const String16& objectId, std::optional<bool> ownProperties,
      std::optional<bool> accessorPropertiesOnly,
      std::optional<bool> generatePreview,
 -    std::optional<bool> nonIndexedPropertiesOnly,
-+    std::optional<bool> nonIndexedPropertiesOnly, std::optional<int> offset,
++    std::optional<bool> nonIndexedPropertiesOnly, std::optional<double> offset,
 +    std::optional<int> limit,
      std::unique_ptr<protocol::Array<protocol::Runtime::PropertyDescriptor>>*
          result,
      std::unique_ptr<
-@@ -587,10 +588,25 @@ Response V8RuntimeAgentImpl::getProperties(
+@@ -587,10 +589,29 @@ Response V8RuntimeAgentImpl::getProperties(
      std::unique_ptr<
          protocol::Array<protocol::Runtime::PrivatePropertyDescriptor>>*
          privateProperties,
@@ -1018,14 +1027,18 @@ index 0120bbd..3be21cf 100644
  
 +  std::optional<PropertyPage> page;
 +  if (offset.has_value() || limit.has_value()) {
++    // The last whole number a double counts to.
++    constexpr double kMaxOffset = 9007199254740991;
++    const double start = offset.value_or(0);
 +    if (!ownProperties.value_or(false) ||
 +        accessorPropertiesOnly.value_or(false) ||
-+        nonIndexedPropertiesOnly.value_or(false) || offset.value_or(0) < 0 ||
-+        limit.value_or(0) < 1) {
++        nonIndexedPropertiesOnly.value_or(false) ||
++        !(start >= 0 && start <= kMaxOffset) ||
++        start != std::floor(start) || limit.value_or(0) < 1) {
 +      return Response::InvalidParams(
 +          "A page is a limit of at least 1 of all own properties");
 +    }
-+    page = PropertyPage{static_cast<size_t>(offset.value_or(0)),
++    page = PropertyPage{static_cast<size_t>(start),
 +                        static_cast<size_t>(limit.value())};
 +  }
 +  PropertyPage* const pagePointer = page ? &*page : nullptr;
@@ -1033,7 +1046,7 @@ index 0120bbd..3be21cf 100644
    InjectedScript::ObjectScope scope(m_session, objectId);
    Response response = scope.initialize();
    if (!response.IsSuccess()) return response;
-@@ -613,8 +629,8 @@ Response V8RuntimeAgentImpl::getProperties(
+@@ -613,8 +634,8 @@ Response V8RuntimeAgentImpl::getProperties(
    response = scope.injectedScript()->getProperties(
        object, scope.objectGroupName(), ownProperties.value_or(false),
        accessorPropertiesOnly.value_or(false),
@@ -1044,7 +1057,7 @@ index 0120bbd..3be21cf 100644
    if (!response.IsSuccess()) return response;
    if (*exceptionDetails) return Response::Success();
    std::unique_ptr<protocol::Array<InternalPropertyDescriptor>>
-@@ -623,7 +639,8 @@ Response V8RuntimeAgentImpl::getProperties(
+@@ -623,7 +644,8 @@ Response V8RuntimeAgentImpl::getProperties(
        privatePropertiesProtocolArray;
    response = scope.injectedScript()->getInternalAndPrivateProperties(
        object, scope.objectGroupName(), accessorPropertiesOnly.value_or(false),
@@ -1054,7 +1067,7 @@ index 0120bbd..3be21cf 100644
    if (!response.IsSuccess()) return response;
    if (!internalPropertiesProtocolArray->empty()) {
      *internalProperties = std::move(internalPropertiesProtocolArray);
-@@ -631,6 +648,7 @@ Response V8RuntimeAgentImpl::getProperties(
+@@ -631,6 +653,7 @@ Response V8RuntimeAgentImpl::getProperties(
    if (!privatePropertiesProtocolArray->empty()) {
      *privateProperties = std::move(privatePropertiesProtocolArray);
    }
@@ -1062,7 +1075,7 @@ index 0120bbd..3be21cf 100644
    return Response::Success();
  }
  
-@@ -667,6 +685,14 @@ Response V8RuntimeAgentImpl::setCustomObjectFormatterEnabled(bool enabled) {
+@@ -667,6 +690,14 @@ Response V8RuntimeAgentImpl::setCustomObjectFormatterEnabled(bool enabled) {
    return Response::Success();
  }
  
@@ -1078,20 +1091,19 @@ index 0120bbd..3be21cf 100644
    if (size < 0) {
      return Response::ServerError(
 diff --git a/src/inspector/v8-runtime-agent-impl.h b/src/inspector/v8-runtime-agent-impl.h
-index b0efbe6..eefc264 100644
+index b0efbe6..0b698fd 100644
 --- a/src/inspector/v8-runtime-agent-impl.h
 +++ b/src/inspector/v8-runtime-agent-impl.h
-@@ -103,7 +103,8 @@ class V8RuntimeAgentImpl : public protocol::Runtime::Backend {
-       const String16& objectId, std::optional<bool> ownProperties,
+@@ -104,6 +104,8 @@ class V8RuntimeAgentImpl : public protocol::Runtime::Backend {
        std::optional<bool> accessorPropertiesOnly,
        std::optional<bool> generatePreview,
--      std::optional<bool> nonIndexedPropertiesOnly,
-+      std::optional<bool> nonIndexedPropertiesOnly, std::optional<int> offset,
+       std::optional<bool> nonIndexedPropertiesOnly,
++      std::optional<double> offset,
 +      std::optional<int> limit,
        std::unique_ptr<protocol::Array<protocol::Runtime::PropertyDescriptor>>*
            result,
        std::unique_ptr<
-@@ -112,11 +113,13 @@ class V8RuntimeAgentImpl : public protocol::Runtime::Backend {
+@@ -112,11 +114,13 @@ class V8RuntimeAgentImpl : public protocol::Runtime::Backend {
        std::unique_ptr<
            protocol::Array<protocol::Runtime::PrivatePropertyDescriptor>>*
            privateProperties,
@@ -1264,10 +1276,10 @@ index 14ad8e7..f64f927 100644
      "trace-extension.h",
 diff --git a/test/cctest/test-reb-inspector-pages.cc b/test/cctest/test-reb-inspector-pages.cc
 new file mode 100644
-index 0000000..49d9158
+index 0000000..8108a92
 --- /dev/null
 +++ b/test/cctest/test-reb-inspector-pages.cc
-@@ -0,0 +1,411 @@
+@@ -0,0 +1,416 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1515,6 +1527,10 @@ index 0000000..49d9158
 +             Names(page));
 +    CHECK_LE(5000000, TotalOf(page));
 +    CHECK_GT(2000, page.size());
++    // Past the end, and past what an integer counts.
++    const std::string after = session.Page(object, 3000000000, 3);
++    CHECK_EQ(0, Names(after).size());
++    CHECK_EQ(TotalOf(page), TotalOf(after));
 +  }
 +  // A large collection is a page of entries.
 +  const std::string map = session.Object(
@@ -1538,7 +1554,8 @@ index 0000000..49d9158
 +  // A page is of own properties, and holds something.
 +  for (const char* params :
 +       {",\"offset\":1}", ",\"limit\":4}", ",\"ownProperties\":true,\"limit\":0}",
-+        ",\"ownProperties\":true,\"limit\":2,\"offset\":-1}"}) {
++        ",\"ownProperties\":true,\"limit\":2,\"offset\":-1}",
++        ",\"ownProperties\":true,\"limit\":2,\"offset\":0.5}"}) {
 +    CHECK_NE(std::string::npos,
 +             session
 +                 .Send("Runtime.getProperties",

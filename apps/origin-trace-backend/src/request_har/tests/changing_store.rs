@@ -127,8 +127,9 @@ fn an_entry_has_the_records_its_request_got_while_the_export_ran() {
     let entries = log["entries"].as_array().unwrap();
     assert_eq!(entries.len() as u64, REQUESTS);
     assert_eq!(log["_reb"]["error"], Value::Null);
+    let id = json!(LATE.to_string());
     for entry in entries {
-        let late = entry["_reb"]["request_id"] == LATE.to_string();
+        let late = entry["_reb"]["request_id"] == id;
         let expected = if late { "complete" } else { "pending" };
         assert_eq!(entry["_reb"]["outcome"], expected, "{entry}");
         assert_eq!(
@@ -154,7 +155,8 @@ fn an_archive_whose_store_went_away_says_so() {
         fs::write(store, &bytes[..=cut]).unwrap();
     };
     const GONE: &str = "was cleared or replaced";
-    let changes: [(&str, &str, &dyn Fn(&Session)); 5] = [
+    type Change<'a> = (&'a str, &'a str, &'a dyn Fn(&Session));
+    let changes: [Change; 5] = [
         ("removed", "events.jsonl is missing", &|session| {
             fs::remove_file(&session.store).unwrap()
         }),

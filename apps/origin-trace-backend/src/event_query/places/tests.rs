@@ -185,7 +185,8 @@ fn a_request_that_got_more_records_has_the_new_ones_too() {
 /// that has fewer records.
 #[test]
 fn a_store_that_no_longer_holds_the_records_is_an_error() {
-    let changes: [(&str, u16, &dyn Fn(&Path, Vec<u8>)); 5] = [
+    type Change<'a> = (&'a str, u16, &'a dyn Fn(&Path, Vec<u8>));
+    let changes: [Change; 5] = [
         ("removed", 500, &|path, _| fs::remove_file(path).unwrap()),
         ("emptied", 409, &|path, _| fs::write(path, b"").unwrap()),
         ("cut at a record", 409, &|path, bytes| {

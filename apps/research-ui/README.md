@@ -2198,7 +2198,7 @@ Sequence-gap counts (**record numbers missing**) are arrival-order high-water ju
 of still-missing IDs after late arrivals, and queue drops (**records dropped**) may overlap them.
 A gap whose payload is a producer reason identifier, such as
 `native_wasm_dispatch_budget_incomplete`, is a capture limit in its own category,
-not a queue drop. Both readers list up to 64 such category and reason pairs as
+not a queue drop. Both readers list every such category and reason pair as
 `named_gaps` with their counts, and neither counts them in `queue_drops`. A limit marks only the surface for its category: `vm` and
 `wasm` limits appear in VM Lab, `network` limits in Traffic, and fingerprint
 categories in Fingerprinting. The configured sampling budgets

@@ -2151,9 +2151,9 @@ hashing is 409 `state_conflict` and says to ask again. When `recording/` or its 
 `not_complete` and names it, never `recorded: false`, and the other reads
 answer 422 with the same reason. A recording that was
 replaced in the same folder, longer or shorter, therefore never answers `whole`
-from the old one. Until the first checkpoint of a rebuilt index exists, a step,
-word or locate request that needs one answers 500 `the index holds no checkpoint
-yet; ask again when it has begun`; `index.checkpoints` says when it has.
+from the old one. While a rebuilt index has no checkpoint yet
+(`index.checkpoints` 0), a request reads from the start of the stream, so it
+answers from what is indexed like any other.
 
 Steps follow the executor of the stream, not the Wasm text format: every
 instruction that runs is one step, the structure instructions included, as the
@@ -2443,8 +2443,7 @@ Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
 or event that a finished stream does not show; 409 for a dispatcher `cursor` whose reading the
 grown index no longer holds; 422 for a stream the reader cannot decode (the
 message names the reason, word and bit); 500 when the recording or the index
-cannot be read (500 also answers a request that needs a checkpoint the index
-has not written yet, see above). A definition table is bounded at 256 MiB of
+cannot be read. A definition table is bounded at 256 MiB of
 heap (limit 422 `resource_limit`), because a stream can name up to 2^24
 definitions of a kind and the index stores about the size of a
 definition-heavy stream (1.03 times, measured, 4 imports per instance, at the

@@ -73,7 +73,12 @@ fn a_body_written_from_its_artifact_is_the_text_it_has_in_memory() {
             assert!(written == serde_json::to_vec(&expected).unwrap(), "{label}");
             entry.check().unwrap();
         }
-        assert!(entry.whole().unwrap() == expected, "{label}");
+        // A reader of texts gets a text whole, and no base64.
+        let expected = match entry.request_body.as_ref().unwrap().base64 {
+            true => entry.document.clone(),
+            false => expected,
+        };
+        assert!(entry.with_texts().unwrap() == expected, "{label}");
     }
 }
 
@@ -100,7 +105,7 @@ fn entries_are_measured_as_they_are_written_and_only_up_to_the_limit() {
     // A body that was not read to its end is not a body that failed.
     for entry in entries {
         entry.check().unwrap();
-        entry.whole().unwrap();
+        entry.with_texts().unwrap();
     }
 }
 
@@ -120,7 +125,7 @@ fn a_body_that_changes_under_an_export_leaves_valid_json_and_an_error() {
             "{}",
             error.message
         );
-        assert!(entry.whole().is_err());
+        assert!(entry.with_texts().is_err());
     }
     // A store cleared under the export leaves the open bodies as they were.
     let (entry, expected) = entry_of(root.path(), &bytes);

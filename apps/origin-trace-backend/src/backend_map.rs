@@ -21,11 +21,13 @@ use serde_json::{Value, json};
 
 mod declared;
 mod document;
+mod parts;
 mod routes;
 mod rules;
 mod traffic;
 
 use declared::network_host;
+pub(crate) use parts::{Parts, ROWS as PART_ROWS, key as part_key};
 use routes::{ROUTE_TEMPLATE, api_style, is_static, static_prefix, status_class, template};
 use rules::{compile, providers_of};
 use traffic::{cookie_names, header, matches, readable};
@@ -243,6 +245,7 @@ struct Host {
 
 /// A host the session's traffic names without necessarily contacting it:
 /// in a policy or Link header, or as a URL in a script, page or JSON body.
+#[derive(Clone)]
 struct Declared {
     sources: BTreeSet<String>,
     wildcard: bool,

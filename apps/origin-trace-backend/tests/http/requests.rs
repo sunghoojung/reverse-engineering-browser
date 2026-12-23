@@ -544,9 +544,10 @@ async fn a_waiting_request_read_answers_over_everything_stored_at_the_call() {
     }
 }
 
-/// Waiting reads share eight slots with `wait_for_events`.
+/// Reads that wait share eight slots with `wait_for_events`. An index that is
+/// there is not waited for, so its read is answered while all are taken.
 #[tokio::test]
-async fn a_waiting_request_read_is_refused_while_the_wait_slots_are_taken() {
+async fn a_ninth_waiting_read_is_refused_and_a_ready_one_is_not() {
     let server = Server::start().await;
     // Nine waits for events that never come. The first answer is the one
     // refusal, so the other eight hold every slot; reading the slots any
@@ -562,11 +563,15 @@ async fn a_waiting_request_read_is_refused_while_the_wait_slots_are_taken() {
         waits.spawn(request.send());
     }
     let first = waits.join_next().await.unwrap().unwrap().unwrap();
-    assert_eq!(first.status(), 503);
-    let response = server.get("/api/requests?wait_ms=1").await;
-    let bytes = assert_contract_response(response, "get", "/api/requests", 503).await;
+    let bytes = assert_contract_response(first, "get", "/api/events/wait", 503).await;
     let error: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(error["code"], "resource_limit");
+    let text = error["error"].as_str().unwrap();
+    assert!(text.starts_with("8 reads already wait"), "{text}");
+    let response = server.get("/api/requests?wait_ms=20000").await;
+    let bytes = assert_contract_response(response, "get", "/api/requests", 200).await;
+    let answer: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer["index"]["wait"]["timed_out"], false);
     // A read that does not wait needs no slot.
     assert_eq!(server.get("/api/requests").await.status(), 200);
     // Dropping the set ends the eight waits.

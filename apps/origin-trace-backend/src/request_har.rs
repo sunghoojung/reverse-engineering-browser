@@ -870,32 +870,32 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     }
 }
 
-/// Calls `visit` with each row of `rows` and its entries, in order, reading
-/// one batch of rows and one row's records at a time, as `export` does. A
-/// `false` from `visit` stops the walk. Returns the rows visited.
+/// Calls `visit` with each of these row documents and its entries, in order,
+/// with one row's records in memory at a time. `drops` keeps the queue drops
+/// of the sessions the rows are of from one call to the next.
 pub(crate) fn visit_rows(
-    rows: &[i64],
+    documents: &[Value],
+    drops: &mut HashMap<String, Drops>,
     export: &Export,
-    mut visit: impl FnMut(&Value, &[Value]) -> Result<bool>,
-) -> Result<usize> {
-    let mut drops: HashMap<String, Drops> = HashMap::new();
-    let mut visited = 0;
-    for batch in rows.chunks(BATCH) {
-        let documents = export
-            .requests
-            .with(|index| index.export_documents(batch))?;
-        for row in &documents {
-            let entries = row_entries(row, &mut drops, export)?
-                .into_iter()
-                .map(Entry::whole)
-                .collect::<Result<Vec<_>>>()?;
-            visited += 1;
-            if !visit(row, &entries)? {
-                return Ok(visited);
-            }
-        }
+    mut visit: impl FnMut(&Value, &[Value]) -> Result<()>,
+) -> Result<()> {
+    for row in documents {
+        let entries = row_entries(row, drops, export)?
+            .into_iter()
+            .map(Entry::with_texts)
+            .collect::<Result<Vec<_>>>()?;
+        visit(row, &entries)?;
     }
-    Ok(visited)
+    Ok(())
+}
+
+/// Whether an entry lacks something because its artifact could not be read,
+/// which can change while the row stays the same: a receiver may still write it.
+pub(crate) fn waits_for_artifact(entry: &Value) -> bool {
+    let missing = entry["_reb"]["missing"].as_array().into_iter().flatten();
+    missing
+        .filter_map(|gap| gap["reason"].as_str())
+        .any(|reason| reason.starts_with("artifact_"))
 }
 
 /// One row's entries from every record of its root request.

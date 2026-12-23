@@ -107,6 +107,16 @@ async fn request_index_waiters_do_not_occupy_shared_reader_permits() {
             .is_none()
     );
     assert!(app.requests.now(|_| ()).is_none());
+    // One that has to wait takes one of the eight slots all waiting reads
+    // share, and is told how many there are when none is free.
+    let headers = HeaderMap::new();
+    let slots = event_query::MAX_WAITERS as u32;
+    let taken = app.waiters.clone().acquire_many_owned(slots).await.unwrap();
+    let refused = app.get("/api/requests", "wait_ms=5000", &headers).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.status, 503);
+    assert!(refused.message.starts_with("8 reads already wait"));
+    drop(taken);
     drop(release);
     holder.await.unwrap().unwrap();
     for reader in readers {

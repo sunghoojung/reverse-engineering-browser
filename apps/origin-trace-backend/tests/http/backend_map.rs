@@ -4,6 +4,47 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Write as _;
 
+fn event(sequence: u64, request: u64, kind: &str, parent: u64, payload: &[u8]) -> Value {
+    json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
+        "monotonic_time_ns":(1_000_000 * sequence).to_string(),"navigation_id":"0","frame_id":"9","artifact_id":"0",
+        "parent_event_id":parent.to_string(),"request_id":request.to_string(),"process_id":7,"thread_id":1,"tab_id":1,
+        "category":"network","type":kind,"flags":0,"status_code":0,"error_code":0,"encoded_data_length":"0",
+        "decoded_body_length":"0","resource_type":0,"initiator_process_id":0,"initiator_request_id":0,
+        "payload_encoding":"hex","payload":hex::encode(payload),"payload_size":payload.len(),"payload_truncated":false})
+}
+
+fn target(text: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; 128];
+    (out[0], out[2], out[8]) = (2, 128, 2);
+    out[4..8].copy_from_slice(&(text.len() as u32).to_le_bytes());
+    out[12..12 + text.len()].copy_from_slice(text);
+    out
+}
+
+/// A browser-source response block: status 200 from 104.16.1.1:443.
+fn headers(block: &[u8]) -> Vec<u8> {
+    let count = block.split(|byte| *byte == b'\n').count() as u32 - 1;
+    let mut headers = vec![0u8; 128];
+    (headers[0], headers[2], headers[4], headers[5], headers[7]) = (2, 128, 1, 1, 4);
+    headers[8..12].copy_from_slice(&count.to_le_bytes());
+    headers[12..16].copy_from_slice(&(block.len() as u32).to_le_bytes());
+    headers[20..22].copy_from_slice(&200u16.to_le_bytes());
+    headers[22..24].copy_from_slice(&443u16.to_le_bytes());
+    headers[24..28].copy_from_slice(&[104, 16, 1, 1]);
+    headers[48..80].copy_from_slice(&Sha256::digest(block));
+    headers
+}
+
+/// The artifact that holds the block, named by event 4 as artifact 5.
+fn headers_artifact(block: &[u8]) -> Value {
+    let hash = hex::encode(Sha256::digest(block));
+    json!({"protocol_version":1,"artifact_id":"5","session_id":"1","navigation_id":"0",
+        "frame_id":"9","parent_artifact_id":"0","creator_event_id":"4","execution_context_id":"0",
+        "capture_origin":"network_request","kind":"response_headers","url":"https://app.example.test/",
+        "mime_type":"text/plain","byte_size":block.len(),"sha256":hash,"sensitive":true,
+        "content_path":format!("blobs/{hash}.bin")})
+}
+
 /// The backend map reads every row through the HAR joins: a response block's
 /// headers and remote address name Vercel, Next.js and Cloudflare, cookies
 /// match by name, and no credential or whole header value comes back. A
@@ -11,32 +52,8 @@ use std::io::Write as _;
 #[tokio::test]
 async fn backend_map_guesses_the_stack_from_headers_without_values() {
     let server = Server::start().await;
-    let event = |sequence: u64, request: u64, kind: &str, parent: u64, payload: &[u8]| {
-        json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
-            "monotonic_time_ns":(1_000_000 * sequence).to_string(),"navigation_id":"0","frame_id":"9","artifact_id":"0",
-            "parent_event_id":parent.to_string(),"request_id":request.to_string(),"process_id":7,"thread_id":1,"tab_id":1,
-            "category":"network","type":kind,"flags":0,"status_code":0,"error_code":0,"encoded_data_length":"0",
-            "decoded_body_length":"0","resource_type":0,"initiator_process_id":0,"initiator_request_id":0,
-            "payload_encoding":"hex","payload":hex::encode(payload),"payload_size":payload.len(),"payload_truncated":false})
-    };
-    let target = |text: &[u8]| {
-        let mut out = vec![0u8; 128];
-        (out[0], out[2], out[8]) = (2, 128, 2);
-        out[4..8].copy_from_slice(&(text.len() as u32).to_le_bytes());
-        out[12..12 + text.len()].copy_from_slice(text);
-        out
-    };
     let block: &[u8] = b"Server: Vercel\r\nX-Vercel-Id: iad1::sfo1::abcde-1732560000000-feedface\r\nX-Powered-By: Next.js\r\nCF-Ray: 8e1b2c3d4e5f6a7b-SJC\r\nSet-Cookie: __cf_bm=BM-SECRET; path=/\r\n";
-    // A browser-source response block: status 200 from 104.16.1.1:443.
-    let mut headers = vec![0u8; 128];
-    (headers[0], headers[2], headers[4], headers[5], headers[7]) = (2, 128, 1, 1, 4);
-    headers[8..12].copy_from_slice(&5u32.to_le_bytes());
-    headers[12..16].copy_from_slice(&(block.len() as u32).to_le_bytes());
-    headers[20..22].copy_from_slice(&200u16.to_le_bytes());
-    headers[22..24].copy_from_slice(&443u16.to_le_bytes());
-    headers[24..28].copy_from_slice(&[104, 16, 1, 1]);
-    headers[48..80].copy_from_slice(&Sha256::digest(block));
-    let mut received = event(4, 17, "response_headers", 1, &headers);
+    let mut received = event(4, 17, "response_headers", 1, &headers(block));
     received["artifact_id"] = json!("5");
     let mut response = event(3, 17, "response_started", 1, b"text/html; protocol=h2");
     response["status_code"] = json!(200);
@@ -72,11 +89,7 @@ async fn backend_map_guesses_the_stack_from_headers_without_values() {
     ];
     server.file("events.jsonl", &jsonl(&events));
     let hash = hex::encode(Sha256::digest(block));
-    let artifact = json!({"protocol_version":1,"artifact_id":"5","session_id":"1","navigation_id":"0",
-        "frame_id":"9","parent_artifact_id":"0","creator_event_id":"4","execution_context_id":"0",
-        "capture_origin":"network_request","kind":"response_headers","url":"https://app.example.test/",
-        "mime_type":"text/plain","byte_size":block.len(),"sha256":hash,"sensitive":true,
-        "content_path":format!("blobs/{hash}.bin")});
+    let artifact = headers_artifact(block);
     server.file(&format!("artifacts/blobs/{hash}.bin"), block);
     // A script is kept as a source artifact, not a response body; the map
     // reads it once for bundle signals. One on an unmapped host is not read.
@@ -219,14 +232,6 @@ async fn backend_map_guesses_the_stack_from_headers_without_values() {
 #[tokio::test]
 async fn a_bounded_wait_reports_progress_and_the_next_one_collects_the_map() {
     let server = Server::start().await;
-    let event = |sequence: u64, request: u64, kind: &str, parent: u64, payload: &[u8]| {
-        json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
-            "monotonic_time_ns":(1_000 * sequence).to_string(),"navigation_id":"0","frame_id":"9","artifact_id":"0",
-            "parent_event_id":parent.to_string(),"request_id":request.to_string(),"process_id":7,"thread_id":1,"tab_id":1,
-            "category":"network","type":kind,"flags":0,"status_code":0,"error_code":0,"encoded_data_length":"0",
-            "decoded_body_length":"0","resource_type":0,"initiator_process_id":0,"initiator_request_id":0,
-            "payload_encoding":"hex","payload":hex::encode(payload),"payload_size":payload.len(),"payload_truncated":false})
-    };
     let requests = |first: u64, count: u64| -> Vec<Value> {
         (first..first + count)
             .flat_map(|request| {
@@ -301,4 +306,83 @@ async fn a_bounded_wait_reports_progress_and_the_next_one_collects_the_map() {
     // What cannot be mapped is an answer, not a wait.
     assert_eq!(get("wait_ms=60000&rows=none").await.0, 404);
     assert_eq!(get("wait_ms=x").await.0, 400);
+}
+
+/// A session grows while it is mapped, so a map takes over what the last one
+/// read of rows and scripts that are the same, and what had not arrived yet is
+/// looked for again.
+#[tokio::test]
+async fn a_map_of_a_session_that_grows_reads_only_what_is_new() {
+    let server = Server::start().await;
+    let append = |file: &str, records: &[Value]| {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(server.root.path().join(file))
+            .and_then(|mut store| store.write_all(&jsonl(records)))
+            .unwrap();
+    };
+    let map = async || -> Value {
+        server.wait_for_index().await;
+        let response = server.get("/api/backend-map").await;
+        let bytes = assert_contract_response(response, "get", "/api/backend-map", 200).await;
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let names = |map: &Value| -> Vec<String> {
+        let technologies = map["technologies"].as_array().unwrap();
+        let named = technologies.iter().filter(|one| one["basis"] == "direct");
+        named
+            .map(|one| one["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let block: &[u8] = b"X-Vercel-Id: iad1::sfo1::abcde-1732560000000-feedface\r\n";
+    let mut received = event(4, 17, "response_headers", 1, &headers(block));
+    received["artifact_id"] = json!("5");
+    let mut response = event(3, 17, "response_started", 1, b"text/html; protocol=h2");
+    response["status_code"] = json!(200);
+    server.file(
+        "events.jsonl",
+        &jsonl(&[
+            event(1, 17, "request_started", 0, b"GET app.example.test"),
+            event(2, 17, "request_target", 1, &target(b"/")),
+            response,
+            received,
+            event(5, 17, "request_completed", 3, b""),
+        ]),
+    );
+    server.file("artifacts/manifest.jsonl", b"");
+    // The block is named by its event before the receiver has written it.
+    let first = map().await;
+    assert_eq!(names(&first), Vec::<String>::new());
+    assert_eq!(first["coverage"]["entries_with_response_headers"], 0);
+    let artifact = headers_artifact(block);
+    let blob = format!("artifacts/{}", artifact["content_path"].as_str().unwrap());
+    server.file(&blob, block);
+    append("artifacts/manifest.jsonl", &[artifact]);
+    let arrived = map().await;
+    assert_eq!(names(&arrived), ["vercel"]);
+    // Only a map that reads the old row again would miss its block now.
+    std::fs::remove_file(server.root.path().join(&blob)).unwrap();
+    let next: Vec<Value> = (0..100)
+        .map(|at| {
+            event(
+                6 + at,
+                100 + at,
+                "request_started",
+                0,
+                b"GET api.example.test",
+            )
+        })
+        .collect();
+    append("events.jsonl", &next);
+    let grown = map().await;
+    assert_eq!(names(&grown), ["vercel"]);
+    assert_eq!(grown["coverage"]["entries_with_response_headers"], 1);
+    assert_eq!(grown["coverage"]["rows"], 101);
+    let rows = |map: &Value, host: &str| {
+        let hosts = map["hosts"].as_array().unwrap();
+        let host = hosts.iter().find(|one| one["host"] == host);
+        host.unwrap()["rows"].clone()
+    };
+    assert_eq!(rows(&grown, "app.example.test"), 1);
+    assert_eq!(rows(&grown, "api.example.test"), 100);
 }

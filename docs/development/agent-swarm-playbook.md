@@ -169,6 +169,8 @@ There is no line for prose. If you cannot tell what a function does, write
 | `mcp_projection: structural_summary` | One row, or an answer that is no list, was over 128 KiB. The start is in `document`; read on with the `part` each cut value names |
 | `status: running` | The analysis is long and goes on without you. Send the same call again |
 | `store_changed: true` | The findings hold up to `analyzed_up_to_ms`. Use them, and send the same call again for the newest |
+| 503, `8 reads already wait on this session` | At most eight reads wait at once, over all agents: `wait_for_events`, and reads with `wait_ms` whose index is behind. Send it again when one ends. In a large swarm let one agent wait and tell the others, or read `get_events` with `after` |
+| `session_ended`, or `Nothing answers at the session's endpoint` | The session is over. Tell the lead, and open the stored one to read on |
 
 A claim of a worker that stopped blocks the others: they may all be waiting for
 it. The lead does not have to know who is alive. Each row of

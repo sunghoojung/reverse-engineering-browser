@@ -1968,9 +1968,11 @@ Without `after` it waits only for records written after the call starts. On a
 timeout it returns no events and `query.next_after`, which is the `after` for
 the next wait. `event_window` covers every byte read while waiting. The server
 checks the store length every 200 ms and holds no reader between checks. At
-most eight waits run at once, `get_requests` with `wait_ms` included; a ninth
-returns 503 `resource_limit`. Waiting
-changes nothing in the browser or the stores.
+most eight reads wait at once on one session, over all its clients: these waits,
+and reads of the request index and of a recording with `wait_ms` that are not
+ready within a moment. A ninth returns 503 `resource_limit`, which says so: send
+it again when one of the eight ends. Waiting changes nothing in the browser or
+the stores.
 
 ### Session request index
 
@@ -1995,6 +1997,7 @@ answers with what is indexed, still says `incomplete`, and has no ETag. Records
 written after the call are not waited for, so while capture runs
 `index.complete` can be false after a wait that did not time out. These waits
 and `wait_for_events` share eight slots; a ninth returns 503 `resource_limit`.
+An index that is there within 250 ms takes no slot.
 Waiting folds the index, which changes nothing in the browser or the stores.
 `reb-api mcp` returns `incomplete` again as its own text block, and adds the
 wait to the client timeout.
@@ -2120,7 +2123,10 @@ session; one without `wait_ms` is of what the index has read (`coverage`).
 `reb-api mcp` passes 10,000.
 It sends no request and looks nothing up. The map is kept by the read's ETag,
 so an unchanged session answers 304 to `If-None-Match` and a repeated read
-reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-v1.md).
+reuses it. What it found in every 32 neighbouring rows and in each script is
+kept as well, so the map of a session that has grown reads only the rows that
+are new or have changed. Design and rule review:
+[Backend map v1](../docs/product/backend-map-v1.md).
 
 - Every hop is matched against the embedded, reviewed rule set
   (`reb-backend-signatures-v1`, `apps/origin-trace-backend/assets/backend-signatures.json`).
@@ -2461,8 +2467,8 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   the two is behind. `wait_ms` (0 to 60000, default 0), on these five and on
   `list_recording_streams`, waits on the server for the index to cover
   every word the stream holds, and `index.wait` says whether it did
-  (`timed_out`) and how long that took; at most eight waiting reads run at once,
-  the event waits included (503 beyond).
+  (`timed_out`) and how long that took; at most eight reads wait at once, the
+  event waits included (503 beyond), and one whose index is there takes no slot.
   `list_recording_streams` has `index` with the percentage over all streams, a
   verdict that is pending on the decoder says how many words it has read, and
   `recording.verdict_rests_on` names the checks behind the verdict: conditions

@@ -7,7 +7,7 @@ use super::recording::wait_of;
 use super::response::{etag_json, matches_etag, not_modified};
 use super::{App, Query};
 use crate::{
-    backend_map,
+    backend_map::{self, PART_ROWS},
     config::Options,
     error::{Error, Result},
     event_query, evidence,
@@ -22,7 +22,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
@@ -122,6 +122,9 @@ pub(super) struct BackendMaps {
     /// Recent maps of requests that waited for them, by tag, so a repeated
     /// read of an unchanged session does not walk every row again.
     kept: Arc<result_cache::Cache<String, Value>>,
+    /// What recent maps were put together from, for the next one of a session
+    /// that has grown.
+    parts: Arc<backend_map::Parts>,
     state: Arc<Mutex<State>>,
 }
 
@@ -140,6 +143,7 @@ struct Job {
     requests: Arc<request_index::SharedIndex>,
     gaps: Arc<GapTally>,
     kept: Arc<result_cache::Cache<String, Value>>,
+    parts: Arc<backend_map::Parts>,
 }
 
 impl Job {
@@ -186,27 +190,15 @@ impl Job {
     fn walk(&self, progress: &Progress<Part>) -> Result<Value> {
         let (rows, index) = self.requests.with(|index| index.export_rows(&self.query))?;
         progress.start(Part::Requests, rows.len() as u64);
+        self.parts.begin();
+        let epoch = index["epoch"].as_str().unwrap_or("").to_owned();
         let mut map = backend_map::Map::default();
-        // Cookie names need the cookie headers themselves; backend_map drops
-        // every credential value before a rule reads the entry and never
-        // returns one.
-        request_har::visit_rows(
-            &rows,
-            &request_har::Export {
-                requests: &self.requests,
-                gaps: &self.gaps,
-                store: &self.options.store,
-                artifacts: &self.options.artifacts,
-                credentials: request_headers::Credentials::Returned,
-                page: None,
-                source_bodies: false,
-            },
-            |row, entries| {
-                map.add_row(row, entries);
-                progress.advance()?;
-                Ok(true)
-            },
-        )?;
+        let (mut drops, mut walked) = (HashMap::new(), 0);
+        for rows in rows.chunk_by(|a, b| a / PART_ROWS == b / PART_ROWS) {
+            map.append(&*self.rows(rows, &epoch, &mut drops, progress)?);
+            walked += rows.len() as u64;
+            progress.reach(walked)?;
+        }
         // Scripts are kept as source artifacts rather than response bodies;
         // each distinct one on a mapped host is read whole and verified once.
         progress.start(Part::Scripts, 0);
@@ -242,15 +234,68 @@ impl Job {
             if !seen.insert(artifact["sha256"].as_str().unwrap_or("").to_owned()) {
                 continue;
             }
-            match evidence::read(&self.options.artifacts, &artifact)
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-            {
-                Some(text) => map.add_script(&artifact, &text),
-                None => map.script_unreadable(),
-            }
+            map.append(&*self.script(&artifact)?);
         }
         Ok(map.document(index))
+    }
+
+    /// What neighbouring rows say. A row is the same as long as its document
+    /// is: every record of its request moves the end of its byte range.
+    fn rows(
+        &self,
+        rows: &[i64],
+        epoch: &str,
+        drops: &mut HashMap<String, request_headers::Drops>,
+        progress: &Progress<Part>,
+    ) -> Result<Arc<backend_map::Map>> {
+        let documents = self.requests.with(|index| index.export_documents(rows))?;
+        let bytes: Vec<Vec<u8>> = documents
+            .iter()
+            .map(serde_json::to_vec)
+            .collect::<std::result::Result<_, _>>()?;
+        let of = std::iter::once(epoch.as_bytes()).chain(bytes.iter().map(Vec::as_slice));
+        self.parts.part(backend_map::part_key("rows", of), || {
+            let (mut map, mut done) = (backend_map::Map::default(), true);
+            // Cookie names need the cookie headers themselves; backend_map
+            // drops every credential value before a rule reads the entry and
+            // never returns one.
+            request_har::visit_rows(
+                &documents,
+                drops,
+                &request_har::Export {
+                    requests: &self.requests,
+                    gaps: &self.gaps,
+                    store: &self.options.store,
+                    artifacts: &self.options.artifacts,
+                    credentials: request_headers::Credentials::Returned,
+                    page: None,
+                    source_bodies: false,
+                },
+                |row, entries| {
+                    map.add_row(row, entries);
+                    done &= !entries.iter().any(request_har::waits_for_artifact);
+                    progress.advance()
+                },
+            )?;
+            Ok((map, done))
+        })
+    }
+
+    /// What one script says.
+    fn script(&self, artifact: &Value) -> Result<Arc<backend_map::Map>> {
+        let of = ["artifact_id", "sha256", "url"]
+            .map(|field| artifact[field].as_str().unwrap_or("").as_bytes());
+        self.parts.part(backend_map::part_key("script", of), || {
+            let mut map = backend_map::Map::default();
+            let text = evidence::read(&self.options.artifacts, artifact)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            match &text {
+                Some(text) => map.add_script(artifact, text),
+                None => map.script_unreadable(),
+            }
+            Ok((map, text.is_some()))
+        })
     }
 
     /// The whole map of the store as it ends now, however long that takes.
@@ -306,6 +351,7 @@ impl App {
             requests: self.requests.clone(),
             gaps: self.gaps.clone(),
             kept: self.backend_maps.kept.clone(),
+            parts: self.backend_maps.parts.clone(),
         });
         if q.one("wait_ms")?.is_none() {
             let tag = job.tag(&job.stores(), &self.request_progress().await?);

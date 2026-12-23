@@ -98,13 +98,10 @@ impl App {
     /// of this call, for at most `timeout_ms`, and says which of the two
     /// ended the wait (the answer's `index.wait`). It folds in slices and
     /// lets other reads take the index in between; a client that goes away
-    /// stops it after the running slice.
+    /// stops it after the running slice. An index that one slice brings there
+    /// is not waited for, so such a read takes no waiting slot.
     async fn wait_for_index(&self, timeout_ms: u64) -> Result<Value> {
-        let _waiter = self
-            .waiters
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| event_query::waiters_full())?;
+        let mut slot = None;
         let began = tokio::time::Instant::now();
         let deadline = began + Duration::from_millis(timeout_ms);
         let store = self.options.store.clone();
@@ -112,9 +109,13 @@ impl App {
             .blocking(move || event_query::current_boundary(&store))
             .await?;
         let timed_out = loop {
+            let turn = match slot {
+                Some(_) => deadline,
+                None => deadline.min(began + request_index::FOLD_SLICE),
+            };
             let folded = self
                 .requests
-                .run_by(deadline, move |index| {
+                .run_by(turn, move |index| {
                     let slice = deadline
                         .saturating_duration_since(tokio::time::Instant::now())
                         .min(request_index::FOLD_SLICE);
@@ -129,12 +130,13 @@ impl App {
                     ))
                 })
                 .await?;
-            let Some((reached, moved)) = folded else {
-                break true;
-            };
+            let (reached, moved) = folded.unwrap_or((false, true));
             let now = tokio::time::Instant::now();
             if reached || now >= deadline {
                 break !reached;
+            }
+            if slot.is_none() {
+                slot = Some(self.waiting_slot()?);
             }
             if !moved {
                 tokio::time::sleep((deadline - now).min(Duration::from_millis(50))).await;

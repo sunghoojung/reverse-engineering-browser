@@ -197,6 +197,12 @@ impl Open {
         let (mut lengths, mut filled) = (Vec::new(), Vec::new());
         for event in machine.events(after) {
             let (cell, value) = match machine.event(event) {
+                Event::Many(bulk) if self.model.is_other_program(machine, bulk.place, step) => {
+                    continue;
+                }
+                Event::One(cell, _) if self.model.is_other_program(machine, cell.0, step) => {
+                    continue;
+                }
                 Event::Many(bulk) => {
                     let (place, from, count) = (bulk.place, bulk.from, bulk.count);
                     filled.push(place);

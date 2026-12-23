@@ -69,39 +69,51 @@ impl Codes {
         let mut out = Self::default();
         let mut known: Map<u64, u32> = Map::default();
         let mut open = (from, 0, 0, length);
-        let mut close = |(first, begins, ends, length): (u32, u64, u64, u64), next: u32| {
-            let new = out.all.len() as u32;
-            // Its data can stand in it, so it is the same one as before when it began
-            // or ended as that did.
-            let begun = known.get(&begins).or(known.get(&ends)).copied();
-            let number = begun.unwrap_or(new);
-            known.entry(begins).or_insert(number);
-            known.entry(ends).or_insert(number);
-            if number == new {
-                out.all.push(One {
-                    first,
-                    steps: 0,
-                    length,
-                });
-            }
-            out.all[number as usize].steps += next - first;
-            if out.starts.last().is_none_or(|last| last.1 != number) {
-                out.starts.push((first, number));
-            }
-        };
         for one in changes {
             let start = || at(open.0).is_some_and(|start| at(one.step) == Some(start));
             let back = || at(one.step - 1) != at(one.step);
-            if one.whole || back() && start() {
-                close(open, one.step);
+            // A program that is much like the last, and that takes turns with it.
+            let other = || {
+                let number = known.get(&one.content);
+                number.is_some_and(|number| known.get(&open.1) != Some(number))
+            };
+            if one.whole || back() && start() || other() {
+                out.close(&mut known, open, one.step);
                 open = (one.step, one.content, one.content, one.length);
             } else {
                 open.2 = one.content;
                 open.3 = one.length;
             }
         }
-        close(open, to);
+        out.close(&mut known, open, to);
         out
+    }
+
+    /// Ends the stretch that `open` began, before the step `next`.
+    fn close(
+        &mut self,
+        known: &mut Map<u64, u32>,
+        (first, begins, ends, length): (u32, u64, u64, u64),
+        next: u32,
+    ) {
+        let new = self.all.len() as u32;
+        // Its data can stand in it, so it is the same one as before when it began or
+        // ended as that did.
+        let begun = known.get(&begins).or(known.get(&ends)).copied();
+        let number = begun.unwrap_or(new);
+        known.entry(begins).or_insert(number);
+        known.entry(ends).or_insert(number);
+        if number == new {
+            self.all.push(One {
+                first,
+                steps: 0,
+                length,
+            });
+        }
+        self.all[number as usize].steps += next - first;
+        if self.starts.last().is_none_or(|last| last.1 != number) {
+            self.starts.push((first, number));
+        }
     }
 
     /// The number of the program at a step.

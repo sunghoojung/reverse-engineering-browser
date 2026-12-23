@@ -58,7 +58,8 @@ This covers every way a page can build one that we know of:
   instruction, or in the memory of a WebAssembly module;
 - registers in a list, on an object, in a `Map`, in variables of their own, or in
   memory;
-- operands cut out of one number, or standing behind the operation.
+- operands cut out of one number, or standing behind the operation, and taken by the
+  handler or, with the operation, before the choice.
 
 One interpreter often runs several programs: one for each function of the guest, or
 several scripts one after the other. Each is a program of its own here, with its own
@@ -140,6 +141,10 @@ they do not have to fit into memory. The four machines read last stay open.
   for each step, at the dispatcher.
 - A program that is decrypted as it runs is shown as `sealed`: its operations are
   numbered by the handler the dispatcher picked.
+- Two runs that take turns in one place, such as a script that is loaded twice or
+  threads of the guest, are told apart when each goes on for some steps. At the step
+  where the other goes on, the answer says what changed and not what the instruction
+  did. When they change after every step, no VM is found, or an unsure one.
 - Handlers that each choose the next have no one dispatcher. Such a program shows as
   several places with a part of the run each.
 - A replay that left the recording shows a run of its own from there on. Every answer

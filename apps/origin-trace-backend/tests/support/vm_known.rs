@@ -340,6 +340,51 @@ impl Guest<'_> {
     }
 }
 
+/// Runs of such a guest that take turns in one place, as threads of a guest do or as
+/// the copies of a script that is loaded twice: `every` gives the steps of a turn.
+/// `runs` are what [`Guest::run`] gave for one program each. With `ahead` the
+/// dispatcher has taken the whole instruction into variables before it chooses, and
+/// counts how long the turn goes on.
+pub fn in_turns(
+    programs: &[&[Code]],
+    runs: &[Vec<Step>],
+    ahead: bool,
+    mut every: impl FnMut() -> usize,
+) -> (File, Vec<Step>) {
+    let mut record = Recorder::new();
+    let [code, position, registers] = ["code", "pc", "regs"].map(|name| record.name(None, name));
+    let mut left: Vec<_> = runs.iter().map(|run| run.iter()).collect();
+    let mut steps = Vec::new();
+    while left.iter().any(|run| run.len() > 0) {
+        for (program, run) in left.iter_mut().enumerate() {
+            let turn = every();
+            for (nth, step) in run.take(turn).enumerate() {
+                let flat = programs[program].iter().flatten();
+                let flat: Vec<Val> = flat.map(|one| Val::Whole(*one)).collect();
+                record.step(0);
+                record.items(code, Holder::List, &flat);
+                let next = step.at + usize::from(ahead);
+                record.set(position, Val::Whole(4 * next as i64));
+                record.items(registers, Holder::List, &step.registers);
+                if ahead {
+                    let parts = programs[program][step.at];
+                    for (name, part) in ["op", "a", "b", "c"].iter().zip(parts) {
+                        let place = record.name(None, name);
+                        record.set(place, Val::Whole(part));
+                    }
+                    let left = record.name(None, "left");
+                    record.set(left, Val::Whole((turn - nth) as i64));
+                }
+                steps.push(Step {
+                    program,
+                    ..step.clone()
+                });
+            }
+        }
+    }
+    (record.end(), steps)
+}
+
 /// A loop of `body` operations out of so many, on random registers, with jumps in it.
 /// The last three registers count its `rounds`. A test can put more behind the loop,
 /// before the end.

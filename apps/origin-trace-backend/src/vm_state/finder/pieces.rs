@@ -1,15 +1,23 @@
 //! Variables that hold the instruction, or a part of it.
 use super::{
     Finder, Reading,
-    code::{self, Cut, Kind, Operand},
+    code::{self, Code, Cut, Kind, Operand},
     cut,
     tally::Tally,
     window::{List, Map},
 };
 use crate::vm_state::{
     machine::Part,
+    spread::spread,
     value::{Tag, Value},
 };
+
+/// Places of an instruction behind and in front of the position that are looked at
+/// only when a variable has what stands there. A dispatcher that takes the operation
+/// and all operands before it chooses is that far on.
+const FAR: [i64; 12] = [-4, -5, -6, -7, -8, -9, -10, -11, -12, -13, 3, 4];
+/// Steps by which that is told. What is taken is held against all of them.
+const PROBES: usize = 48;
 
 /// Names that only hold a piece of the instruction.
 pub struct Piece {
@@ -27,6 +35,34 @@ pub struct Piece {
 }
 
 impl Finder<'_> {
+    /// Those of the far places that a variable has what stands there of at every step.
+    pub(super) fn far_offsets(&self, code: &Code, mover: usize) -> Vec<i64> {
+        let at = &self.movers[mover].at;
+        let steps: Vec<usize> = spread(self.moves(), PROBES).collect();
+        let held: Vec<_> = self
+            .window
+            .scalars
+            .iter()
+            .filter(|scalar| (scalar.place, Part::Itself) != self.movers[mover].cell)
+            .map(|scalar| (&scalar.at, self.letters(&scalar.at, code.kind)))
+            .collect();
+        let is_held = |off: &i64| {
+            let read = |t: usize| {
+                let step = self.window.from + t as u32;
+                code.read(self.window.machine, step, at[t] + off)
+            };
+            let there: Vec<_> = steps.iter().map(|t| read(*t)).collect();
+            let kinds: std::collections::HashSet<_> = there.iter().collect();
+            kinds.len() > 2
+                && held.iter().any(|(own, letters)| {
+                    let own = letters.as_ref().unwrap_or(own);
+                    let other = |(t, value): &(&usize, &Option<Value>)| **value != Some(own[**t]);
+                    steps.iter().zip(&there).filter(other).count() <= 1
+                })
+        };
+        FAR.into_iter().filter(is_held).collect()
+    }
+
     /// Variables that only hold pieces of the instruction, now or left over from the
     /// step before.
     pub(super) fn pieces(&self, one: &Reading) -> Vec<Piece> {

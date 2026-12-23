@@ -252,8 +252,14 @@ impl<'a> Finder<'a> {
                     continue;
                 }
                 let codes = self.codes(&one, mover);
-                let usual = [0, -1, -2, -3, 1, 2];
-                let all = chosen.offset.map_or(usual.to_vec(), |off| vec![off]);
+                let all = match chosen.offset {
+                    Some(off) => vec![off],
+                    None => {
+                        let mut all = vec![0, -1, -2, -3, 1, 2];
+                        all.extend(self.far_offsets(&one.code, mover));
+                        all
+                    }
+                };
                 for off in all {
                     self.try_reading(&one, &codes, mover, off, &mut out);
                 }
@@ -350,7 +356,7 @@ impl<'a> Finder<'a> {
                 links: Map::default(),
                 own: false,
                 list: candidate.list,
-                writes: candidate.writes(),
+                writes: candidate.writes(codes),
                 mover,
                 ops,
                 numbers: numbers.clone(),

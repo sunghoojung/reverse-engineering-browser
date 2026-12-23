@@ -21,7 +21,7 @@ use super::{
     finder::{
         Found, Link, Reading, Turn, What,
         code::{Kind, Operand},
-        window::{Map, behind, standing},
+        window::{Map, behind, is_swap, standing},
     },
     machine::{Cell, Event, Key, Machine, Part},
     spread::{some_of, spread},
@@ -249,6 +249,9 @@ impl Meanings {
             }
             ops[nth].all.push(step);
         }
+        for steps in &mut ops {
+            parts.leave_turns(machine, reading, &mut steps.all);
+        }
         let mut reader = Reader {
             machine,
             reading,
@@ -361,6 +364,29 @@ impl Parts {
                 .filter(|role| role.cell.1 == Part::Itself)
                 .map(|role| (role.cell.0, role.what == What::Scratch))
                 .collect(),
+        }
+    }
+
+    /// Takes out the steps after which another run went on in this place, as when a
+    /// script is loaded twice or two threads of a guest take turns: what is there then
+    /// is not what the instruction left. An instruction after which it is so most of
+    /// the time is one that calls or returns, and keeps them.
+    fn leave_turns(&self, machine: &Machine, reading: &Reading, steps: &mut Vec<u32>) {
+        let lists = [self.registers, self.stack];
+        let is_turn = |step: u32| {
+            let lists = lists.iter().flatten();
+            reading.codes.at(step) != reading.codes.at(step + 1)
+                || lists
+                    .into_iter()
+                    .any(|list| is_swap(machine, *list, step + 1))
+        };
+        let own: Vec<u32> = steps
+            .iter()
+            .copied()
+            .filter(|step| !is_turn(*step))
+            .collect();
+        if own.len() * 2 > steps.len() {
+            *steps = own;
         }
     }
 

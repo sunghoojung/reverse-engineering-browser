@@ -615,15 +615,10 @@ impl Said<'_> {
                 self.say(cell, What::Output, sure, why);
                 continue;
             }
-            let ones = |t: &usize| {
-                at[*t]
-                    .as_whole()
-                    .zip(at[t + 1].as_whole())
-                    .is_some_and(|(a, b)| b - a == 1)
-            };
-            if moved.len() * 100 >= moves * 98 && moved.iter().all(ones) {
-                let why = "It goes up by one on every step, whatever the instruction is.";
-                self.say(cell, What::Counter, Sure::Strong, why.into());
+            if moved.len() * 100 >= moves * 98
+                && let Some((sure, why)) = counts(at, &moved)
+            {
+                self.say(cell, What::Counter, sure, why);
                 continue;
             }
             let Some(one) = reading else {
@@ -819,6 +814,28 @@ fn is_inside(machine: &Machine, cell: Cell, list: u32) -> bool {
         place = one.parent;
     }
     false
+}
+
+/// Whether a variable that changes on every step counts them: up or down, and from
+/// another number now and then, as one does that says how long a guest may run.
+fn counts(at: &[Value], moved: &[usize]) -> Option<(Sure, String)> {
+    let went = |t: &usize| Some(at[t + 1].as_whole()? - at[*t].as_whole()?);
+    let by = went(moved.get(moved.len() / 2)?)?;
+    let same = moved.iter().filter(|t| went(t) == Some(by)).count();
+    let way = match by {
+        1 => "goes up by one".into(),
+        -1 => "goes down by one".into(),
+        by => format!("changes by {by}"),
+    };
+    if same == moved.len() {
+        let why = format!("It {way} on every step, whatever the instruction is.");
+        return Some((Sure::Strong, why));
+    }
+    (same * 4 >= moved.len() * 3).then(|| {
+        let (same, all) = (grouped(same), grouped(moved.len()));
+        let why = format!("It {way} on {same} of {all} steps, whatever the instruction is.");
+        (Sure::Likely, why)
+    })
 }
 
 fn swapped(list: &List) -> String {

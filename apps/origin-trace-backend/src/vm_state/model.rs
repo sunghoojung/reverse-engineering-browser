@@ -154,6 +154,13 @@ impl Model {
         }
     }
 
+    /// Whether an instruction led into another program, and the place is of that.
+    pub fn is_other_program(&self, machine: &Machine, place: u32, step: u32) -> bool {
+        self.code(step) != self.code(step + 1)
+            && matches!(&self.kind, Kind::JavaScript { found, .. }
+                if found.reading.as_ref().is_some_and(|one| one.code.has(machine, place)))
+    }
+
     /// Which of them ran at a step, by its number.
     pub fn code(&self, step: u32) -> u32 {
         self.codes().map_or(0, |codes| codes.at(step))

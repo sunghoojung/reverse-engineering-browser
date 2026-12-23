@@ -100,8 +100,10 @@ pub struct Candidate {
 impl Candidate {
     /// Steps on which something in it was written, without those that put another
     /// program there.
-    pub fn writes(&self) -> usize {
-        self.changes.iter().filter(|one| !one.whole).count()
+    pub fn writes(&self, codes: &Codes) -> usize {
+        let stays = |step| codes.at(step) == codes.at(step - 1);
+        let written = |one: &&Change| !one.whole && stays(one.step);
+        self.changes.iter().filter(written).count()
     }
 }
 
@@ -222,6 +224,16 @@ impl Code {
     }
 
     /// The lists it was, when the place only says which one it is the same as.
+    /// Whether a place is the program, or stands in it.
+    pub fn has(&self, machine: &Machine, place: u32) -> bool {
+        let of = |place: u32| machine.place(place).parent;
+        let is = |one: &u32| *one == self.place || self.bodies().any(|body| body == *one);
+        std::iter::successors(Some(place), |one| (*one != NONE).then(|| of(*one)))
+            .take(3)
+            .take_while(|one| *one != NONE)
+            .any(|one| is(&one))
+    }
+
     pub fn bodies(&self) -> impl Iterator<Item = u32> + '_ {
         self.bodies.iter().map(|body| body.place)
     }

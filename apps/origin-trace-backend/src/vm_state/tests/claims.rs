@@ -6,7 +6,7 @@ use crate::vm_state::{
     guests::File,
     known::{
         ADD, CALL, Code, END, GIVE, Guest, Holder, LESS, LOAD, MULTIPLY, Random, Recorder, Step,
-        Val, XOR, no_other, plain, random_program, wasm_guest,
+        Val, XOR, in_turns, no_other, plain, random_program, wasm_guest,
     },
     machine,
     view::{Open, Wanted},
@@ -188,6 +188,122 @@ fn programs_that_take_turns_are_told_apart() {
     // An end leads into the program that runs next.
     let end = |turn: usize| steps.iter().rposition(|step| step.program == turn).unwrap();
     assert_eq!(row(&open, end(3))["does"], "goes to 0 of program 2");
+}
+
+#[test]
+fn runs_that_take_turns_in_one_place_are_read_as_if_alone() {
+    let program = |seed| {
+        let mut code = random_program(&mut Random::new(seed), (10, 12), 3, 16);
+        code.push([END, 0, 0, 0]);
+        code
+    };
+    let (one, other) = (program(40), program(41));
+    let says = |[op, a, b, c]: Code| match op {
+        LOAD => Some(format!("regs[{a}] = {b}")),
+        ADD => Some(format!("regs[{a}] = regs[{b}] + regs[{c}]")),
+        XOR => Some(format!("regs[{a}] = regs[{b}] ^ regs[{c}]")),
+        MULTIPLY => Some(format!("regs[{a}] = Math.imul(regs[{b}], regs[{c}])")),
+        _ => None,
+    };
+    for (second, every) in [
+        (&other, 7),
+        (&other, 20),
+        (&one, 20),
+        (&one, 60),
+        (&other, 1),
+    ] {
+        let programs = [one.as_slice(), second.as_slice()];
+        let runs = programs.map(|code| guest(no_other).run(&[code]).1);
+        let (file, steps) = in_turns(&programs, &runs, false, || every);
+        let open = open(&file);
+        let answer = open.overview(0);
+        let (mut known, mut turns) = (0, 0);
+        for (nth, step) in steps.iter().enumerate() {
+            let row = row(&open, nth);
+            let Some(says) = says(programs[step.program][step.at]) else {
+                continue;
+            };
+            let turn = steps
+                .get(nth + 1)
+                .is_some_and(|next| next.program != step.program);
+            turns += usize::from(turn);
+            if row["understood"] == true {
+                known += 1;
+                assert_eq!(row["does"], says, "{row:#}");
+            }
+        }
+        if every == 1 {
+            // The place and what an instruction left are never of one run.
+            assert!(!is_sure(&open) && known == 0, "{answer:#}");
+            continue;
+        }
+        assert!(is_sure(&open), "{answer:#}");
+        assert_eq!(wrong_places(&open, &steps, &programs), 0);
+        let own = steps
+            .iter()
+            .filter(|step| says(programs[step.program][step.at]).is_some());
+        assert!(
+            known * 20 >= (own.count() - turns) * 17,
+            "{known} at {every}, {turns}"
+        );
+    }
+}
+
+#[test]
+fn an_instruction_that_is_taken_whole_before_the_choice_is_read() {
+    let mut one = random_program(&mut Random::new(40), (10, 12), 3, 16);
+    one.push([END, 0, 0, 0]);
+    // The other program is the same but for one number.
+    let mut other = one.clone();
+    other[0][2] += 1;
+    let programs = [one.as_slice(), other.as_slice()];
+    let runs = programs.map(|code| guest(no_other).run(&[code]).1);
+    let (file, steps) = in_turns(&programs, &runs, true, || 12);
+    let open = open(&file);
+    let answer = open.overview(0);
+    assert_eq!(
+        [
+            &answer["verdict"],
+            &answer["sure"],
+            &answer["operation_offset"]
+        ],
+        [&json!("vm"), &json!("strong"), &json!(-4)],
+        "{answer:#}"
+    );
+    let codes = answer["codes"].as_array().unwrap();
+    let ran = codes.iter().map(|code| code["steps"].as_u64().unwrap());
+    let both = runs.each_ref().map(|run| run.len() as u64);
+    assert_eq!(ran.collect::<Vec<_>>(), both, "{answer:#}");
+    let left = role(&answer, "counter");
+    assert_eq!(
+        [&left["name"], &left["sure"]],
+        ["left", "likely"],
+        "{left:#}"
+    );
+    let (mut known, mut turns) = (0, 0);
+    for (nth, step) in steps.iter().enumerate() {
+        let row = row(&open, nth);
+        let op = programs[step.program][step.at][0].to_string();
+        assert_eq!(
+            [&row["op"], &row["code"]],
+            [&json!(op), &json!(step.program)]
+        );
+        known += usize::from(row["understood"] == true);
+        let next = steps.get(nth + 1);
+        turns += usize::from(next.is_some_and(|next| next.program != step.program));
+        for wrote in row["wrote"].as_array().unwrap() {
+            // A program that comes is no result of the instruction before.
+            assert!(
+                !wrote["name"].as_str().unwrap().starts_with("code"),
+                "{row:#}"
+            );
+        }
+    }
+    assert!(
+        known * 10 >= (steps.len() - turns) * 9,
+        "{known} {turns} {}",
+        steps.len()
+    );
 }
 
 /// What each operation of the next test says, for registers `a`, `b` and `c`.

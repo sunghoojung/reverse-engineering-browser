@@ -310,7 +310,7 @@ fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
             let both = before.min(after);
             let moves = lists.get_mut(&place).expect("just made");
             let one = moves.get_mut(&t).expect("just made");
-            if both >= 4 && one.count > both / 2 && one.count > 3 {
+            if is_most(one.count, both) {
                 *one = Move {
                     grew: one.grew,
                     swapped: true,
@@ -335,6 +335,25 @@ fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
         items: items.collect(),
         lists,
     }
+}
+
+/// Whether so many changed items of a list are more than one instruction writes.
+fn is_most(count: u64, length: u64) -> bool {
+    length >= 4 && count > length / 2 && count > 3
+}
+
+/// Whether most of a list became something else at a step.
+pub fn is_swap(machine: &Machine, place: u32, step: u32) -> bool {
+    let count = machine
+        .events(step)
+        .map(|event| match machine.event(event) {
+            Event::One((one, Part::Item(_)), _) if one == place => 1,
+            Event::Many(bulk) if bulk.place == place => bulk.count,
+            _ => 0,
+        });
+    let count: u64 = count.sum();
+    let length = |step| machine.length(place, step);
+    count > 3 && is_most(count, length(step - 1).min(length(step)))
 }
 
 fn track(machine: &Machine, cell: Cell, from: u32, steps: usize) -> Vec<Value> {

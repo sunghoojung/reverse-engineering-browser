@@ -196,6 +196,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
         "LiveWasmAction",
         "BrowserAction",
         "WasmAnnotationAction",
+        "VmStateAction",
     ] {
         let variants = schemas[name]["oneOf"]
             .as_array()
@@ -260,8 +261,8 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     // thirteen BrowserAction variants are click, type, press, scroll,
     // navigate, new_tab, back, forward, reload, switch_tab, close_tab,
     // answer_dialog and wait. The two WasmAnnotationAction variants are set_wasm_annotations and
-    // carry_wasm_annotations.
-    assert_eq!(action_count, 59);
+    // carry_wasm_annotations. VmStateAction has start and stop.
+    assert_eq!(action_count, 61);
     // Source checks intentionally follow the dispatch syntax. If it changes,
     // audit the new handler before updating this narrow test helper.
     fn arms<'a>(source: &'a str, start: &str, end: &str, indent: usize) -> BTreeSet<&'a str> {

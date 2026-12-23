@@ -43,15 +43,24 @@ impl Open {
         let model = Model::new(&machine, chosen);
         let rows = rows::rows(&model, &machine);
         let noise = noise(&machine, &model, &rows);
-        Self { machine, model, rows, noise, listing: OnceLock::new(), silent: OnceLock::new() }
+        Self {
+            machine,
+            model,
+            rows,
+            noise,
+            listing: OnceLock::new(),
+            silent: OnceLock::new(),
+        }
     }
 
     pub fn listing(&self) -> &Listing {
-        self.listing.get_or_init(|| Listing::new(&self.model, &self.machine))
+        self.listing
+            .get_or_init(|| Listing::new(&self.model, &self.machine))
     }
 
     fn silent(&self) -> &Silent {
-        self.silent.get_or_init(|| Silent::new(&self.model, &self.machine))
+        self.silent
+            .get_or_init(|| Silent::new(&self.model, &self.machine))
     }
 
     fn last(&self) -> u32 {
@@ -62,7 +71,11 @@ impl Open {
         if step <= self.last() {
             Ok(step)
         } else {
-            Err(format!("The dispatcher ran {} times, so its last step is {}", self.machine.steps(), self.last()))
+            Err(format!(
+                "The dispatcher ran {} times, so its last step is {}",
+                self.machine.steps(),
+                self.last()
+            ))
         }
     }
 
@@ -84,7 +97,11 @@ impl Open {
         };
         let (from, steps) = self.model.looked();
         let listing = self.listing();
-        let known = listing.ops.iter().filter(|op| self.is_known(op.first, op.last)).count();
+        let known = listing
+            .ops
+            .iter()
+            .filter(|op| self.is_known(op.first, op.last))
+            .count();
         json!({
             "language": if self.machine.site.wasm { "webassembly" } else { "javascript" },
             "steps": self.machine.steps(),
@@ -124,7 +141,9 @@ impl Open {
                     "length": (region.to - region.from) / region.size,
                 })
             }
-            Holds::Bytes(_, from, to) => json!({"holds": "bytes", "from": from, "length": to - from}),
+            Holds::Bytes(_, from, to) => {
+                json!({"holds": "bytes", "from": from, "length": to - from})
+            }
         };
         let into = answer.as_object_mut().expect("an object");
         into.extend(more.as_object().expect("an object").clone());
@@ -139,7 +158,9 @@ impl Open {
 
     /// Lists that never changed and that nothing is said of: tables of constants.
     fn constants(&self) -> Vec<Json> {
-        let Kind::JavaScript { found, .. } = &self.model.kind else { return Vec::new() };
+        let Kind::JavaScript { found, .. } = &self.model.kind else {
+            return Vec::new();
+        };
         let from = found.from;
         let row = |place: &u32| {
             json!({
@@ -175,7 +196,8 @@ impl Open {
 
     fn is_known(&self, first: u32, last: u32) -> bool {
         let told = |step| self.model.told(&self.machine, step);
-        let known = |told: Told| told.right.is_some() || told.jump.is_some() || told.condition.is_some();
+        let known =
+            |told: Told| told.right.is_some() || told.jump.is_some() || told.condition.is_some();
         known(told(first)) || first != last && known(told(last))
     }
 
@@ -198,13 +220,18 @@ impl Open {
                 return self.told_words(&other, last);
             }
         }
-        self.told_words(&told, first).or_else(|| self.wrote_words(&self.wrote(first, None).0))
+        self.told_words(&told, first)
+            .or_else(|| self.wrote_words(&self.wrote(first, None).0))
     }
 
     /// What an instruction left behind, when it is not known how it came to it.
     fn wrote_words(&self, wrote: &[Json]) -> Option<String> {
         let one = wrote.iter().find(|one| one["value"] != GONE)?;
-        Some(format!("{} gets {}", one["name"].as_str()?, one["value"].as_str()?))
+        Some(format!(
+            "{} gets {}",
+            one["name"].as_str()?,
+            one["value"].as_str()?
+        ))
     }
 
     /// One instruction as a line of a program.
@@ -213,8 +240,13 @@ impl Open {
         match (&told.left, &told.right) {
             (Some(left), Some(right)) => parts.push(format!("{left} = {right}")),
             (Some(left), None) => {
-                let value = told.writes.map(|cell| self.model.value(&self.machine, cell, step + 1));
-                parts.push(format!("{left} gets {}", value.unwrap_or_else(|| "a value".into())));
+                let value = told
+                    .writes
+                    .map(|cell| self.model.value(&self.machine, cell, step + 1));
+                parts.push(format!(
+                    "{left} gets {}",
+                    value.unwrap_or_else(|| "a value".into())
+                ));
             }
             _ => {}
         }
@@ -261,7 +293,9 @@ impl Open {
                 },
             })
         });
-        Ok(json!({"of": start, "direction": "back", "rows": rows.collect::<Vec<_>>(), "unfinished": trace.open}))
+        Ok(
+            json!({"of": start, "direction": "back", "rows": rows.collect::<Vec<_>>(), "unfinished": trace.open}),
+        )
     }
 
     /// How rows, or single cells, behave over many steps.
@@ -310,7 +344,12 @@ fn noise(machine: &Machine, model: &Model, rows: &[Row]) -> HashSet<Cell> {
     for row in rows {
         let own = matches!(
             row.what,
-            What::Position | What::Instruction | What::StackPointer | What::Pointer | What::Alias | What::Scratch
+            What::Position
+                | What::Instruction
+                | What::StackPointer
+                | What::Pointer
+                | What::Alias
+                | What::Scratch
                 | What::Counter
         );
         if let Holds::Value(cell) = row.holds
@@ -330,7 +369,9 @@ fn noise(machine: &Machine, model: &Model, rows: &[Row]) -> HashSet<Cell> {
                 *often.entry(word).or_default() += 1;
             }
         }
-        let busy = often.into_iter().filter(|(_, times)| times * 100 >= steps * BUSY);
+        let busy = often
+            .into_iter()
+            .filter(|(_, times)| times * 100 >= steps * BUSY);
         noise.extend(busy.map(|(word, _)| (memory, Part::Item(word))));
     }
     noise

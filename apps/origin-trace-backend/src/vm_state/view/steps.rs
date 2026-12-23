@@ -59,8 +59,14 @@ impl Open {
     }
 
     fn op_named(&self, name: &str) -> Result<Value, String> {
-        let found = self.listing().ops.iter().find(|op| self.model.op_words(&self.machine, op.op) == name);
-        found.map(|op| op.op).ok_or_else(|| format!("No step ran an operation {name}"))
+        let found = self
+            .listing()
+            .ops
+            .iter()
+            .find(|op| self.model.op_words(&self.machine, op.op) == name);
+        found
+            .map(|op| op.op)
+            .ok_or_else(|| format!("No step ran an operation {name}"))
     }
 
     pub fn step_answer(&self, step: u32) -> Json {
@@ -108,7 +114,10 @@ impl Open {
                     if dull || local || length {
                         continue;
                     }
-                    if cells.iter().any(|one| self.model.is_same(machine, *one, cell)) {
+                    if cells
+                        .iter()
+                        .any(|one| self.model.is_same(machine, *one, cell))
+                    {
                         continue;
                     }
                     if cells.len() < WROTE {

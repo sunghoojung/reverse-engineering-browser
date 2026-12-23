@@ -16,8 +16,14 @@ pub const SHOWN: u64 = 120;
 const WINDOWS: u32 = 3;
 
 pub enum Kind {
-    JavaScript { found: Found, meanings: Option<Meanings> },
-    WebAssembly { found: WasmFound, meanings: Option<WasmMeanings> },
+    JavaScript {
+        found: Box<Found>,
+        meanings: Option<Meanings>,
+    },
+    WebAssembly {
+        found: WasmFound,
+        meanings: Option<WasmMeanings>,
+    },
     /// Nothing says what a dispatcher in WebAssembly picked, or it has no memory.
     Unread,
 }
@@ -29,10 +35,15 @@ pub struct Model {
 impl Model {
     pub fn new(machine: &Machine, chosen: Chosen) -> Self {
         let last = machine.steps().saturating_sub(finder::window::STEPS);
-        let starts = (0..WINDOWS).map(|nth| (u64::from(last) * u64::from(nth) / u64::from(WINDOWS - 1)) as u32);
+        let starts = (0..WINDOWS)
+            .map(|nth| (u64::from(last) * u64::from(nth) / u64::from(WINDOWS - 1)) as u32);
         let mut starts: Vec<u32> = starts.collect();
         starts.dedup();
-        let kind = if machine.site.wasm { of_wasm(machine, &starts, chosen.position) } else { of_js(machine, &starts, chosen) };
+        let kind = if machine.site.wasm {
+            of_wasm(machine, &starts, chosen.position)
+        } else {
+            of_js(machine, &starts, chosen)
+        };
         let mut model = Self { kind };
         model.settle(machine);
         model
@@ -46,11 +57,14 @@ impl Model {
             let told = self.told(machine, *step);
             told.right.is_some() || told.jump.is_some() || told.condition.is_some()
         };
-        if !matches!(&self.kind, Kind::JavaScript { found: Found { verdict: Verdict::Vm(Sure::Likely), .. }, .. }) {
+        let likely = |found: &Found| matches!(found.verdict, Verdict::Vm(Sure::Likely));
+        if !matches!(&self.kind, Kind::JavaScript { found, .. } if likely(found)) {
             return;
         }
         let told = (from..from + steps).filter(is_told).count() as u32;
-        let Kind::JavaScript { found, .. } = &mut self.kind else { return };
+        let Kind::JavaScript { found, .. } = &mut self.kind else {
+            return;
+        };
         if told * 2 >= steps {
             found.verdict = Verdict::Vm(Sure::Strong);
         } else {
@@ -62,7 +76,10 @@ impl Model {
         match &self.kind {
             Kind::JavaScript { found, .. } => (&found.verdict, &found.note),
             Kind::WebAssembly { found, .. } => (&found.verdict, &found.note),
-            Kind::Unread => (&Verdict::No, "The replay has no memory of this instance, or not what its dispatcher picked."),
+            Kind::Unread => (
+                &Verdict::No,
+                "The replay has no memory of this instance, or not what its dispatcher picked.",
+            ),
         }
     }
 
@@ -76,9 +93,10 @@ impl Model {
         };
         let (told, steps) = match &self.kind {
             Kind::JavaScript { found, .. } => (found.roles.len() as f64, f64::from(found.steps)),
-            Kind::WebAssembly { found, .. } => {
-                (found.reading.as_ref().map_or(0, |one| one.regions.len()) as f64, f64::from(found.steps))
-            }
+            Kind::WebAssembly { found, .. } => (
+                found.reading.as_ref().map_or(0, |one| one.regions.len()) as f64,
+                f64::from(found.steps),
+            ),
             Kind::Unread => return 0.0,
         };
         sure * (1.0 + told.min(8.0) / 8.0) * steps
@@ -114,7 +132,9 @@ impl Model {
     pub fn op(&self, machine: &Machine, step: u32) -> Option<Value> {
         match &self.kind {
             Kind::JavaScript { found, .. } => found.reading.as_ref()?.op(machine, step),
-            Kind::WebAssembly { found, .. } => found.reading.as_ref()?.op(machine, step).map(Value::whole),
+            Kind::WebAssembly { found, .. } => {
+                found.reading.as_ref()?.op(machine, step).map(Value::whole)
+            }
             Kind::Unread => None,
         }
     }
@@ -131,11 +151,17 @@ impl Model {
 
     pub fn told(&self, machine: &Machine, step: u32) -> Told {
         match &self.kind {
-            Kind::JavaScript { found, meanings: Some(meanings) } => match &found.reading {
+            Kind::JavaScript {
+                found,
+                meanings: Some(meanings),
+            } => match &found.reading {
                 Some(reading) => meanings.at(machine, reading, step),
                 None => Told::default(),
             },
-            Kind::WebAssembly { found, meanings: Some(meanings) } => match &found.reading {
+            Kind::WebAssembly {
+                found,
+                meanings: Some(meanings),
+            } => match &found.reading {
                 Some(reading) => meanings.at(machine, reading, step),
                 None => Told::default(),
             },
@@ -145,7 +171,9 @@ impl Model {
 
     pub fn regions(&self) -> &[Region] {
         match &self.kind {
-            Kind::WebAssembly { found, .. } => found.reading.as_ref().map_or(&[], |one| &one.regions),
+            Kind::WebAssembly { found, .. } => {
+                found.reading.as_ref().map_or(&[], |one| &one.regions)
+            }
             _ => &[],
         }
     }
@@ -160,8 +188,14 @@ impl Model {
 
     /// The region an address of a memory is in, and the first address of its slot.
     pub fn slot_of(&self, at: i64) -> Option<(&Region, i64)> {
-        let region = self.regions().iter().find(|one| (one.from..one.to).contains(&at))?;
-        Some((region, region.from + (at - region.from) / region.size * region.size))
+        let region = self
+            .regions()
+            .iter()
+            .find(|one| (one.from..one.to).contains(&at))?;
+        Some((
+            region,
+            region.from + (at - region.from) / region.size * region.size,
+        ))
     }
 
     /// The cell a slot of a memory starts with, and any other cell itself.
@@ -184,12 +218,18 @@ impl Model {
     /// can be more than the four bytes of a cell.
     pub fn last_write(&self, machine: &Machine, cell: Cell, step: u32) -> Option<Write> {
         let words = self.words_of(machine, cell);
-        words.into_iter().filter_map(|word| machine.last_write(word, step)).max_by_key(|write| write.step)
+        words
+            .into_iter()
+            .filter_map(|word| machine.last_write(word, step))
+            .max_by_key(|write| write.step)
     }
 
     pub fn next_write(&self, machine: &Machine, cell: Cell, step: u32) -> Option<Write> {
         let words = self.words_of(machine, cell);
-        words.into_iter().filter_map(|word| machine.next_write(word, step)).min_by_key(|write| write.step)
+        words
+            .into_iter()
+            .filter_map(|word| machine.next_write(word, step))
+            .min_by_key(|write| write.step)
     }
 
     fn words_of(&self, machine: &Machine, cell: Cell) -> Vec<Cell> {
@@ -198,7 +238,9 @@ impl Model {
             && let Some((region, at)) = self.slot_of(word as i64 * 4)
         {
             let first = at as u64 / 4;
-            return (first..first + region.size.min(8) as u64 / 4).map(|word| (place, Part::Item(word))).collect();
+            return (first..first + region.size.min(8) as u64 / 4)
+                .map(|word| (place, Part::Item(word)))
+                .collect();
         }
         vec![cell]
     }
@@ -207,7 +249,10 @@ impl Model {
     pub fn value(&self, machine: &Machine, cell: Cell, step: u32) -> String {
         if let (place, Part::Item(word)) = cell
             && machine.is_memory(place)
-            && let Kind::WebAssembly { found, meanings: Some(meanings) } = &self.kind
+            && let Kind::WebAssembly {
+                found,
+                meanings: Some(meanings),
+            } = &self.kind
             && let Some(reading) = &found.reading
             && let Some((region, at)) = self.slot_of(word as i64 * 4)
         {
@@ -215,7 +260,10 @@ impl Model {
         }
         let value = machine.at(cell, step);
         match value.tag() {
-            Tag::Same => format!("same as {}", machine.path((value.bits() as u32, Part::Itself))),
+            Tag::Same => format!(
+                "same as {}",
+                machine.path((value.bits() as u32, Part::Itself))
+            ),
             Tag::List | Tag::Object => match place_of(machine, cell) {
                 Some(place) => holds_words(machine, place, value.tag() == Tag::List, step),
                 None => words(machine, value),
@@ -245,8 +293,16 @@ impl Model {
 
 /// The name of the slot at an address, as the instructions of a step have it.
 pub fn slot_name(machine: &Machine, region: &Region, slot: i64, step: u32) -> String {
-    let number = if region.is_stack() { None } else { region.number(machine, step, slot) };
-    format!("{}[{}]", region_name(region), number.unwrap_or((slot - region.from) / region.size))
+    let number = if region.is_stack() {
+        None
+    } else {
+        region.number(machine, step, slot)
+    };
+    format!(
+        "{}[{}]",
+        region_name(region),
+        number.unwrap_or((slot - region.from) / region.size)
+    )
 }
 
 pub fn region_name(region: &Region) -> &'static str {
@@ -272,8 +328,14 @@ fn of_js(machine: &Machine, starts: &[u32], chosen: Chosen) -> Kind {
     }
     match best {
         Some(found) => {
-            let meanings = found.reading.as_ref().map(|reading| Meanings::new(machine, &found, reading));
-            Kind::JavaScript { found, meanings }
+            let meanings = found
+                .reading
+                .as_ref()
+                .map(|reading| Meanings::new(machine, &found, reading));
+            Kind::JavaScript {
+                found: Box::new(found),
+                meanings,
+            }
         }
         None => Kind::Unread,
     }
@@ -282,8 +344,13 @@ fn of_js(machine: &Machine, starts: &[u32], chosen: Chosen) -> Kind {
 fn of_wasm(machine: &Machine, starts: &[u32], position: Option<Cell>) -> Kind {
     let mut best: Option<WasmFound> = None;
     for from in starts {
-        let Some(found) = finder_wasm::find(machine, *from, finder_wasm::STEPS, position) else { continue };
-        let named = found.reading.as_ref().is_some_and(|reading| !reading.regions.is_empty());
+        let Some(found) = finder_wasm::find(machine, *from, finder_wasm::STEPS, position) else {
+            continue;
+        };
+        let named = found
+            .reading
+            .as_ref()
+            .is_some_and(|reading| !reading.regions.is_empty());
         let sure = matches!(found.verdict, Verdict::Vm(Sure::Strong)) && named;
         if best.as_ref().is_none_or(|best| found.weight > best.weight) {
             best = Some(found);
@@ -317,8 +384,9 @@ const PREVIEW: u64 = 6;
 fn holds_words(machine: &Machine, place: u32, list: bool, step: u32) -> String {
     if list {
         let long = machine.length(place, step);
-        let mut out: Vec<String> =
-            (0..long.min(PREVIEW)).map(|at| words(machine, machine.at((place, Part::Item(at)), step))).collect();
+        let mut out: Vec<String> = (0..long.min(PREVIEW))
+            .map(|at| words(machine, machine.at((place, Part::Item(at)), step)))
+            .collect();
         if long > PREVIEW {
             out.push("...".into());
         }
@@ -328,7 +396,11 @@ fn holds_words(machine: &Machine, place: u32, list: bool, step: u32) -> String {
     let mut names = Vec::new();
     for child in machine.children(place) {
         let value = machine.at((*child, Part::Itself), step);
-        if matches!(machine.place(*child).kind, Key::Name | Key::Private | Key::Item) && !value.is_absent() {
+        if matches!(
+            machine.place(*child).kind,
+            Key::Name | Key::Private | Key::Item
+        ) && !value.is_absent()
+        {
             if names.len() as u64 == PREVIEW {
                 names.push("...".into());
                 break;
@@ -350,7 +422,9 @@ pub fn words(machine: &Machine, value: Value) -> String {
         Tag::NotSet => "not set yet".into(),
         Tag::Whole | Tag::Word => value.as_whole().unwrap_or(0).to_string(),
         Tag::Int64 => machine.integer(value).unwrap_or(0).to_string(),
-        Tag::Number => machine.number(value).map_or_else(|| "?".into(), number_words),
+        Tag::Number => machine
+            .number(value)
+            .map_or_else(|| "?".into(), number_words),
         Tag::BigInt => format!("{}n", machine.texts.shown(value.bits(), SHOWN)),
         Tag::Text => {
             let text = machine.texts.shown(value.bits(), SHOWN);
@@ -379,7 +453,11 @@ pub fn number_words(number: f64) -> String {
     if number.is_nan() {
         "NaN".into()
     } else if number.is_infinite() {
-        if number > 0.0 { "Infinity".into() } else { "-Infinity".into() }
+        if number > 0.0 {
+            "Infinity".into()
+        } else {
+            "-Infinity".into()
+        }
     } else if number != 0.0 && !(1e-7..1e21).contains(&number.abs()) {
         format!("{number:e}")
     } else {
@@ -408,7 +486,11 @@ pub fn parse_id(machine: &Machine, text: &str) -> Option<Cell> {
     } else {
         (text, Part::Itself)
     };
-    let place = place.parse().ok().filter(|place| *place < machine.places())?;
+    let place = place
+        .parse()
+        .ok()
+        .filter(|place| *place < machine.places())?;
     let memory = machine.is_memory(place);
-    (memory == text.contains('@') || part == Part::Length || memory && part == Part::Itself).then_some((place, part))
+    (memory == text.contains('@') || part == Part::Length || memory && part == Part::Itself)
+        .then_some((place, part))
 }

@@ -11,8 +11,6 @@
 pub mod code;
 mod roles;
 pub mod tally;
-#[cfg(test)]
-mod tests;
 pub mod window;
 
 use super::{
@@ -116,7 +114,8 @@ impl Reading {
     }
 
     pub fn operand(&self, machine: &Machine, step: u32, which: Operand) -> Option<i64> {
-        self.code.operand(machine, step, self.at(machine, step)?, which)
+        self.code
+            .operand(machine, step, self.at(machine, step)?, which)
     }
 }
 
@@ -173,7 +172,9 @@ pub fn find(window: &Window, picked: Option<&[u32]>, chosen: Chosen) -> Found {
         .map(|best| all.swap_remove(best));
     let (verdict, mut note, reading) = finder.verdict(reading, forced, second);
     if reading.is_none() && (chosen.position.is_some() || chosen.program.is_some()) {
-        note = "With what you chose, no number walks through a list and decides what each step does.".into();
+        note =
+            "With what you chose, no number walks through a list and decides what each step does."
+                .into();
     }
     let (roles, constants) = roles::assign(&finder, reading.as_ref(), &verdict);
     Found {
@@ -217,8 +218,13 @@ impl<'a> Finder<'a> {
                 mover(*cell, &window.track(*cell));
             }
         }
-        let mut finder =
-            Self { window, picked, movers, effects: vec![0; moves], parts: Map::default() };
+        let mut finder = Self {
+            window,
+            picked,
+            movers,
+            effects: vec![0; moves],
+            parts: Map::default(),
+        };
         if picked.is_none() {
             finder.note_effects();
         }
@@ -270,14 +276,20 @@ impl<'a> Finder<'a> {
         out
     }
 
-    fn try_reading(&self, list: usize, code: &Code, mover: usize, off: i64, out: &mut Vec<Reading>) {
+    fn try_reading(
+        &self,
+        list: usize,
+        code: &Code,
+        mover: usize,
+        off: i64,
+        out: &mut Vec<Reading>,
+    ) {
         let position = &self.movers[mover];
         let few = self.moves() / 50;
         let mut raw = Vec::with_capacity(self.moves());
         let mut seen: Map<i64, Value> = Map::default();
         let mut outside = 0;
-        for t in 0..self.moves() {
-            let at = position.at[t];
+        for (t, &at) in position.at.iter().enumerate().take(self.moves()) {
             let value = code.read(self.window.machine, self.window.from + t as u32, at + off);
             raw.push(value);
             match value {
@@ -294,8 +306,10 @@ impl<'a> Finder<'a> {
         }
         let mut all: Vec<Reading> = Vec::new();
         for view in code.cuts(self.picked.is_some()) {
-            let ops: Vec<Option<Value>> =
-                raw.iter().map(|value| value.map(|value| cut(value, view))).collect();
+            let ops: Vec<Option<Value>> = raw
+                .iter()
+                .map(|value| value.map(|value| cut(value, view)))
+                .collect();
             let kinds = ops.iter().collect::<std::collections::HashSet<_>>().len();
             if !(2..=200).contains(&kinds) {
                 continue;
@@ -323,7 +337,10 @@ impl<'a> Finder<'a> {
             one.pieces = self.pieces(&one);
             // The code cuts one of these numbers that way.
             one.own = !view.is_whole()
-                && one.pieces.iter().any(|piece| piece.operand.is_some_and(|which| which.cut == view));
+                && one
+                    .pieces
+                    .iter()
+                    .any(|piece| piece.operand.is_some_and(|which| which.cut == view));
             if self.picked.is_none() {
                 self.judge_by_effect(&mut one);
             }
@@ -335,7 +352,9 @@ impl<'a> Finder<'a> {
         if self.picked.is_some() {
             // The right cut always names the same handler for the same number.
             let score = |one: &Reading| one.got.weight + if one.own { 1.0 } else { 0.0 };
-            let fits = all.into_iter().filter(|one| one.got.hits * 100 >= one.got.total * 99);
+            let fits = all
+                .into_iter()
+                .filter(|one| one.got.hits * 100 >= one.got.total * 99);
             out.extend(fits.reduce(|a, b| if score(&b) > score(&a) + 1e-9 { b } else { a }));
             return;
         }
@@ -353,7 +372,10 @@ impl<'a> Finder<'a> {
         };
         let mut pick = (0..all.len()).reduce(top).expect("not empty");
         if owns == 0 && all[0].view.is_whole() {
-            let read = all[0].pieces.iter().any(|piece| piece.main && piece.operand.is_none());
+            let read = all[0]
+                .pieces
+                .iter()
+                .any(|piece| piece.main && piece.operand.is_none());
             if read || all[0].got.weight >= all[pick].got.weight - 3.0 {
                 pick = 0;
             }
@@ -407,7 +429,8 @@ impl<'a> Finder<'a> {
     /// An operand at a step of the window.
     fn operand(&self, one: &Reading, t: usize, which: Operand) -> Option<i64> {
         let at = self.movers[one.mover].at[t] + one.off;
-        one.code.operand(self.window.machine, self.window.from + t as u32, at, which)
+        one.code
+            .operand(self.window.machine, self.window.from + t as u32, at, which)
     }
 
     /// Variables that only hold pieces of the instruction, now or left over from the
@@ -422,12 +445,19 @@ impl<'a> Finder<'a> {
         };
         let main = raw(0);
         let cuts = |values: &[Option<Value>], view: Cut| -> Vec<Option<Value>> {
-            values.iter().map(|value| value.map(|value| cut(value, view))).collect()
+            values
+                .iter()
+                .map(|value| value.map(|value| cut(value, view)))
+                .collect()
         };
         // What a variable is compared with, and how it is called.
         let mut fields = vec![(main.clone(), None, true, None)];
         if !one.view.is_whole() {
-            let which = Operand { ahead: 0, cut: one.view, part: false };
+            let which = Operand {
+                ahead: 0,
+                cut: one.view,
+                part: false,
+            };
             fields.push((one.ops.clone(), Some(which), true, None));
         }
         for which in &one.operands {
@@ -443,19 +473,30 @@ impl<'a> Finder<'a> {
             let next = raw(1);
             let joined = |most: i64| -> Vec<Option<Value>> {
                 let pair = main.iter().zip(&next).map(|(a, b)| {
-                    Some(Value::whole((a.as_ref()?.as_whole()? * 256 + b.as_ref()?.as_whole()?) & most))
+                    Some(Value::whole(
+                        (a.as_ref()?.as_whole()? * 256 + b.as_ref()?.as_whole()?) & most,
+                    ))
                 });
                 pair.collect()
             };
             fields.push((joined(0xffff), None, false, Some("two numbers joined")));
-            fields.push((joined(0xfff), None, false, Some("bits 0 to 11 of two numbers joined")));
+            fields.push((
+                joined(0xfff),
+                None,
+                false,
+                Some("bits 0 to 11 of two numbers joined"),
+            ));
         }
         let mut out = Vec::new();
         for scalar in &self.window.scalars {
             if (scalar.place, Part::Itself) == one.position {
                 continue;
             }
-            let kinds = scalar.at.iter().collect::<std::collections::HashSet<_>>().len();
+            let kinds = scalar
+                .at
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len();
             if kinds < 3 {
                 continue;
             }
@@ -483,8 +524,8 @@ impl<'a> Finder<'a> {
             // The object a variable holds stands at the variable, which is nearer
             // than the program.
             let mut held: Tally<u32> = Tally::default();
-            for t in 0..moves {
-                if let Some(place) = one.code.instruction(machine, step(t), at[t] + one.off) {
+            for (t, at) in at.iter().enumerate().take(moves) {
+                if let Some(place) = one.code.instruction(machine, step(t), at + one.off) {
                     held.add(place);
                 }
             }
@@ -569,17 +610,32 @@ impl<'a> Finder<'a> {
         let values: Vec<Vec<Option<i64>>> = one
             .operands
             .iter()
-            .map(|which| slots.iter().map(|slot| self.operand(one, slot.t, *which)).collect())
+            .map(|which| {
+                slots
+                    .iter()
+                    .map(|slot| self.operand(one, slot.t, *which))
+                    .collect()
+            })
             .collect();
         let mut turns = vec![Turn::Same];
         for (which, values) in one.operands.iter().zip(&values) {
             if which.part || !which.cut.is_whole() {
                 continue;
             }
-            let pairs = || values.iter().zip(&slots).filter_map(|(v, s)| Some(((*v)?, s.at as i64)));
-            let xor: Tally<i64> = pairs().map(|(v, at)| i64::from(v as i32 ^ at as i32)).collect();
+            let pairs = || {
+                values
+                    .iter()
+                    .zip(&slots)
+                    .filter_map(|(v, s)| Some(((*v)?, s.at as i64)))
+            };
+            let xor: Tally<i64> = pairs()
+                .map(|(v, at)| i64::from(v as i32 ^ at as i32))
+                .collect();
             let add: Tally<i64> = pairs().map(|(v, at)| at - v).collect();
-            for (most, turn) in [(xor.most(), Turn::Xor as fn(i64) -> Turn), (add.most(), Turn::Add)] {
+            for (most, turn) in [
+                (xor.most(), Turn::Xor as fn(i64) -> Turn),
+                (add.most(), Turn::Add),
+            ] {
                 if let Some((key, count)) = most
                     && key != 0
                     && count as usize * 100 >= slots.len() * 15
@@ -599,7 +655,11 @@ impl<'a> Finder<'a> {
             }
             by_op[at].1.push(nth);
         }
-        let different = slots.iter().map(|slot| slot.at).collect::<BTreeSet<_>>().len();
+        let different = slots
+            .iter()
+            .map(|slot| slot.at)
+            .collect::<BTreeSet<_>>()
+            .len();
         let each = (different.clamp(2, 64) as f64).ln();
         let mut top: Option<Link> = None;
         for turn in turns {
@@ -619,7 +679,9 @@ impl<'a> Finder<'a> {
             for (op, list) in &by_op {
                 let counts = (0..one.operands.len())
                     .map(|which| list.iter().filter(|nth| fits(which, nth)).count());
-                let win = counts.enumerate().fold((0, 0), |a, b| if b.1 > a.1 { b } else { a });
+                let win = counts
+                    .enumerate()
+                    .fold((0, 0), |a, b| if b.1 > a.1 { b } else { a });
                 if win.1 == 0 {
                     continue;
                 }
@@ -639,7 +701,8 @@ impl<'a> Finder<'a> {
             }
             link.places = places.len();
             link.gain *= link.hits as f64 / link.total as f64;
-            let clearly = |top: &Link| link.hits as f64 > top.hits as f64 + slots.len() as f64 * 0.03;
+            let clearly =
+                |top: &Link| link.hits as f64 > top.hits as f64 + slots.len() as f64 * 0.03;
             if top.as_ref().is_none_or(clearly) {
                 top = Some(link);
             }
@@ -656,7 +719,9 @@ impl<'a> Finder<'a> {
             if nth == one.list || list.text || list.slots.is_empty() {
                 continue;
             }
-            let Some(link) = self.link(one, list) else { continue };
+            let Some(link) = self.link(one, list) else {
+                continue;
+            };
             if link.hits * 10 >= link.total * 8 && link.slots >= 2 {
                 one.weight += link.gain.max(0.0);
                 missed = missed.max(((link.total - link.hits) as f64).min(2.0));
@@ -682,7 +747,11 @@ impl<'a> Finder<'a> {
             one.weight -= 2.0;
         }
         // A position stays inside its program and gets through most of it.
-        let far = self.movers[one.mover].at.iter().max().map_or(0, |at| at + one.off);
+        let far = self.movers[one.mover]
+            .at
+            .iter()
+            .max()
+            .map_or(0, |at| at + one.off);
         if one.weight > 0.0 && far as f64 >= one.code.length as f64 * 0.6 {
             one.weight += 2.0;
         }
@@ -692,7 +761,9 @@ impl<'a> Finder<'a> {
     fn is_same(&self, a: &Reading, b: &Reading) -> bool {
         let (p, q) = (&self.movers[a.mover].at, &self.movers[b.mover].at);
         let along = p.iter().zip(q).all(|(x, y)| x - y == p[0] - q[0]);
-        along && (a.list == b.list || self.is_twin(&self.window.lists[a.list], &self.window.lists[b.list]))
+        along
+            && (a.list == b.list
+                || self.is_twin(&self.window.lists[a.list], &self.window.lists[b.list]))
     }
 
     /// One list that was copied into another.
@@ -701,7 +772,8 @@ impl<'a> Finder<'a> {
         a.length == b.length
             && if a.text || b.text {
                 a.text && b.text && {
-                    let own = |list: &List| self.window.at(standing(self.window.machine, list.place), 0);
+                    let own =
+                        |list: &List| self.window.at(standing(self.window.machine, list.place), 0);
                     own(a) == own(b)
                 }
             } else {
@@ -742,10 +814,15 @@ impl<'a> Finder<'a> {
         let program = machine.path((one.code.place, Part::Itself));
         let steps = grouped(self.moves());
         if forced {
-            let note = format!("You chose {position} and {program}. The rest was worked out from that.");
+            let note =
+                format!("You chose {position} and {program}. The rest was worked out from that.");
             (Verdict::Vm(Sure::Unsure), note, Some(one))
         } else if sizes.len() <= 1 && away == 0 {
-            let often = if back > 0 { format!(", {} times", grouped(back + 1)) } else { String::new() };
+            let often = if back > 0 {
+                format!(", {} times", grouped(back + 1))
+            } else {
+                String::new()
+            };
             let size = match sizes.first() {
                 Some(1) | None => "one place".into(),
                 Some(size) => format!("{size} places"),
@@ -755,7 +832,8 @@ impl<'a> Finder<'a> {
             );
             (Verdict::No, note, None)
         } else if back == 0 {
-            let note = format!("{position} never jumped back. A parser or a decoder looks just the same.");
+            let note =
+                format!("{position} never jumped back. A parser or a decoder looks just the same.");
             (Verdict::Vm(Sure::Unsure), note, Some(one))
         } else if one.weight < 4.0 {
             let note = format!(
@@ -781,7 +859,9 @@ fn holds(values: &[Option<Value>], own: &[Value], lag: usize, keyed: bool) -> Op
     let few = steps / 100;
     let (mut seen, mut right, mut miss, mut key) = (0usize, 0usize, 0usize, None);
     for t in lag + 1..steps {
-        let Some(value) = values[t - lag] else { continue };
+        let Some(value) = values[t - lag] else {
+            continue;
+        };
         seen += 1;
         if own[t] == value {
             right += 1;
@@ -805,7 +885,8 @@ fn holds(values: &[Option<Value>], own: &[Value], lag: usize, keyed: bool) -> Op
             }
         }
     }
-    (seen * 10 >= steps * 9 && right * 100 >= seen * 99 && miss * 100 <= seen).then(|| key.unwrap_or(0))
+    (seen * 10 >= steps * 9 && right * 100 >= seen * 99 && miss * 100 <= seen)
+        .then(|| key.unwrap_or(0))
 }
 
 /// 12,345 for 12345.
@@ -813,7 +894,7 @@ pub fn grouped(number: usize) -> String {
     let digits = number.to_string();
     let mut out = String::new();
     for (nth, digit) in digits.chars().enumerate() {
-        if nth > 0 && (digits.len() - nth) % 3 == 0 {
+        if nth > 0 && (digits.len() - nth).is_multiple_of(3) {
             out.push(',');
         }
         out.push(digit);

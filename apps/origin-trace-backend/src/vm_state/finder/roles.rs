@@ -1,7 +1,10 @@
 //! What each value that changes is for, once the position and the program are known.
+mod links;
+
 use super::{
-    Finder, Link, Piece, Reading, Turn, Verdict, grouped,
+    Finder, Link, Piece, Reading, Turn, Verdict,
     code::Kind,
+    grouped,
     tally::{Tally, told},
     window::{List, Map, Slot, standing},
 };
@@ -10,6 +13,7 @@ use crate::vm_state::{
     spread::{some_of, spread},
     value::{Tag, Value},
 };
+use links::*;
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -76,7 +80,14 @@ struct Said<'a> {
 }
 
 fn key(cell: Cell) -> (u32, Option<u64>) {
-    (cell.0, if let Part::Item(at) = cell.1 { Some(at) } else { None })
+    (
+        cell.0,
+        if let Part::Item(at) = cell.1 {
+            Some(at)
+        } else {
+            None
+        },
+    )
 }
 
 fn whole(place: u32) -> Cell {
@@ -92,7 +103,14 @@ impl Said<'_> {
         if !self.done.insert(key(cell)) {
             return None;
         }
-        self.roles.push(Role { cell, what, sure, why, twin: None, also_memory: false });
+        self.roles.push(Role {
+            cell,
+            what,
+            sure,
+            why,
+            twin: None,
+            also_memory: false,
+        });
         self.roles.last_mut()
     }
 
@@ -120,7 +138,11 @@ pub(super) fn assign(
     verdict: &Verdict,
 ) -> (Vec<Role>, Vec<u32>) {
     let machine = finder.window.machine;
-    let mut said = Said { machine, roles: Vec::new(), done: BTreeSet::new() };
+    let mut said = Said {
+        machine,
+        roles: Vec::new(),
+        done: BTreeSet::new(),
+    };
     if let (Some(one), Verdict::Vm(sure)) = (reading, verdict) {
         said.program(finder, one, *sure);
     }
@@ -146,22 +168,44 @@ pub(super) fn assign(
             said.registers(list, link, reading);
         }
     }
-    let registers: Vec<u32> =
-        said.roles.iter().filter(|role| role.what == What::Registers).map(|role| role.cell.0).collect();
+    let registers: Vec<u32> = said
+        .roles
+        .iter()
+        .filter(|role| role.what == What::Registers)
+        .map(|role| role.cell.0)
+        .collect();
     let pointers = pointers(finder);
     for list in &live {
         if !said.has(whole(list.place)) && slots[&list.place].len() >= 3 {
-            let search = Search { finder, reading, pointers: &pointers, registers: &registers };
+            let search = Search {
+                finder,
+                reading,
+                pointers: &pointers,
+                registers: &registers,
+            };
             said.memory(&search, &live, list, &slots[&list.place], link(list));
         }
     }
     for list in &live {
-        let (count, hits) = (slots[&list.place].len(), link(list).map(|link| link.hits == link.total));
-        let what = if hits == Some(true) && count > 0 { What::Registers } else { What::Unknown };
-        let why = if count > 0 {
-            format!("Only {} seen. That is too few to tell.", some(count, "write", "writes"))
+        let (count, hits) = (
+            slots[&list.place].len(),
+            link(list).map(|link| link.hits == link.total),
+        );
+        let what = if hits == Some(true) && count > 0 {
+            What::Registers
         } else {
-            format!("It changed on {}, many slots at once.", some(list.touched(), "step", "steps"))
+            What::Unknown
+        };
+        let why = if count > 0 {
+            format!(
+                "Only {} seen. That is too few to tell.",
+                some(count, "write", "writes")
+            )
+        } else {
+            format!(
+                "It changed on {}, many slots at once.",
+                some(list.touched(), "step", "steps")
+            )
         };
         said.say(whole(list.place), what, Sure::Unsure, why);
     }
@@ -177,7 +221,10 @@ pub(super) fn assign(
             finder.window.at((list.place, Part::Item(*item)), 0).tag() == Tag::Function
         };
         if !list.text && (0..look).filter(functions).count() as u64 * 2 > look {
-            let why = format!("It never changed, and holds {} functions.", grouped(list.length as usize));
+            let why = format!(
+                "It never changed, and holds {} functions.",
+                grouped(list.length as usize)
+            );
             said.say(whole(list.place), What::Handlers, Sure::Likely, why);
         } else {
             constants.push(list.place);
@@ -231,8 +278,10 @@ fn by_op<'s>(reading: &Reading, slots: &'s [Slot]) -> Vec<Vec<&'s Slot>> {
 impl Said<'_> {
     fn program(&mut self, finder: &Finder, one: &Reading, sure: Sure) {
         let machine = self.machine;
-        let (position, program) =
-            (machine.path(one.position), machine.path(whole(one.code.place)));
+        let (position, program) = (
+            machine.path(one.position),
+            machine.path(whole(one.code.place)),
+        );
         let spot = match one.off {
             0 => position.clone(),
             off if off > 0 => format!("{position} + {off}"),
@@ -249,14 +298,20 @@ impl Said<'_> {
         };
         let (got, tells) = (one.got, if one.view.is_whole() { "tells" } else { "tell" });
         let why = if got.total >= 4 && got.weight > 0.0 {
-            let what = if finder.picked.is_some() { "which handler runs" } else { "what the step does" };
+            let what = if finder.picked.is_some() {
+                "which handler runs"
+            } else {
+                "what the step does"
+            };
             format!(
                 "{number} at {program}[{spot}] {tells} {what}. Checked between different places in the program, that is right at {}; guessing is right at {}.",
                 of(got.hits, got.total),
                 grouped(got.base)
             )
         } else {
-            format!("It walks through {program}, and the numbers beside it name the slots that change.")
+            format!(
+                "It walks through {program}, and the numbers beside it name the slots that change."
+            )
         };
         self.say(one.position, What::Position, sure, why);
         let list = &finder.window.lists[one.list];
@@ -277,12 +332,20 @@ impl Said<'_> {
         } else {
             "It never changed.".into()
         };
-        let why = format!("{position} walks through it. {changed} {} different instructions ran.", got.kinds);
+        let why = format!(
+            "{position} walks through it. {changed} {} different instructions ran.",
+            got.kinds
+        );
         if let Some(role) = self.say(whole(list.place), What::Program, sure, why) {
             role.also_memory = touched > 0;
         }
         for piece in &one.pieces {
-            self.say(whole(piece.place), What::Instruction, Sure::Strong, piece_words(piece, one.code.kind));
+            self.say(
+                whole(piece.place),
+                What::Instruction,
+                Sure::Strong,
+                piece_words(piece, one.code.kind),
+            );
         }
     }
 
@@ -300,19 +363,32 @@ impl Said<'_> {
                 "Values are added to and taken off its end: {} made it longer and {} made it shorter.{}{}",
                 some(list.up, "step", "steps"),
                 grouped(list.down),
-                if frames { " Its entries are objects, so this can be the call stack." } else { "" },
+                if frames {
+                    " Its entries are objects, so this can be the call stack."
+                } else {
+                    ""
+                },
                 swapped(list)
             );
-            let sure = if list.up + list.down >= 30 { Sure::Strong } else { Sure::Likely };
+            let sure = if list.up + list.down >= 30 {
+                Sure::Strong
+            } else {
+                Sure::Likely
+            };
             self.say(whole(list.place), What::Stack, sure, why);
         } else if list.up >= 2 && list.down == 0 && list.rewritten == 0 {
-            let named = link.is_some_and(|link| link.hits * 10 >= link.total * 8 && link.places >= 3);
+            let named =
+                link.is_some_and(|link| link.hits * 10 >= link.total * 8 && link.places >= 3);
             if !named {
                 let why = format!(
                     "It only ever grows, on {}. That is how results or a log are collected.",
                     some(list.up, "step", "steps")
                 );
-                let sure = if list.up >= 10 { Sure::Likely } else { Sure::Unsure };
+                let sure = if list.up >= 10 {
+                    Sure::Likely
+                } else {
+                    Sure::Unsure
+                };
                 self.say(whole(list.place), What::Output, sure, why);
             }
         }
@@ -373,11 +449,28 @@ impl Said<'_> {
             let why = format!(
                 "The slot that changes is the one {name} points at, in {} writes, and {name} moves by one or two.{}",
                 of(hits, slots.len()),
-                if stack { "" } else { " It moves without writing, so this is a tape, not a stack." }
+                if stack {
+                    ""
+                } else {
+                    " It moves without writing, so this is a tape, not a stack."
+                }
             );
-            let sure = if hits >= 30 { Sure::Strong } else { Sure::Likely };
-            self.say(whole(list.place), if stack { What::Stack } else { What::Memory }, sure, why);
-            let what = if stack { What::StackPointer } else { What::Pointer };
+            let sure = if hits >= 30 {
+                Sure::Strong
+            } else {
+                Sure::Likely
+            };
+            self.say(
+                whole(list.place),
+                if stack { What::Stack } else { What::Memory },
+                sure,
+                why,
+            );
+            let what = if stack {
+                What::StackPointer
+            } else {
+                What::Pointer
+            };
             let why = format!("It points at the slot of {path} that changes.");
             self.say_instead(pointer.cell, what, Sure::Likely, why);
             return;
@@ -394,7 +487,11 @@ impl Said<'_> {
             self.say_instead(pointer.cell, What::StackPointer, Sure::Likely, why);
             return;
         }
-        let different = slots.iter().map(|slot| slot.at).collect::<BTreeSet<_>>().len();
+        let different = slots
+            .iter()
+            .map(|slot| slot.at)
+            .collect::<BTreeSet<_>>()
+            .len();
         if let Some((registers, named)) = addressed(search, list, slots)
             && named * 10 >= slots.len() * 8
             && different >= 3
@@ -404,7 +501,11 @@ impl Said<'_> {
                 machine.path(whole(registers)),
                 of(named, slots.len())
             );
-            let sure = if named >= 10 && named * 100 >= slots.len() * 95 { Sure::Strong } else { Sure::Likely };
+            let sure = if named >= 10 && named * 100 >= slots.len() * 95 {
+                Sure::Strong
+            } else {
+                Sure::Likely
+            };
             self.say(whole(list.place), What::Memory, sure, why);
             return;
         }
@@ -414,7 +515,8 @@ impl Said<'_> {
             .map(|other| other.place)
             .collect();
         let (near, chance, looked) = near(search, list, slots, &known);
-        if near * 10 >= looked * 9 && near as f64 - chance >= looked as f64 * 0.3 && different >= 3 {
+        if near * 10 >= looked * 9 && near as f64 - chance >= looked as f64 * 0.3 && different >= 3
+        {
             let why = format!(
                 "The slot that changes is a number the program had computed just before, in {} writes.",
                 of(near, looked)
@@ -461,7 +563,10 @@ impl Said<'_> {
             });
             if let Some((other, _)) = twin {
                 let cell = self.roles[*other].cell;
-                let why = format!("It is the same list as {}, under another name.", self.machine.path(cell));
+                let why = format!(
+                    "It is the same list as {}, under another name.",
+                    self.machine.path(cell)
+                );
                 let role = &mut self.roles[*nth];
                 (role.what, role.twin, role.why) = (What::Alias, Some(cell), why);
             }
@@ -487,16 +592,25 @@ impl Said<'_> {
             let texts = &self.machine.texts;
             let grows = |t: &usize| {
                 let (a, b) = (at[*t], at[t + 1]);
-                a.tag() == Tag::Text && b.tag() == Tag::Text && texts.starts_with(b.bits(), a.bits())
+                a.tag() == Tag::Text
+                    && b.tag() == Tag::Text
+                    && texts.starts_with(b.bits(), a.bits())
             };
             if moved.iter().all(grows) {
                 let why = format!("It is a text that only gets longer, on {on}.");
-                let sure = if moved.len() >= 5 { Sure::Likely } else { Sure::Unsure };
+                let sure = if moved.len() >= 5 {
+                    Sure::Likely
+                } else {
+                    Sure::Unsure
+                };
                 self.say(cell, What::Output, sure, why);
                 continue;
             }
             let ones = |t: &usize| {
-                at[*t].as_whole().zip(at[t + 1].as_whole()).is_some_and(|(a, b)| b - a == 1)
+                at[*t]
+                    .as_whole()
+                    .zip(at[t + 1].as_whole())
+                    .is_some_and(|(a, b)| b - a == 1)
             };
             if moved.len() * 100 >= moves * 98 && moved.iter().all(ones) {
                 let why = "It goes up by one on every step, whatever the instruction is.";
@@ -519,8 +633,10 @@ impl Said<'_> {
             .filter_map(|t| at[t].as_whole().zip(one.ops[t]?.as_whole()))
             .collect();
         if pairs.len() * 100 >= moves * 97 {
-            let keys: Tally<i64> =
-                pairs.iter().map(|(a, b)| i64::from(*a as i32 ^ *b as i32)).collect();
+            let keys: Tally<i64> = pairs
+                .iter()
+                .map(|(a, b)| i64::from(*a as i32 ^ *b as i32))
+                .collect();
             if let Some((key, count)) = keys.most()
                 && count as usize * 100 >= pairs.len() * 99
             {
@@ -545,13 +661,22 @@ impl Said<'_> {
             self.say(cell, What::Flag, Sure::Likely, why.into());
             return;
         }
-        let yes: Vec<(Option<Value>, bool)> =
-            (0..moves).map(|t| (one.ops[t], at[t] != at[t + 1])).collect();
+        let yes: Vec<(Option<Value>, bool)> = (0..moves)
+            .map(|t| (one.ops[t], at[t] != at[t + 1]))
+            .collect();
         let plain: Vec<((), bool)> = yes.iter().map(|one| ((), one.1)).collect();
         let (hits, base) = (told(&yes).0, told(&plain).0);
         let gain = (hits as f64 - base as f64) / (moves - base).max(1) as f64;
-        let ops = moved.iter().map(|t| one.ops[*t]).collect::<std::collections::HashSet<_>>().len();
-        let with = if ops == 1 { "one instruction".into() } else { format!("{ops} of the instructions") };
+        let ops = moved
+            .iter()
+            .map(|t| one.ops[*t])
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        let with = if ops == 1 {
+            "one instruction".into()
+        } else {
+            format!("{ops} of the instructions")
+        };
         let on = some(moved.len(), "step", "steps");
         if gain >= 0.5 && moved.len() >= 5 {
             if held {
@@ -560,8 +685,17 @@ impl Said<'_> {
                 );
                 self.say(cell, What::Scratch, Sure::Likely, why);
             } else {
-                let sure = if moved.len() >= 15 { Sure::Strong } else { Sure::Likely };
-                self.say(cell, What::Register, sure, format!("It changes only with {with}, on {on}."));
+                let sure = if moved.len() >= 15 {
+                    Sure::Strong
+                } else {
+                    Sure::Likely
+                };
+                self.say(
+                    cell,
+                    What::Register,
+                    sure,
+                    format!("It changes only with {with}, on {on}."),
+                );
             }
         } else if !held && moved.len() >= 3 && ops <= (one.got.kinds / 2).max(1) {
             let why = format!("It changes only with {with}, on {on}.");
@@ -575,9 +709,10 @@ impl Said<'_> {
     /// Variables that hold the very list or object that has a role.
     fn same_as(&mut self, finder: &Finder) {
         let machine = self.machine;
-        let near = machine.roots().iter().flat_map(|root| {
-            std::iter::once(*root).chain(machine.children(*root).iter().copied())
-        });
+        let near = machine
+            .roots()
+            .iter()
+            .flat_map(|root| std::iter::once(*root).chain(machine.children(*root).iter().copied()));
         for place in near.collect::<Vec<_>>() {
             let value = finder.window.at(standing(machine, place), 0);
             let twin = whole(value.bits() as u32);
@@ -607,7 +742,9 @@ impl Said<'_> {
             .collect();
         roles.retain(|role| {
             let own = matches!(role.what, What::Position | What::StackPointer);
-            !outer.iter().any(|(list, all)| (*all || !own) && is_inside(machine, role.cell, *list))
+            !outer
+                .iter()
+                .any(|(list, all)| (*all || !own) && is_inside(machine, role.cell, *list))
         });
         // Nothing is surer than the program it was read against.
         let doubt = matches!(verdict, Verdict::Vm(Sure::Unsure));
@@ -621,7 +758,10 @@ impl Said<'_> {
                 role.sure = Sure::Unsure;
             }
         }
-        if roles.iter().any(|role| role.what == What::Stack && role.sure == Sure::Strong) {
+        if roles
+            .iter()
+            .any(|role| role.what == What::Stack && role.sure == Sure::Strong)
+        {
             for role in roles.iter_mut().filter(|role| role.what == What::Registers) {
                 role.what = What::Variables;
             }
@@ -650,7 +790,10 @@ fn swapped(list: &List) -> String {
     if list.swaps == 0 {
         return String::new();
     }
-    format!(" On {} the whole set was swapped, as a call or return does.", some(list.swaps, "step", "steps"))
+    format!(
+        " On {} the whole set was swapped, as a call or return does.",
+        some(list.swaps, "step", "steps")
+    )
 }
 
 fn piece_words(piece: &Piece, kind: Kind) -> String {
@@ -669,152 +812,15 @@ fn piece_words(piece: &Piece, kind: Kind) -> String {
             Kind::Numbers => "the number of the instruction".into(),
         },
     };
-    let turn = if piece.key != 0 { format!(" after XOR with {}", piece.key) } else { String::new() };
-    let late = if piece.late { ", left over from the step before" } else { "" };
-    format!("It holds {what}{turn}{late}.")
-}
-
-/// A number that says which slot changes and moves by one or two, as a stack's does.
-fn best_pointer<'a>(search: &Search<'a>, list: &List, slots: &[Slot]) -> Option<(&'a Pointer, usize)> {
-    let mut best: Option<(&Pointer, usize)> = None;
-    let position = search.reading.map(|one| one.position);
-    for pointer in search.pointers {
-        let own = pointer.cell.0 == list.place && pointer.cell.1 != Part::Itself;
-        if own || Some(pointer.cell) == position {
-            continue;
-        }
-        for later in [0, 1] {
-            let at = |slot: &Slot| pointer.at[slot.t + later];
-            let apart: Tally<i64> =
-                slots.iter().filter_map(|slot| Some(slot.at as i64 - at(slot)?)).collect();
-            let Some((gap, hits)) = apart.most() else { continue };
-            let hits = hits as usize;
-            let seen = slots.iter().map(at).collect::<BTreeSet<_>>().len();
-            let enough = seen >= 3 || seen == 2 && hits >= 10 && hits == slots.len();
-            if enough
-                && gap.abs() <= 2
-                && hits * 10 >= slots.len() * 9
-                && best.is_none_or(|(_, most)| hits > most)
-            {
-                best = Some((pointer, hits));
-            }
-        }
-    }
-    let (pointer, hits) = best?;
-    let pairs = || pointer.at.windows(2).filter_map(|pair| pair[0].zip(pair[1]));
-    let small = pairs().all(|(a, b)| (b - a).abs() <= 2) && pairs().any(|(a, b)| b < a);
-    (small && !search.registers.contains(&pointer.cell.0)).then_some((pointer, hits))
-}
-
-/// Each instruction may have its own way: a slot it names, or the slot a pointer is
-/// at. The pointer, the writes the instructions named, and those at the pointer.
-fn mixed<'a>(
-    search: &Search<'a>,
-    list: &List,
-    slots: &[Slot],
-    link: Option<&Link>,
-) -> Option<(&'a Pointer, usize, usize)> {
-    let one = search.reading?;
-    if slots.len() < 10 {
-        return None;
-    }
-    let turn = link.filter(|link| link.hits * 10 >= link.total * 8).map_or(Turn::Same, |link| link.turn);
-    let groups = by_op(one, slots);
-    let named: Vec<usize> = groups
-        .iter()
-        .map(|group| {
-            let hits = |which| {
-                let fits = |slot: &&&Slot| {
-                    let value = search.finder.operand(one, slot.t, which);
-                    value.is_some_and(|value| turn.of(value) == slot.at as i64)
-                };
-                group.iter().filter(fits).count()
-            };
-            one.operands.iter().map(|which| hits(*which)).max().unwrap_or(0)
-        })
-        .collect();
-    let mut best: Option<(&Pointer, usize, usize)> = None;
-    for pointer in search.pointers {
-        let own = pointer.cell.0 == list.place && pointer.cell.1 != Part::Itself;
-        if own || pointer.cell == one.position || pointer.at.windows(2).all(|pair| pair[0] == pair[1]) {
-            continue;
-        }
-        let (mut direct, mut through, mut kinds) = (0, 0, 0);
-        for (group, named) in groups.iter().zip(&named) {
-            let mut most = 0;
-            for later in [0, 1] {
-                for gap in [-1, 0, 1] {
-                    let fits = |slot: &&&Slot| {
-                        pointer.at[slot.t + later].is_some_and(|at| at + gap == slot.at as i64)
-                    };
-                    most = most.max(group.iter().filter(fits).count());
-                }
-            }
-            if most >= *named {
-                through += most;
-                kinds += 1;
-            } else {
-                direct += named;
-            }
-        }
-        let all = (direct + through) * 100 >= slots.len() * 95;
-        if all && kinds >= 2 && direct > 0 && through > 0 && best.is_none_or(|(_, _, most)| through > most) {
-            best = Some((pointer, direct, through));
-        }
-    }
-    best
-}
-
-/// Writes to a slot whose number a register the instruction names holds.
-fn addressed(search: &Search, list: &List, slots: &[Slot]) -> Option<(u32, usize)> {
-    let one = search.reading?;
-    let registers = *search.registers.iter().find(|place| **place != list.place)?;
-    let turn = one.links.get(&registers)?.turn;
-    let window = search.finder.window;
-    let hits = |group: &[&Slot], which| {
-        let fits = |slot: &&&Slot| {
-            let Some(named) = search.finder.operand(one, slot.t, which) else { return false };
-            let Ok(register) = u64::try_from(turn.of(named)) else { return false };
-            let value = window.at((registers, Part::Item(register)), slot.t).as_whole();
-            let length = window.machine.length(list.place, window.from + slot.t as u32) as i64;
-            value.is_some_and(|value| length > 0 && value.rem_euclid(length) == slot.at as i64)
-        };
-        group.iter().filter(fits).count()
+    let turn = if piece.key != 0 {
+        format!(" after XOR with {}", piece.key)
+    } else {
+        String::new()
     };
-    let named = by_op(one, slots)
-        .iter()
-        .map(|group| one.operands.iter().map(|which| hits(group, *which)).max().unwrap_or(0))
-        .sum();
-    Some((registers, named))
-}
-
-/// Writes to a slot whose number the machine held anywhere, how many that would be by
-/// chance, and how many writes were looked at.
-fn near(search: &Search, list: &List, slots: &[Slot], known: &[u32]) -> (usize, f64, usize) {
-    let window = search.finder.window;
-    let machine = window.machine;
-    let (mut near, mut chance, mut looked) = (0, 0.0, 0);
-    let mut held = BTreeSet::new();
-    for slot in some_of(slots, NEAR) {
-        let step = window.from + slot.t as u32;
-        let length = machine.length(list.place, step) as i64;
-        if length == 0 {
-            continue;
-        }
-        held.clear();
-        let pointers = search.pointers.iter().filter(|one| {
-            !(one.cell.0 == list.place && one.cell.1 != Part::Itself)
-        });
-        held.extend(pointers.filter_map(|one| Some(one.at[slot.t]?.rem_euclid(length))));
-        for other in known {
-            for item in 0..machine.length(*other, step).min(ITEMS) {
-                let value = machine.at((*other, Part::Item(item)), step).as_whole();
-                held.extend(value.map(|value| value.rem_euclid(length)));
-            }
-        }
-        looked += 1;
-        near += usize::from(held.contains(&(slot.at as i64)));
-        chance += held.len() as f64 / length as f64;
-    }
-    (near, chance, looked)
+    let late = if piece.late {
+        ", left over from the step before"
+    } else {
+        ""
+    };
+    format!("It holds {what}{turn}{late}.")
 }

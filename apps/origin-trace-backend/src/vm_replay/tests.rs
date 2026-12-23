@@ -2,9 +2,10 @@
 //! tools/replay-recording.py and leaves the folder one replay leaves, with states
 //! of a guest of these tests.
 use super::{
-    Asked, Machines, list,
+    Asked, Machines,
     job::{Jobs, Only, Start},
     launch::Tools,
+    list,
 };
 use crate::{
     recording_stream::{
@@ -65,9 +66,17 @@ impl Bench {
     /// reach the first of them and find `states` there.
     fn new(dispatchers: u32, states: &File) -> Self {
         let disk = Disk::new();
-        disk.write(&[StreamSpec::new(1, dispatchers_of_modules(dispatchers), "ended")], true);
+        disk.write(
+            &[StreamSpec::new(
+                1,
+                dispatchers_of_modules(dispatchers),
+                "ended",
+            )],
+            true,
+        );
         let folder = tempfile::tempdir().unwrap();
-        let file = |name: &str, bytes: &[u8]| std::fs::write(folder.path().join(name), bytes).unwrap();
+        let file =
+            |name: &str, bytes: &[u8]| std::fs::write(folder.path().join(name), bytes).unwrap();
         file("launcher.py", LAUNCHER.as_bytes());
         file("program", b"");
         file("states.bin", &states.0);
@@ -77,8 +86,16 @@ impl Bench {
             global: None,
             worker_global: None,
         };
-        let jobs = Jobs::new(tools, Some(disk.session().to_owned()), Arc::new(Service::new()));
-        Self { disk, tools: folder, jobs }
+        let jobs = Jobs::new(
+            tools,
+            Some(disk.session().to_owned()),
+            Arc::new(Service::new()),
+        );
+        Self {
+            disk,
+            tools: folder,
+            jobs,
+        }
     }
 
     fn session(&self) -> &Path {
@@ -106,7 +123,9 @@ impl Bench {
     /// The recipes the launcher was given.
     fn asked(&self) -> Vec<Value> {
         let text = std::fs::read_to_string(self.tool("asked")).unwrap_or_default();
-        text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
     fn replays(&self) -> Vec<Value> {
@@ -115,19 +134,40 @@ impl Bench {
 }
 
 fn anything() -> Start {
-    Start { stream: None, most_steps: None, only: None }
+    Start {
+        stream: None,
+        most_steps: None,
+        only: None,
+    }
 }
 
 #[test]
 fn a_short_look_that_holds_every_step_is_kept() {
     let bench = Bench::new(2, &guests::register_machine(100).0);
     let state = bench.run(anything());
-    assert_eq!((state["outcome"].clone(), state["error"].clone()), (json!("followed"), Value::Null), "{state:#}");
-    assert_eq!((state["stream"].clone(), state["replay"].clone(), state["site"].clone()), (json!(1), json!(1), json!(0)));
+    assert_eq!(
+        (state["outcome"].clone(), state["error"].clone()),
+        (json!("followed"), Value::Null),
+        "{state:#}"
+    );
+    assert_eq!(
+        (
+            state["stream"].clone(),
+            state["replay"].clone(),
+            state["site"].clone()
+        ),
+        (json!(1), json!(1), json!(0))
+    );
     let looked = state["looked_at"].as_array().unwrap();
     assert_eq!(looked.len(), 2);
-    assert_eq!((looked[0]["verdict"].clone(), looked[0]["sure"].clone()), (json!("vm"), json!("strong")));
-    assert_eq!((looked[1]["verdict"].clone(), looked[1]["steps"].clone()), (json!("none"), json!(0)));
+    assert_eq!(
+        (looked[0]["verdict"].clone(), looked[0]["sure"].clone()),
+        (json!("vm"), json!("strong"))
+    );
+    assert_eq!(
+        (looked[1]["verdict"].clone(), looked[1]["steps"].clone()),
+        (json!("none"), json!(0))
+    );
     // Each was asked to follow at most as many steps as the look needs.
     let asked = bench.asked();
     assert_eq!(asked.len(), 1);
@@ -136,16 +176,50 @@ fn a_short_look_that_holds_every_step_is_kept() {
     let replays = bench.replays();
     assert_eq!(replays.len(), 1);
     let sites = replays[0]["sites"].as_array().unwrap();
-    assert_eq!((sites[0]["verdict"].clone(), sites[1]["problem"].clone()), (json!("vm"), json!("this site was not reached")));
+    assert_eq!(
+        (sites[0]["verdict"].clone(), sites[1]["problem"].clone()),
+        (json!("vm"), json!("this site was not reached"))
+    );
     assert_eq!(sites[0]["dispatcher"]["kind"], "wasm");
 
     let machines = Machines::default();
-    let first = Asked { replay: 1, site: 0, ..Asked::default() };
+    let first = Asked {
+        replay: 1,
+        site: 0,
+        ..Asked::default()
+    };
     let open = machines.open(bench.session(), &first).unwrap();
-    assert!(Arc::ptr_eq(&open, &machines.open(bench.session(), &first).unwrap()), "it is read once");
-    let missed = machines.open(bench.session(), &Asked { replay: 1, site: 1, ..Asked::default() }).err().unwrap();
-    assert!(missed.message.contains("this site was not reached"), "{}", missed.message);
-    assert!(machines.open(bench.session(), &Asked { replay: 2, ..Asked::default() }).is_err());
+    assert!(
+        Arc::ptr_eq(&open, &machines.open(bench.session(), &first).unwrap()),
+        "it is read once"
+    );
+    let missed = machines
+        .open(
+            bench.session(),
+            &Asked {
+                replay: 1,
+                site: 1,
+                ..Asked::default()
+            },
+        )
+        .err()
+        .unwrap();
+    assert!(
+        missed.message.contains("this site was not reached"),
+        "{}",
+        missed.message
+    );
+    assert!(
+        machines
+            .open(
+                bench.session(),
+                &Asked {
+                    replay: 2,
+                    ..Asked::default()
+                }
+            )
+            .is_err()
+    );
 }
 
 #[test]
@@ -154,14 +228,33 @@ fn a_long_run_is_followed_once_more_and_only_where_a_machine_is() {
     assert!(long.1 > 4096);
     let bench = Bench::new(3, &long.0);
     let state = bench.run(anything());
-    assert_eq!((state["outcome"].clone(), state["replay"].clone(), state["site"].clone()), (json!("followed"), json!(2), json!(0)));
+    assert_eq!(
+        (
+            state["outcome"].clone(),
+            state["replay"].clone(),
+            state["site"].clone()
+        ),
+        (json!("followed"), json!(2), json!(0))
+    );
     // The short one is gone, and the sites that were no machines have no states now.
-    let numbers: Vec<Value> = bench.replays().iter().map(|one| one["replay"]["number"].clone()).collect();
+    let numbers: Vec<Value> = bench
+        .replays()
+        .iter()
+        .map(|one| one["replay"]["number"].clone())
+        .collect();
     assert_eq!(numbers, [json!(2)]);
-    let sites: Vec<Value> = state["looked_at"].as_array().unwrap().iter().map(|one| one["site"].clone()).collect();
+    let sites: Vec<Value> = state["looked_at"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["site"].clone())
+        .collect();
     assert_eq!(sites, [json!(0), Value::Null, Value::Null]);
     let asked = bench.asked();
-    assert_eq!((asked.len(), asked[0]["wasm"].as_array().unwrap().len()), (2, 3));
+    assert_eq!(
+        (asked.len(), asked[0]["wasm"].as_array().unwrap().len()),
+        (2, 3)
+    );
     assert_eq!(asked[1]["wasm"].as_array().unwrap().len(), 1);
     assert_eq!(asked[1]["wasm"][0]["follow"], json!(true));
 }
@@ -170,7 +263,10 @@ fn a_long_run_is_followed_once_more_and_only_where_a_machine_is() {
 fn a_loop_over_data_is_shown_as_what_it_is() {
     let bench = Bench::new(1, &guests::reader_loop(30));
     let state = bench.run(anything());
-    assert_eq!((state["outcome"].clone(), state["site"].clone()), (json!("no_machine"), Value::Null));
+    assert_eq!(
+        (state["outcome"].clone(), state["site"].clone()),
+        (json!("no_machine"), Value::Null)
+    );
     assert_eq!(state["replay"], 1);
     assert_eq!(bench.replays()[0]["sites"][0]["verdict"], "none");
 }
@@ -180,18 +276,45 @@ fn one_dispatcher_can_be_named_and_its_steps_limited() {
     let bench = Bench::new(2, &guests::register_machine(100).0);
     let first = bench.run(anything())["looked_at"][1]["dispatcher"].clone();
     let whole = |name: &str| first[name].as_u64().unwrap() as u32;
-    let only = Only { kind: "wasm".into(), id: whole("id"), function: Some(whole("function")), offset: whole("offset") };
-    let state = bench.run(Start { most_steps: Some(9), only: Some(only.clone()), ..anything() });
-    assert_eq!((state["outcome"].clone(), state["replay"].clone()), (json!("followed"), json!(2)));
+    let only = Only {
+        kind: "wasm".into(),
+        id: whole("id"),
+        function: Some(whole("function")),
+        offset: whole("offset"),
+    };
+    let state = bench.run(Start {
+        most_steps: Some(9),
+        only: Some(only.clone()),
+        ..anything()
+    });
+    assert_eq!(
+        (state["outcome"].clone(), state["replay"].clone()),
+        (json!("followed"), json!(2))
+    );
     let asked = bench.asked().pop().unwrap();
     assert_eq!(asked["wasm"].as_array().unwrap().len(), 1);
     assert_eq!(asked["wasm"][0]["follow"], json!({"most_steps": 9}));
     assert_eq!(asked["wasm"][0]["module_sha256"], first["module_sha256"]);
     // Another that is not there, and a thread that is not there.
-    let state = bench.run(Start { only: Some(Only { offset: 1, ..only }), ..anything() });
-    assert!(state["error"].as_str().unwrap().contains("no such dispatcher"), "{state:#}");
-    let state = bench.run(Start { stream: Some(4), ..anything() });
-    assert_eq!((state["outcome"].clone(), state["error"].clone()), (json!("failed"), json!("The recording has no stream 4")));
+    let state = bench.run(Start {
+        only: Some(Only { offset: 1, ..only }),
+        ..anything()
+    });
+    assert!(
+        state["error"]
+            .as_str()
+            .unwrap()
+            .contains("no such dispatcher"),
+        "{state:#}"
+    );
+    let state = bench.run(Start {
+        stream: Some(4),
+        ..anything()
+    });
+    assert_eq!(
+        (state["outcome"].clone(), state["error"].clone()),
+        (json!("failed"), json!("The recording has no stream 4"))
+    );
 }
 
 #[test]
@@ -199,7 +322,13 @@ fn a_launcher_that_fails_says_why_and_one_that_waits_is_ended() {
     let bench = Bench::new(1, &guests::register_machine(100).0);
     std::fs::write(bench.tool("fail"), "").unwrap();
     let state = bench.run(anything());
-    assert_eq!((state["outcome"].clone(), state["error"].clone()), (json!("failed"), json!("the program is not one of this browser")));
+    assert_eq!(
+        (state["outcome"].clone(), state["error"].clone()),
+        (
+            json!("failed"),
+            json!("the program is not one of this browser")
+        )
+    );
     std::fs::remove_file(bench.tool("fail")).unwrap();
 
     std::fs::write(bench.tool("wait"), "").unwrap();
@@ -212,7 +341,10 @@ fn a_launcher_that_fails_says_why_and_one_that_waits_is_ended() {
     }
     assert!(bench.jobs.stop());
     let state = bench.wait();
-    assert_eq!((state["outcome"].clone(), state["error"].clone()), (json!("stopped"), Value::Null));
+    assert_eq!(
+        (state["outcome"].clone(), state["error"].clone()),
+        (json!("stopped"), Value::Null)
+    );
     assert!(state["seconds"].as_f64().unwrap() < 20.0);
 }
 
@@ -222,5 +354,8 @@ fn nothing_starts_without_the_program() {
     std::fs::remove_file(bench.tool("program")).unwrap();
     let refused = bench.jobs.start(anything()).err().unwrap();
     assert!(refused.status == 409 && refused.message.contains("REB_REPLAY_PROGRAM"));
-    assert_eq!((bench.jobs.tools()["ready"].clone(), bench.jobs.state()), (json!(false), Value::Null));
+    assert_eq!(
+        (bench.jobs.tools()["ready"].clone(), bench.jobs.state()),
+        (json!(false), Value::Null)
+    );
 }

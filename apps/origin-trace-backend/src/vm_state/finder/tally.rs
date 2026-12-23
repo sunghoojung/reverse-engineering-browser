@@ -10,7 +10,10 @@ pub struct Tally<K> {
 
 impl<K> Default for Tally<K> {
     fn default() -> Self {
-        Self { index: Map::default(), seen: Vec::new() }
+        Self {
+            index: Map::default(),
+            seen: Vec::new(),
+        }
     }
 }
 
@@ -34,7 +37,10 @@ impl<K: Hash + Eq + Copy> Tally<K> {
 
     /// The most frequent, the first seen of several.
     pub fn most(&self) -> Option<(K, u32)> {
-        self.seen.iter().copied().reduce(|a, b| if b.1 > a.1 { b } else { a })
+        self.seen
+            .iter()
+            .copied()
+            .reduce(|a, b| if b.1 > a.1 { b } else { a })
     }
 }
 
@@ -60,7 +66,12 @@ pub fn told<G: Hash + Eq + Copy, O: Hash + Eq + Copy>(all: &[(G, O)]) -> (usize,
         .iter()
         .map(|(group, tally)| {
             let (first, most) = tally.most().expect("counted");
-            let next = tally.seen.iter().filter(|one| one.0 != first).map(|one| one.1).max();
+            let next = tally
+                .seen
+                .iter()
+                .filter(|one| one.0 != first)
+                .map(|one| one.1)
+                .max();
             (*group, (first, most, next.unwrap_or(0)))
         })
         .collect();
@@ -107,11 +118,19 @@ pub fn told_elsewhere<G: Hash + Eq + Copy, O: Hash + Eq + Copy>(
         .map(|(group, outcomes)| (*group, outcomes.most().expect("counted").0))
         .collect();
     let seen: Tally<G> = list.iter().map(|one| one.0).collect();
-    let fair: Vec<(G, O)> = list.iter().copied().filter(|one| seen.get(one.0) > 1).collect();
+    let fair: Vec<(G, O)> = list
+        .iter()
+        .copied()
+        .filter(|one| seen.get(one.0) > 1)
+        .collect();
     let (hits, total) = told(&fair);
     let all: Vec<((), O)> = list.iter().map(|one| ((), one.1)).collect();
     let guess = (told(&all).0 as f64 / list.len().max(1) as f64).clamp(0.05, 0.95);
-    let rate = if total > 0 { hits as f64 / total as f64 } else { 0.0 };
+    let rate = if total > 0 {
+        hits as f64 / total as f64
+    } else {
+        0.0
+    };
     let part = |n: usize, a: f64, b: f64| if n > 0 { n as f64 * (a / b).ln() } else { 0.0 };
     let weight = if rate > guess {
         part(hits, rate, guess) + part(total - hits, 1.0 - rate, 1.0 - guess)
@@ -143,10 +162,16 @@ mod tests {
     fn one_place_that_runs_often_counts_once() {
         let steps = (0..90).map(|t| (t % 3, Some(t % 3), t % 3));
         let told = told_elsewhere(steps);
-        assert_eq!((told.places, told.kinds, told.total, told.weight), (3, 3, 0, 0.0));
+        assert_eq!(
+            (told.places, told.kinds, told.total, told.weight),
+            (3, 3, 0, 0.0)
+        );
         let steps = (0..90).map(|t| (t % 30, Some(t % 3), t % 3));
         let told = told_elsewhere(steps);
-        assert_eq!((told.places, told.hits, told.total, told.base), (30, 30, 30, 2));
+        assert_eq!(
+            (told.places, told.hits, told.total, told.base),
+            (30, 30, 30, 2)
+        );
         assert!(told.weight > 30.0);
     }
 }

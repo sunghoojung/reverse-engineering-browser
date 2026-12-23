@@ -54,7 +54,10 @@ impl Making {
     }
 
     pub fn finish(self) -> Result<Texts> {
-        Ok(Texts { texts: self.texts, bytes: self.bytes.finish()? })
+        Ok(Texts {
+            texts: self.texts,
+            bytes: self.bytes.finish()?,
+        })
     }
 }
 
@@ -180,7 +183,10 @@ mod tests {
         assert_eq!(texts.read(1, 1), b"a");
         assert_eq!(texts.shown(1, 4), "abc");
         assert_eq!(texts.shown(2, 7), "abcé");
-        assert_eq!(texts.units(2), "abcé\u{1f600}".encode_utf16().collect::<Vec<_>>());
+        assert_eq!(
+            texts.units(2),
+            "abcé\u{1f600}".encode_utf16().collect::<Vec<_>>()
+        );
         assert_eq!(units(&[0xed, 0xa0, 0x80, b'x']), [0xd800, u16::from(b'x')]);
     }
 }

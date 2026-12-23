@@ -123,7 +123,10 @@ fn check(machine: &Machine, all: &[Plain], random: &mut Random) {
     assert_eq!(machine.steps() as usize, all.len());
     for (step, plain) in all.iter().enumerate() {
         let step = step as u32;
-        let own = plain.set.get(&0).map_or(Value::ABSENT, |v| Value::whole(*v));
+        let own = plain
+            .set
+            .get(&0)
+            .map_or(Value::ABSENT, |v| Value::whole(*v));
         assert_eq!(machine.at((0, Part::Itself), step), own);
         assert_eq!(machine.length(2, step), plain.list.len() as u64);
         assert_eq!(machine.length(3, step), plain.memory.len() as u64);
@@ -133,15 +136,27 @@ fn check(machine: &Machine, all: &[Plain], random: &mut Random) {
         };
         for nth in 0..40 {
             let at = if nth < 4 { nth } else { random.next(2100) };
-            assert_eq!(machine.at((2, Part::Item(at)), step), item(at), "item {at} at {step}");
+            assert_eq!(
+                machine.at((2, Part::Item(at)), step),
+                item(at),
+                "item {at} at {step}"
+            );
             let from = random.next(12_000);
             for width in [1, 2, 4, 8] {
-                let mut want = plain.memory.get(from as usize..(from + width) as usize).map(|bytes| {
-                    bytes.iter().rev().fold(0, |sum: u64, byte| sum << 8 | u64::from(*byte))
-                });
+                let mut want = plain
+                    .memory
+                    .get(from as usize..(from + width) as usize)
+                    .map(|bytes| {
+                        bytes
+                            .iter()
+                            .rev()
+                            .fold(0, |sum: u64, byte| sum << 8 | u64::from(*byte))
+                    });
                 // A read that starts inside takes the whole words around it.
                 let got = machine.bytes(3, from, width as u32, step);
-                if want.is_none() && (from + width) as usize <= plain.memory.len().next_multiple_of(4) {
+                if want.is_none()
+                    && (from + width) as usize <= plain.memory.len().next_multiple_of(4)
+                {
                     want = got;
                 }
                 assert_eq!(got, want, "{width} bytes at {from} at step {step}");
@@ -221,15 +236,24 @@ fn a_place_is_found_below_the_one_it_belongs_to() {
     let mut file = File::new();
     file.site(0, true).text("x").text("y").step(0, Some(4));
     file.place(None, 0, LOCAL, 1).place(None, 0, NAME, 0);
-    file.place(Some(1), 0, NAME, 1).place(Some(1), 0, Key::Item as u8, 3).set(2, 9).end(1);
+    file.place(Some(1), 0, NAME, 1)
+        .place(Some(1), 0, Key::Item as u8, 3)
+        .set(2, 9)
+        .end(1);
     let machine = read_all(&file);
     assert_eq!(machine.roots(), [0, 1]);
     assert_eq!(machine.children(1), [2, 3]);
     assert_eq!(machine.child(1, Key::Item, 3), Some(3));
     assert_eq!(machine.child(1, Key::Item, 0), None);
-    assert_eq!((machine.pick(0), machine.position(0), machine.ended), (Some(4), (1, 3), Some(0)));
+    assert_eq!(
+        (machine.pick(0), machine.position(0), machine.ended),
+        (Some(4), (1, 3), Some(0))
+    );
     assert!(machine.site.wasm);
-    assert_eq!((machine.site.paused, machine.site.sha256.as_str()), (7, "ab"));
+    assert_eq!(
+        (machine.site.paused, machine.site.sha256.as_str()),
+        (7, "ab")
+    );
     assert!(read(file.0.as_slice(), 3).unwrap().is_none());
 }
 
@@ -237,7 +261,12 @@ fn a_place_is_found_below_the_one_it_belongs_to() {
 fn numbers_that_are_not_whole_and_64_bit_integers_keep_their_value() {
     let mut file = File::new();
     file.site(0, false).text("a").place(None, 0, NAME, 0);
-    for bits in [0.5f64.to_bits(), (-0.0f64).to_bits(), f64::NAN.to_bits(), f64::NAN.to_bits() | 1] {
+    for bits in [
+        0.5f64.to_bits(),
+        (-0.0f64).to_bits(),
+        f64::NAN.to_bits(),
+        f64::NAN.to_bits() | 1,
+    ] {
         file.step(0, None).0.extend([6, 0, 7]);
         file.0.extend(bits.to_le_bytes());
     }
@@ -251,7 +280,10 @@ fn numbers_that_are_not_whole_and_64_bit_integers_keep_their_value() {
     // One NaN after the other is no change.
     assert_eq!(machine.last_write((0, Part::Itself), 3).unwrap().step, 2);
     let whole = machine.at((0, Part::Itself), 4);
-    assert_eq!((whole.tag(), machine.integer(whole)), (Tag::Int64, Some(i64::MIN)));
+    assert_eq!(
+        (whole.tag(), machine.integer(whole)),
+        (Tag::Int64, Some(i64::MIN))
+    );
 }
 
 #[test]

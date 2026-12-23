@@ -70,7 +70,10 @@ impl Region {
         if !self.by_place.is_empty() {
             return self.by_place.get(&reading.at(machine, step)?).copied();
         }
-        let named = reading.op(machine, step).and_then(|op| self.by_op.get(&op)).copied();
+        let named = reading
+            .op(machine, step)
+            .and_then(|op| self.by_op.get(&op))
+            .copied();
         match named.or(self.field.map(|field| Named::Field(field, self.add)))? {
             Named::Field(field, add) => self.named(machine, reading, step, field, add),
             Named::Fixed(add) => Some(self.pointer.at(machine, step)? + add),
@@ -136,7 +139,12 @@ pub struct Regions<'a> {
 }
 
 impl<'a> Regions<'a> {
-    pub fn new(window: &'a Window<'a>, fixed: &'a Mover, position: usize, reading: &'a WasmReading) -> Self {
+    pub fn new(
+        window: &'a Window<'a>,
+        fixed: &'a Mover,
+        position: usize,
+        reading: &'a WasmReading,
+    ) -> Self {
         let writes: Vec<Hit> = window
             .wrote
             .iter()
@@ -146,7 +154,10 @@ impl<'a> Regions<'a> {
         let first = some_of(&writes, FIRST);
         let is_pointer = |one: &Mover| {
             one.kinds * 10 < window.steps.max(4) * 6
-                && one.at.iter().all(|at| *at == 0 || *at > 64 && *at < window.size)
+                && one
+                    .at
+                    .iter()
+                    .all(|at| *at == 0 || *at > 64 && *at < window.size)
         };
         // Of locals that always hold the same number one is enough, and so of the
         // parts of an instruction.
@@ -154,8 +165,19 @@ impl<'a> Regions<'a> {
         let movers = window.movers.iter().enumerate();
         let movers = movers.filter(|(nth, one)| *nth != position && is_pointer(one));
         let mut pointers = vec![fixed];
-        pointers.extend(movers.map(|(_, one)| one).filter(|one| known.insert(&one.at)));
-        let mut out = Self { window, reading, writes, first, pointers, fields: Vec::new() };
+        pointers.extend(
+            movers
+                .map(|(_, one)| one)
+                .filter(|one| known.insert(&one.at)),
+        );
+        let mut out = Self {
+            window,
+            reading,
+            writes,
+            first,
+            pointers,
+            fields: Vec::new(),
+        };
         out.fields = out.fields();
         out
     }
@@ -167,17 +189,24 @@ impl<'a> Regions<'a> {
         let mut known: HashSet<Vec<Option<i64>>> = HashSet::new();
         let mut out = Vec::new();
         for field in super::fields(reading) {
-            let whole = Field { cut: Cut::WHOLE, ..field };
-            let numbers = numbers.entry((field.ahead, field.width, field.left)).or_insert_with(|| {
-                let one = |(t, wrote): (usize, &Vec<i64>)| {
-                    let step = self.window.from + t as u32;
-                    let read = || reading.field(self.window.machine, step, whole);
-                    if wrote.is_empty() { None } else { read() }
-                };
-                self.window.wrote.iter().enumerate().map(one).collect()
-            });
+            let whole = Field {
+                cut: Cut::WHOLE,
+                ..field
+            };
+            let numbers = numbers
+                .entry((field.ahead, field.width, field.left))
+                .or_insert_with(|| {
+                    let one = |(t, wrote): (usize, &Vec<i64>)| {
+                        let step = self.window.from + t as u32;
+                        let read = || reading.field(self.window.machine, step, whole);
+                        if wrote.is_empty() { None } else { read() }
+                    };
+                    self.window.wrote.iter().enumerate().map(one).collect()
+                });
             let slot = |number: &Option<i64>| {
-                number.map(|number| field.cut.of(number)).filter(|slot| *slot <= SLOTS)
+                number
+                    .map(|number| field.cut.of(number))
+                    .filter(|slot| *slot <= SLOTS)
             };
             let at: Vec<Option<i64>> = numbers.iter().map(slot).collect();
             if at.iter().flatten().collect::<HashSet<_>>().len() >= 2 && known.insert(at.clone()) {
@@ -206,8 +235,12 @@ impl<'a> Regions<'a> {
             Gaps::Near(Box::new([(0, 0); (2 * NEAR + 1) as usize]))
         };
         for (t, at) in writes {
-            let Some(base) = self.base(pointer, field, scale, *t) else { continue };
-            let slot = field.map_or(base, |field| self.fields[field].at[*t as usize].unwrap_or(0));
+            let Some(base) = self.base(pointer, field, scale, *t) else {
+                continue;
+            };
+            let slot = field.map_or(base, |field| {
+                self.fields[field].at[*t as usize].unwrap_or(0)
+            });
             gaps.add(at - base, slot);
         }
         gaps
@@ -218,7 +251,10 @@ impl<'a> Regions<'a> {
         if self.writes.len() > 2 * FIRST {
             // What explains one write in fifty is seen often enough in these.
             let most = self.gaps(&self.first, pointer, field, scale).most(1);
-            if most.first().is_none_or(|most| most.1 as usize * 75 < self.first.len()) {
+            if most
+                .first()
+                .is_none_or(|most| most.1 as usize * 75 < self.first.len())
+            {
                 return Vec::new();
             }
         }
@@ -226,7 +262,9 @@ impl<'a> Regions<'a> {
         // Words the handlers keep their own numbers in can be written more often than
         // the slots, so of all the memory several ways are followed.
         let most = gaps.most(if pointer == 0 { WAYS } else { 1 });
-        most.into_iter().filter_map(|most| self.claim(pointer, field, scale, &gaps, most)).collect()
+        most.into_iter()
+            .filter_map(|most| self.claim(pointer, field, scale, &gaps, most))
+            .collect()
     }
 
     fn claim(
@@ -243,7 +281,11 @@ impl<'a> Regions<'a> {
         // One value can take several words. Those of a numbered slot are all its own,
         // and the first of them is the first that is ever written. A stack has the
         // words that are written nearly as often.
-        let (room, times) = if scale < 4 { (16, (5, 2)) } else { (scale, (50, 1)) };
+        let (room, times) = if scale < 4 {
+            (16, (5, 2))
+        } else {
+            (scale, (50, 1))
+        };
         let too = |gap: i64| {
             let count = gaps.get(gap);
             count as usize >= FEWEST && count * times.0 >= most * times.1
@@ -281,19 +323,34 @@ impl<'a> Regions<'a> {
         // Slots lie side by side. What is far apart is a place of each frame, such as
         // the one that keeps the position while another function runs.
         let near = (to - from) / size <= 16 * count as i64;
-        (near && (count >= 3 && kinds.len() >= 3 || two))
-            .then_some(Claim { pointer, field, add, size, scale, hits, from, to, slots: count, kinds: kinds.len() })
+        (near && (count >= 3 && kinds.len() >= 3 || two)).then_some(Claim {
+            pointer,
+            field,
+            add,
+            size,
+            scale,
+            hits,
+            from,
+            to,
+            slots: count,
+            kinds: kinds.len(),
+        })
     }
 
     /// The regions, and how many writes they explain.
     pub fn find(&self) -> (Vec<Region>, usize) {
         let of = &|pointer: usize| {
             let moves = self.pointers[pointer].kinds > 1;
-            let stack = moves.then(|| self.claims(pointer, None, 0)).into_iter().flatten();
-            let fields = (0..self.fields.len()).flat_map(|field| [1, 4, 8, 16].map(|scale| (field, scale)));
+            let stack = moves
+                .then(|| self.claims(pointer, None, 0))
+                .into_iter()
+                .flatten();
+            let fields =
+                (0..self.fields.len()).flat_map(|field| [1, 4, 8, 16].map(|scale| (field, scale)));
             // Bits of a number as the number of a byte are the bits above them as that
             // of a slot.
-            let fields = fields.filter(|(field, scale)| *scale > 1 || self.fields[*field].field.cut.is_whole());
+            let fields = fields
+                .filter(|(field, scale)| *scale > 1 || self.fields[*field].field.cut.is_whole());
             let slots = fields.flat_map(|(field, scale)| self.claims(pointer, Some(field), scale));
             stack.chain(slots).collect::<Vec<_>>()
         };
@@ -302,10 +359,16 @@ impl<'a> Regions<'a> {
         let pointers: Vec<usize> = (0..self.pointers.len()).collect();
         let claims = std::thread::scope(|scope| {
             let parts = pointers.chunks(each).map(|part| {
-                scope.spawn(move || part.iter().flat_map(|pointer| of(*pointer)).collect::<Vec<_>>())
+                scope.spawn(move || {
+                    part.iter()
+                        .flat_map(|pointer| of(*pointer))
+                        .collect::<Vec<_>>()
+                })
             });
             let parts: Vec<_> = parts.collect();
-            let done = parts.into_iter().map(|part| part.join().expect("a claim does not panic"));
+            let done = parts
+                .into_iter()
+                .map(|part| part.join().expect("a claim does not panic"));
             done.flatten().collect()
         });
         self.choose(claims)
@@ -379,7 +442,13 @@ impl<'a> Regions<'a> {
 
     /// The steps that wrote between two addresses. An instruction can write other
     /// slots besides its own, so steps are counted and not writes.
-    fn steps_near(&self, by_place: &[(i64, u32)], from: i64, to: i64, done: &HashSet<Hit>) -> HashSet<u32> {
+    fn steps_near(
+        &self,
+        by_place: &[(i64, u32)],
+        from: i64,
+        to: i64,
+        done: &HashSet<Hit>,
+    ) -> HashSet<u32> {
         by_place[by_place.partition_point(|one| one.0 < from)..]
             .iter()
             .take_while(|one| one.0 < to)
@@ -388,10 +457,19 @@ impl<'a> Regions<'a> {
             .collect()
     }
 
-    fn region(&self, claim: &Claim, near: &HashSet<u32>, done: &HashSet<Hit>) -> (Region, Vec<Hit>) {
+    fn region(
+        &self,
+        claim: &Claim,
+        near: &HashSet<u32>,
+        done: &HashSet<Hit>,
+    ) -> (Region, Vec<Hit>) {
         let pointer = self.pointers[claim.pointer].number;
         let mut region = Region {
-            what: if claim.field.is_none() { What::Stack } else { What::Registers },
+            what: if claim.field.is_none() {
+                What::Stack
+            } else {
+                What::Registers
+            },
             sure: Sure::Unsure,
             why: String::new(),
             pointer,
@@ -428,7 +506,10 @@ impl<'a> Regions<'a> {
         // Of a sealed program only the number says that it is one.
         let sealed = self.reading.sealed && (region.field.is_none() || slots.len() < 3);
         let loose = sealed || !self.is_told_by_number(claim, &hits);
-        region.sure = if slots.len() < 2 || loose && !region.is_stack() || region.is_stack() && !self.is_steady(claim.pointer) {
+        region.sure = if slots.len() < 2
+            || loose && !region.is_stack()
+            || region.is_stack() && !self.is_steady(claim.pointer)
+        {
             Sure::Unsure
         } else if rate > 0.9 && (slots.len() >= 4 || rate > 0.98) {
             Sure::Strong
@@ -460,25 +541,45 @@ impl<'a> Regions<'a> {
         let handlers = self.window.picked.iter().collect::<HashSet<_>>().len();
         let mut by: Map<i64, HashSet<i64>> = Map::default();
         for (t, at) in &self.writes {
-            by.entry(*at).or_default().insert(self.window.picked[*t as usize]);
+            by.entry(*at)
+                .or_default()
+                .insert(self.window.picked[*t as usize]);
         }
         let own = |at: i64| by[&at].len() * 4 <= handlers;
         let mut places: Map<i64, Map<i64, BTreeSet<i64>>> = Map::default();
-        for (t, at) in self.writes.iter().filter(|hit| !done.contains(*hit) && own(hit.1)) {
+        for (t, at) in self
+            .writes
+            .iter()
+            .filter(|hit| !done.contains(*hit) && own(hit.1))
+        {
             let place = self.reading.at(machine, from + t)?;
             let op = self.window.picked[*t as usize];
-            places.entry(op).or_default().entry(place).or_default().insert(*at);
+            places
+                .entry(op)
+                .or_default()
+                .entry(place)
+                .or_default()
+                .insert(*at);
         }
         let mut by_place: Map<i64, i64> = Map::default();
         for places in places.values() {
             let slots: HashSet<&BTreeSet<i64>> = places.values().collect();
             if slots.len() >= 2 && slots.iter().all(|slot| slot.len() == 1) {
-                by_place.extend(places.iter().filter_map(|(place, slot)| Some((*place, *slot.first()?))));
+                by_place.extend(
+                    places
+                        .iter()
+                        .filter_map(|(place, slot)| Some((*place, *slot.first()?))),
+                );
             }
         }
         let slots: BTreeSet<i64> = by_place.values().copied().collect();
         let (first, last) = (*slots.first()?, *slots.last()?);
-        let size = slots.iter().zip(slots.iter().skip(1)).map(|(a, b)| b - a).min()?.min(16);
+        let size = slots
+            .iter()
+            .zip(slots.iter().skip(1))
+            .map(|(a, b)| b - a)
+            .min()?
+            .min(16);
         let hits = self.writes.iter().filter(|(t, at)| {
             let place = self.reading.at(machine, from + t);
             !done.contains(&(*t, *at)) && place.and_then(|place| by_place.get(&place)) == Some(at)
@@ -512,7 +613,9 @@ impl<'a> Regions<'a> {
     /// Whether some operation wrote to different slots as its number said. When each
     /// has the same number every time, the number explains nothing.
     fn is_told_by_number(&self, claim: &Claim, hits: &[Hit]) -> bool {
-        let Some(slots) = claim.field.map(|field| &self.fields[field]) else { return true };
+        let Some(slots) = claim.field.map(|field| &self.fields[field]) else {
+            return true;
+        };
         if self.reading.width == 1 && slots.field.ahead == 0 && slots.field.left.is_none() {
             return true;
         }
@@ -527,7 +630,11 @@ impl<'a> Regions<'a> {
     /// The stack of the C code that parses something moves with its functions.
     fn is_steady(&self, pointer: usize) -> bool {
         let mut went: Map<i64, Tally<i64>> = Map::default();
-        for (two, handler) in self.pointers[pointer].at.windows(2).zip(&self.window.picked) {
+        for (two, handler) in self.pointers[pointer]
+            .at
+            .windows(2)
+            .zip(&self.window.picked)
+        {
             went.entry(*handler).or_default().add(two[1] - two[0]);
         }
         let (mut same, mut all, mut ways) = (0, 0, HashSet::new());
@@ -553,9 +660,10 @@ impl<'a> Regions<'a> {
             if !(claim.from - room..claim.to + room).contains(at) || done.contains(&(*t, *at)) {
                 continue;
             }
-            let (Some(op), Some(pointer)) =
-                (self.reading.op(machine, from + t), self.pointers[claim.pointer].at.get(*t as usize))
-            else {
+            let (Some(op), Some(pointer)) = (
+                self.reading.op(machine, from + t),
+                self.pointers[claim.pointer].at.get(*t as usize),
+            ) else {
                 continue;
             };
             let slot = (at - pointer - claim.add).div_euclid(claim.size) * claim.size + claim.add;
@@ -582,7 +690,11 @@ impl<'a> Regions<'a> {
                     adds.add(place - claim.scale * slot);
                 }
             }
-            let kinds = steps.iter().map(|step| slot(step.0)).collect::<HashSet<_>>().len();
+            let kinds = steps
+                .iter()
+                .map(|step| slot(step.0))
+                .collect::<HashSet<_>>()
+                .len();
             adds.seen.retain(|(add, count)| {
                 add.abs() <= NEAR && *count as usize * 10 >= steps.len() * 9
             });
@@ -614,9 +726,9 @@ impl<'a> Regions<'a> {
         let mut ways: Vec<(usize, i64)> = votes.iter().map(|vote| vote.0).collect();
         ways.extend(main.filter(|_| !short));
         for (op, steps) in &writes {
-            let field = ways.iter().find(|(field, add)| {
-                adds(steps, Some(*field)).0.iter().any(|one| one.0 == *add)
-            });
+            let field = ways
+                .iter()
+                .find(|(field, add)| adds(steps, Some(*field)).0.iter().any(|one| one.0 == *add));
             let named = match field {
                 Some((field, add)) => Some(Named::Field(self.fields[*field].field, *add)),
                 None if short && steps.len() >= 2 => {
@@ -634,8 +746,19 @@ impl<'a> Regions<'a> {
             // Slots without a number are counted from the first that was seen.
             None => {
                 region.field = None;
-                let fixed = |named: &Named| if let Named::Fixed(add) = named { Some(*add) } else { None };
-                region.add = region.by_op.values().filter_map(fixed).min().unwrap_or(claim.add);
+                let fixed = |named: &Named| {
+                    if let Named::Fixed(add) = named {
+                        Some(*add)
+                    } else {
+                        None
+                    }
+                };
+                region.add = region
+                    .by_op
+                    .values()
+                    .filter_map(fixed)
+                    .min()
+                    .unwrap_or(claim.add);
             }
         }
     }
@@ -675,8 +798,15 @@ impl Gaps {
         let count = |(gap, one): (i64, (u32, u64))| (gap, one.0);
         match self {
             Self::Near(near) => {
-                let all = near.iter().enumerate().map(|(nth, one)| (nth as i64 - NEAR, *one));
-                all.filter(several).map(count).max_by_key(more).into_iter().collect()
+                let all = near
+                    .iter()
+                    .enumerate()
+                    .map(|(nth, one)| (nth as i64 - NEAR, *one));
+                all.filter(several)
+                    .map(count)
+                    .max_by_key(more)
+                    .into_iter()
+                    .collect()
             }
             Self::Far(far) => {
                 let all = far.iter().map(|(gap, one)| (*gap, *one)).filter(several);

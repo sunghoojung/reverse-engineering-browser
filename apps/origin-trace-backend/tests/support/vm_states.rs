@@ -86,9 +86,14 @@ impl File {
     /// The list's new length, and one run of whole numbers from `at`.
     pub fn items(&mut self, place: u64, length: usize, at: usize, values: &[i64]) -> &mut Self {
         self.0.push(7);
-        self.unsigned(place).unsigned(length as u64).unsigned(u64::from(!values.is_empty()));
+        self.unsigned(place)
+            .unsigned(length as u64)
+            .unsigned(u64::from(!values.is_empty()));
         if !values.is_empty() {
-            self.unsigned(at as u64).unsigned(values.len() as u64).0.push(1);
+            self.unsigned(at as u64)
+                .unsigned(values.len() as u64)
+                .0
+                .push(1);
             for value in values {
                 self.signed(*value);
             }
@@ -99,7 +104,11 @@ impl File {
     /// The memory's size, and one run of bytes from `at`.
     pub fn memory(&mut self, place: u64, size: u64, at: u64, bytes: &[u8]) -> &mut Self {
         self.0.push(8);
-        self.unsigned(place).unsigned(size).unsigned(1).unsigned(at).unsigned(bytes.len() as u64);
+        self.unsigned(place)
+            .unsigned(size)
+            .unsigned(1)
+            .unsigned(at)
+            .unsigned(bytes.len() as u64);
         self.0.extend(bytes);
         self
     }
@@ -158,7 +167,11 @@ pub fn stack_machine(rounds: i64) -> (File, u32, i64) {
             wrote_stack = stack.len();
             (a, b)
         };
-        pc += if matches!(op, 0 | 1 | 2 | 6 | 7) { 2 } else { 1 };
+        pc += if matches!(op, 0 | 1 | 2 | 6 | 7) {
+            2
+        } else {
+            1
+        };
         match op {
             0 => stack.push(operand),
             1 => {
@@ -236,15 +249,28 @@ pub fn register_machine(rounds: u8) -> (File, u32, i32) {
     memory[at(5) as usize] = 1;
 
     let mut file = File::new();
-    file.site(0, true).place(None, 0, LOCAL, 0).place(None, 0, MEMORY, 0);
+    file.site(0, true)
+        .place(None, 0, LOCAL, 0)
+        .place(None, 0, MEMORY, 0);
     let (mut pc, mut steps, mut wrote) = (0usize, 0u32, None::<usize>);
     loop {
         let [op, a, b, c] = program[pc];
-        file.step(0, Some(op.into())).set(0, (PROGRAM + 4 * pc as u64) as i64);
+        file.step(0, Some(op.into()))
+            .set(0, (PROGRAM + 4 * pc as u64) as i64);
         if steps == 0 {
-            file.memory(1, memory.len() as u64, PROGRAM, &memory[PROGRAM as usize..at(8) as usize]);
+            file.memory(
+                1,
+                memory.len() as u64,
+                PROGRAM,
+                &memory[PROGRAM as usize..at(8) as usize],
+            );
         } else if let Some(register) = wrote.take() {
-            file.memory(1, memory.len() as u64, at(register), &registers[register].to_le_bytes());
+            file.memory(
+                1,
+                memory.len() as u64,
+                at(register),
+                &registers[register].to_le_bytes(),
+            );
         }
         steps += 1;
         pc += 1;
@@ -272,7 +298,10 @@ pub fn register_machine(rounds: u8) -> (File, u32, i32) {
 
 /// A loop over the letters of a text that chooses by each: not a machine.
 pub fn reader_loop(times: usize) -> File {
-    let text: Vec<i64> = b"let a = 1; let b = a + 2; f(a, b);".iter().map(|byte| i64::from(*byte)).collect();
+    let text: Vec<i64> = b"let a = 1; let b = a + 2; f(a, b);"
+        .iter()
+        .map(|byte| i64::from(*byte))
+        .collect();
     let mut file = File::new();
     file.site(0, false);
     for (at, name) in (0..).zip(["text", "i", "words"]) {

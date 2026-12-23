@@ -41,7 +41,10 @@ const KEPT: usize = 4;
 /// so a link or a pipe in its place is not followed.
 fn open_file(path: &Path) -> std::io::Result<File> {
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-    let file = OpenOptions::new().read(true).custom_flags(flags).open(path)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(std::io::Error::other("not a regular file"));
     }
@@ -50,7 +53,11 @@ fn open_file(path: &Path) -> std::io::Result<File> {
 
 fn read_report(path: &Path) -> Option<Value> {
     let mut bytes = Vec::new();
-    open_file(path).ok()?.take(MOST_REPORT).read_to_end(&mut bytes).ok()?;
+    open_file(path)
+        .ok()?
+        .take(MOST_REPORT)
+        .read_to_end(&mut bytes)
+        .ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -83,7 +90,10 @@ impl Machines {
         let missing = |_| {
             Error::new(
                 404,
-                format!("Replay {} followed no dispatcher, so it has no states", asked.replay),
+                format!(
+                    "Replay {} followed no dispatcher, so it has no states",
+                    asked.replay
+                ),
             )
         };
         let file = open_file(&folder.join(STATES)).map_err(missing)?;
@@ -91,7 +101,9 @@ impl Machines {
         let stamp = (found.ino(), found.len(), found.mtime(), found.mtime_nsec());
         let slot = {
             let mut kept = self.kept.lock().unwrap();
-            let at = kept.iter().position(|(one, seen, _)| one == asked && *seen == stamp);
+            let at = kept
+                .iter()
+                .position(|(one, seen, _)| one == asked && *seen == stamp);
             let one = match at {
                 Some(at) => kept.remove(at),
                 None => (asked.clone(), stamp, Slot::default()),
@@ -129,7 +141,8 @@ impl Machines {
             };
             Ok(Arc::new(Open::new(machine, chosen)))
         });
-        read.clone().map_err(|why| Error::new(422, why).with_code(Code::InvalidRequest))
+        read.clone()
+            .map_err(|why| Error::new(422, why).with_code(Code::InvalidRequest))
     }
 
     /// Drops what was read, so that the files behind it can be removed.
@@ -143,8 +156,13 @@ pub fn list(session: &Path) -> Result<Vec<Value>> {
     let replays = replays::list(session).map_err(|error| Error::new(500, error.to_string()))?;
     let mut out = Vec::new();
     for replay in replays {
-        let folder = session.join(replays::FOLDER).join(replay.number.to_string());
-        let Some(size) = open_file(&folder.join(STATES)).ok().and_then(|file| file.metadata().ok()) else {
+        let folder = session
+            .join(replays::FOLDER)
+            .join(replay.number.to_string());
+        let Some(size) = open_file(&folder.join(STATES))
+            .ok()
+            .and_then(|file| file.metadata().ok())
+        else {
             continue;
         };
         let report = read_report(&folder.join("replay.json")).unwrap_or_default();
@@ -182,7 +200,10 @@ pub struct VmReplay {
 
 impl VmReplay {
     pub fn new(options: &Options, recordings: Arc<Service>) -> Self {
-        Self { machines: Machines::default(), jobs: Jobs::new(Tools::new(options), session(options), recordings) }
+        Self {
+            machines: Machines::default(),
+            jobs: Jobs::new(Tools::new(options), session(options), recordings),
+        }
     }
 
     pub fn stop(&self) {

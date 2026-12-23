@@ -36,7 +36,11 @@ pub struct Row {
 pub fn rows(model: &Model, machine: &Machine) -> Vec<Row> {
     match &model.kind {
         Kind::JavaScript { found, .. } => {
-            let mut rows: Vec<Row> = found.roles.iter().map(|role| of_role(machine, role, found.from)).collect();
+            let mut rows: Vec<Row> = found
+                .roles
+                .iter()
+                .map(|role| of_role(machine, role, found.from))
+                .collect();
             rows.sort_by_key(|row| order(row.what));
             rows
         }
@@ -98,21 +102,43 @@ fn of_reading(machine: &Machine, reading: &WasmReading, step: u32) -> Vec<Row> {
         also_memory: false,
     };
     let value = |cell: Cell, what, why: String| {
-        row(model::id(machine, cell), number_name(machine, cell), what, why, Holds::Value(cell))
+        row(
+            model::id(machine, cell),
+            number_name(machine, cell),
+            what,
+            why,
+            Holds::Value(cell),
+        )
     };
-    let mut rows = vec![value(reading.position, What::Position, position_words(reading))];
+    let mut rows = vec![value(
+        reading.position,
+        What::Position,
+        position_words(reading),
+    )];
     let memory = reading.memory;
     if !reading.sealed
         && let Some((from, to)) = program(machine, reading, step)
     {
         let why = "The dispatcher picked by what stands here at the position.".into();
-        rows.push(row(format!("{memory}@{from}"), "program".into(), What::Program, why, Holds::Bytes(memory, from, to)));
+        rows.push(row(
+            format!("{memory}@{from}"),
+            "program".into(),
+            What::Program,
+            why,
+            Holds::Bytes(memory, from, to),
+        ));
     }
     let mut pointers: Vec<Cell> = vec![reading.position];
     for (nth, region) in reading.regions.iter().enumerate() {
         rows.push(Row {
             sure: region.sure,
-            ..row(region_id(nth), region_row_name(reading, nth), region.what, region.why.clone(), Holds::Slots(nth))
+            ..row(
+                region_id(nth),
+                region_row_name(reading, nth),
+                region.what,
+                region.why.clone(),
+                Holds::Slots(nth),
+            )
         });
         if let Number::Cell(cell) = region.pointer
             && !pointers.contains(&cell)
@@ -124,7 +150,13 @@ fn of_reading(machine: &Machine, reading: &WasmReading, step: u32) -> Vec<Row> {
     }
     let size = machine.length(memory, step);
     let why = "The whole memory of this instance.".into();
-    rows.push(row(memory.to_string(), "memory".into(), What::Memory, why, Holds::Bytes(memory, 0, size)));
+    rows.push(row(
+        memory.to_string(),
+        "memory".into(),
+        What::Memory,
+        why,
+        Holds::Bytes(memory, 0, size),
+    ));
     rows.sort_by_key(|row| order(row.what));
     rows
 }
@@ -132,18 +164,30 @@ fn of_reading(machine: &Machine, reading: &WasmReading, step: u32) -> Vec<Row> {
 fn position_words(reading: &WasmReading) -> String {
     let (hits, seen) = (grouped(reading.hits), grouped(reading.seen));
     if reading.sealed {
-        format!("It moves on through a program that cannot be read, and where it stands tells which handler runs, on {hits} of {seen} returns to a place.")
+        format!(
+            "It moves on through a program that cannot be read, and where it stands tells which handler runs, on {hits} of {seen} returns to a place."
+        )
     } else {
-        format!("The number of the program it points at tells which handler runs. Checked between different places in the program, that is right at {hits} of {seen}. It stood at {} places, which hold {} different instructions.", grouped(reading.places), grouped(reading.kinds))
+        format!(
+            "The number of the program it points at tells which handler runs. Checked between different places in the program, that is right at {hits} of {seen}. It stood at {} places, which hold {} different instructions.",
+            grouped(reading.places),
+            grouped(reading.kinds)
+        )
     }
 }
 
 fn pointer_words(region: &Region) -> (What, String) {
     let name = model::region_name(region);
     if region.is_stack() {
-        (What::StackPointer, "It moves with every push and pop: the top of the stack is where it points.".into())
+        (
+            What::StackPointer,
+            "It moves with every push and pop: the top of the stack is where it points.".into(),
+        )
     } else {
-        (What::Pointer, format!("The {name} are counted from where it points."))
+        (
+            What::Pointer,
+            format!("The {name} are counted from where it points."),
+        )
     }
 }
 
@@ -151,7 +195,11 @@ fn pointer_words(region: &Region) -> (What, String) {
 fn region_row_name(reading: &WasmReading, nth: usize) -> String {
     let name = |region: &Region| model::region_name(region);
     let own = name(&reading.regions[nth]);
-    match reading.regions[..nth].iter().filter(|region| name(region) == own).count() {
+    match reading.regions[..nth]
+        .iter()
+        .filter(|region| name(region) == own)
+        .count()
+    {
         0 => own.into(),
         before => format!("{own} {}", before + 1),
     }
@@ -169,7 +217,12 @@ fn program(machine: &Machine, reading: &WasmReading, step: u32) -> Option<(u64, 
     let last = machine.steps() - 1;
     let (mut from, mut to) = (u64::MAX, 0);
     for step in (step..=last).chain(0..step) {
-        let Some(at) = reading.at(machine, step).and_then(|at| u64::try_from(at).ok()) else { continue };
+        let Some(at) = reading
+            .at(machine, step)
+            .and_then(|at| u64::try_from(at).ok())
+        else {
+            continue;
+        };
         from = from.min(at);
         to = to.max(at + u64::from(reading.width));
     }

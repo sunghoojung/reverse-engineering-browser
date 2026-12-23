@@ -455,7 +455,10 @@ impl App {
             invocation_sites,
             invocation_session,
             text_digests: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
-            vm_replay: Arc::new(crate::vm_replay::VmReplay::new(&options, recordings.clone())),
+            vm_replay: Arc::new(crate::vm_replay::VmReplay::new(
+                &options,
+                recordings.clone(),
+            )),
             options,
             capture: Mutex::new(()),
             io: Arc::new(Semaphore::new(READER_SLOTS)),

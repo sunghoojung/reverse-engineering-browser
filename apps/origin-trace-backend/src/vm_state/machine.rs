@@ -283,7 +283,9 @@ impl Machine {
             Data::Bytes(start) => {
                 let start = (start + nth * 4) as usize;
                 Value::word(u32::from_le_bytes(
-                    self.packed[start..start + 4].try_into().expect("four bytes"),
+                    self.packed[start..start + 4]
+                        .try_into()
+                        .expect("four bytes"),
                 ))
             }
             Data::Blocks(first) => {
@@ -312,19 +314,31 @@ impl Machine {
         }
     }
 
-    fn write(&self, cell: Cell, single: Option<u32>, bulk: Option<&Bulk>, last: bool) -> Option<Write> {
+    fn write(
+        &self,
+        cell: Cell,
+        single: Option<u32>,
+        bulk: Option<&Bulk>,
+        last: bool,
+    ) -> Option<Write> {
         let bulk = bulk.filter(|bulk| single.is_none_or(|one| (bulk.event > one) == last));
         let (event, value) = match (bulk, cell.1) {
             (Some(bulk), Part::Item(at)) => (bulk.event, self.bulk_value(bulk, at)),
             _ => (single?, self.event_value[single? as usize]),
         };
-        Some(Write { step: self.step_of(event), value, bulk: bulk.is_some() })
+        Some(Write {
+            step: self.step_of(event),
+            value,
+            bulk: bulk.is_some(),
+        })
     }
 
     fn write_before(&self, cell: Cell, event: u32) -> Option<Write> {
         let single = self.cell(cell).and_then(|number| {
             let writes = self.writes_of(number);
-            writes[..writes.partition_point(|one| *one < event)].last().copied()
+            writes[..writes.partition_point(|one| *one < event)]
+                .last()
+                .copied()
         });
         self.write(cell, single, self.bulk_near(cell, event, false), true)
     }
@@ -339,7 +353,9 @@ impl Machine {
         let event = self.first[step as usize + 1];
         let single = self.cell(cell).and_then(|number| {
             let writes = self.writes_of(number);
-            writes.get(writes.partition_point(|one| *one < event)).copied()
+            writes
+                .get(writes.partition_point(|one| *one < event))
+                .copied()
         });
         self.write(cell, single, self.bulk_near(cell, event, true), false)
     }
@@ -348,8 +364,11 @@ impl Machine {
     /// in a bulk are left out when the cell has none of its own.
     pub fn writes(&self, cell: Cell, from: u32, to: u32) -> impl Iterator<Item = Write> + '_ {
         let (from, to) = (self.first[from as usize], self.first[to as usize + 1]);
-        let writes = self.cell(cell).map_or(&[][..], |number| self.writes_of(number));
-        let range = writes.partition_point(|one| *one < from)..writes.partition_point(|one| *one < to);
+        let writes = self
+            .cell(cell)
+            .map_or(&[][..], |number| self.writes_of(number));
+        let range =
+            writes.partition_point(|one| *one < from)..writes.partition_point(|one| *one < to);
         writes[range].iter().map(|event| Write {
             step: self.step_of(*event),
             value: self.event_value[*event as usize],
@@ -395,7 +414,11 @@ impl Machine {
             number |= (value as u128) << (32 * nth);
         }
         let number = (number >> (8 * (from - first * 4))) as u64;
-        Some(if width == 8 { number } else { number & ((1 << (8 * width)) - 1) })
+        Some(if width == 8 {
+            number
+        } else {
+            number & ((1 << (8 * width)) - 1)
+        })
     }
 
     /// The events that lead to a step: what the instruction before it changed.
@@ -404,12 +427,18 @@ impl Machine {
     }
 
     pub fn event(&self, event: u32) -> Event<'_> {
-        let (cell, value) = (self.event_cell[event as usize], self.event_value[event as usize]);
+        let (cell, value) = (
+            self.event_cell[event as usize],
+            self.event_value[event as usize],
+        );
         if cell == NONE {
             return Event::Many(&self.bulks[value.bits() as usize]);
         }
         let cell = cell as usize;
-        Event::One((self.cell_place[cell], Part::unpacked(self.cell_part[cell])), value)
+        Event::One(
+            (self.cell_place[cell], Part::unpacked(self.cell_part[cell])),
+            value,
+        )
     }
 }
 
@@ -464,15 +493,25 @@ impl Machine {
             Key::Name | Key::Private => {
                 let name = self.texts.shown(one.key, 200);
                 let plain = |letter: char| letter.is_alphanumeric() || "_$#".contains(letter);
-                if !name.is_empty() && name.chars().all(plain) && !name.starts_with(|c: char| c.is_ascii_digit()) {
+                if !name.is_empty()
+                    && name.chars().all(plain)
+                    && !name.starts_with(|c: char| c.is_ascii_digit())
+                {
                     out.push_str(&format!("{dot}{name}"));
                 } else {
                     out.push_str(&format!("[{}]", serde_json::Value::from(name)));
                 }
                 // Two variables of one function can have one name. The first is the
                 // inner one, which the code sees.
-                let up = if one.parent == NONE { self.places() } else { one.parent };
-                let before = self.children(up).iter().take_while(|child| **child != place);
+                let up = if one.parent == NONE {
+                    self.places()
+                } else {
+                    one.parent
+                };
+                let before = self
+                    .children(up)
+                    .iter()
+                    .take_while(|child| **child != place);
                 let same = before.filter(|child| {
                     let other = self.place(**child);
                     other.kind == one.kind && other.key == one.key

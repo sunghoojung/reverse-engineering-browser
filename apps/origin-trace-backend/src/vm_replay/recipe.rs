@@ -30,15 +30,26 @@ impl Site {
                 "module_sha256": one.function.module_sha256.as_ref()?,
                 "site": {"dispatch_module_offset": one.offset},
             });
-            return Some(Self { wasm: true, entry, told });
+            return Some(Self {
+                wasm: true,
+                entry,
+                told,
+            });
         }
         let registry = reader.registry().ok()?;
-        let (text, _) = reader.function_text(&registry, one.function.id).ok()?.ok()?;
+        let (text, _) = reader
+            .function_text(&registry, one.function.id)
+            .ok()?
+            .ok()?;
         let entry = json!({"site": {
             "source_sha256": utf16_digest(&text.bytes),
             "anchor_offset": one.source_position?, "function_offset": one.function.source_start?,
         }});
-        Some(Self { wasm: false, entry, told })
+        Some(Self {
+            wasm: false,
+            entry,
+            told,
+        })
     }
 }
 
@@ -61,7 +72,10 @@ pub fn recipe(sites: &[&Site], most_steps: Option<u64>) -> (Value, Vec<Value>) {
             recipe[name] = json!(entries);
         }
     }
-    let ordered = sites.iter().filter(|site| !site.wasm).chain(sites.iter().filter(|site| site.wasm));
+    let ordered = sites
+        .iter()
+        .filter(|site| !site.wasm)
+        .chain(sites.iter().filter(|site| site.wasm));
     (recipe, ordered.map(|site| site.told.clone()).collect())
 }
 
@@ -92,7 +106,10 @@ fn utf16_digest(text: &[u8]) -> String {
                 2
             }
             0xe0..=0xef => {
-                put((lead & 0x0f) << 12 | low(at + 1) << 6 | low(at + 2), &mut out);
+                put(
+                    (lead & 0x0f) << 12 | low(at + 1) << 6 | low(at + 2),
+                    &mut out,
+                );
                 3
             }
             _ => {
@@ -122,7 +139,10 @@ mod tests {
     fn a_script_is_named_by_its_units() {
         let text = "var a = 'é', b = '漢', c = '🦀'; // ".repeat(9000);
         let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        assert_eq!(utf16_digest(text.as_bytes()), hex::encode(Sha256::digest(units)));
+        assert_eq!(
+            utf16_digest(text.as_bytes()),
+            hex::encode(Sha256::digest(units))
+        );
         // A surrogate alone, as V8's text can have one.
         let lone = hex::encode(Sha256::digest([0x61, 0, 0x00, 0xd8]));
         assert_eq!(utf16_digest(&[0x61, 0xed, 0xa0, 0x80]), lone);

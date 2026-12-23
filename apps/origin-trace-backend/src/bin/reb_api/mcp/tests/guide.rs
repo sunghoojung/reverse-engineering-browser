@@ -25,6 +25,7 @@ fn instructions_name_only_real_tools() {
         "target_id",
         "confirm_live",
         "session_id",
+        "confirm_offline_execution",
         "connect_live",
         "stale_target",
         "arm_document_start",

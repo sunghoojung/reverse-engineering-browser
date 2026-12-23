@@ -38,8 +38,16 @@ pub struct Ended {
 impl Tools {
     pub fn new(options: &Options) -> Self {
         Self {
-            launcher: options.worker(&options.replay_launcher, "replay-recording.py", "tools/replay-recording.py"),
-            program: options.worker(&options.replay_program, "reb-replay/reb-replay", "build/reb-replay/reb-replay"),
+            launcher: options.worker(
+                &options.replay_launcher,
+                "replay-recording.py",
+                "tools/replay-recording.py",
+            ),
+            program: options.worker(
+                &options.replay_program,
+                "reb-replay/reb-replay",
+                "build/reb-replay/reb-replay",
+            ),
             global: options.replay_global.clone(),
             worker_global: options.replay_worker_global.clone(),
         }
@@ -61,7 +69,10 @@ impl Tools {
         }
         for dump in [&self.global, &self.worker_global].into_iter().flatten() {
             if !dump.is_file() {
-                return Some(format!("The dump of the browser's global is not here: there is no {}", dump.display()));
+                return Some(format!(
+                    "The dump of the browser's global is not here: there is no {}",
+                    dump.display()
+                ));
             }
         }
         None
@@ -86,12 +97,20 @@ impl Tools {
         progress: impl Fn(u64),
     ) -> Result<Ended, String> {
         let mut command = Command::new("/usr/bin/python3");
-        command.arg("-I").arg(&self.launcher).arg("--session").arg(session);
-        command.arg("--program").arg(&self.program).arg("--confirm-offline-execution");
+        command
+            .arg("-I")
+            .arg(&self.launcher)
+            .arg("--session")
+            .arg(session);
+        command
+            .arg("--program")
+            .arg(&self.program)
+            .arg("--confirm-offline-execution");
         command.args(["--stream", &stream.to_string()]);
-        for (name, path) in
-            [("--global", &self.global), ("--worker-global", &self.worker_global)]
-        {
+        for (name, path) in [
+            ("--global", &self.global),
+            ("--worker-global", &self.worker_global),
+        ] {
             if let Some(path) = path {
                 command.arg(name).arg(path);
             }
@@ -100,8 +119,14 @@ impl Tools {
             command.arg("--values").arg(recipe);
         }
         // A group of its own, so that all of it can be ended and nothing else.
-        command.process_group(0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let child = command.spawn().map_err(|why| format!("The launcher of replays did not start: {why}"))?;
+        command
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = command
+            .spawn()
+            .map_err(|why| format!("The launcher of replays did not start: {why}"))?;
         let mut running = Running(child);
         let out = kept(running.0.stdout.take());
         let errors = kept(running.0.stderr.take());
@@ -125,7 +150,11 @@ impl Tools {
             reader.and_then(|one| one.join().ok()).unwrap_or_default()
         };
         let (out, errors) = (said(out), said(errors));
-        let folder = out.lines().rev().find(|line| !line.trim().is_empty()).map(|line| PathBuf::from(line.trim()));
+        let folder = out
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .map(|line| PathBuf::from(line.trim()));
         let number = folder.as_deref().and_then(|folder| {
             let ours = folder.parent()?.file_name()? == replays::FOLDER;
             folder.file_name()?.to_str()?.parse().ok().filter(|_| ours)
@@ -135,7 +164,11 @@ impl Tools {
             Some(3) => "left",
             Some(5) => "matched_incomplete",
             _ => {
-                let text = if errors.trim().is_empty() { &out } else { &errors };
+                let text = if errors.trim().is_empty() {
+                    &out
+                } else {
+                    &errors
+                };
                 let text = text.trim();
                 return Err(match text.is_empty() {
                     true => format!("The replay ended with {status}"),
@@ -146,7 +179,13 @@ impl Tools {
         let (Some(folder), Some(number)) = (folder, number) else {
             return Err("The launcher did not say where the replay is".into());
         };
-        Ok(Ended { number, folder: session.join(replays::FOLDER).join(folder.file_name().unwrap_or_default()), verdict })
+        Ok(Ended {
+            number,
+            folder: session
+                .join(replays::FOLDER)
+                .join(folder.file_name().unwrap_or_default()),
+            verdict,
+        })
     }
 }
 
@@ -165,9 +204,12 @@ fn kept(from: Option<impl Read + Send + 'static>) -> Option<std::thread::JoinHan
 fn written(session: &Path) -> u64 {
     let replays = session.join(replays::FOLDER);
     let entries = std::fs::read_dir(&replays).into_iter().flatten().flatten();
-    let newest = entries.filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok()).max();
+    let newest = entries
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
+        .max();
     let path = newest.map(|number| replays.join(number.to_string()).join(STATES));
-    path.and_then(|path| std::fs::symlink_metadata(path).ok()).map_or(0, |found| found.len())
+    path.and_then(|path| std::fs::symlink_metadata(path).ok())
+        .map_or(0, |found| found.len())
 }
 
 /// The launcher, which ends with whoever waits for it.
@@ -178,7 +220,9 @@ impl Drop for Running {
         if matches!(self.0.try_wait(), Ok(Some(_))) {
             return;
         }
-        let Ok(launcher) = i32::try_from(self.0.id()) else { return };
+        let Ok(launcher) = i32::try_from(self.0.id()) else {
+            return;
+        };
         // Python ends the program it started before it goes.
         unsafe { libc::kill(launcher, libc::SIGINT) };
         let until = Instant::now() + GRACE;

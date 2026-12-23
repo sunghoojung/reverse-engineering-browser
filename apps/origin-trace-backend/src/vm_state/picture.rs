@@ -1,12 +1,12 @@
 //! How a row of a machine behaves over many steps, in as few numbers as a picture of
 //! it has columns.
 use super::{
+    finder::What,
     listing::Listing,
     machine::{Cell, Event, Machine, Part},
     model::Model,
     rows::{Holds, Row},
     spread::spread,
-    finder::What,
     value::Value,
 };
 use serde_json::{Value as Json, json};
@@ -27,11 +27,16 @@ pub struct Span {
 
 impl Span {
     pub fn new(from: u32, to: u32, columns: u32) -> Self {
-        Self { from, to, columns: columns.min(to - from).max(1) }
+        Self {
+            from,
+            to,
+            columns: columns.min(to - from).max(1),
+        }
     }
 
     pub fn column(&self, step: u32) -> usize {
-        let at = u64::from(step - self.from) * u64::from(self.columns) / u64::from(self.to - self.from);
+        let at =
+            u64::from(step - self.from) * u64::from(self.columns) / u64::from(self.to - self.from);
         at as usize
     }
 
@@ -47,7 +52,11 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
         Holds::Slots(nth) => {
             let region = &model.regions()[nth];
             if region.is_stack() {
-                let top = |step| region.top(machine, step).map(|at| ((at - region.from) / region.size + 1) as f64);
+                let top = |step| {
+                    region
+                        .top(machine, step)
+                        .map(|at| ((at - region.from) / region.size + 1) as f64)
+                };
                 return line("height", span, top);
             }
             let memory = model.memory().unwrap_or(0);
@@ -58,22 +67,37 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
                 (at >= 0).then_some((at / region.size) as u64)
             })
         }
-        Holds::Bytes(memory, from, to) if row.what == What::Program => cover(listing, from as i64, to as i64)
-            .unwrap_or_else(|| dots(machine, memory, span, (to - from).div_ceil(4), |word| (word * 4).checked_sub(from).map(|at| at / 4))),
+        Holds::Bytes(memory, from, to) if row.what == What::Program => {
+            cover(listing, from as i64, to as i64).unwrap_or_else(|| {
+                dots(machine, memory, span, (to - from).div_ceil(4), |word| {
+                    (word * 4).checked_sub(from).map(|at| at / 4)
+                })
+            })
+        }
         Holds::Bytes(memory, from, to) => {
-            dots(machine, memory, span, (to - from).div_ceil(4), |word| (word * 4).checked_sub(from).map(|at| at / 4))
+            dots(machine, memory, span, (to - from).div_ceil(4), |word| {
+                (word * 4).checked_sub(from).map(|at| at / 4)
+            })
         }
         Holds::List(place) => {
-            if row.what == What::Program && !row.also_memory
+            if row.what == What::Program
+                && !row.also_memory
                 && let Some(cover) = cover(listing, 0, machine.length(place, span.from) as i64)
             {
                 return cover;
             }
-            let grows = machine.writes((place, Part::Length), span.from, span.to - 1).nth(1).is_some();
+            let grows = machine
+                .writes((place, Part::Length), span.from, span.to - 1)
+                .nth(1)
+                .is_some();
             if grows && matches!(row.what, What::Stack | What::Output) {
-                return line("height", span, |step| Some(machine.length(place, step) as f64));
+                return line("height", span, |step| {
+                    Some(machine.length(place, step) as f64)
+                });
             }
-            let long = machine.length(place, span.from).max(machine.length(place, span.to - 1));
+            let long = machine
+                .length(place, span.from)
+                .max(machine.length(place, span.to - 1));
             dots(machine, place, span, long, Some)
         }
     }
@@ -88,7 +112,9 @@ fn line(kind: &str, span: Span, number: impl Fn(u32) -> Option<f64>) -> Json {
     for column in 0..span.columns {
         let (from, to) = (span.first(column), span.first(column + 1));
         let steps = spread((to - from) as usize, MOST).map(|nth| from + nth as u32);
-        let numbers = steps.filter_map(&number).filter(|number| number.is_finite());
+        let numbers = steps
+            .filter_map(&number)
+            .filter(|number| number.is_finite());
         let both = numbers.fold(None, |both: Option<(f64, f64)>, one| {
             Some(both.map_or((one, one), |(low, high)| (low.min(one), high.max(one))))
         });
@@ -100,7 +126,11 @@ fn line(kind: &str, span: Span, number: impl Fn(u32) -> Option<f64>) -> Json {
 
 /// A number without the `.0` of a whole one.
 fn short(number: f64) -> Json {
-    if number.fract() == 0.0 && number.abs() < 9e15 { json!(number as i64) } else { json!(number) }
+    if number.fract() == 0.0 && number.abs() < 9e15 {
+        json!(number as i64)
+    } else {
+        json!(number)
+    }
 }
 
 fn value(machine: &Machine, cell: Cell, span: Span) -> Json {
@@ -128,7 +158,13 @@ fn value(machine: &Machine, cell: Cell, span: Span) -> Json {
 }
 
 /// Which slots changed in which column.
-fn dots(machine: &Machine, place: u32, span: Span, slots: u64, slot: impl Fn(u64) -> Option<u64>) -> Json {
+fn dots(
+    machine: &Machine,
+    place: u32,
+    span: Span,
+    slots: u64,
+    slot: impl Fn(u64) -> Option<u64>,
+) -> Json {
     let each = slots.div_ceil(ROWS).max(1);
     let rows = slots.div_ceil(each);
     let mut seen = vec![0u64; span.columns as usize];
@@ -163,7 +199,12 @@ fn dots(machine: &Machine, place: u32, span: Span, slots: u64, slot: impl Fn(u64
 fn cover(listing: &Listing, from: i64, to: i64) -> Option<Json> {
     const PARTS: i64 = 240;
     let long = to - from;
-    let inside = || listing.lines.iter().filter(|line| (from..to).contains(&line.at));
+    let inside = || {
+        listing
+            .lines
+            .iter()
+            .filter(|line| (from..to).contains(&line.at))
+    };
     if long <= 0 || inside().next().is_none() {
         return None;
     }

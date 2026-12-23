@@ -101,7 +101,9 @@ pub fn is_write(machine: &Machine, before: Value, after: Value, step: u32) -> bo
     let moved = |value: Value| {
         value.tag() == Tag::Same && {
             let cell = standing(machine, value.bits() as u32);
-            machine.last_write(cell, step).is_some_and(|write| write.step == step)
+            machine
+                .last_write(cell, step)
+                .is_some_and(|write| write.step == step)
         }
     };
     !(before.holds() && after.holds() && (moved(before) || moved(after)))
@@ -134,7 +136,10 @@ impl<'m> Window<'m> {
         let scalars = changed
             .scalars
             .into_iter()
-            .map(|place| Scalar { place, at: track(machine, (place, Part::Itself), from, steps) })
+            .map(|place| Scalar {
+                place,
+                at: track(machine, (place, Part::Itself), from, steps),
+            })
             .filter(|one| one.at.iter().any(|v| !v.holds() && !v.is_absent()))
             .collect();
         let mut lists = Vec::new();
@@ -148,7 +153,11 @@ impl<'m> Window<'m> {
             if let Some(length) = text.filter(|length| *length >= TEXT) {
                 let mut list = List::new(place, true, length as u64);
                 for write in machine.writes(own, from + 1, to - 1) {
-                    let one = Move { cells: vec![0], count: 1, ..Move::default() };
+                    let one = Move {
+                        cells: vec![0],
+                        count: 1,
+                        ..Move::default()
+                    };
                     list.moves.insert((write.step - from) as usize - 1, one);
                 }
                 lists.push(list);
@@ -163,7 +172,14 @@ impl<'m> Window<'m> {
                 lists.push(list);
             }
         }
-        Self { machine, from, steps, scalars, lists, items: changed.items }
+        Self {
+            machine,
+            from,
+            steps,
+            scalars,
+            lists,
+            items: changed.items,
+        }
     }
 
     /// Moves there are between the steps.
@@ -202,7 +218,8 @@ impl List {
             self.down += usize::from(one.grew < 0);
             self.swaps += usize::from(one.swapped);
             if one.grew == 0 && !one.swapped && (1..=3).contains(&one.count) {
-                self.slots.extend(one.cells.iter().map(|at| Slot { t: *t, at: *at }));
+                self.slots
+                    .extend(one.cells.iter().map(|at| Slot { t: *t, at: *at }));
             }
         }
         self.rewritten = self.slots.len();
@@ -243,7 +260,12 @@ fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
                 Event::One((place, Part::Length), _) => (place, 0, 0),
                 Event::One((place, Part::Item(at)), after) => {
                     if machine.is_memory(place)
-                        || !is_write(machine, machine.before((place, Part::Item(at)), event), after, step)
+                        || !is_write(
+                            machine,
+                            machine.before((place, Part::Item(at)), event),
+                            after,
+                            step,
+                        )
                     {
                         continue;
                     }
@@ -277,7 +299,11 @@ fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
             let moves = lists.get_mut(&place).expect("just made");
             let one = moves.get_mut(&t).expect("just made");
             if both >= 4 && one.count > both / 2 && one.count > 3 {
-                *one = Move { grew: one.grew, swapped: true, ..Move::default() };
+                *one = Move {
+                    grew: one.grew,
+                    swapped: true,
+                    ..Move::default()
+                };
             }
             // A list that came or went is not one that was written to.
             let own = standing(machine, place);
@@ -288,8 +314,14 @@ fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
         }
     }
     lists.retain(|_, moves| !moves.is_empty());
-    let items = items.into_iter().map(|((place, at), count)| ((place, Part::Item(at)), count));
-    Changed { scalars: scalars.into_iter().collect(), items: items.collect(), lists }
+    let items = items
+        .into_iter()
+        .map(|((place, at), count)| ((place, Part::Item(at)), count));
+    Changed {
+        scalars: scalars.into_iter().collect(),
+        items: items.collect(),
+        lists,
+    }
 }
 
 fn track(machine: &Machine, cell: Cell, from: u32, steps: usize) -> Vec<Value> {

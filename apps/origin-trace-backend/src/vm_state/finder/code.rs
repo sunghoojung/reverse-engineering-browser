@@ -23,14 +23,21 @@ pub struct Cut {
 }
 
 impl Cut {
-    pub const WHOLE: Cut = Cut { shift: 0, width: 32 };
+    pub const WHOLE: Cut = Cut {
+        shift: 0,
+        width: 32,
+    };
 
     pub fn is_whole(self) -> bool {
         self.width == 32
     }
 
     pub fn of(self, number: i64) -> i64 {
-        if self.is_whole() { number } else { (number >> self.shift) % (1 << self.width) }
+        if self.is_whole() {
+            number
+        } else {
+            (number >> self.shift) % (1 << self.width)
+        }
     }
 
     pub fn words(self) -> String {
@@ -114,7 +121,9 @@ impl Code {
             let parted = (0..looked).filter(|nth| {
                 let first = code.part(machine, from, (nth * apart) as i64, 0);
                 first.is_some_and(|value| !value.holds())
-                    && code.part(machine, from, (nth * apart) as i64, PARTS).is_none()
+                    && code
+                        .part(machine, from, (nth * apart) as i64, PARTS)
+                        .is_none()
             });
             if (parted.count() as u64) * 10 < looked * 9 {
                 return None;
@@ -209,7 +218,7 @@ impl Code {
         if !picked {
             let usual: &[(u8, u8)] = match self.max {
                 ..=0xff => &[(4, 4), (0, 4), (0, 5), (0, 6)],
-                ..=0xffff => &[(12, 4), (8, 8), (0, 8), (0, 4), (0, 6)],
+                0x100..=0xffff => &[(12, 4), (8, 8), (0, 8), (0, 4), (0, 6)],
                 _ => &[(24, 8), (26, 6), (28, 4), (0, 8), (0, 7), (0, 6), (0, 5)],
             };
             out.extend(usual.iter().map(|(shift, width)| cut(*shift, *width)));
@@ -228,7 +237,11 @@ impl Code {
 
     /// Where the instruction may name a slot, when the operation is this cut.
     pub fn operands(&self, view: Cut) -> Vec<Operand> {
-        let whole = |ahead, part| Operand { ahead, cut: Cut::WHOLE, part };
+        let whole = |ahead, part| Operand {
+            ahead,
+            cut: Cut::WHOLE,
+            part,
+        };
         if self.kind == Kind::Lists {
             return (1..PARTS as u8).map(|part| whole(part, true)).collect();
         }
@@ -240,7 +253,11 @@ impl Code {
             for ahead in u8::from(view.is_whole())..=2 {
                 for half in [cut(4, 4), cut(0, 4)] {
                     if ahead > 0 || half.shift != view.shift {
-                        out.push(Operand { ahead, cut: half, part: false });
+                        out.push(Operand {
+                            ahead,
+                            cut: half,
+                            part: false,
+                        });
                     }
                 }
             }
@@ -251,7 +268,11 @@ impl Code {
                     if 1i64 << shift <= self.max
                         && (shift >= view.shift + view.width || shift + width <= view.shift)
                     {
-                        out.push(Operand { ahead: 0, cut: cut(shift, width), part: false });
+                        out.push(Operand {
+                            ahead: 0,
+                            cut: cut(shift, width),
+                            part: false,
+                        });
                     }
                 }
             }

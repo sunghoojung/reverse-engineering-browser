@@ -23,8 +23,15 @@ impl Open {
     /// many items of each list are shown.
     pub fn state(&self, step: u32, against: Option<u32>, items: usize) -> Result<Json, String> {
         let step = self.check(step)?;
-        let against = against.map(|step| self.check(step)).transpose()?.unwrap_or(step.saturating_sub(1));
-        let at = At { step, against, items };
+        let against = against
+            .map(|step| self.check(step))
+            .transpose()?
+            .unwrap_or(step.saturating_sub(1));
+        let at = At {
+            step,
+            against,
+            items,
+        };
         Ok(json!({
             "step": step, "steps": self.machine.steps(), "compared_with": against,
             "instruction": self.step_answer(step),
@@ -40,13 +47,18 @@ impl Open {
             Holds::List(place) => {
                 let long = self.machine.length(place, at.step);
                 let shown = self.items_at(row, place, long, at);
-                let items: Vec<Json> =
-                    shown.iter().map(|item| self.cell_at((place, Part::Item(*item)), at)).collect();
+                let items: Vec<Json> = shown
+                    .iter()
+                    .map(|item| self.cell_at((place, Part::Item(*item)), at))
+                    .collect();
                 json!({"length": long, "items": items, "items_left": long - shown.len() as u64})
             }
             Holds::Slots(nth) => self.slots_at(&self.model.regions()[nth], at),
             Holds::Bytes(memory, from, to) => {
-                let place = self.model.place(&self.machine, at.step).and_then(|at| u64::try_from(at).ok());
+                let place = self
+                    .model
+                    .place(&self.machine, at.step)
+                    .and_then(|at| u64::try_from(at).ok());
                 let from = place.map_or(from, |place| place.saturating_sub(AROUND).max(from));
                 let to = to.min(from + BEHIND);
                 json!({"from": from, "bytes": self.hex(memory, from, to - from, at.step)})
@@ -62,8 +74,12 @@ impl Open {
     /// Which items of a list are shown: all of a short one, of a program those around
     /// the position, and of a long one those that changed last.
     fn items_at(&self, row: &Row, place: u32, long: u64, at: &At) -> Vec<u64> {
-        if row.what == What::Program && !row.also_memory
-            && let Some(position) = self.model.place(&self.machine, at.step).and_then(|at| u64::try_from(at).ok())
+        if row.what == What::Program
+            && !row.also_memory
+            && let Some(position) = self
+                .model
+                .place(&self.machine, at.step)
+                .and_then(|at| u64::try_from(at).ok())
         {
             let from = position.saturating_sub(AROUND);
             return (from..long.min(from + (at.items as u64).min(AROUND + BEHIND))).collect();
@@ -98,11 +114,16 @@ impl Open {
         let (mut from, mut to) = (region.from, region.to);
         let mut top = None;
         if region.is_stack() {
-            top = region.top(machine, at.step).filter(|top| (from - region.size..to).contains(top));
+            top = region
+                .top(machine, at.step)
+                .filter(|top| (from - region.size..to).contains(top));
             // What is above the top is left over. The slot just taken off still shows.
             to = top.map_or(to, |top| (top + region.size).min(to));
             from = from.max(to - region.size * at.items as i64);
-        } else if let Some(first) = region.pointer.at(machine, at.step).map(|pointer| pointer + region.add)
+        } else if let Some(first) = region
+            .pointer
+            .at(machine, at.step)
+            .map(|pointer| pointer + region.add)
             && (from..to).contains(&first)
         {
             from = first;
@@ -111,7 +132,10 @@ impl Open {
         let shown = all.min(at.items as i64);
         let slots = (0..shown).map(|nth| {
             let slot = from + nth * region.size;
-            let cell = (self.model.memory().unwrap_or(0), Part::Item(slot as u64 / 4));
+            let cell = (
+                self.model.memory().unwrap_or(0),
+                Part::Item(slot as u64 / 4),
+            );
             let mut one = self.cell_at(cell, at);
             one["name"] = json!(slot_name(machine, region, slot, at.step));
             one
@@ -131,7 +155,10 @@ impl Open {
         let set = self.model.last_write(machine, cell, at.step);
         let next = self.model.next_write(machine, cell, at.step);
         let (low, high) = (at.step.min(at.against), at.step.max(at.against));
-        let wrote = self.model.next_write(machine, cell, low).is_some_and(|write| write.step <= high);
+        let wrote = self
+            .model
+            .next_write(machine, cell, low)
+            .is_some_and(|write| write.step <= high);
         json!({
             "id": model::id(machine, cell), "name": self.model.name(machine, cell, at.step), "value": now,
             "changed": wrote, "was": (wrote && was != now).then_some(was),

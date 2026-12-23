@@ -36,21 +36,37 @@ pub struct Trace {
 
 /// How the value a cell holds at a step was made. The nearest instructions come
 /// first.
-pub fn back(model: &Model, machine: &Machine, silent: &Silent, cell: Cell, step: u32, most: usize) -> Trace {
+pub fn back(
+    model: &Model,
+    machine: &Machine,
+    silent: &Silent,
+    cell: Cell,
+    step: u32,
+    most: usize,
+) -> Trace {
     let mut nodes: Vec<Node> = Vec::new();
     let mut known: HashMap<(Cell, Option<u32>), usize> = HashMap::new();
     let mut left: VecDeque<usize> = VecDeque::new();
-    let mut add = |nodes: &mut Vec<Node>, left: &mut VecDeque<usize>, cell: Cell, step: u32, depth: u32| {
-        // What a step finds was written by the instruction before it.
-        let by = silent.last_writer(model, machine, cell, step);
-        let nth = *known.entry((cell, by)).or_insert(nodes.len());
-        if nth == nodes.len() {
-            let value = model.value(machine, cell, step);
-            nodes.push(Node { step: by, cell, value, from: Vec::new(), known: by.is_none(), followed: by.is_none(), depth });
-            left.push_back(nth);
-        }
-        nth
-    };
+    let mut add =
+        |nodes: &mut Vec<Node>, left: &mut VecDeque<usize>, cell: Cell, step: u32, depth: u32| {
+            // What a step finds was written by the instruction before it.
+            let by = silent.last_writer(model, machine, cell, step);
+            let nth = *known.entry((cell, by)).or_insert(nodes.len());
+            if nth == nodes.len() {
+                let value = model.value(machine, cell, step);
+                nodes.push(Node {
+                    step: by,
+                    cell,
+                    value,
+                    from: Vec::new(),
+                    known: by.is_none(),
+                    followed: by.is_none(),
+                    depth,
+                });
+                left.push_back(nth);
+            }
+            nth
+        };
     add(&mut nodes, &mut left, cell, step, 0);
     while let Some(nth) = left.pop_front() {
         let Some(by) = nodes[nth].step else { continue };
@@ -61,7 +77,9 @@ pub fn back(model: &Model, machine: &Machine, silent: &Silent, cell: Cell, step:
         nodes[nth].followed = true;
         let told = model.told(machine, by);
         // Its rule is about the cell it wrote to, and not about others it changed.
-        let own = told.writes.is_some_and(|cell| model.is_same(machine, cell, nodes[nth].cell));
+        let own = told
+            .writes
+            .is_some_and(|cell| model.is_same(machine, cell, nodes[nth].cell));
         if told.right.is_none() || !own {
             continue;
         }
@@ -74,7 +92,10 @@ pub fn back(model: &Model, machine: &Machine, silent: &Silent, cell: Cell, step:
             }
         }
     }
-    Trace { nodes, open: left.len() }
+    Trace {
+        nodes,
+        open: left.len(),
+    }
 }
 
 pub struct Uses {
@@ -87,7 +108,14 @@ pub struct Uses {
 }
 
 /// The instructions that read what a cell holds at a step, until it is written over.
-pub fn uses(model: &Model, machine: &Machine, silent: &Silent, cell: Cell, step: u32, most: usize) -> Uses {
+pub fn uses(
+    model: &Model,
+    machine: &Machine,
+    silent: &Silent,
+    cell: Cell,
+    step: u32,
+    most: usize,
+) -> Uses {
     let until = silent.next_writer(model, machine, cell, step);
     // The instruction that writes over it can read it first.
     let last = until.unwrap_or(machine.steps().saturating_sub(2));
@@ -95,12 +123,25 @@ pub fn uses(model: &Model, machine: &Machine, silent: &Silent, cell: Cell, step:
     let mut at = step;
     while at <= last {
         if at - step >= LOOKED || steps.len() >= most {
-            return Uses { steps, until, next: Some(at) };
+            return Uses {
+                steps,
+                until,
+                next: Some(at),
+            };
         }
-        if model.told(machine, at).reads.iter().any(|read| model.is_same(machine, *read, cell)) {
+        if model
+            .told(machine, at)
+            .reads
+            .iter()
+            .any(|read| model.is_same(machine, *read, cell))
+        {
             steps.push(at);
         }
         at += 1;
     }
-    Uses { steps, until, next: None }
+    Uses {
+        steps,
+        until,
+        next: None,
+    }
 }

@@ -153,8 +153,8 @@ mod tests {
     #[test]
     fn numbers_are_read_across_the_ends_of_the_buffer() {
         // A reader that hands out one byte at a time.
-        struct Slow(std::vec::IntoIter<u8>);
-        impl Read for Slow {
+        struct Slow<'a>(std::iter::Copied<std::slice::Iter<'a, u8>>);
+        impl Read for Slow<'_> {
             fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
                 Ok(self.0.next().map_or(0, |byte| {
                     to[0] = byte;
@@ -167,7 +167,7 @@ mod tests {
             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, // all 64 bits
             1, 2, 3,
         ];
-        let mut source = Source::new(Slow(bytes.to_vec().into_iter()));
+        let mut source = Source::new(Slow(bytes.iter().copied()));
         assert_eq!(source.unsigned().unwrap(), 0);
         assert_eq!(source.unsigned().unwrap(), 300);
         assert_eq!(source.signed().unwrap(), -1);
@@ -183,10 +183,7 @@ mod tests {
         assert_eq!(got, [1, 2, 3]);
         assert_eq!(source.offset(), bytes.len() as u64);
         assert!(source.next().unwrap().is_none());
-        assert!(matches!(
-            source.byte(),
-            Err(Unread::Damaged { at: 18, .. })
-        ));
+        assert!(matches!(source.byte(), Err(Unread::Damaged { at: 18, .. })));
     }
 
     #[test]

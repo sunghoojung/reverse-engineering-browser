@@ -8,16 +8,11 @@
 mod regions;
 
 use super::{
-    finder::{
-        Sure, Verdict, grouped,
-        code::Cut,
-        tally::Tally,
-        window::Map,
-    },
+    finder::{Sure, Verdict, code::Cut, grouped, tally::Tally, window::Map},
     machine::{Cell, Event, Key, Machine, Part},
 };
-pub use regions::{Named, Region};
 use regions::Regions;
+pub use regions::{Named, Region};
 use std::collections::{BTreeMap, HashSet};
 
 /// Steps of a window.
@@ -37,7 +32,10 @@ impl Number {
     pub fn at(self, machine: &Machine, step: u32) -> Option<i64> {
         match self {
             Self::Fixed => Some(0),
-            Self::Cell(cell) => machine.at(cell, step).as_whole().map(|number| number & 0xffff_ffff),
+            Self::Cell(cell) => machine
+                .at(cell, step)
+                .as_whole()
+                .map(|number| number & 0xffff_ffff),
         }
     }
 }
@@ -56,7 +54,12 @@ pub struct Field {
 
 impl Field {
     pub fn new(ahead: u8, width: u8, cut: Cut) -> Self {
-        Self { ahead, width, cut, left: None }
+        Self {
+            ahead,
+            width,
+            cut,
+            left: None,
+        }
     }
 
     /// A whole number behind the first.
@@ -66,7 +69,10 @@ impl Field {
 
     /// What a handler has worked out by the end of its step.
     pub fn left(cell: Cell) -> Self {
-        Self { left: Some(cell), ..Self::whole(0, 4) }
+        Self {
+            left: Some(cell),
+            ..Self::whole(0, 4)
+        }
     }
 }
 
@@ -110,7 +116,10 @@ impl WasmReading {
         if self.sealed {
             return machine.pick(step);
         }
-        Some(self.view.of(self.number(machine, step, 0, self.width)? as i64))
+        Some(
+            self.view
+                .of(self.number(machine, step, 0, self.width)? as i64),
+        )
     }
 
     pub fn field(&self, machine: &Machine, step: u32, field: Field) -> Option<i64> {
@@ -173,7 +182,8 @@ pub fn find(machine: &Machine, from: u32, most: u32, position: Option<Cell>) -> 
     let mut window = Window::new(machine, from, steps, memory, picked?, position);
     let mut found = window.find();
     if position.is_some() && found.reading.is_none() {
-        found.note = "What stands where the value you chose points does not say which handler runs.".into();
+        found.note =
+            "What stands where the value you chose points does not say which handler runs.".into();
     }
     Some(found)
 }
@@ -203,8 +213,9 @@ impl<'a> Window<'a> {
         }
         let mut movers = Vec::new();
         let mut add = |number: Number| {
-            let at: Option<Vec<i64>> =
-                (0..steps as u32).map(|t| number.at(machine, from + t)).collect();
+            let at: Option<Vec<i64>> = (0..steps as u32)
+                .map(|t| number.at(machine, from + t))
+                .collect();
             if let Some(at) = at {
                 let kinds = at.iter().collect::<HashSet<_>>().len();
                 movers.push(Mover { number, at, kinds });
@@ -215,33 +226,61 @@ impl<'a> Window<'a> {
                 add(Number::Cell((*place, Part::Itself)));
             }
         }
-        let mut busy: Vec<(u64, u32)> =
-            count.into_iter().filter(|(_, count)| *count as usize * 10 > steps).collect();
+        let mut busy: Vec<(u64, u32)> = count
+            .into_iter()
+            .filter(|(_, count)| *count as usize * 10 > steps)
+            .collect();
         busy.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        let mut words: Vec<Cell> = busy.into_iter().take(NUMBERS).map(|(word, _)| (memory, Part::Item(word))).collect();
+        let mut words: Vec<Cell> = busy
+            .into_iter()
+            .take(NUMBERS)
+            .map(|(word, _)| (memory, Part::Item(word)))
+            .collect();
         words.extend(chosen.filter(|cell| cell.0 == memory && !words.contains(cell)));
         for cell in words {
             add(Number::Cell(cell));
         }
-        Self { machine, from, steps, memory, size, picked, wrote, movers, chosen }
+        Self {
+            machine,
+            from,
+            steps,
+            memory,
+            size,
+            picked,
+            wrote,
+            movers,
+            chosen,
+        }
     }
 
     /// The numbers that can be the position, which stands at so many places.
     fn positions(&self, places: usize) -> impl Iterator<Item = (usize, &Mover)> {
         self.movers.iter().enumerate().filter(move |(_, one)| {
-            one.kinds >= places && self.chosen.is_none_or(|cell| one.number == Number::Cell(cell))
+            one.kinds >= places
+                && self
+                    .chosen
+                    .is_none_or(|cell| one.number == Number::Cell(cell))
         })
     }
 
     fn read(&self, at: i64, width: u8, t: usize) -> Option<i64> {
         let at = u64::try_from(at).ok()?;
-        let number = self.machine.bytes(self.memory, at, width.into(), self.from + t as u32)?;
+        let number = self
+            .machine
+            .bytes(self.memory, at, width.into(), self.from + t as u32)?;
         Some(number as i64)
     }
 
     /// Whether what stands where a number lands tells the handler, checked between
     /// different places.
-    fn try_program(&self, mover: usize, base: i64, scale: i64, width: u8, off: i64) -> Option<(f64, WasmReading)> {
+    fn try_program(
+        &self,
+        mover: usize,
+        base: i64,
+        scale: i64,
+        width: u8,
+        off: i64,
+    ) -> Option<(f64, WasmReading)> {
         let one = &self.movers[mover];
         let mut places: Map<i64, (Option<i64>, i64, bool)> = Map::default();
         for (t, place) in one.at.iter().enumerate() {
@@ -261,11 +300,25 @@ impl<'a> Window<'a> {
         let handlers = self.picked.iter().collect::<HashSet<_>>().len();
         let usual = good.iter().map(|one| one.1).collect::<Tally<_>>().most()?.1;
         let guess = f64::from(usual) / good.len() as f64;
-        const CUTS: [(u8, u8); 10] =
-            [(0, 32), (0, 8), (0, 7), (0, 6), (0, 5), (8, 8), (16, 8), (24, 8), (26, 6), (25, 7)];
+        const CUTS: [(u8, u8); 10] = [
+            (0, 32),
+            (0, 8),
+            (0, 7),
+            (0, 6),
+            (0, 5),
+            (8, 8),
+            (16, 8),
+            (24, 8),
+            (26, 6),
+            (25, 7),
+        ];
         let mut best: Option<(f64, WasmReading)> = None;
         for (shift, bits) in CUTS {
-            let view = if (shift, bits) == (0, 32) { Cut::WHOLE } else { wide(shift, bits) };
+            let view = if (shift, bits) == (0, 32) {
+                Cut::WHOLE
+            } else {
+                wide(shift, bits)
+            };
             if !view.is_whole() && shift + bits > width * 8 {
                 continue;
             }
@@ -289,7 +342,9 @@ impl<'a> Window<'a> {
             let apart = groups.len() as f64 / handlers as f64;
             let score = rate * (seen as f64 / good.len() as f64 + 0.1).min(1.0) * apart.min(1.0);
             if best.as_ref().is_none_or(|best| score > best.0 + 1e-9) {
-                let Number::Cell(position) = one.number else { return None };
+                let Number::Cell(position) = one.number else {
+                    return None;
+                };
                 let reading = WasmReading {
                     memory: self.memory,
                     position,
@@ -339,13 +394,21 @@ impl<'a> Window<'a> {
         }
         if best.is_none() && self.size <= 1 << 20 {
             // The position can be a number of instructions from an unknown start.
-            let starts = Starts::new((0..self.size as u64 / 4).flat_map(|word| {
-                let value = self.machine.at((self.memory, Part::Item(word)), self.from);
-                (value.bits() as u32).to_le_bytes()
-            }).collect());
+            let starts = Starts::new(
+                (0..self.size as u64 / 4)
+                    .flat_map(|word| {
+                        let value = self.machine.at((self.memory, Part::Item(word)), self.from);
+                        (value.bits() as u32).to_le_bytes()
+                    })
+                    .collect(),
+            );
             for (nth, one) in self.positions(8) {
                 let (_, high) = bounds(&one.at);
-                let on = one.at.windows(2).filter(|two| (1..=16).contains(&(two[1] - two[0]))).count();
+                let on = one
+                    .at
+                    .windows(2)
+                    .filter(|two| (1..=16).contains(&(two[1] - two[0])))
+                    .count();
                 if high > 1 << 16 || on * 10 < self.steps * 3 {
                     continue;
                 }
@@ -416,7 +479,9 @@ impl<'a> Window<'a> {
             }
         }
         let (nth, _, again, places) = best?;
-        let Number::Cell(position) = self.movers[nth].number else { return None };
+        let Number::Cell(position) = self.movers[nth].number else {
+            return None;
+        };
         let kinds = self.picked.iter().collect::<HashSet<_>>().len();
         let reading = WasmReading {
             memory: self.memory,
@@ -482,12 +547,21 @@ impl<'a> Window<'a> {
             return found;
         };
         self.leave_out(Number::Cell(reading.position));
-        let fixed = Mover { number: Number::Fixed, at: vec![0; self.steps], kinds: 1 };
+        let fixed = Mover {
+            number: Number::Fixed,
+            at: vec![0; self.steps],
+            kinds: 1,
+        };
         (reading.regions, found.told) = Regions::new(self, &fixed, mover, &reading).find();
         let mut seen = HashSet::new();
         let steps = self.movers[mover].at.windows(2);
-        let again = steps.filter(|two| two[0] != two[1] && !seen.insert(two[0])).count();
-        let named = reading.regions.iter().any(|one| !one.is_stack() && one.sure == Sure::Strong);
+        let again = steps
+            .filter(|two| two[0] != two[1] && !seen.insert(two[0]))
+            .count();
+        let named = reading
+            .regions
+            .iter()
+            .any(|one| !one.is_stack() && one.sure == Sure::Strong);
         if again * 50 < self.steps && !named {
             found.verdict = Verdict::No;
             found.note = "It hardly ever returns to a place it has read, and nothing it writes is named by what it reads. That is how a parser or a decoder works, not a program with loops.".into();
@@ -512,12 +586,20 @@ impl<'a> Window<'a> {
 /// Which parts of an instruction can be the number of a slot.
 fn fields(reading: &WasmReading) -> Vec<Field> {
     if reading.sealed {
-        return reading.scratch.iter().map(|cell| Field::left(*cell)).collect();
+        return reading
+            .scratch
+            .iter()
+            .map(|cell| Field::left(*cell))
+            .collect();
     }
     let mut out = Vec::new();
     let whole = Field::whole;
     if reading.width == 4 {
-        let first = if reading.view.is_whole() { 0 } else { reading.view.shift + reading.view.width.min(8) };
+        let first = if reading.view.is_whole() {
+            0
+        } else {
+            reading.view.shift + reading.view.width.min(8)
+        };
         for bits in [8u8, 5, 6, 7, 9, 12, 16] {
             for shift in first..=32 - bits {
                 out.push(Field::new(0, 4, wide(shift, bits)));
@@ -564,7 +646,9 @@ impl Starts {
         let number = |place: i64| self.read(base + place * i64::from(width), width);
         let mut seen = [0u32; 8];
         for (nth, place) in places.apart.iter().enumerate() {
-            let Some(number) = number(*place) else { return false };
+            let Some(number) = number(*place) else {
+                return false;
+            };
             if seen[..nth].contains(&number) {
                 return false;
             }
@@ -572,9 +656,11 @@ impl Starts {
         }
         let differ = |(a, b): &(i64, i64)| Some(number(*a)? ^ number(*b)?);
         let differ: Vec<u32> = places.alike.iter().filter_map(differ).collect();
-        [0x1f, 0x1f << 8, 0x1f << 16, 0x1f << 26].iter().any(|bits| {
-            differ.iter().filter(|differ| *differ & bits == 0).count() * 4 >= differ.len() * 3
-        })
+        [0x1f, 0x1f << 8, 0x1f << 16, 0x1f << 26]
+            .iter()
+            .any(|bits| {
+                differ.iter().filter(|differ| *differ & bits == 0).count() * 4 >= differ.len() * 3
+            })
     }
 }
 
@@ -588,11 +674,17 @@ pub fn field_words(field: Field) -> String {
         (ahead, 2) => format!("the two bytes from byte {ahead} of the instruction on"),
         (ahead, _) => format!("operand {ahead}"),
     };
-    if field.cut.is_whole() { number } else { format!("{} of {number}", field.cut.words()) }
+    if field.cut.is_whole() {
+        number
+    } else {
+        format!("{} of {number}", field.cut.words())
+    }
 }
 
 fn bounds(at: &[i64]) -> (i64, i64) {
-    at.iter().fold((i64::MAX, i64::MIN), |(low, high), at| (low.min(*at), high.max(*at)))
+    at.iter().fold((i64::MAX, i64::MIN), |(low, high), at| {
+        (low.min(*at), high.max(*at))
+    })
 }
 
 fn common(a: i64, b: i64) -> i64 {

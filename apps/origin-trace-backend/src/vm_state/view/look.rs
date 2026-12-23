@@ -20,9 +20,13 @@ impl Open {
                 });
                 page("slots", "items", items.collect(), from, all)
             }
-            Some(Holds::Bytes(memory, start, end)) if id.contains('@') => {
-                self.memory(memory, start + from, limit.min((end - start).saturating_sub(from)), end, step)
-            }
+            Some(Holds::Bytes(memory, start, end)) if id.contains('@') => self.memory(
+                memory,
+                start + from,
+                limit.min((end - start).saturating_sub(from)),
+                end,
+                step,
+            ),
             _ => self.look_at(self.cell(id)?, step, from, limit),
         };
         let into = answer.as_object_mut().expect("an object");
@@ -35,8 +39,18 @@ impl Open {
         let machine = &self.machine;
         if machine.is_memory(cell.0) {
             // `4@1024` starts at that byte, and `4` at the first.
-            let start = if let Part::Item(word) = cell.1 { word * 4 } else { 0 };
-            let mut answer = self.memory(cell.0, start + from, limit, machine.length(cell.0, step), step);
+            let start = if let Part::Item(word) = cell.1 {
+                word * 4
+            } else {
+                0
+            };
+            let mut answer = self.memory(
+                cell.0,
+                start + from,
+                limit,
+                machine.length(cell.0, step),
+                step,
+            );
             answer["name"] = json!(self.model.name(machine, cell, step));
             if matches!(cell.1, Part::Item(_)) {
                 answer["value"] = json!(value_words(self, cell, step));
@@ -50,38 +64,45 @@ impl Open {
             place = Some(value.bits() as u32);
             value = machine.at((value.bits() as u32, Part::Itself), step);
         }
-        let mut answer = match (value.tag(), place) {
-            (Tag::Text, _) => {
-                let bytes = machine.texts.read(value.bits(), u64::MAX);
-                let text = String::from_utf8_lossy(&bytes);
-                let shown: String = text.chars().skip(from as usize).take(limit as usize).collect();
-                let (all, count) = (text.chars().count() as u64, shown.chars().count() as u64);
-                let next = (from + count < all).then_some(from + count);
-                json!({"kind": "text", "text": shown, "from": from, "total": all, "next": next})
-            }
-            (Tag::List, Some(place)) => {
-                let all = machine.length(place, step);
-                let items = (from..all.min(from.saturating_add(limit)))
-                    .map(|at| self.item(at as i64, (place, Part::Item(at)), step));
-                page("list", "items", items.collect(), from, all)
-            }
-            (Tag::Object, Some(place)) => {
-                let children = machine.children(place).iter().copied();
-                let there: Vec<u32> = children
-                    .filter(|child| machine.place(*child).kind != Key::Entry || limit > 0)
-                    .filter(|child| !machine.at((*child, Part::Itself), step).is_absent())
-                    .collect();
-                let shown = there.iter().skip(from as usize).take(limit as usize).map(|child| {
-                    let cell = (*child, Part::Itself);
-                    json!({
-                        "cell": model::id(machine, cell), "name": machine.own_name(*child),
-                        "value": value_words(self, cell, step),
-                    })
-                });
-                page("object", "items", shown.collect(), from, there.len() as u64)
-            }
-            _ => json!({"kind": "value"}),
-        };
+        let mut answer =
+            match (value.tag(), place) {
+                (Tag::Text, _) => {
+                    let bytes = machine.texts.read(value.bits(), u64::MAX);
+                    let text = String::from_utf8_lossy(&bytes);
+                    let shown: String = text
+                        .chars()
+                        .skip(from as usize)
+                        .take(limit as usize)
+                        .collect();
+                    let (all, count) = (text.chars().count() as u64, shown.chars().count() as u64);
+                    let next = (from + count < all).then_some(from + count);
+                    json!({"kind": "text", "text": shown, "from": from, "total": all, "next": next})
+                }
+                (Tag::List, Some(place)) => {
+                    let all = machine.length(place, step);
+                    let items = (from..all.min(from.saturating_add(limit)))
+                        .map(|at| self.item(at as i64, (place, Part::Item(at)), step));
+                    page("list", "items", items.collect(), from, all)
+                }
+                (Tag::Object, Some(place)) => {
+                    let children = machine.children(place).iter().copied();
+                    let there: Vec<u32> = children
+                        .filter(|child| machine.place(*child).kind != Key::Entry || limit > 0)
+                        .filter(|child| !machine.at((*child, Part::Itself), step).is_absent())
+                        .collect();
+                    let shown = there.iter().skip(from as usize).take(limit as usize).map(
+                        |child| {
+                            let cell = (*child, Part::Itself);
+                            json!({
+                                "cell": model::id(machine, cell), "name": machine.own_name(*child),
+                                "value": value_words(self, cell, step),
+                            })
+                        },
+                    );
+                    page("object", "items", shown.collect(), from, there.len() as u64)
+                }
+                _ => json!({"kind": "value"}),
+            };
         answer["name"] = json!(machine.path(cell));
         answer["value"] = json!(value_words(self, cell, step));
         answer

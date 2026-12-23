@@ -108,7 +108,9 @@ impl<R: Read> Build<R> {
     fn records(&mut self) -> Result<Option<u64>> {
         for want in MAGIC {
             if self.source.byte()? != *want {
-                return self.source.damaged("it does not start as a file of states does");
+                return self
+                    .source
+                    .damaged("it does not start as a file of states does");
             }
         }
         let mut steps = 0u64;
@@ -163,7 +165,11 @@ impl<R: Read> Build<R> {
         let paused = self.source.unsigned()?;
         if number == self.wanted {
             let sha256 = String::from_utf8_lossy(&sha256).into_owned();
-            self.site = Some(Site { wasm, sha256, paused });
+            self.site = Some(Site {
+                wasm,
+                sha256,
+                paused,
+            });
         }
         Ok(())
     }
@@ -194,7 +200,11 @@ impl<R: Read> Build<R> {
             up if up <= self.places.len() as u64 => {
                 (up as u32 - 1, self.places[up as usize - 1].mine)
             }
-            _ => return self.source.damaged("it names a place that did not come yet"),
+            _ => {
+                return self
+                    .source
+                    .damaged("it names a place that did not come yet");
+            }
         };
         let Some(kind) = Key::read(self.source.byte()?) else {
             return self.source.damaged("no key is of this kind");
@@ -203,7 +213,12 @@ impl<R: Read> Build<R> {
         if matches!(kind, Key::Name | Key::Private) && key >= self.texts.len() as u64 {
             return self.source.damaged("it names a text that did not come yet");
         }
-        self.places.push(Place { parent, kind, key, mine });
+        self.places.push(Place {
+            parent,
+            kind,
+            key,
+            mine,
+        });
         self.itself.push(NONE);
         self.length.push(NONE);
         Ok(())
@@ -238,7 +253,9 @@ impl<R: Read> Build<R> {
     fn known_place(&mut self) -> Result<u32> {
         let place = self.source.unsigned()?;
         if place >= self.places.len() as u64 {
-            return self.source.damaged("it names a place that did not come yet");
+            return self
+                .source
+                .damaged("it names a place that did not come yet");
         }
         if self.mine(place as u32) && self.position.len() == 0 {
             return self.source.damaged("a change comes before the first step");
@@ -269,8 +286,15 @@ impl<R: Read> Build<R> {
                 let bits = u64::from_le_bytes(self.source.eight()?);
                 let number = f64::from_bits(bits);
                 // Every NaN is one value to a page.
-                let same = if number.is_nan() { f64::NAN.to_bits() } else { bits };
-                Value::new(tag, numbered(&mut self.number_of, &mut self.numbers, same, number)?)
+                let same = if number.is_nan() {
+                    f64::NAN.to_bits()
+                } else {
+                    bits
+                };
+                Value::new(
+                    tag,
+                    numbered(&mut self.number_of, &mut self.numbers, same, number)?,
+                )
             }
             Tag::BigInt | Tag::Text | Tag::Symbol | Tag::Function => {
                 let text = self.source.unsigned()?;
@@ -282,7 +306,9 @@ impl<R: Read> Build<R> {
             Tag::Same => {
                 let place = self.source.unsigned()?;
                 if place >= self.places.len() as u64 {
-                    return self.source.damaged("it names a place that did not come yet");
+                    return self
+                        .source
+                        .damaged("it names a place that did not come yet");
                 }
                 Value::new(tag, place)
             }
@@ -399,7 +425,13 @@ impl<R: Read> Build<R> {
         let number = self.bulks.len() as u32;
         let event = self.event_cell.len() as u32;
         self.event(NONE, Value::new(Tag::Other, number.into()))?;
-        self.bulks.push(Bulk { place, event, from, count, data });
+        self.bulks.push(Bulk {
+            place,
+            event,
+            from,
+            count,
+            data,
+        });
         self.bulks_of.entry(place).or_default().push(number);
         Ok(())
     }
@@ -434,7 +466,11 @@ impl<R: Read> Build<R> {
                 self.bulk(place, at, count, Data::Blocks(first))?;
             } else {
                 for item in at..at + count {
-                    let value = if form == 1 { self.whole()? } else { self.value()? };
+                    let value = if form == 1 {
+                        self.whole()?
+                    } else {
+                        self.value()?
+                    };
                     if mine {
                         self.set(place, Part::Item(item), value)?;
                     }
@@ -455,8 +491,16 @@ impl<R: Read> Build<R> {
                 self.run.push(value);
             }
             left -= self.run.len() as u64;
-            let width = self.run.iter().map(|value| width_of(*value)).max().unwrap_or(1);
-            self.blocks.push(Block { at: self.packed.len() as u64, width });
+            let width = self
+                .run
+                .iter()
+                .map(|value| width_of(*value))
+                .max()
+                .unwrap_or(1);
+            self.blocks.push(Block {
+                at: self.packed.len() as u64,
+                width,
+            });
             for value in &self.run {
                 match width {
                     8 => self.packed.extend(&value.raw().to_le_bytes())?,
@@ -502,7 +546,9 @@ impl<R: Read> Build<R> {
             at = at.saturating_add(self.source.unsigned()?);
             let count = self.source.unsigned()?;
             if at.checked_add(count).is_none_or(|end| end > size) {
-                return self.source.damaged("a run of bytes is not inside its memory");
+                return self
+                    .source
+                    .damaged("a run of bytes is not inside its memory");
             }
             let mut to = at as usize;
             self.source.bytes(count, |part| {
@@ -554,8 +600,19 @@ impl<R: Read> Build<R> {
         let event_cell = self.event_cell.finish()?;
         let (of_first, of_list) = by_cell(&event_cell, self.cell_place.len())?;
         let mut child_first = vec![0u32; self.places.len() + 2];
-        let mine = || self.places.iter().enumerate().filter(|(_, place)| place.mine);
-        let up = |place: &Place| if place.parent == NONE { self.places.len() } else { place.parent as usize };
+        let mine = || {
+            self.places
+                .iter()
+                .enumerate()
+                .filter(|(_, place)| place.mine)
+        };
+        let up = |place: &Place| {
+            if place.parent == NONE {
+                self.places.len()
+            } else {
+                place.parent as usize
+            }
+        };
         for (_, place) in mine() {
             child_first[up(place) + 1] += 1;
         }
@@ -578,7 +635,11 @@ impl<R: Read> Build<R> {
             integers: self.integers,
             position: self.position.finish()?,
             depth: self.depth.finish()?,
-            pick: if self.picks { Some(self.pick.finish()?) } else { None },
+            pick: if self.picks {
+                Some(self.pick.finish()?)
+            } else {
+                None
+            },
             first: self.first.finish()?,
             event_cell,
             event_value: self.event_value.finish()?,

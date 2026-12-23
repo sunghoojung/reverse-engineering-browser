@@ -3,15 +3,21 @@ use super::{super::code::Operand, *};
 use foldhash::fast::FixedState;
 use std::collections::HashSet;
 
-/// A number that says which slot changes and moves by one or two, as a stack's does.
+/// The steps that write to a list, with all that one of them wrote together: one that
+/// swaps two values writes to the slot a number points at and to the one beside it.
+pub(super) fn steps(slots: &[Slot]) -> impl Iterator<Item = &[Slot]> {
+    slots.chunk_by(|one, next| one.t == next.t)
+}
+
+/// A number that says which slot changes and moves by one or two, as a stack's does, and
+/// how many of the steps that write fit.
 pub(super) fn best_pointer<'a>(
     search: &Search<'a>,
     list: &List,
     slots: &[Slot],
 ) -> Option<(&'a Pointer, usize)> {
     let mut best: Option<(&Pointer, usize)> = None;
-    // An instruction that changes two slots at once has one of them beside it.
-    let steps = slots.iter().map(|slot| slot.t).collect::<BTreeSet<_>>();
+    let count = steps(slots).count();
     let position = search.reading.map(|one| one.position);
     for pointer in search.pointers.iter().filter(|one| one.steady) {
         let own = pointer.cell.0 == list.place && pointer.cell.1 != Part::Itself;
@@ -19,12 +25,12 @@ pub(super) fn best_pointer<'a>(
             continue;
         }
         for later in [0, 1] {
-            let Some(hits) = beside(pointer, slots, later) else {
+            let Some(hits) = beside(pointer, slots, later, count) else {
                 continue;
             };
             let at = |slot: &Slot| pointer.at(slot.t + later);
             let seen = slots.iter().map(at).collect::<BTreeSet<_>>().len();
-            let enough = seen >= 3 || seen == 2 && hits >= 10 && hits == steps.len();
+            let enough = seen >= 3 || seen == 2 && hits >= 10 && hits == count;
             if enough && best.is_none_or(|(_, most)| hits > most) {
                 best = Some((pointer, hits));
             }
@@ -33,18 +39,25 @@ pub(super) fn best_pointer<'a>(
     best
 }
 
-/// How many of the slots are always as far from a number, two at most. `None` when that
-/// is not nine of ten.
-fn beside(pointer: &Pointer, slots: &[Slot], later: usize) -> Option<usize> {
+/// How many of the `count` steps write always as far from a number, and nowhere more than
+/// two away from it. `None` when that is not nine of ten.
+fn beside(pointer: &Pointer, slots: &[Slot], later: usize, count: usize) -> Option<usize> {
     const WAY: i64 = 2;
     let mut apart = [0usize; 2 * WAY as usize + 1];
-    for (nth, slot) in slots.iter().enumerate() {
-        let gap = pointer.at(slot.t + later).map(|at| slot.at as i64 - at);
-        if let Some(gap) = gap.filter(|gap| gap.abs() <= WAY) {
-            apart[(gap + WAY) as usize] += 1;
+    for (nth, step) in steps(slots).enumerate() {
+        let mut seen = [false; 2 * WAY as usize + 1];
+        let at = pointer.at(step[0].t + later);
+        let is_near = step.iter().all(|slot| {
+            let gap = at.map(|at| slot.at as i64 - at);
+            let gap = gap.filter(|gap| gap.abs() <= WAY);
+            gap.inspect(|gap| seen[(gap + WAY) as usize] = true)
+                .is_some()
+        });
+        for (count, seen) in apart.iter_mut().zip(seen) {
+            *count += usize::from(is_near && seen);
         }
         let most = apart.iter().max().expect("some ways");
-        if (nth + 1 - most) * 10 > slots.len() {
+        if (nth + 1 - most) * 10 > count {
             return None;
         }
     }

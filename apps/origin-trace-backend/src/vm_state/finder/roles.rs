@@ -200,8 +200,25 @@ pub(super) fn assign(
     for list in &live {
         said.stack_or_output(finder, list, link(list));
     }
+    let pointers = finder.pointers.get_or_init(|| pointers(finder.window));
+    // A small stack has so few slots that a number of the instruction can name most of
+    // them by chance. What names them all is not chance.
+    let is_pointed = |list: &List, link: &Link| {
+        let search = Search {
+            finder,
+            reading,
+            pointers,
+            registers: &[],
+        };
+        let slots = &slots[&list.place];
+        let best = (link.hits < link.total).then(|| best_pointer(&search, list, slots));
+        best.flatten()
+            .is_some_and(|(_, hits)| hits == steps(slots).count())
+    };
     for list in &live {
-        if let Some(link) = link(list) {
+        if let Some(link) = link(list)
+            && !is_pointed(list, link)
+        {
             said.registers(list, link, reading);
         }
     }
@@ -211,7 +228,6 @@ pub(super) fn assign(
         .filter(|role| role.what == What::Registers)
         .map(|role| role.cell.0)
         .collect();
-    let pointers = finder.pointers.get_or_init(|| pointers(finder.window));
     let is_busy = |list: &List| {
         let nths = finder.busy.iter();
         nths.map(|nth| finder.window.lists[*nth].place)
@@ -458,8 +474,8 @@ impl Said<'_> {
             let stack = (0..2).any(|way| moves[way] > 0 && both[way] * 2 >= moves[way]);
             let name = machine.path(pointer.cell);
             let why = format!(
-                "The slot that changes is the one {name} points at, in {} writes, and {name} moves by one or two.{}",
-                of(hits, slots.len()),
+                "The slot that changes is the one {name} points at, on {} steps, and {name} moves by one or two.{}",
+                of(hits, steps(slots).count()),
                 if stack {
                     ""
                 } else {

@@ -23,6 +23,9 @@ pub mod rows;
 #[cfg(test)]
 #[path = "../tests/support/vm_shapes.rs"]
 pub(crate) mod shapes;
+#[cfg(test)]
+#[path = "../tests/support/vm_shapes_wasm.rs"]
+mod shapes_wasm;
 pub mod silent;
 mod spread;
 #[cfg(test)]

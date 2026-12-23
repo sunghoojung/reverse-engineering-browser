@@ -180,18 +180,29 @@ impl Recorder {
         if before == items {
             return;
         }
-        let is_new = |at: &usize| before.get(*at) != Some(&items[*at]);
-        let from = (0..items.len()).find(is_new).unwrap_or(items.len());
-        let last = (from..items.len()).rev().find(is_new);
-        let to = last.map_or(from, |last| last + 1);
-        let run: Vec<Vec<u8>> = items[from..to].iter().map(|one| self.bytes(one)).collect();
+        // Items that stay as they were are in no run, as in what a replay writes.
+        let mut runs: Vec<(usize, Vec<Vec<u8>>)> = Vec::new();
+        for (at, item) in items.iter().enumerate() {
+            if before.get(at) == Some(item) {
+                continue;
+            }
+            let bytes = self.bytes(item);
+            match runs.last_mut().filter(|run| run.0 + run.1.len() == at) {
+                Some(run) => run.1.push(bytes),
+                None => runs.push((at, vec![bytes])),
+            }
+        }
         self.file.0.push(7);
         self.file.unsigned(place).unsigned(items.len() as u64);
-        self.file.unsigned(u64::from(to > from));
-        if to > from {
-            self.file.unsigned(from as u64).unsigned((to - from) as u64);
+        self.file.unsigned(runs.len() as u64);
+        let mut end = 0;
+        for (from, run) in runs {
+            self.file
+                .unsigned((from - end) as u64)
+                .unsigned(run.len() as u64);
             self.file.0.push(0);
             self.file.0.extend(run.concat());
+            end = from + run.len();
         }
         self.lists.insert(place, items.to_vec());
     }

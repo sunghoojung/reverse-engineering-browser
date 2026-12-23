@@ -10,6 +10,7 @@ use serde_json::{Value as Json, json};
 
 mod claims;
 mod limits;
+mod shapes;
 
 fn open(file: &guests::File) -> Open {
     Open::new(

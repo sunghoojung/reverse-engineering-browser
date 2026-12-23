@@ -216,10 +216,6 @@ impl Open {
                 }
                 Event::Many(bulk) => {
                     let (place, from, count) = (bulk.place, bulk.from, bulk.count);
-                    if self.model.is_opened(machine, (place, from, count), step) {
-                        see(Change::Interpreter);
-                        continue;
-                    }
                     filled.push(place);
                     if back.is_some() && count <= ONE_BY_ONE {
                         let cells = (from..from + count).map(|at| (place, Part::Item(at)));
@@ -234,7 +230,7 @@ impl Open {
                 Event::One(cell, value) => (cell, value),
             };
             if let Part::Item(at) = cell.1
-                && self.model.is_opened(machine, (cell.0, at, 1), step)
+                && self.model.is_opened(machine, (cell.0, at), step)
             {
                 see(Change::Interpreter);
                 continue;

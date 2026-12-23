@@ -1,6 +1,6 @@
 //! Where the top of a stack is that stays as long as it is when something is taken off,
 //! as one is that has a number for it: `stack[sp++] = x`.
-use super::{Pointer, Search, by_op};
+use super::{Pointer, Search, by_op, links::steps};
 use crate::vm_state::{
     finder::{
         tally::Tally,
@@ -39,7 +39,7 @@ pub(super) fn top(search: &Search, slots: &[Slot], pointer: &Pointer) -> Option<
     let after = |slot: &Slot| Some(slot.at as i64 - pointer.at(slot.t + 1)?);
     let apart: Tally<i64> = slots.iter().filter_map(after).collect();
     let (add, count) = apart.most()?;
-    (count as usize * 10 >= slots.len() * 9).then(|| Top {
+    (count as usize * 10 >= steps(slots).count() * 9).then(|| Top {
         pointer: pointer.cell,
         add,
         way: way(search, slots, pointer),

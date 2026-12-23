@@ -282,22 +282,20 @@ impl Code {
         self.bodies.get(nth as usize)
     }
 
-    /// Which items of the program these of a place are, or the one that they stand in.
-    pub fn items(&self, machine: &Machine, place: u32, items: Range<u64>) -> Option<Range<u64>> {
-        let (mut place, mut items) = (place, items);
+    /// Which item of the program an item of a place is, or the one that it stands in.
+    /// `None` when that is no part of the program.
+    pub fn item(&self, machine: &Machine, place: u32, item: Option<u64>) -> Option<Option<u64>> {
+        let (mut place, mut item) = (place, item);
         for _ in 0..3 {
             if place == self.place || self.bodies().any(|body| body == place) {
-                return Some(items);
+                return Some(item);
             }
             let one = machine.place(place);
             if one.parent == NONE {
                 break;
             }
             // What stands in a property of it is in no item.
-            items = match one.kind {
-                Key::Item => one.key..one.key + 1,
-                _ => 0..0,
-            };
+            item = (one.kind == Key::Item).then_some(one.key);
             place = one.parent;
         }
         None
@@ -305,7 +303,7 @@ impl Code {
 
     /// Whether a place is the program, or stands in it.
     pub fn has(&self, machine: &Machine, place: u32) -> bool {
-        self.items(machine, place, 0..0).is_some()
+        self.item(machine, place, None).is_some()
     }
 
     /// The lists it was, when the place only says which one it is the same as.

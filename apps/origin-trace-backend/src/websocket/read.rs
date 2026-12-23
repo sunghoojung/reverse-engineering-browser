@@ -92,6 +92,15 @@ pub(crate) struct Log<'a> {
     pub(crate) parts: Vec<Part>,
     cancelled: &'a AtomicBool,
     held: Option<(usize, std::result::Result<Vec<u8>, String>)>,
+    /// Whether a message says what it took on the wire, which can stand in a
+    /// segment nothing else is read from.
+    wire: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Segments this thread read.
+    pub(crate) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl<'a> Log<'a> {
@@ -107,14 +116,19 @@ impl<'a> Log<'a> {
             parts,
             cancelled,
             held: None,
+            wire: true,
         }
+    }
+
+    /// For a reader that does not say what a message took on the wire.
+    pub(crate) fn without_wire_sizes(mut self) -> Self {
+        self.wire = false;
+        self
     }
 
     /// Positions there are: one for each message that started.
     pub(crate) fn total(&self) -> u64 {
-        self.parts
-            .last()
-            .map_or(0, |part| part.position() + part.started())
+        self.parts.last().map_or(0, Part::end)
     }
 
     /// The bytes of a part, verified against its record, or why there are
@@ -124,6 +138,8 @@ impl<'a> Log<'a> {
             check_cancelled(self.cancelled, WHAT)?;
             // The last segment goes before the next is read, so one is held.
             self.held = None;
+            #[cfg(test)]
+            READS.set(READS.get() + 1);
             self.held = Some((at, self.read(at)?));
         }
         let (_, read) = self.held.as_ref().expect("just read");
@@ -312,7 +328,8 @@ impl<'a> Log<'a> {
         }
         let opened = self.connection.opened.as_ref();
         let deflate = opened.map(|opened| opened.deflate);
-        let wire = if opened.is_some_and(|opened| opened.deflate && opened.wire_observed) {
+        let recorded = opened.is_some_and(|opened| opened.deflate && opened.wire_observed);
+        let wire = if self.wire && recorded {
             self.wire_sizes(&wanted)?
         } else {
             HashMap::new()

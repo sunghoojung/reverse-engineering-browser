@@ -8,5 +8,5 @@ pub(crate) mod scan;
 mod sizes;
 pub(crate) mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub(crate) mod text;

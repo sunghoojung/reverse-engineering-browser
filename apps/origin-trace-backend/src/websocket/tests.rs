@@ -32,13 +32,13 @@ fn copy(from: &Path, to: &Path) {
 }
 
 /// A copy of a recorded session, since a read keeps its indexes beside it.
-struct Session {
+pub(crate) struct Session {
     root: tempfile::TempDir,
     session: String,
     truth: Vec<Value>,
 }
 impl Session {
-    fn open(kind: &str) -> Self {
+    pub(crate) fn open(kind: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tools/fixtures/native-websocket")
@@ -60,13 +60,13 @@ impl Session {
         }
         index
     }
-    fn artifacts(&self) -> PathBuf {
+    pub(crate) fn artifacts(&self) -> PathBuf {
         self.root.path().join("artifacts")
     }
     fn truth(&self, name: &str) -> &Value {
         self.truth.iter().find(|c| c["name"] == name).unwrap()
     }
-    fn socket(&self, name: &str) -> Socket {
+    pub(crate) fn socket(&self, name: &str) -> Socket {
         let request = &self.truth(name)["request_id"];
         self.index()
             .websocket(&SocketQuery {

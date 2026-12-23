@@ -67,7 +67,11 @@ pub(crate) struct Messages {
 
 impl Messages {
     /// The log of a row's connection, and what of it the archive lacks.
-    fn open(root: &Path, connection: Connection, mut parts: Vec<Part>) -> Result<(Self, Vec<Gap>)> {
+    pub(super) fn open(
+        root: &Path,
+        connection: Connection,
+        mut parts: Vec<Part>,
+    ) -> Result<(Self, Vec<Gap>)> {
         let mut gaps: Vec<Gap> = Vec::new();
         let mut gap = |reason: &str, artifact: Option<u64>| {
             if !gaps.iter().any(|gap| gap.reason == reason) {
@@ -130,12 +134,9 @@ impl Messages {
 
 impl Serialize for Messages {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let log = RefCell::new(Log::new(
-            &self.root,
-            self.connection.clone(),
-            self.parts.clone(),
-            &NEVER,
-        ));
+        let (connection, parts) = (self.connection.clone(), self.parts.clone());
+        let log = Log::new(&self.root, connection, parts, &NEVER).without_wire_sizes();
+        let log = RefCell::new(log);
         let total = log.borrow().total();
         let mut list = serializer.serialize_seq(None)?;
         let mut offset = 0;

@@ -106,6 +106,12 @@ characters, with no `eval`, `Function` or WebAssembly, and **without the
 machine or its bytes**. A longer one is not run and counts as blank. Leave it out
 if you cannot.
 
+Both functions, `recovered` and `recovered_names`, run in plain JavaScript. Beside
+the language there are only `TextEncoder`, `TextDecoder`, `atob`, `btoa`, `URL`,
+`URLSearchParams` and `structuredClone`. Nothing else of a page or of Node is
+there: no `window`, `document`, `crypto`, `fetch`, timers, `require` or `Buffer`.
+They return their result at once: a promise does not count.
+
 **`capture`**: `trustworthy` or `not_trustworthy`. `trustworthy` means that
 Origin Trace itself proves nothing is missing: `get_session_completeness`
 answers `complete` or `complete_with_named_exclusions`. With `unproven` or

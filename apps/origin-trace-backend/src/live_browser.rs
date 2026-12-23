@@ -3,7 +3,7 @@
 //! profile and launcher this backend was started with. Neither touches another
 //! browser, and neither runs page JavaScript.
 use crate::{
-    browser_page::{self, Action, Followed, PageRequest, PageState, Sight, Until},
+    browser_page::{self, Action, Arriving, Followed, PageRequest, PageState, Sight, Until},
     config::Options,
     error::{Code, Error, Result},
     event_query, native_input, native_screen, validation,
@@ -41,6 +41,10 @@ const END_GRACE: Duration = Duration::from_millis(300);
 const OBSERVE_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a history command has to start a navigation.
 const NAVIGATION_DEADLINE: Duration = Duration::from_secs(5);
+/// How long its page has to show, and how long after its server's answer the
+/// tab shows that page and no longer the one from before.
+const ARRIVAL_DEADLINE: Duration = Duration::from_millis(1500);
+const ANSWER_SHOWN: Duration = Duration::from_millis(300);
 /// Switches for the relay process. The running browser ignores them, since a
 /// relayed command line only names what to open. If the relay ever starts a
 /// browser of its own, they leave it with no network to reach.
@@ -350,6 +354,40 @@ impl LiveBrowser {
         }
     }
 
+    /// What the tab shows of the page a history command went to. A server that
+    /// refuses and a page whose process dies on it show soon, and a slow one
+    /// can take as long as it likes, so this waits only for the first signs.
+    async fn arrived(
+        &self,
+        pid: i32,
+        before: u64,
+        shown: Option<Sight>,
+        until: std::time::Instant,
+    ) -> Result<PageState> {
+        let until = until.min(std::time::Instant::now() + ARRIVAL_DEADLINE);
+        let (mut arriving, mut pages) = (Arriving::after(shown), Pages::after(before));
+        let mut answered = None;
+        loop {
+            let path = self.store.clone();
+            pages = Self::blocking(move || pages.read(&path)).await?;
+            let now = std::time::Instant::now();
+            if !pages.pending() {
+                answered.get_or_insert(now);
+            }
+            let answer_shown = answered.is_some_and(|at| now - at >= ANSWER_SHOWN);
+            if let Ok(sight) = Self::blocking(move || native_input::sight(pid, until)).await
+                && let Some(state) = arriving.see(&sight, answer_shown)
+            {
+                return Ok(state);
+            }
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(PageState::Loading);
+            }
+            tokio::time::sleep(Duration::from_millis(100).min(left)).await;
+        }
+    }
+
     /// The process holding this session's profile: its capture browser.
     fn browser_pid(&self, nothing: &str) -> Result<i32> {
         let Some((holder, seen)) = self.held() else {
@@ -519,6 +557,10 @@ impl LiveBrowser {
                 let until = budget.min(std::time::Instant::now() + NAVIGATION_DEADLINE);
                 let followed = self.followed(pid, before, shown.as_ref(), until).await?;
                 browser_page::note_followed(&mut result, shown.as_ref(), followed);
+                if followed == Followed::Navigation {
+                    let state = self.arrived(pid, before, shown, budget).await?;
+                    browser_page::note_arrived(&mut result, state, self.dialog().await);
+                }
                 result
             }
             Action::SwitchTab(index) => {
@@ -542,6 +584,7 @@ impl LiveBrowser {
         // What the action opened, or left open. Not worth failing a finished
         // action for.
         if !names_dialog
+            && result.get("dialog").is_none()
             && std::time::Instant::now() < budget
             && let Ok(Some(dialog)) = Self::blocking(move || native_input::dialog(pid)).await
         {

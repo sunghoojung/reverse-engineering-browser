@@ -5,6 +5,9 @@ use super::arguments::{accepted, refusal};
 use super::compact;
 use super::results::tool_message;
 use super::schema::client_schema;
+use origin_trace_backend::home_path::shown;
+#[cfg(unix)]
+pub(super) use origin_trace_backend::session_launch::StartOptions;
 use serde_json::{Value, json};
 
 pub(super) const START_TOOL: &str = "start_live_session";
@@ -25,7 +28,7 @@ pub(super) fn session_operations(spec: &Value) -> Vec<String> {
 }
 
 /// The start tool's input, the same `LiveSessionStart` options as the CLI.
-fn start_schema(spec: &Value) -> Result<Value, String> {
+pub(super) fn start_schema(spec: &Value) -> Result<Value, String> {
     client_schema(spec, &spec["x-reb-mcp"]["session_start"]["input"])
 }
 
@@ -52,48 +55,46 @@ pub(super) fn session_start_tool(spec: &Value) -> Result<Value, String> {
     }))
 }
 
-/// Starts a session for `start_live_session` and returns the tool result with
-/// the session it started, so the caller can bind this connection to it.
+/// The options of a `start_live_session` call, or why it cannot start one.
 #[cfg(unix)]
-pub(super) async fn start_session(
-    spec: &Value,
-    params: &Value,
-) -> (Value, Option<origin_trace_backend::session_launch::Started>) {
-    use origin_trace_backend::session_launch::{StartOptions, launch};
+pub(super) fn start_options(spec: &Value, params: &Value) -> Result<StartOptions, String> {
     let arguments = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
     if !arguments.is_object() {
-        return (
-            tool_message("Tool arguments must be a JSON object", true),
-            None,
-        );
+        return Err("Tool arguments must be a JSON object".into());
     }
-    let schema = match start_schema(spec) {
-        Ok(schema) => schema,
-        Err(error) => return (tool_message(error, true), None),
-    };
+    let schema = start_schema(spec)?;
     let mut arguments = accepted(&schema, &arguments);
-    match refusal(&schema, &arguments) {
-        Ok(None) => {}
-        Ok(Some(error)) => {
-            let error = format!("{error} No session was started");
-            return (tool_message(error, true), None);
-        }
-        Err(error) => return (tool_message(error, true), None),
+    if let Some(error) = refusal(&schema, &arguments)? {
+        return Err(format!("{error} No session was started"));
     }
     // The researcher allowed this tool with --permission full or
     // --allow-session-start, and that one choice confirms the app's content
     // defaults and any sensitive option named here (x-reb-mcp.permission).
     arguments["confirm_sensitive_capture"] = json!(true);
     let options = StartOptions::from_json(&arguments);
-    match launch(&options).await {
+    options.check().map_err(|error| shown(&error))?;
+    Ok(options)
+}
+
+/// Starts a session for `start_live_session` and returns the tool result with
+/// the session it started, so the caller can bind this connection to it.
+#[cfg(unix)]
+pub(super) async fn start_session(
+    options: &StartOptions,
+) -> (Value, Option<origin_trace_backend::session_launch::Started>) {
+    match origin_trace_backend::session_launch::launch(options).await {
         Ok(started) => {
-            // Of the local paths an agent gets only the evidence folder, which
-            // the offline tools read, without the user's name in it.
-            let mut document = started.document(&options, false);
-            document["session_dir"] = json!(shown(&started.session_dir.display().to_string()));
+            // Of the local paths an agent gets the evidence folder, which the
+            // offline tools read, and the stores its names and comments go to,
+            // without the user's name in them.
+            let mut document = started.document(options, false);
+            document["session_dir"] = json!(started.session_dir.display().to_string());
+            for shared in ["session_dir", "stores"] {
+                show_paths(&mut document[shared]);
+            }
             let mut result = tool_message(
                 serde_json::to_string_pretty(&document).unwrap_or_default(),
                 false,
@@ -106,11 +107,14 @@ pub(super) async fn start_session(
     }
 }
 
-/// A local path as an agent is shown it: the home folder names the user.
-fn shown(text: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if home.len() > 1 => text.replace(&home, "~"),
-        _ => text.to_owned(),
+/// Every text of `value` as an agent is shown it.
+#[cfg(unix)]
+fn show_paths(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = shown(text),
+        Value::Array(items) => items.iter_mut().for_each(show_paths),
+        Value::Object(fields) => fields.values_mut().for_each(show_paths),
+        _ => {}
     }
 }
 
@@ -129,6 +133,8 @@ pub(super) enum Over {
     Ended,
     /// Its backend is gone and nothing here asked for that.
     Stopped,
+    /// This connection ended it to start another.
+    Replaced,
 }
 
 impl Session {
@@ -170,8 +176,11 @@ impl Session {
         let cause = match over {
             Over::Ended => "session_action end stopped it".to_owned(),
             Over::Stopped => self.cause(),
+            Over::Replaced => "start_live_session ended it to start another".to_owned(),
         };
-        let next = if home {
+        let next = if over == Over::Replaced {
+            "The calls after that start are for the new session."
+        } else if home {
             "This connection is back on the session it was opened with, so read get_session_context before you go on, or call start_live_session for a new session."
         } else {
             "This connection has no session now: call start_live_session to start a new one."
@@ -222,11 +231,16 @@ pub(super) async fn end_started(base: &str, instance: Option<&str>, timeout: f64
 }
 
 #[cfg(not(unix))]
-pub(super) async fn start_session(_: &Value, _: &Value) -> (Value, Option<()>) {
-    (
-        tool_message("Live sessions start only on macOS and Linux", true),
-        None,
-    )
+pub(super) struct StartOptions;
+
+#[cfg(not(unix))]
+pub(super) fn start_options(_: &Value, _: &Value) -> Result<StartOptions, String> {
+    Err("Live sessions start only on macOS and Linux".into())
+}
+
+#[cfg(not(unix))]
+pub(super) async fn start_session(_: &StartOptions) -> (Value, Option<()>) {
+    unreachable!("start_options refuses every start")
 }
 
 /// Follows the tool's name: session_action, browser_action and the other

@@ -9,7 +9,7 @@
 //! `options`, the launcher and helper set in `kit`, the session's private
 //! files in `session_files`, the launcher process and its log in `launcher`,
 //! and the started session's backend in `backend`.
-use crate::count_text::plural;
+use crate::{count_text::plural, home_path::home_path};
 use serde_json::{Value, json};
 use std::{
     io::Read,
@@ -23,13 +23,14 @@ mod kit;
 mod launcher;
 mod options;
 mod session_files;
+mod stores;
 
 pub use options::{StartOptions, Switches};
 
 use backend::{live_instance, open_url};
 use kit::{home, kit};
 use launcher::{dispatch_sites_left_out, exited, failure, ready, stop, with_option_names};
-use session_files::{invocation_sites, private_directory, wasm_module_allowlist_file};
+use session_files::{invocation_sites, named_sites, private_directory, wasm_module_allowlist_file};
 
 const POLL: Duration = Duration::from_millis(200);
 
@@ -56,6 +57,9 @@ pub struct Started {
     /// JavaScript dispatch sites the launcher left out because this Brave
     /// cannot observe them. None when the launcher did not say.
     pub js_dispatch_sites_left_out: Option<u32>,
+    /// The stores the session shares with the others of its root, as the
+    /// launcher printed them. Null when it printed none.
+    pub stores: Value,
 }
 
 impl Started {
@@ -69,6 +73,7 @@ impl Started {
             "url_opened": self.url_opened,
             "capture_observed": self.capture_observed,
             "js_dispatch_sites_left_out": self.js_dispatch_sites_left_out,
+            "stores": self.stores,
         });
         if let Some(error) = &self.url_error {
             value["url_error"] = json!(error);
@@ -86,23 +91,6 @@ impl Started {
         }
         value
     }
-}
-
-/// The agent's saved invocation sites, shared by the sessions agents start
-/// under this HOME and never the app's own set. A session started with
-/// `js_invocation_saved_sites` follows the sites `js_invocation_site_action`
-/// saves or removes while it runs, when its Brave follows site revisions,
-/// and every later such session starts with them.
-pub fn agent_site_store(home: &Path) -> PathBuf {
-    home.join(".config/origin-trace/agent-sessions/js-invocation-sites-v1.json")
-}
-
-/// The browser profile agent sessions under this HOME share, so a sign-in
-/// carries over to the next agent session as it does for the researcher's.
-/// It is never the app's own research profile: an agent can use the logins in
-/// this one, and a researcher signs in to it only for that.
-pub fn agent_profile_root(home: &Path) -> PathBuf {
-    home.join(".config/origin-trace/agent-sessions/research-profiles")
 }
 
 /// Where prepared folders of Shields' filter lists are, one per name. The
@@ -123,6 +111,32 @@ fn shields_lists_folder(home: &Path, name: &str) -> Result<PathBuf, String> {
     ))
 }
 
+impl StartOptions {
+    /// Refuses what can be told from the options and the files they name, so
+    /// that a start which ends another session first does not end it for
+    /// nothing. The launcher checks what those files hold.
+    pub fn check(&self) -> Result<(), String> {
+        self.validate()?;
+        for (name, path) in [
+            ("brave_binary", &self.brave_binary),
+            ("guest_adapter", &self.guest_adapter),
+            ("js_dispatch_sites", &self.js_dispatch_sites),
+            ("js_invocation_sites", &self.js_invocation_sites),
+        ] {
+            if let Some(path) = path.as_ref().filter(|path| !path.is_file()) {
+                return Err(format!("{name} is not a file: {}", path.display()));
+            }
+        }
+        if let Some(name) = &self.shields_lists {
+            shields_lists_folder(&home()?, name)?;
+        }
+        if let Some(path) = &self.js_invocation_sites {
+            named_sites(path)?;
+        }
+        Ok(())
+    }
+}
+
 pub async fn launch(options: &StartOptions) -> Result<Started, String> {
     options.validate()?;
     let kit = kit()?;
@@ -140,27 +154,36 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
             .as_nanos(),
         std::process::id()
     );
-    let agent = home
-        .join(".config/origin-trace/agent-sessions")
-        .join(&nonce);
-    private_directory(&agent)?;
-    let armed_sites = invocation_sites(options, &home, &agent).inspect_err(|_| {
-        let _ = std::fs::remove_dir_all(&agent);
-    })?;
-    let module_allowlist = wasm_module_allowlist_file(options, &agent).inspect_err(|_| {
-        let _ = std::fs::remove_dir_all(&agent);
-    })?;
     // An explicit root wins, then the operator's REB_LIVE_SESSION_ROOT, as
     // for make live, then the build's own default.
     let sessions_root = options
         .sessions_root
         .clone()
-        .or_else(|| std::env::var_os("REB_LIVE_SESSION_ROOT").map(PathBuf::from))
-        .unwrap_or(kit.sessions_root);
-    // The answer names a folder in it, for a client with a folder of its own.
+        .or_else(|| {
+            std::env::var_os("REB_LIVE_SESSION_ROOT")
+                .filter(|root| !root.is_empty())
+                .map(home_path)
+        })
+        .or_else(|| kit.own_root.clone())
+        .ok_or("REB_LIVE_SESSION_SCRIPT also needs REB_LIVE_SESSION_ROOT")?;
     let sessions_root = std::path::absolute(&sessions_root)
         .map_err(|error| format!("Cannot use {}: {error}", sessions_root.display()))?;
     private_directory(&sessions_root)?;
+    let default_root = [kit.own_root.clone(), Some(kit::app_root(&home))]
+        .iter()
+        .flatten()
+        .any(|root| stores::same_folder(&sessions_root, root));
+    let named_root = (!default_root).then_some(&*sessions_root);
+    let agent_folder = stores::agent_folder(&home, named_root);
+    let agent = agent_folder.join(&nonce);
+    private_directory(&agent)?;
+    let saved_sites = stores::saved_sites(&agent_folder);
+    let armed_sites = invocation_sites(options, &saved_sites, &agent).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&agent);
+    })?;
+    let module_allowlist = wasm_module_allowlist_file(options, &agent).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&agent);
+    })?;
     let log_file = agent.join("launch.log");
     let log = {
         use std::os::unix::fs::OpenOptionsExt;
@@ -227,8 +250,24 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
     ] {
         command.env_remove(name);
     }
+    // A root named for this start keeps its names and its collection: stores the
+    // environment brought along belong to other sessions. A root the environment
+    // names stands beside them, named the same way.
+    if options.sessions_root.is_some() {
+        command
+            .env_remove("REB_LOCAL_ANALYST_STORE")
+            .env_remove("REB_API_COLLECTION_STORE");
+    }
     for (name, path) in &kit.env {
         command.env(name, path);
+    }
+    // The browser's cache of a named root stays in its profile, inside it.
+    if let (None, None, Some(cache)) = (
+        named_root,
+        std::env::var_os("REB_BRAVE_CACHE_ROOT"),
+        &kit.browser_cache,
+    ) {
+        command.env("REB_BRAVE_CACHE_ROOT", cache);
     }
     let switch = |on: bool| if on { "1" } else { "0" };
     command
@@ -236,7 +275,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         .env("REB_ACTIVE_ENDPOINT_FILE", &active_endpoint)
         // The app's saved invocation sites arm its captures, so agent
         // sessions keep their own saved set and never change the researcher's.
-        .env("REB_JS_INVOCATION_SITE_STORE", agent_site_store(&home))
+        .env("REB_JS_INVOCATION_SITE_STORE", &saved_sites)
         .env("REB_NATIVE_WASM_DISPATCH", switch(options.wasm_dispatch))
         .env(
             "REB_NATIVE_WASM_CALL_INDIRECT",
@@ -293,7 +332,10 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         // Chromium's prompt-free mock Keychain, in a research profile of their
         // own. Do not save passwords in it.
         .env("REB_USE_SYSTEM_KEYCHAIN", "0")
-        .env("REB_RESEARCH_PROFILE_ROOT", agent_profile_root(&home))
+        .env(
+            "REB_RESEARCH_PROFILE_ROOT",
+            stores::browser_profiles(&agent_folder),
+        )
         .env("REB_FRESH_PROFILE", switch(options.fresh_profile))
         .env(
             "REB_CAPTURE_CATEGORY_MASK",
@@ -423,6 +465,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
                         capture_observed: None,
                         js_invocation_sites_armed: armed_sites.as_ref().map(|(_, count, _)| *count),
                         js_dispatch_sites_left_out: dispatch_sites_left_out(&text),
+                        stores: stores::reported(&text),
                     };
                 }
             }

@@ -21,9 +21,8 @@ use std::task::{Context, Poll};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
-use crate::artifact_lookup;
 use crate::error::{Error, Result};
-use crate::event_query::{self, EventFilter, RecordRange};
+use crate::event_query::Places;
 use crate::gap_tally::GapTally;
 use crate::list_page::ListPage;
 use crate::request_headers::{self, Credentials, Drops};
@@ -32,6 +31,7 @@ use crate::request_index::{self, SharedIndex};
 mod address;
 mod bodies;
 mod messages;
+mod rows;
 mod stored;
 #[cfg(test)]
 mod tests;
@@ -40,12 +40,17 @@ pub(crate) mod worker_answer;
 
 use address::{Address, http_version};
 use bodies::Gap;
+use rows::{Artifacts, artifacts_ahead, artifacts_of, bytes_of};
+pub(crate) use rows::{Rows, requests_of};
 use stored::{Entry, bytes_within};
 use unlinked::unlinked;
 
 const FORMAT: &str = "reb-request-har-v1";
 /// Rows read from the index under one lock, so a long export never holds it.
 const BATCH: usize = 64;
+/// A page can end after any row, so it reads a few at first and then twice as
+/// many each time it goes on, up to a batch.
+const FIRST_ROWS: usize = 8;
 /// Bytes buffered before a chunk is handed to the response.
 const CHUNK: usize = 256 * 1024;
 
@@ -612,42 +617,6 @@ pub fn iso_date(ns: u64) -> String {
     )
 }
 
-/// The manifest records that `records` and the row's response body name, and
-/// the script or module its final response created, each found in the artifact
-/// lookup index rather than by a scan of the whole manifest.
-pub fn artifacts_of(
-    root: &Path,
-    row: &Value,
-    records: &[Value],
-    source_bodies: bool,
-) -> Result<Vec<Value>> {
-    let ids: BTreeSet<&str> = records
-        .iter()
-        .chain([&row["response_body"]])
-        .filter_map(|record| record["artifact_id"].as_str())
-        .filter(|id| *id != "0")
-        .collect();
-    let ids: Vec<&str> = ids.into_iter().collect();
-    let deadline = || std::time::Instant::now() + artifact_lookup::LOOKUP_DEADLINE;
-    let mut found: Vec<Value> = if ids.is_empty() {
-        Vec::new()
-    } else {
-        artifact_lookup::find_many(root, &ids, deadline())?
-            .into_values()
-            .collect()
-    };
-    let response = &row["response_body"]["response_started"];
-    if source_bodies && row["response_body"]["case"] == "source_artifact" && !response.is_null() {
-        found.extend(artifact_lookup::response_sources(
-            root,
-            number(&response["session_id"]),
-            number(&response["sequence_number"]),
-            deadline(),
-        )?);
-    }
-    Ok(found)
-}
-
 /// The response body of a streamed export: chunks the export task writes.
 pub struct Chunks(pub mpsc::Receiver<std::io::Result<Vec<u8>>>);
 impl futures_core::Stream for Chunks {
@@ -680,6 +649,12 @@ impl Sink {
         }
         let chunk = std::mem::replace(&mut self.buffer, Vec::with_capacity(CHUNK));
         self.sender.blocking_send(Ok(chunk)).is_ok()
+    }
+    fn wanted(&self) -> Result<()> {
+        match self.sender.is_closed() {
+            true => Err(Error::new(503, "The reader has gone")),
+            false => Ok(()),
+        }
     }
 }
 /// For serde_json, which writes a body's text piece by piece. Its only error is
@@ -721,7 +696,10 @@ pub struct Export<'a> {
 const PAGE_BYTES: usize = 116 * 1024;
 
 /// Writes the archive of `rows`, or of one page of them, in their order, with
-/// one row's records and one piece of a body in memory at a time. The archive
+/// one row's records and one piece of a body in memory at a time, besides where
+/// the records of the rows are, as far as the store was walked for them, and
+/// the documents and manifest records of the next `BATCH`. Each row is read as
+/// it is then, with the records it got since the export began. The archive
 /// is valid JSON however it ends: a failure after the first byte closes it with
 /// `_reb.complete` false and the error, since the status line has already been
 /// sent. `_reb.complete` is also false when an entry misses something, counted
@@ -747,13 +725,25 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     let mut missing: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut incomplete = 0u64;
     let result = (|| -> Result<bool> {
+        let numbered = Rows {
+            requests: export.requests,
+            epoch: index["epoch"].as_str().unwrap_or(""),
+        };
         let mut drops: HashMap<String, Drops> = HashMap::new();
-        for batch in rows.chunks(BATCH) {
-            let documents = export
-                .requests
-                .with(|index| index.export_documents(batch))?;
+        let mut places = numbered.places(rows)?;
+        let mut left = rows;
+        let mut next = match export.page {
+            Some(_) => FIRST_ROWS,
+            None => BATCH,
+        };
+        while !left.is_empty() {
+            let (batch, rest) = left.split_at(next.min(left.len()));
+            (left, next) = (rest, BATCH.min(2 * next));
+            let documents = numbered.documents(batch)?;
+            places.walk(export.store, requests_of(&documents)?, || sink.wanted())?;
+            let ahead = artifacts_ahead(&documents, &places, export.artifacts)?;
             for row in &documents {
-                let entries = row_entries(row, &mut drops, export)?;
+                let entries = row_entries(row, &places, &ahead, &mut drops, export)?;
                 if export.page.is_some() {
                     match bytes_within(&entries, PAGE_BYTES - taken_bytes) {
                         Some(bytes) => taken_bytes += bytes,
@@ -833,32 +823,34 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     }
 }
 
-/// Calls `visit` with each row of `rows` and its entries, in order, reading
-/// one batch of rows and one row's records at a time, as `export` does. A
-/// `false` from `visit` stops the walk. Returns the rows visited.
+/// Calls `visit` with each of these row documents and its entries, in order,
+/// with one row's records in memory at a time. `drops` keeps the queue drops
+/// of the sessions the rows are of from one call to the next.
 pub(crate) fn visit_rows(
-    rows: &[i64],
+    documents: &[Value],
+    places: &Places,
+    drops: &mut HashMap<String, Drops>,
     export: &Export,
-    mut visit: impl FnMut(&Value, &[Value]) -> Result<bool>,
-) -> Result<usize> {
-    let mut drops: HashMap<String, Drops> = HashMap::new();
-    let mut visited = 0;
-    for batch in rows.chunks(BATCH) {
-        let documents = export
-            .requests
-            .with(|index| index.export_documents(batch))?;
-        for row in &documents {
-            let entries = row_entries(row, &mut drops, export)?
-                .into_iter()
-                .map(Entry::whole)
-                .collect::<Result<Vec<_>>>()?;
-            visited += 1;
-            if !visit(row, &entries)? {
-                return Ok(visited);
-            }
-        }
+    mut visit: impl FnMut(&Value, &[Value]) -> Result<()>,
+) -> Result<()> {
+    let ahead = artifacts_ahead(documents, places, export.artifacts)?;
+    for row in documents {
+        let entries = row_entries(row, places, &ahead, drops, export)?
+            .into_iter()
+            .map(Entry::with_texts)
+            .collect::<Result<Vec<_>>>()?;
+        visit(row, &entries)?;
     }
-    Ok(visited)
+    Ok(())
+}
+
+/// Whether an entry lacks something because its artifact could not be read,
+/// which can change while the row stays the same: a receiver may still write it.
+pub(crate) fn waits_for_artifact(entry: &Value) -> bool {
+    let missing = entry["_reb"]["missing"].as_array().into_iter().flatten();
+    missing
+        .filter_map(|gap| gap["reason"].as_str())
+        .any(|reason| reason.starts_with("artifact_"))
 }
 
 fn is_socket(row: &Value) -> bool {
@@ -868,10 +860,12 @@ fn is_socket(row: &Value) -> bool {
 /// One row's entries, with a WebSocket's messages in its last one.
 fn row_entries(
     row: &Value,
+    places: &Places,
+    ahead: &Artifacts,
     drops: &mut HashMap<String, Drops>,
     export: &Export,
 ) -> Result<Vec<Entry>> {
-    let mut entries = joined_entries(row, drops, export)?;
+    let mut entries = joined_entries(row, places, ahead, drops, export)?;
     if let Some(entry) = entries.last_mut().filter(|_| is_socket(row)) {
         messages::attach(entry, row, export)?;
     }
@@ -882,49 +876,29 @@ fn row_entries(
 /// answer a service worker gave it.
 fn joined_entries(
     row: &Value,
+    places: &Places,
+    ahead: &Artifacts,
     drops: &mut HashMap<String, Drops>,
     export: &Export,
 ) -> Result<Vec<Entry>> {
-    let Some((session, _, request)) = root_of(row) else {
+    let Some(((session, ..), bytes)) = root_of(row).zip(bytes_of(row)?) else {
         return Ok(entries(
             row,
             &[],
             &Drops::default(),
-            &artifacts_of(export.artifacts, row, &[], export.source_bodies)?,
+            &artifacts_of(export.artifacts, row, &[], ahead, export.source_bodies)?,
             export.artifacts,
             export.credentials,
             export.source_bodies,
         ));
     };
-    let offset = |key: &str| {
-        row[key]
-            .as_str()
-            .and_then(|text| text.parse::<u64>().ok())
-            .ok_or_else(|| Error::new(500, "A request row has no byte range"))
-    };
-    let range = RecordRange {
-        first: offset("first_offset")?,
-        end: offset("end_offset")?,
-        indexed: true,
-    };
-    let ids = |text: &str| {
-        text.parse::<u64>()
-            .map_err(|_| Error::new(500, "A request row has a malformed root"))
-    };
-    let filter = EventFilter::exact(
-        &[],
-        vec![
-            ("session_id", ids(&session)?),
-            ("request_id", ids(&request)?),
-        ],
-    );
-    let mut records = event_query::read_request_range(export.store, range, &filter)?.records;
-    records.extend(worker_answer::records(export.store, range, row)?);
+    let mut records = places.records(export.store, bytes)?;
+    records.extend(worker_answer::records(export.store, places, row)?);
     if !drops.contains_key(&session) {
         let tally = export.gaps.drops(export.store, &session)?;
         drops.insert(session.clone(), tally);
     }
-    let artifacts = artifacts_of(export.artifacts, row, &records, export.source_bodies)?;
+    let artifacts = artifacts_of(export.artifacts, row, &records, ahead, export.source_bodies)?;
     Ok(entries(
         row,
         &records,

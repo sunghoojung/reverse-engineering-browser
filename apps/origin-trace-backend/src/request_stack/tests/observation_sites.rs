@@ -245,8 +245,11 @@ fn observation_sites_resolve_when_the_stack_holds_no_script() {
     std::fs::remove_file(artifacts.join("manifest.jsonl")).unwrap();
     std::fs::create_dir(artifacts.join("manifest.jsonl")).unwrap();
     let mut failed = raw[..2].to_vec();
+    let other = json!({"category": "network", "type": "request_started"});
+    failed.push(other.clone());
     let failing = fresh();
     annotate(&failing, &mut failed, false);
+    assert_eq!(failed[2], other, "an event of another kind stays as it was");
     assert_eq!(
         status(&failed[1]),
         json!({"status": "deferred", "reason": "site_read_failed"})

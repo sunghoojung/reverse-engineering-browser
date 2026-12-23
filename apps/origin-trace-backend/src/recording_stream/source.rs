@@ -636,6 +636,24 @@ impl Recording {
             .collect()
     }
 
+    /// Folders the recorder made in advance, one for each thread that may still
+    /// start: while it runs, a folder without a word that its manifest does not
+    /// list is no stream yet. One a finished recording still has is unlisted.
+    pub fn waiting(&self) -> Result<Vec<u64>> {
+        if self.manifest_error.is_some() || self.manifest.as_ref().is_some_and(|m| m.closed) {
+            return Ok(Vec::new());
+        }
+        let mut waiting = Vec::new();
+        for number in &self.folders {
+            let listed = self.manifest.as_ref().and_then(|m| m.stream(*number));
+            let empty = |chunk: &ChunkMeta| chunk.words == 0 && chunk.damage.is_none();
+            if listed.is_none() && self.files(*number)?.chunks().iter().all(empty) {
+                waiting.push(*number);
+            }
+        }
+        Ok(waiting)
+    }
+
     pub fn files(&self, stream: u64) -> Result<StreamFiles> {
         let files = StreamFiles::open(&self.dir.join("streams").join(stream.to_string()))?;
         files.set_state(self.manifest.as_ref(), stream);

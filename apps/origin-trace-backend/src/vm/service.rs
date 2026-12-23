@@ -15,7 +15,7 @@
 //! earlier state, and only without one the caller is told how far the run is.
 use super::{Kept, Progress, analyze_again, capture_mode, document::Analysis};
 use crate::{
-    error::{Code, Error, Result},
+    error::{Error, Result},
     evidence,
     file_stamp::Stamp,
     validation::now_ms,
@@ -285,7 +285,7 @@ impl Drop for Service {
 }
 
 fn closed() -> Error {
-    Error::new(503, "The backend is stopping").with_code(Code::DependencyUnavailable)
+    Error::session_ended(false)
 }
 
 impl Shared {

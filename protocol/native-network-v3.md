@@ -1086,14 +1086,26 @@ kept with `completion_unobserved`. A body the renderer could make no pipe for is
 A script or a Wasm module waits for that same end, for a renderer closes the
 pipe of an answer that was cut short as it closes that of a whole one. One that
 failed, or whose process ended first, is no source artifact but an
-`artifact_capture_failed` with `body_incomplete`, and one whose end never came
-is marked when the capture ends (`capture_ended_before_acknowledgment`).
+`artifact_capture_failed` with `body_incomplete`. One whose end has not come ten
+seconds after its last byte, or when the session's time is up, is stored as it
+arrived, and its `artifact_captured` has the payload `completion_unobserved` in
+place of `accepted`: nothing says whether the page got all of it. A capture
+stopped by hand has read every end the ring held, and ends the few that still
+wait with `capture_ended_before_acknowledgment`.
+
+The ring and the answers reach the browser apart, so an end can be read before
+its answer. The browser keeps the newest 1,024 ends of a process that found no
+open answer, and an answer takes its own when it arrives. An end that was let go
+for a newer one, or that a full ring refused, leaves `completion_unobserved`.
 
 The browser holds at most 4,096 open answers of one process, so that a renderer
-cannot make it hold more. A body past them is `not_captured_transfer_refused`,
-a script or a module `worker_answer_limit`, and one the renderer could make no
-pipe for `tee_unavailable`; the last two are reasons of
-`artifact_capture_failed`, in every session.
+cannot make it hold more. An answer is open until its last byte arrived and its
+request ended or the ten seconds passed. A body past them is
+`not_captured_transfer_refused`, a script or a module `worker_answer_limit`, and
+one the renderer could make no pipe for `tee_unavailable`; the last two are
+reasons of `artifact_capture_failed`, in every session. An answer that says it
+has no body and brings a pipe is malformed: the browser refuses it whole and
+records nothing of it, so its request counts as one whose answer has no record.
 
 On a `race_network` row the worker's answer decides the response, its MIME type
 and its body, whatever the network attempt got and whichever came last: the
@@ -1171,9 +1183,12 @@ content, and only to a factory that has an observer. So there are two counts:
   The sink counts these from the request itself: one for the request and one
   for each redirect that needs a preflight by the rule of the network service's
   `NeedsPreflight`, that is for a CORS request to another origin with a method
-  or a header that has to be asked for. This is an upper bound: the browser may
-  still hold an earlier answer (`Access-Control-Max-Age`), which only the
-  network service knows, and sends nothing then.
+  or a header that has to be asked for. A redirect is counted only when the
+  request follows it (redirect mode `follow`). This is an upper bound, for three
+  requests that need a preflight by that rule send none: one whose earlier
+  answer the browser still holds (`Access-Control-Max-Age`), which only the
+  network service knows; one Shields blocks before the network; and one of an
+  extension that has access to the other site of its own.
 
 A request the session leaves out itself (browser-internal traffic, an extension
 worker) is counted once, by its own class, and its preflights are not.
@@ -1237,8 +1252,8 @@ names a refusal with: -30 (`ERR_BLOCKED_BY_CSP`) for `csp` and -20
 (`ERR_BLOCKED_BY_CLIENT`) for the rest. The request index field
 `blocked_reason` is the reason, and null for every other row, so a -20 from an
 extension or the network service does not read as Blink's. Blink itself gives
-the last three and `same_origin_mode` one reason, "origin"; the record tells
-them apart by the test each of them failed. A request of an SVG image whose URL
+`same_origin_mode`, `url_credentials`, `svg_image` and `svg_use_data_url` one
+reason, "origin"; the record tells them apart by the test each of them failed. A request of an SVG image whose URL
 holds a password reads `url_credentials`.
 
 The records are made where Blink refuses. `ResourceFetcher::RequestResource`
@@ -2374,7 +2389,9 @@ mcp` withholds every header value without `--allow-content`
 [What a service worker answered](#what-a-service-worker-answers) has records of
 its own request ID, so a read of the request it answered names it in
 `service_worker_answer`, and a read of that `request_id` has the headers the
-worker gave.
+worker gave. Renderers and the browser count their requests apart: a number the
+browser gave means the browser's request, and one that several renderers gave
+names no answer.
 
 ### Missing final blocks
 
@@ -2614,7 +2631,7 @@ Validation, shared by the C++ core, the Python validator and the backend:
   an innermost frame.
 - From version 3: bytes 80-95 are a valid stack scope, all zero for state 3.
   Byte 96 is zero before version 4 and in every state but 2, where it is at
-  most 3; bytes 97-127 are zero. Earlier versions: bytes 80-127 are zero, and state 6
+  most 4; bytes 97-127 are zero. Earlier versions: bytes 80-127 are zero, and state 6
   does not exist.
 - Bit 0 only with state 1. Version 1: async segments never exceed async
   frames. From version 2: async segments equal async frames plus task

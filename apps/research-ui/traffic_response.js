@@ -449,6 +449,13 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     return event ? decodePayload(event) || 'unknown reason' : null;
   }
 
+  // A service worker's script or module kept though its request reported no end
+  // (protocol/native-network-v3.md "What a service worker answers").
+  function unconfirmed(artifact) {
+    return (getEvents() ?? []).some(event => event.type === 'artifact_captured' && event.artifact_id === artifact.artifact_id &&
+      event.session_id === artifact.session_id && decodePayload(event) === 'completion_unobserved');
+  }
+
   // Past the catalog's cap, or not in it yet: read the artifact by ID.
   function artifactOf(selected, record) {
     const catalog = trafficResponseArtifact(selected, getArtifacts() ?? []);
@@ -631,7 +638,9 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     const {artifact, found} = request ? artifactOf(shownFrom, shownRecord) : {artifact: null, found: null};
     const refusal = artifact ? null : refusalOf(shownFrom) ?? (found?.status === 'refused' ? found.reason || 'unknown reason' : null);
     const view = artifact ? viewOf(artifact) : null;
-    const key = JSON.stringify([request?.id, request?.origin, tab, record, kind, request?.responseStarted?.sequenceNumber, artifact?.artifact_id,
+    const own = artifact && !record && !source;
+    const cut = own && unconfirmed(artifact) ? ' The request reported no end, so the text may be cut short.' : '';
+    const key = JSON.stringify([cut, request?.id, request?.origin, tab, record, kind, request?.responseStarted?.sequenceNumber, artifact?.artifact_id,
       tried.map(entry => [entry.item.artifactId, entry.refused]), source && [source.id, source.found, source.reason, source.body, source.mimeType],
       fetches && [fetches.status, fetches.capped, fetches.searched, fetches.rows.map(row => [row.id, row.responseBodyIndex?.case])],
       refusal, found?.status, view && [view.status, view.received, view.verifying, view.error], body.options, generation]);
@@ -652,8 +661,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
       container.replaceChildren(trafficNode('div', 'exchange-no-selection', 'Select a request to inspect its response.'));
       return;
     }
-    const own = artifact && !record && !source;
-    const rows = [['Capture', own ? 'Retained as a source artifact by this response.' : trafficResponseCapture(request, contentSession()), 'prose'],
+    const rows = [['Capture', own ? `Retained as a source artifact by this response.${cut}` : trafficResponseCapture(request, contentSession()), 'prose'],
       ...trafficResponseRows(record)];
     if (earlier) {
       const after = trafficResponseAfter(earlier, request);

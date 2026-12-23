@@ -1,7 +1,7 @@
 //! The private files a session starts from: its directory, the Wasm module
 //! allowlist Brave reads, and the invocation site file it arms.
 
-use super::{StartOptions, agent_site_store};
+use super::StartOptions;
 use crate::js_invocation_sites;
 use std::path::{Path, PathBuf};
 
@@ -43,20 +43,29 @@ pub(super) fn wasm_module_allowlist_file(
     Ok(Some(path))
 }
 
+/// The sites of the file a start names.
+pub(super) fn named_sites(path: &Path) -> Result<Vec<js_invocation_sites::Site>, String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("js_invocation_sites cannot be read: {error}"))?;
+    let sites = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(js_invocation_sites::parse_sites_file);
+    sites.ok_or_else(|| "js_invocation_sites is not a native-js-invocation-sites-v1 file: canonical JSON naming at least one distinct function-entry site. resolve_js_invocation_site returns exact site entries.".into())
+}
+
 /// The site file this session arms, as a private copy. A named file is armed
 /// as it is for the whole session. The agent sessions' saved set, even an
 /// empty one, starts as that copy and the session's backend then follows the
 /// saved set, rewriting the copy as a slot table the browser applies while
-/// it runs. Returns the copy, how many sites it names, and whether the
+/// it runs. The saved set is `saved_sites`. Returns the copy, how many sites it names, and whether the
 /// session follows the saved set.
 pub(super) fn invocation_sites(
     options: &StartOptions,
-    home: &Path,
+    saved_sites: &Path,
     agent: &Path,
 ) -> Result<Option<(PathBuf, usize, bool)>, String> {
     let sites = if options.js_invocation_saved_sites {
-        let store = agent_site_store(home);
-        let saved = js_invocation_sites::Store::new(store)
+        let saved = js_invocation_sites::Store::new(saved_sites.to_path_buf())
             .load()
             .map_err(|error| {
                 format!(
@@ -66,12 +75,7 @@ pub(super) fn invocation_sites(
             })?;
         saved.into_iter().map(|saved| saved.site).collect()
     } else if let Some(path) = &options.js_invocation_sites {
-        let bytes = std::fs::read(path)
-            .map_err(|error| format!("js_invocation_sites cannot be read: {error}"))?;
-        std::str::from_utf8(&bytes)
-            .ok()
-            .and_then(js_invocation_sites::parse_sites_file)
-            .ok_or("js_invocation_sites is not a native-js-invocation-sites-v1 file: canonical JSON naming at least one distinct function-entry site. resolve_js_invocation_site returns exact site entries.")?
+        named_sites(path)?
     } else {
         return Ok(None);
     };

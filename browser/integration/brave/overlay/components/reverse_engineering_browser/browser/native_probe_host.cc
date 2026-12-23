@@ -1004,12 +1004,11 @@ void NativeProbeHost::CaptureServiceWorkerAnswer(const std::uint64_t session_id,
                                                  const std::uint32_t request_id,
                                                  const std::uint64_t frame_id,
                                                  mojom::NativeServiceWorkerAnswerPtr answer) {
-  answering_request_ = request_id;
-  answered_end_.reset();
   Drain();
-  answering_request_ = 0;
   if (!queue_ || browser_internal_ || IsBrowserInternal() || !session_->IsActive() || !answer ||
       session_id != session_->session_id() || request_id == 0 ||
+      // No renderer of ours sends a body it says is not there.
+      (!answer->has_body && answer->body.is_valid()) ||
       std::ranges::find(excluded_requests_, request_id) != excluded_requests_.end()) {
     return;
   }
@@ -1019,10 +1018,8 @@ void NativeProbeHost::CaptureServiceWorkerAnswer(const std::uint64_t session_id,
   if (!url.SchemeIsHTTPOrHTTPS() && !session_->capture_extension_traffic()) {
     return;
   }
-  auto& network = NativeNetworkCaptureSink::Get();
-  const std::uint32_t process_id = StreamProcessId();
-  network.RecordServiceWorkerAnswer(
-      {.process_id = process_id,
+  NativeNetworkCaptureSink::Get().RecordServiceWorkerAnswer(
+      {.process_id = StreamProcessId(),
        .request_id = request_id,
        .tab_id = FrameTab(CurrentFrameTabs(renderer_process_id_), frame_id),
        .frame_id = frame_id},
@@ -1032,9 +1029,6 @@ void NativeProbeHost::CaptureServiceWorkerAnswer(const std::uint64_t session_id,
        .raw_headers = std::string(answer->raw_headers.begin(), answer->raw_headers.end()),
        .has_body = answer->has_body,
        .body = std::move(answer->body)});
-  if (answered_end_) {
-    network.EndServiceWorkerAnswer(process_id, request_id, *answered_end_);
-  }
 }
 
 void NativeProbeHost::NoteServiceWorkerEnd(const NativeProbeEvent& event) {
@@ -1043,12 +1037,9 @@ void NativeProbeHost::NoteServiceWorkerEnd(const NativeProbeEvent& event) {
       (event.header.flags & static_cast<std::uint16_t>(NativeProbeFlag::kFromServiceWorker)) == 0) {
     return;
   }
-  const auto request_id = static_cast<std::uint32_t>(event.header.request_id);
-  if (answering_request_ != 0 && answering_request_ == request_id) {
-    answered_end_ = event.header.error_code;
-  }
-  NativeNetworkCaptureSink::Get().EndServiceWorkerAnswer(event.header.process_id, request_id,
-                                                         event.header.error_code);
+  NativeNetworkCaptureSink::Get().EndServiceWorkerAnswer(
+      event.header.process_id, static_cast<std::uint32_t>(event.header.request_id),
+      event.header.error_code);
 }
 
 void NativeProbeHost::CaptureGeneratedArtifact(const std::uint16_t kind,

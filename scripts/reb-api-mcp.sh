@@ -119,6 +119,15 @@ Options:
 EOF
 }
 
+# A path as the tools show it: the home folder is ~, which only an unquoted ~
+# of the shell expands.
+home_path() {
+  case "$1" in
+  \~ | \~/*) printf '%s%s' "${HOME:-~}" "${1#\~}" ;;
+  *) printf '%s' "$1" ;;
+  esac
+}
+
 loopback_text_ok() {
   local content=$1
   local port
@@ -194,7 +203,7 @@ resolve_sessions_root() {
     return
   fi
   if [[ -n "${REB_LIVE_SESSION_ROOT:-}" ]]; then
-    printf '%s' "$REB_LIVE_SESSION_ROOT"
+    home_path "$REB_LIVE_SESSION_ROOT"
     return
   fi
   packaged="${HOME:-}/Library/Application Support/Origin Trace/sessions/live"
@@ -598,7 +607,7 @@ parse_args() {
     --endpoint-file)
       [[ $# -ge 2 ]] || die "--endpoint-file needs a path."
       [[ -z "$endpoint_file" ]] || die "Pass --endpoint-file once."
-      endpoint_file=$2
+      endpoint_file=$(home_path "$2")
       shift 2
       ;;
     --require-live)
@@ -608,7 +617,7 @@ parse_args() {
     --session-dir)
       [[ $# -ge 2 ]] || die "--session-dir needs a directory."
       [[ -z "$session_dir" ]] || die "Pass --session-dir once."
-      session_dir=$2
+      session_dir=$(home_path "$2")
       shift 2
       ;;
     --session-id)
@@ -620,7 +629,7 @@ parse_args() {
     --sessions-root)
       [[ $# -ge 2 ]] || die "--sessions-root needs a directory."
       [[ -z "$sessions_root" ]] || die "Pass --sessions-root once."
-      sessions_root=$2
+      sessions_root=$(home_path "$2")
       shift 2
       ;;
     --base-url)

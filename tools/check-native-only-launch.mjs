@@ -519,12 +519,12 @@ ${code}`, 'downloads', session], {encoding:'utf8'});
     assert.equal(JSON.parse(indirect.text).download.default_directory, join(root, 'indirect', 'downloads'));
     // Chromium takes a folder that is not absolute for none, and saves into the
     // user's own Downloads folder.
-    const rootCode = section('live_session_root="${REB_LIVE_SESSION_ROOT:-', 'readonly session_directory=');
+    const rootCode = section('named_path() {', '# What outlives a session belongs');
     for (const [given, wanted] of [['a "quoted" folder', join(root, 'a "quoted" folder')], [root, root],
-      ['', '/repository/build/sessions/live']]) {
+      ['~/kept/', join(root, 'kept')], ['', '/repository/build/sessions/live']]) {
       const result = spawnSync(shell, ['-c', `set -euo pipefail; repository_root=/repository
 ${rootCode}
-printf '%s' "${'${live_session_root}'}"`], {cwd:root, encoding:'utf8', env:{...process.env, REB_LIVE_SESSION_ROOT:given}});
+printf '%s' "${'${live_session_root}'}"`], {cwd:root, encoding:'utf8', env:{...process.env, HOME:root, REB_LIVE_SESSION_ROOT:given}});
       assert.equal(result.stdout, wanted, result.stderr);
     }
     for (const kind of ['research', 'explicit']) {

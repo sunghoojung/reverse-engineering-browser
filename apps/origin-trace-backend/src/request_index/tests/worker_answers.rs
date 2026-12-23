@@ -158,3 +158,105 @@ fn a_service_workers_answer_is_the_response_of_the_row_it_answered() {
         ])
     );
 }
+
+/// Renderers and the browser count their requests apart, so one number can be
+/// several requests: the browser's own is meant, and of others none is chosen.
+#[test]
+fn an_answer_is_named_for_one_request_only() {
+    let context = json!({"browser_context_id_high": "5", "browser_context_id_low": "6"});
+    let link = |process: u64, request: u64, extra: Value| {
+        merge(
+            json!({"initiator_process_id": process, "initiator_request_id": request}),
+            extra,
+        )
+    };
+    let ask = |store: &mut Store, process: u64, request: u64| {
+        let set = json!({"tab_id": 19, "loader_kind": 16, "scheme_class": 2});
+        store.push(process, request, "request_initiated", b"GET made.test", set);
+    };
+    let sent = |store: &mut Store, browser: u64, process: u64, request: u64| {
+        let set = json!({"resource_type": 13, "scheme_class": 2, "loader_kind": 3});
+        let set = link(process, request, merge(context.clone(), set));
+        store.push(7, browser, "request_started", b"GET made.test", set);
+    };
+    let ordinary = |store: &mut Store, browser: u64, process: u64, request: u64| {
+        ask(store, process, request);
+        sent(store, browser, process, request);
+        let set = link(
+            process,
+            request,
+            merge(context.clone(), json!({"status_code": 200})),
+        );
+        store.push(7, browser, "response_started", b"text/plain", set.clone());
+        store.push(7, browser, "request_completed", b"completed", set);
+    };
+    let answered = |store: &mut Store, number: u64, process: u64, request: u64| {
+        let set = json!({"status_code": 200, "flags": 4});
+        let answer = link(process, request, set.clone());
+        store.push(
+            7,
+            ANSWER + number,
+            "response_started",
+            b"text/plain",
+            answer,
+        );
+        store.push(process, request, "request_completed", b"completed", set);
+    };
+    let of = |fill: &dyn Fn(&mut Store), request: &str| {
+        let (_root, mut index) = stopped::store(fill);
+        index.service_worker_answer("1", request).unwrap()
+    };
+    let first = Some((7, (ANSWER + 1).to_string()));
+
+    // A race the worker won is the browser's request 30 and renderer 9's 44.
+    let race = |store: &mut Store| {
+        ask(store, 9, 44);
+        sent(store, 30, 9, 44);
+        answered(store, 1, 9, 44);
+    };
+    assert_eq!(of(&race, "44"), first);
+    assert_eq!(of(&race, "30"), first);
+    assert_eq!(of(&race, &(ANSWER + 1).to_string()), None);
+    // The browser's own request 44 is another one, which no worker answered.
+    let beside = |store: &mut Store| {
+        race(store);
+        ordinary(store, 44, 9, 45);
+    };
+    assert_eq!(of(&beside, "44"), None);
+    assert_eq!(of(&beside, "30"), first);
+    // Two renderers have a request 44, and a worker answered one of them or both.
+    let one = |store: &mut Store| {
+        ask(store, 9, 44);
+        answered(store, 1, 9, 44);
+        ordinary(store, 60, 12, 44);
+    };
+    assert_eq!(of(&one, "44"), None);
+    let both = |store: &mut Store| {
+        ask(store, 9, 44);
+        answered(store, 1, 9, 44);
+        ask(store, 12, 44);
+        answered(store, 2, 12, 44);
+    };
+    assert_eq!(of(&both, "44"), None);
+}
+
+/// An export walks the store once for many rows, so it has to know beforehand
+/// which records a row has under the answer's number.
+#[test]
+fn an_export_looks_for_the_answer_with_its_request() {
+    let (_root, mut index) = stopped::store(worker_answers);
+    let query = RequestQuery::parse_export(&Query::new(""), "", &[]).unwrap();
+    let (rows, read) = index.export_rows(&query).unwrap();
+    let epoch = read["epoch"].as_str().unwrap();
+    for (row, asked) in rows.iter().zip([1, 2, 3, 4]) {
+        let found = index.export_requests(epoch, &[*row]).unwrap();
+        let ids: Vec<u64> = found.iter().map(|of| of.request).collect();
+        // The row the race made has the browser's number of the attempt.
+        let root = if asked == 4 { 1260 } else { asked };
+        assert_eq!(ids, [root, ANSWER + asked]);
+        assert_eq!(
+            (found[0].first, found[0].end),
+            (found[1].first, found[1].end)
+        );
+    }
+}

@@ -21,14 +21,39 @@ if [[ -z "${session_id}" || "${session_id}" == 0 ]]; then
   session_id=1
 fi
 readonly session_id
-live_session_root="${REB_LIVE_SESSION_ROOT:-${repository_root}/build/sessions/live}"
-# Every path below is handed to another process or written into a file, and
-# Chromium takes a download folder that is not absolute for none at all: it then
-# saves into the user's own Downloads folder.
-if [[ "${live_session_root}" != /* ]]; then
-  live_session_root="${PWD}/${live_session_root}"
-fi
+# A path the environment names, whole: a settings file has no shell to expand
+# ~, and the window this session opens has another working directory. Chromium
+# takes a download folder that is not absolute for none at all, and saves into
+# the user's own Downloads folder.
+named_path() {
+  local path="$1"
+  case "${path}" in
+    \~ | \~/*) path="${HOME:?HOME is required}${path#\~}" ;;
+  esac
+  [[ "${path}" == /* ]] || path="${PWD}/${path}"
+  printf '%s' "${path}"
+}
+live_session_root="$(named_path "${REB_LIVE_SESSION_ROOT:-${repository_root}/build/sessions/live}")"
+while [[ "${live_session_root}" == ?*/ ]]; do live_session_root="${live_session_root%/}"; done
 readonly live_session_root
+# What outlives a session belongs to its session root: names, comments and
+# notes, the saved API collection, the saved invocation sites and the research
+# profile. The sessions of one root share them, and a session of another root
+# never reads or writes them. The app's own root keeps them in the app's folder
+# and this checkout's default root in build/sessions; any other root holds them
+# itself. A setting that names a store wins
+# (protocol/http-api.md#which-stores-a-session-uses).
+is_session_root() {
+  [[ "${live_session_root}" == "$1" || "${live_session_root}" -ef "$1" ]]
+}
+readonly app_support="${HOME:?HOME is required}/Library/Application Support/Origin Trace"
+if is_session_root "${app_support}/sessions/live"; then
+  readonly root_store_folder="${app_support}"
+elif is_session_root "${repository_root}/build/sessions/live"; then
+  readonly root_store_folder="${repository_root}/build/sessions"
+else
+  readonly root_store_folder="${live_session_root}"
+fi
 readonly session_directory="${live_session_root}/${session_id}"
 readonly store_path="${session_directory}/events.jsonl"
 readonly trace_store_path="${session_directory}/origin-trace.jsonl"
@@ -43,7 +68,7 @@ readonly token_path="${session_directory}/broker.token"
 # empty profile in its session folder instead; REB_BRAVE_PROFILE names an exact
 # profile and wins over both.
 readonly fresh_profile="${REB_FRESH_PROFILE:-0}"
-readonly research_profile_root="${REB_RESEARCH_PROFILE_ROOT:-${live_session_root%/*}/research-profiles}"
+readonly research_profile_root="${REB_RESEARCH_PROFILE_ROOT:-${root_store_folder}/research-profiles}"
 # A folder with the filter lists of Shields for this one session, prepared from
 # an official Brave (docs/development/brave-filter-lists.md). Unset, the session
 # has none. There is no default folder: whether lists are on must follow from how
@@ -138,11 +163,12 @@ readonly localhost_only="${REB_LOCALHOST_ONLY:-0}"
 readonly embedded_session="${REB_EMBEDDED_SESSION:-0}"
 readonly session_handshake="${REB_SESSION_HANDSHAKE:-}"
 readonly session_owner_pid="${REB_SESSION_OWNER_PID:-}"
-readonly api_collection_store="${REB_API_COLLECTION_STORE:-${live_session_root}/../api-collection-v1.json}"
-readonly local_analyst_store="${REB_LOCAL_ANALYST_STORE:-${live_session_root}/../local-analyst-workspace-v1.json}"
+api_collection_store="$(named_path "${REB_API_COLLECTION_STORE:-${root_store_folder}/api-collection-v1.json}")"
+local_analyst_store="$(named_path "${REB_LOCAL_ANALYST_STORE:-${root_store_folder}/local-analyst-workspace-v1.json}")"
 # The saved invocation sites the backend lists and edits. Saving one arms
 # nothing in this session; the app passes the set to its next capture.
-readonly js_invocation_site_store="${REB_JS_INVOCATION_SITE_STORE:-${live_session_root}/../js-invocation-sites-v1.json}"
+js_invocation_site_store="$(named_path "${REB_JS_INVOCATION_SITE_STORE:-${root_store_folder}/js-invocation-sites-v1.json}")"
+readonly api_collection_store local_analyst_store js_invocation_site_store
 readonly active_endpoint_file="${REB_ACTIVE_ENDPOINT_FILE:-${HOME:?HOME is required}/.config/origin-trace/reb-api.endpoint}"
 
 # One category mask grammar, shared with LiveSessionCoordinator.categoryMask in

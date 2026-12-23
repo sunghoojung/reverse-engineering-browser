@@ -350,28 +350,18 @@ pub(crate) fn test_names(modules: Value) -> Names {
 pub fn annotate_request_stack(document: &mut Value, names: &Names) {
     let mut joined = 0usize;
     if !names.is_empty() {
-        let mut mark = |frames: Option<&mut Vec<Value>>| {
-            for frame in frames.into_iter().flatten() {
-                let name = frame["module_sha256"].as_str().and_then(|sha| {
-                    frame["function_index"]
-                        .as_u64()
-                        .and_then(|index| u32::try_from(index).ok())
-                        .and_then(|index| names.function(sha, index))
-                });
-                if let Some(name) = name.map(str::to_owned) {
-                    frame["analyst_name"] = json!(name);
-                    joined += 1;
-                }
+        crate::request_stack::each_frame(document, |frame| {
+            let name = frame["module_sha256"].as_str().and_then(|sha| {
+                frame["function_index"]
+                    .as_u64()
+                    .and_then(|index| u32::try_from(index).ok())
+                    .and_then(|index| names.function(sha, index))
+            });
+            if let Some(name) = name.map(str::to_owned) {
+                frame["analyst_name"] = json!(name);
+                joined += 1;
             }
-        };
-        mark(document["frames"].as_array_mut());
-        for segment in document["task_segments"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-        {
-            mark(segment["frames"].as_array_mut());
-        }
+        });
     }
     document["analyst_names"] = names.summary(joined);
 }

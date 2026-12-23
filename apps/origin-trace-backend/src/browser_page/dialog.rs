@@ -417,11 +417,12 @@ pub fn lies_on<N: Node>(
 /// cancelling one, and two lines of text.
 fn app_alert<N: Node>(window: &N) -> Dialog<N> {
     let parts = parts(window);
-    let (message, message_cut) = native_input::clean_text(&parts.texts.join(" "), MESSAGE_CHARS);
     match (window.default_button(), window.cancel_button()) {
         (Some(accept), Some(dismiss))
             if parts.buttons.len() == 2 && parts.texts.len() == 2 && parts.fields.is_empty() =>
         {
+            let (message, message_cut) =
+                native_input::clean_text(&parts.texts.join(" "), MESSAGE_CHARS);
             Dialog {
                 kind: DialogKind::BeforeUnload,
                 own: None,

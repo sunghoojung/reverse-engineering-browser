@@ -492,3 +492,98 @@ fn a_history_command_says_what_followed_it() {
         assert!(reason.contains(said), "{action}: {reason}");
     }
 }
+
+/// A reload is answered with what became of its page, and the page from before
+/// is not taken for it while the server has not answered.
+#[test]
+fn a_history_command_says_what_the_page_it_went_to_shows() {
+    let page = |url: &str, state| Sight {
+        state,
+        url: (!url.is_empty()).then(|| url.to_owned()),
+        loaded: (!url.is_empty()).then_some(state == PageState::Loaded),
+    };
+    let old = page("https://demo.example/", PageState::Loaded);
+    let loading = page("https://demo.example/", PageState::Loading);
+    let other = page("https://demo.example/2", PageState::Loaded);
+    let crashed = page("", PageState::Crashed);
+    let refused = page("", PageState::NetworkError);
+    use PageState::{Crashed, Loaded, NetworkError};
+    for (name, before, seen, expected) in [
+        (
+            "loads again",
+            &old,
+            vec![(&old, false), (&loading, false), (&old, false)],
+            Some(Loaded),
+        ),
+        (
+            "loads too fast to be seen",
+            &old,
+            vec![(&old, false), (&old, true)],
+            Some(Loaded),
+        ),
+        (
+            "comes from memory",
+            &old,
+            vec![(&other, true)],
+            Some(Loaded),
+        ),
+        (
+            "dies on the page",
+            &old,
+            vec![(&old, false), (&crashed, false)],
+            Some(Crashed),
+        ),
+        (
+            "its server is gone",
+            &old,
+            vec![(&old, false), (&refused, true)],
+            Some(NetworkError),
+        ),
+        (
+            "waits for its server on a crashed tab",
+            &crashed,
+            vec![(&crashed, false), (&crashed, false)],
+            None,
+        ),
+        (
+            "dies again",
+            &crashed,
+            vec![(&crashed, false), (&crashed, true)],
+            Some(Crashed),
+        ),
+        ("is slow", &old, vec![(&old, false), (&loading, true)], None),
+    ] {
+        let mut arriving = Arriving::after(Some(before.clone()));
+        let last = seen.len() - 1;
+        for (at, (now, answered)) in seen.into_iter().enumerate() {
+            let state = arriving.see(now, answered);
+            assert_eq!(state, expected.filter(|_| at == last), "{name}: {at}");
+        }
+    }
+    // A dialog a page opens before it shows anything looks like a crash.
+    let alert = || Some(json!({"kind": "alert", "title": "demo.example says"}));
+    for (state, dialog, ok, shown, said) in [
+        (Loaded, None, true, "loaded", ""),
+        (PageState::Loading, None, true, "loading", ""),
+        (Crashed, None, false, "crashed", "crashed"),
+        (
+            NetworkError,
+            None,
+            false,
+            "network_error",
+            "could not open its address",
+        ),
+        (Crashed, alert(), true, "loading", "answer_dialog"),
+        (Loaded, alert(), true, "loaded", "answer_dialog"),
+    ] {
+        let mut result = json!({"ok": true, "action": "reload", "pressed": true});
+        note_followed(&mut result, Some(&old), Followed::Navigation);
+        note_arrived(&mut result, state, dialog.clone());
+        assert_eq!(result["ok"], ok, "{result}");
+        assert_eq!(result["page_state"], shown);
+        assert_eq!(result.get("dialog"), dialog.as_ref());
+        assert!(result["note"].as_str().unwrap_or("").contains(said));
+        result["events_after"] = json!("7");
+        crate::validation::schema("BrowserActionResult", &result, 500).unwrap();
+    }
+}

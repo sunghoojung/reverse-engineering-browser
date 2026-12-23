@@ -288,6 +288,7 @@ fn live_refusal(base: &str, value: &Value) -> Option<LiveRefusal> {
     })
 }
 
+#[derive(Clone)]
 pub(super) struct McpEndpointGuard {
     pub(super) endpoint_file: Option<PathBuf>,
     pub(super) require_live: bool,

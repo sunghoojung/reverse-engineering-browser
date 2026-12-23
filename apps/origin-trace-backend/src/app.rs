@@ -327,7 +327,7 @@ pub struct App {
     package_io: Arc<Semaphore>,
     /// Streamed request exports, which run for as long as their client reads.
     exports: Arc<Semaphore>,
-    backend_maps: backend_maps::BackendMaps,
+    backend_maps: std::sync::Mutex<backend_maps::BackendMaps>,
     /// The one VM analysis of the stores, on a thread of its own.
     vm_analysis: crate::vm::service::Service,
     /// Cursors of the current cross-reference selection; one entry only.
@@ -359,6 +359,7 @@ pub struct App {
     /// Bounds concurrent reads that wait on the server, `/api/events/wait`
     /// and `/api/requests` with `wait_ms`; a full pool refuses.
     waiters: Arc<Semaphore>,
+    closing: Closing,
     live_browser: LiveBrowser,
     invocation_sites: Arc<js_invocation_sites::Store>,
     invocation_session: Arc<js_invocation_sites::Session>,
@@ -372,8 +373,34 @@ const EXPORT_PLACES: usize = 2;
 /// How often, and for how long at a time, the background indexer folds.
 const INDEX_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Set once this backend ends.
+struct Closing(tokio::sync::watch::Sender<bool>);
+impl Default for Closing {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(false))
+    }
+}
+impl Closing {
+    /// How long a call that does work still has to answer.
+    const LAST_ANSWERS: Duration = Duration::from_millis(1500);
+
+    /// Returns when a call has to give up: at once for one that `waits`.
+    async fn over(&self, waits: bool) {
+        let mut closing = self.0.subscribe();
+        // The sender lives as long as this value, so this ends only when set.
+        let _ = closing.wait_for(|closing| *closing).await;
+        if !waits {
+            tokio::time::sleep(Self::LAST_ANSWERS).await;
+        }
+    }
+}
+
 impl App {
+    /// Ends what runs here. A read that waits is answered first, with the end
+    /// of its session: the listener stays until every call is answered, and a
+    /// wait of a minute kept it until the launcher killed this process.
     pub async fn stop(&self) {
+        self.closing.0.send_replace(true);
         self.analyst.stop();
         self.vm_analysis.close();
         self.native_console.stop().await;
@@ -465,7 +492,7 @@ impl App {
             api_calls: Arc::default(),
             package_io: Arc::new(Semaphore::new(2)),
             exports: Arc::new(Semaphore::new(EXPORT_PLACES)),
-            backend_maps: backend_maps::BackendMaps::default(),
+            backend_maps: Default::default(),
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),
@@ -474,6 +501,7 @@ impl App {
             events: Arc::new(Mutex::new(event_window::EventWindowCache::default())),
             artifact_lookup: Arc::default(),
             waiters: Arc::new(Semaphore::new(event_query::MAX_WAITERS)),
+            closing: Closing::default(),
         });
         // Every read of an unreadable store fails; the one who started the
         // backend should not have to find that out from the first of them.
@@ -981,8 +1009,10 @@ impl App {
                     Ok(())
                 })
                 .await;
-            // What the analysis worker keeps of the records goes with them.
+            // What the analysis worker and the kept maps say of the records goes
+            // with them.
             self.vm_analysis.reset();
+            self.clear_backend_maps();
             cleared?;
         } else {
             return Err(Error::bad("Capture action is invalid"));

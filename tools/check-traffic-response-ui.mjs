@@ -468,6 +468,21 @@ state.events.push({type: 'artifact_capture_failed', artifact_id: openArtifact.ar
 await show(request(record(openArtifact, {state: 'partial', partialIndex: 1})));
 await until(() => /open at the end/.test(panel.textContent), 'a stored body whose answer came late is shown');
 assert.doesNotMatch(panel.textContent, /did not retain it/);
+// A script a service worker answered, kept without its request's end, says so
+// once its record is read.
+const unended = retain('self.made = 1', 'text/javascript', {kind: 'javascript', sensitive: false});
+await show(request(null));
+assert.match(panel.textContent, /Retained as a source artifact by this response\./);
+assert.doesNotMatch(panel.textContent, /cut short/);
+const acknowledged = {type: 'artifact_captured', artifact_id: unended.artifact_id, session_id: '7', parent_event_id: '30',
+  payload: Buffer.from('accepted').toString('hex')};
+state.events.push(acknowledged);
+await show(request(null));
+assert.doesNotMatch(panel.textContent, /cut short/);
+acknowledged.payload = Buffer.from('completion_unobserved').toString('hex');
+await show(request(null));
+assert.match(panel.textContent, /by this response\. The request reported no end, so the text may be cut short\./);
+state.artifacts.pop();
 await show(request(record({artifact_id: '901', byte_size: 4, sha256: 'b'.repeat(64), mime_type: 'application/json'})));
 assert.match(panel.textContent, /not in the artifact manifest: its acknowledgment is pending/);
 

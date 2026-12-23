@@ -557,18 +557,8 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     {
       return URL(fileURLWithPath: arguments[storeFlag + 1]).standardizedFileURL
     }
-    if let configuredPath = ProcessInfo.processInfo.environment["REB_API_COLLECTION_STORE"],
-      !configuredPath.isEmpty
-    {
-      return URL(fileURLWithPath: configuredPath).standardizedFileURL
-    }
-    let base = FileManager.default.urls(
-      for: .applicationSupportDirectory,
-      in: .userDomainMask
-    ).first ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-      "Library/Application Support"
-    )
-    return base.appendingPathComponent("Origin Trace/api-collection-v1.json")
+    return RecordedSession.apiCollection(
+      environment: ProcessInfo.processInfo.environment, originTrace: originTraceSupportURL())
   }
 
   private func configuredLocalAnalystStore() -> URL {
@@ -578,20 +568,8 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     {
       return URL(fileURLWithPath: arguments[storeFlag + 1]).standardizedFileURL
     }
-    if let configuredPath = ProcessInfo.processInfo.environment["REB_LOCAL_ANALYST_STORE"],
-      !configuredPath.isEmpty
-    {
-      return URL(fileURLWithPath: configuredPath).standardizedFileURL
-    }
-    let base = FileManager.default.urls(
-      for: .applicationSupportDirectory,
-      in: .userDomainMask
-    ).first ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-      "Library/Application Support"
-    )
-    return base.appendingPathComponent(
-      "Origin Trace/local-analyst-workspace-v1.json"
-    )
+    return RecordedSession.localAnalyst(
+      environment: ProcessInfo.processInfo.environment, originTrace: originTraceSupportURL())
   }
 
   private func configuredBrokerSocket() -> URL? {

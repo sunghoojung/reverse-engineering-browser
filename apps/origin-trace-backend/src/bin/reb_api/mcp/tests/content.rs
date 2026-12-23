@@ -19,6 +19,7 @@ async fn browser_page_text_and_screenshots_need_allow_content() {
                 admission: Admission::flags(true, true, allow_content),
                 timeout: 2.0,
                 expected_instance: None,
+                kept: &KEPT,
             },
             &request,
         )
@@ -96,6 +97,7 @@ async fn analyst_runs_that_read_an_artifact_need_allow_content() {
                 admission: Admission::flags(true, false, allow_content),
                 timeout: 2.0,
                 expected_instance: None,
+                kept: &KEPT,
             },
             &request,
         )
@@ -138,6 +140,7 @@ async fn source_format_returns_javascript_and_refuses_bodies() {
                 admission: Admission::flags(true, false, allow_content),
                 timeout: 2.0,
                 expected_instance: None,
+                kept: &KEPT,
             },
             &json!({"name": "get_source_format", "arguments": arguments}),
         )

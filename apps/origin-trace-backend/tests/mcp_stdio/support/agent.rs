@@ -49,7 +49,7 @@ impl AgentFixture {
                 r#"#!/bin/bash
 set -euo pipefail
 mkdir -p "$REB_LIVE_SESSION_ROOT"
-dir="$REB_LIVE_SESSION_ROOT/$((4242 + $(ls "$REB_LIVE_SESSION_ROOT" | wc -l)))"
+dir="$REB_LIVE_SESSION_ROOT/$((4242 + $(ls "$REB_LIVE_SESSION_ROOT" | grep -c '^[0-9]*$' || true)))"
 mkdir -p "$dir/profile" "$dir/artifacts"
 printf '%s\n' "$REB_NATIVE_WASM_DISPATCH $REB_CAPTURE_CATEGORY_MASK $REB_USE_SYSTEM_KEYCHAIN $REB_CONSOLE_DOCUMENT_START $REB_CAPTURE_REQUEST_CONTENT ${{REB_NATIVE_JS_INVOCATION_SITES-unset}} ${{REB_NATIVE_JS_INVOCATION_DIGESTS-unset}}" > "$dir/options"
 printf '%s\n' "${{REB_NATIVE_JS_INVOCATION_IF_SUPPORTED-unset}} ${{REB_JS_INVOCATION_SITE_STORE-unset}}" > "$dir/site-store"
@@ -201,8 +201,10 @@ wait "$backend"
         &self.home
     }
 
+    /// The folder agent sessions share, inside the session root this fixture
+    /// names.
     pub(crate) fn agent_sessions(&self) -> std::path::PathBuf {
-        self.home.join(".config/origin-trace/agent-sessions")
+        self.sessions.join("agent-sessions")
     }
 
     /// The capture browser is closed by hand: its launcher finds it gone and

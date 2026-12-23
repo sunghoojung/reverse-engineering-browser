@@ -183,3 +183,39 @@ fn instructions_name_only_real_tools() {
     );
     assert!(text.contains("get_native_debugger (needs --allow-effects)"));
 }
+
+/// What a complete recording turns on is said in the instructions, in the list
+/// and in the schema, and a start does just that.
+#[cfg(unix)]
+#[test]
+fn the_texts_on_a_complete_recording_say_what_a_start_does() {
+    use origin_trace_backend::session_launch::StartOptions;
+    let start = StartOptions::from_json(
+        &json!({"complete_recording": true, "confirm_sensitive_capture": true}),
+    );
+    start.validate().unwrap();
+    assert!(start.request_content && start.request_stacks);
+    assert!(!start.wasm_dispatch && !start.wasm_call_indirect && !start.wasm_every_record);
+    let text = instructions(Admission::flags(true, true, false));
+    assert!(
+        text.contains(
+            "sets request_content and request_stacks, and it takes no Wasm samples unless"
+        ),
+        "{text}"
+    );
+    let spec = specification().unwrap();
+    let listed = &spec["x-reb-mcp"]["list"]["fields"]["start_live_session"]["complete_recording"];
+    let schema = &spec["components"]["schemas"]["LiveSessionStart"]["properties"];
+    for (text, says) in [
+        (
+            listed,
+            "Turns request_content and request_stacks on and Wasm sampling off",
+        ),
+        (
+            &schema["complete_recording"]["description"],
+            "turns request_content and request_stacks on and arms no Wasm sampling",
+        ),
+    ] {
+        assert!(text.as_str().unwrap().contains(says), "{text}");
+    }
+}

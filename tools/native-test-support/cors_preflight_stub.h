@@ -49,6 +49,7 @@ struct HttpUtil {
 
 namespace network {
 namespace mojom {
+enum class RedirectMode { kFollow = 0, kError = 1, kManual = 2 };
 enum class RequestMode {
   kSameOrigin = 0,
   kNoCors = 1,

@@ -10,6 +10,7 @@ fn cut(document: Value, limit: usize) -> Value {
         limit,
         &CutCall {
             arguments: Some(&arguments),
+            kept: None,
             narrow: String::new(),
             page: None,
         },
@@ -22,7 +23,7 @@ fn whole_part(document: &Value, limit: usize, part: &str) -> Value {
     let mut next = Some(part.to_owned());
     let mut whole = Value::Null;
     while let Some(part) = next {
-        let answer = read_part(document, limit, &part).unwrap();
+        let answer = read_part(document, limit, "", &part).unwrap();
         assert!(compact_len(&answer) <= limit, "{part}");
         assert_eq!(answer["mcp_projection"], "part");
         if let Some(rows) = answer["rows"].as_array() {
@@ -180,21 +181,24 @@ fn the_parts_of_a_cut_answer_restore_the_whole_answer() {
 fn a_part_the_answer_does_not_have_is_refused() {
     let document = json!({"rows": [1, 2, 3], "count": 3});
     assert_eq!(
-        read_part(&document, 4_096, "/rows@1").unwrap()["rows"],
+        read_part(&document, 4_096, "", "/rows@1").unwrap()["rows"],
         json!([2, 3])
     );
     assert_eq!(
-        read_part(&document, 4_096, "/count@0").unwrap()["value"],
+        read_part(&document, 4_096, "", "/count@0").unwrap()["value"],
         json!(3)
     );
     // Without an offset a part is read from its start.
-    assert_eq!(read_part(&document, 4_096, "/rows").unwrap()["total"], 3);
+    assert_eq!(
+        read_part(&document, 4_096, "", "/rows").unwrap()["total"],
+        3
+    );
     for part in ["/gone@0", "/rows@x", "/rows@4", "rows@0"] {
-        assert!(read_part(&document, 4_096, part).is_err(), "{part}");
+        assert!(read_part(&document, 4_096, "", part).is_err(), "{part}");
     }
 }
 
-/// A call with effects is never repeated to read the rest of its answer.
+/// An answer that says work goes on is not read on in parts.
 #[test]
 fn an_answer_that_cannot_be_read_again_names_no_part() {
     let document = json!({"rows": (0..2_000).collect::<Vec<_>>()});
@@ -203,6 +207,7 @@ fn an_answer_that_cannot_be_read_again_names_no_part() {
         4_096,
         &CutCall {
             arguments: None,
+            kept: None,
             narrow: String::new(),
             page: None,
         },
@@ -212,7 +217,7 @@ fn an_answer_that_cannot_be_read_again_names_no_part() {
     assert!(!summary.to_string().contains("\"part\""), "{summary}");
     assert!(summary.get("arguments").is_none());
     let next = summary["next_step"].as_str().unwrap();
-    assert!(next.contains("not repeated"), "{next}");
+    assert!(next.contains("it has no parts"), "{next}");
 }
 
 /// Below content admission a cut answer and its parts hold no source, also on
@@ -241,6 +246,7 @@ async fn cut_answers_and_parts_omit_captured_content() {
             admission: Admission::flags(true, false, false),
             timeout: 5.0,
             expected_instance: None,
+            kept: &KEPT,
         };
         let call = json!({"name": "get_vm_analysis", "arguments": arguments});
         let result = call_tool(&spec, &ops, connection, &call).await;
@@ -301,6 +307,7 @@ async fn a_running_answer_is_returned_without_a_page() {
         admission: Admission::flags(true, false, false),
         timeout: 5.0,
         expected_instance: None,
+        kept: &KEPT,
     };
     let call = json!({"name": "get_vm_analysis", "arguments": {"wait_ms": 0}});
     let result = call_tool(&spec, &ops, connection, &call).await;
@@ -336,7 +343,7 @@ fn an_incomplete_answer_says_so_in_its_own_block_whole_cut_and_in_parts() {
                 .contains(sentence)
         );
     }
-    let part = read_part(&document, 2048, "/requests@0").unwrap();
+    let part = read_part(&document, 2048, "", "/requests@0").unwrap();
     let part = project_part(part, &document, 2048);
     assert_eq!(part["structuredContent"]["mcp_projection"], "part");
     assert_eq!(

@@ -453,6 +453,7 @@ void NativeNetworkCaptureSink::SetEmitter(const NativeProbeEmitter emitter,
     unclaimed_blocks_.clear();
   }
   open_answers_.clear();
+  answered_processes_.clear();
   unreported_cors_.clear();
   // Header records are Network records, so without that category nothing
   // observes them; the expiry also closes the early-hints factory gate.

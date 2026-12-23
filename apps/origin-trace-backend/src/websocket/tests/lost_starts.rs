@@ -41,8 +41,9 @@ fn a_connection_keeps_its_row_and_messages_without_its_start() {
         let counted = index.connection_facts().unwrap().connections;
         let raw = "type=socket&limit=500";
         let query = RequestQuery::parse(&Query::new(raw), raw).unwrap();
-        let (rows, _) = index.export_rows(&query).unwrap();
-        let documents = index.export_documents(&rows).unwrap();
+        let (rows, read) = index.export_rows(&query).unwrap();
+        let epoch = read["epoch"].as_str().unwrap();
+        let documents = index.export_documents(epoch, &rows).unwrap();
         let shown = |row: &&Value| row["socket"].is_object();
         let rows = documents.iter().filter(shown).count();
         assert_eq!((rows as u64, counted), (13, 13), "without {lost:?}");

@@ -2,7 +2,7 @@
 //! body admission and parsing, and dispatch by method to `App::get`,
 //! `App::post` and the routes that parse their body as it arrives.
 
-use super::{App, PackageOperation};
+use super::{App, PackageOperation, api_calls};
 use crate::{
     error::{Code, Error, Phase, Reason, Result},
     float32, index_db, validation,
@@ -191,7 +191,8 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
     let path = parts.uri.path();
     // Health reports the calls that are not answered yet, but not itself.
     let mut call = None;
-    let result = async {
+    let waits = api_calls::waits(parts.method.as_str(), path, parts.uri.query().unwrap_or(""));
+    let work = async {
         if (path.starts_with("/api/") || parts.method == Method::POST)
             && !app.trusted(&parts.headers)
         {
@@ -306,7 +307,9 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
             }
             if matches!(
                 path,
-                "/api/local-analyst/actions" | "/api/decoder/actions" | "/api/api-collection/actions"
+                "/api/local-analyst/actions"
+                    | "/api/decoder/actions"
+                    | "/api/api-collection/actions"
             ) {
                 let value = streamed(body, length, |reader| {
                     let value: Value = serde_json::from_reader(reader)
@@ -357,10 +360,11 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
             ) {
                 json_content_type(&parts.headers)?;
                 if path == "/api/analysis/vm/experiments" {
-                    let documents = app.experiment_workspace(Duration::from_millis(
-                        crate::vm::service::DEFAULT_WAIT_MS,
-                    ))
-                    .await?;
+                    let documents = app
+                        .experiment_workspace(Duration::from_millis(
+                            crate::vm::service::DEFAULT_WAIT_MS,
+                        ))
+                        .await?;
                     let workspace = documents.opcode_workspace.as_ref().map_err(Clone::clone)?;
                     return app
                         .vm_experiments
@@ -386,8 +390,12 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
         } else {
             Err(Error::new(405, "Unsupported method"))
         }
-    }
-    .await;
+    };
+    let result = tokio::select! {
+        biased;
+        result = work => result,
+        () = app.closing.over(waits) => Err(Error::session_ended(parts.method == Method::POST)),
+    };
     if let Some(call) = call {
         call.answered();
     }

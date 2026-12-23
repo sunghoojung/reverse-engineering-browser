@@ -274,6 +274,7 @@ struct ResourceRequest {
   std::shared_ptr<ResourceRequestBody> request_body;
   std::optional<std::string> devtools_request_id;
   mojom::RequestMode mode = mojom::RequestMode::kNoCors;
+  mojom::RedirectMode redirect_mode = mojom::RedirectMode::kFollow;
   std::optional<url::Origin> request_initiator;
   bool is_revalidating = false;
 };

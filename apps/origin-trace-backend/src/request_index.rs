@@ -130,6 +130,13 @@ struct Member {
     request: String,
     records: u64,
 }
+impl Member {
+    /// Whether its records are the answer a service worker gave.
+    fn answers_as_worker(&self) -> bool {
+        let number = self.request.parse::<u64>();
+        number.is_ok_and(|number| number > FIRST_WORKER_ANSWER)
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Target {
     pub(crate) scheme: Option<String>,
@@ -567,31 +574,29 @@ impl RequestIndex {
 
     /// Who answered `request` in a service worker's place: the process and the
     /// request ID its answer's records have, which are not the request's own.
-    /// None for the answer's own ID, and for a request nothing says that of.
+    /// None for the answer's own ID and for a request nothing says that of. Of
+    /// several requests with this number the browser's own is meant, as in
+    /// `member_range`; when renderers alone gave it, none can be told apart.
     pub fn service_worker_answer(
         &mut self,
         session: &str,
         request: &str,
     ) -> Result<Option<(u32, String)>> {
         self.read()?;
-        let row: Option<i64> = self
-            .db()
-            .prepare_cached(
-                "SELECT m.ordinal FROM members m JOIN rows r ON r.ordinal = m.ordinal
-                WHERE m.request = ?1 AND m.session = ?2
-                ORDER BY r.loader = 1 DESC, m.ordinal LIMIT 1",
-            )
-            .sql()?
-            .query_row([request, session], |row| row.get(0))
-            .optional()
-            .sql()?;
-        let Some(row) = row else { return Ok(None) };
+        let named = "SELECT r.ordinal FROM rows r WHERE r.ordinal IN
+            (SELECT m.ordinal FROM members m WHERE m.request = ?1 AND m.session = ?2)";
+        let rows = |sql: &str| -> Result<Vec<i64>> {
+            let mut statement = self.db().prepare_cached(sql).sql()?;
+            collect(statement.query_map([request, session], |row| row.get(0)))
+        };
+        let mut found = rows(&format!("{named} AND r.start_request = ?1 LIMIT 2"))?;
+        if found.is_empty() {
+            found = rows(&format!("{named} LIMIT 2"))?;
+        }
+        let [row] = found[..] else { return Ok(None) };
         let members = sql::load(self.db(), row)?.members;
         let answer = members.into_iter().find(|member| {
-            let number = member.request.parse::<u64>();
-            member.session == session
-                && member.request != request
-                && number.is_ok_and(|number| number > FIRST_WORKER_ANSWER)
+            member.session == session && member.request != request && member.answers_as_worker()
         });
         Ok(answer.map(|member| (member.process, member.request)))
     }

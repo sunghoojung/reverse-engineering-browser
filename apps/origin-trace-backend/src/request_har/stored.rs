@@ -200,14 +200,16 @@ impl Entry {
     }
 
     /// The entry with its body texts in memory, for a caller that reads them.
-    /// It has no messages: they are of any length.
-    pub(super) fn whole(mut self) -> Result<Value> {
+    /// A body of bytes that are no text keeps its place and size, and stays
+    /// empty: its base64 says nothing to a reader of texts. It has no messages:
+    /// they are of any length.
+    pub(super) fn with_texts(mut self) -> Result<Value> {
         let texts: Vec<_> = self
             .texts()
             .into_iter()
             .filter_map(|(path, kept)| match kept {
-                Kept::Body(body) => Some((path, body.to_string())),
-                Kept::Messages(_) => None,
+                Kept::Body(body) if !body.base64 => Some((path, body.to_string())),
+                _ => None,
             })
             .collect();
         self.check()?;

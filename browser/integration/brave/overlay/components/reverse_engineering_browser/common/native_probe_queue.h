@@ -27,8 +27,10 @@ inline constexpr std::uint32_t kNativeProbeQueueMagic = 0x52454251;
 // gives the enqueue position a closed bit: the browser ends a stream by setting
 // it, and no producer claims a slot afterwards, and puts the stream's sequence
 // numbers, their counts and the records a closed queue refused a number in the
-// header's spare words. The size is unchanged.
-inline constexpr std::uint16_t kNativeProbeQueueVersion = 5;
+// header's spare words. Version 6 puts the producer's word that it wrote its
+// last counts in the last spare word of the header's first line. The size is
+// unchanged.
+inline constexpr std::uint16_t kNativeProbeQueueVersion = 6;
 // More headroom for bursts that overflowed 1,024 slots; not a no-loss guarantee.
 // A producer that stays ahead of the consumer can still drop.
 inline constexpr std::size_t kNativeProbeQueueCapacity = 8192;
@@ -423,6 +425,17 @@ class alignas(64) NativeProbeQueue final {
     return closed_takes_.load(std::memory_order_relaxed);
   }
 
+  // The producer was told that the stream is about to end and has pushed the
+  // counts it still held. A push it made before this is published to whoever
+  // reads it. The browser closes the queue once it sees this or has waited its
+  // bound, so a page that lies here can only end its own counts early.
+  void NoteLastCountsWritten() noexcept {
+    last_counts_written_.store(1, std::memory_order_release);
+  }
+  [[nodiscard]] bool LastCountsWritten() const noexcept {
+    return last_counts_written_.load(std::memory_order_acquire) != 0;
+  }
+
   // The number the browser says the stream after this one starts at: written
   // by the browser, before it shares the queue, to the final number of the
   // queue it replaces. A producer that finds its previous queue already retired
@@ -553,7 +566,8 @@ class alignas(64) NativeProbeQueue final {
   std::atomic<std::uint64_t> dropped_numbers_{0};
   std::atomic<std::uint64_t> refused_numbers_{0};
   std::atomic<std::uint64_t> mojo_numbers_{0};
-  [[maybe_unused]] std::array<std::byte, 8> metadata_padding_{};
+  // Written once, when the stream ends.
+  std::atomic<std::uint64_t> last_counts_written_{0};
 
   alignas(64) std::atomic<std::uint64_t> enqueue_position_{0};
   [[maybe_unused]] std::array<std::byte, 56> enqueue_padding_{};

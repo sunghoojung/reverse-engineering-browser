@@ -212,8 +212,8 @@ impl LiveBrowser {
         };
         let holder = self.browser_pid("No URL was opened.")?;
         let before = event_query::current_boundary(&self.store).unwrap_or(0);
-        let deadline = tokio::time::Instant::from_std(until)
-            .min(tokio::time::Instant::now() + RELAY_DEADLINE);
+        let deadline =
+            tokio::time::Instant::from_std(until).min(tokio::time::Instant::now() + RELAY_DEADLINE);
         let mut launches = 1;
         loop {
             let mut relay = tokio::process::Command::new(binary)

@@ -45,6 +45,9 @@ pub struct SourcePage {
     /// Handlers that are Wasm functions, which have no source text.
     pub wasm_handlers: usize,
     pub next_cursor: Option<String>,
+    /// The function is not in the index, and can still come.
+    #[serde(skip)]
+    pub not_yet: bool,
     #[serde(skip)]
     pub progress: Progress,
 }
@@ -76,7 +79,16 @@ impl StreamReader {
         budget: usize,
     ) -> Result<SourcePage> {
         let indexed = self.indexed()?;
-        self.expect_function(&indexed, key)?;
+        if !self.defines(&indexed, key)? {
+            return Ok(SourcePage {
+                functions: Vec::new(),
+                total_functions: 0,
+                wasm_handlers: 0,
+                next_cursor: None,
+                not_yet: true,
+                progress: indexed.progress,
+            });
+        }
         let (wanted, wasm_handlers) = match offset {
             None => (vec![(key.id, "function")], 0),
             Some(offset) => self.dispatcher_functions(&indexed, key, offset)?,
@@ -137,6 +149,7 @@ impl StreamReader {
             total_functions,
             wasm_handlers,
             next_cursor,
+            not_yet: false,
             progress: indexed.progress,
         })
     }

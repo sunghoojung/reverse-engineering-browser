@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import shutil
 import subprocess
+import time
 from typing import Callable
 
 from live_acceptance.evidence import ApiError, Session, find_rows, request_records, row_tabs
@@ -122,3 +123,45 @@ class Run:
         except OSError as error:
             self.notes.append(f"{issue} {case}: trusted click failed: {error}")
             return False
+
+    def holding_box(self) -> dict | None:
+        """The browser's own box that lies on its window now, when one is open."""
+        dialog = self.api.get("/api/browser/tabs").get("dialog") or {}
+        return dialog if dialog.get("holds_window") else None
+
+    def cancel_downloads(self, issue: str) -> None:
+        """Close the boxes that ask where to save the downloads so far.
+
+        macOS puts such a box on the browser's window, where it takes every click
+        and key. A click must be refused with its name, and Escape must close it.
+        Each download asks for itself, one after the other."""
+        case = "a download's save question"
+        if self.click_unavailable:
+            return
+        try:
+            deadline = time.monotonic() + 15
+            while not (box := self.holding_box()) and time.monotonic() < deadline:
+                time.sleep(0.5)
+            if not box:
+                self.notes.append(f"{issue} {case}: none opened")
+                return
+            problems = []
+            try:
+                self.api.action({"action": "click", "role": "button", "name": "Behind the save question"})
+                problems.append("a click behind it was not refused")
+            except ApiError as error:
+                if error.code != "dialog_open":
+                    problems.append(f"a click behind it answered {error.code}: {error}")
+            closed = 0
+            while box and closed < 8:
+                self.api.action({"action": "press", "key": "Escape"})
+                closed += 1
+                time.sleep(1)
+                box = self.holding_box()
+            if box:
+                problems.append(f"Escape did not close it: {box}")
+            self.report.check(issue, case, problems, f"a click is refused while it is open; Escape closed {closed}")
+        except ApiError as error:
+            if error.code == "dependency_unavailable" or error.status == 501:
+                self.click_unavailable = str(error)
+            self.notes.append(f"{issue} {case}: {error}")

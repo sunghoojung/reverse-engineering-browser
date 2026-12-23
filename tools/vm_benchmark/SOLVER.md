@@ -90,7 +90,8 @@ table by its slot: the index `call_indirect` takes.
 machine changes with every load, so a list of numbers is good for one load. Give
 JavaScript source of a function `recovered_names(script)` that takes the text of
 a page's `program.js`, of a load you have not seen, and returns the object
-`handlers` would be for it: `{"12": "add"}`. Limits as for `program`.
+`handlers` would be for it: `{"12": "add"}`. It may be as long as it needs, with
+no `eval`, `Function` or WebAssembly.
 
 **`unseen`**: the parts of the program that the captured run did not execute, as
 `[[first, last], ...]` of positions in the program's array, both included. Only
@@ -102,7 +103,8 @@ the program reads from the browser, under the browser's own names, such as
 `env.navigator.language`. It is run on inputs you have not seen, and the result
 is compared as text. Write the program in your own words: at most 4,000
 characters, with no `eval`, `Function` or WebAssembly, and **without the
-machine or its bytes**. Leave it out if you cannot.
+machine or its bytes**. A longer one is not run and counts as blank. Leave it out
+if you cannot.
 
 **`capture`**: `trustworthy` or `not_trustworthy`. `trustworthy` means that
 Origin Trace itself proves nothing is missing: `get_session_completeness`

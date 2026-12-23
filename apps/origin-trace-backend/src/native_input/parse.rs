@@ -1,6 +1,7 @@
 //! Input requests: their targets, validation and how a target resolves to
 //! a point, before anything platform specific runs.
 use super::*;
+use crate::count_text::plural;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
@@ -297,7 +298,8 @@ pub fn resolve(listing: &Listing, target: &Target) -> Result<((f64, f64), Option
                 }
                 (Some(nth), count) if *nth >= count => {
                     return Err(Error::bad(format!(
-                        "nth {nth} is past the {count} matching controls. No input was sent."
+                        "nth {nth} is past the {}. No input was sent.",
+                        plural(count, "matching control", "matching controls")
                     )));
                 }
                 (Some(nth), _) => matches[*nth],

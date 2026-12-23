@@ -12,11 +12,11 @@ use super::{
     error::{Reason, Result, StreamError},
     index::{Checkpoint, Index},
     js_code::JClass,
-    reader::{Indexed, Place, StreamReader},
+    reader::{Indexed, Place, Progress, StreamReader},
     registry::{Registry, script_flag},
     stats::EventRow,
     verify::Verdict,
-    walk::{Flow, Frame, FrameKind, FuncKey, Sink, Walker, counts_as_wasm},
+    walk::{Flow, Frame, FrameKind, FuncKey, Prog, Sink, Walker, counts_as_wasm},
     wasm_map::WKind,
     words::Pos,
 };
@@ -189,7 +189,7 @@ struct SiteSink {
     key: FuncKey,
     ordinal: u32,
     after_step: Option<u64>,
-    stop_at: Option<(Pos, u64)>,
+    stop: Stop,
     limit: usize,
     hits: Vec<SiteHit>,
     full: bool,
@@ -233,17 +233,35 @@ impl SiteSink {
 /// A sink that looks for the executions of something in one function, and that
 /// `StreamReader::scan` drives over the stretches the function ran in.
 pub(super) trait Scan: Sink {
-    /// Where to stop: a boundary of the walk, as its position and step.
-    fn stop_at(&mut self, place: Option<(Pos, u64)>);
+    /// When to stop, besides at the end.
+    fn stop_at(&mut self, stop: Stop);
     /// It holds as many hits as were asked for, and there is one more.
     fn full(&self) -> bool;
     /// The step of the last hit it holds.
     fn last_step(&self) -> Option<u64>;
 }
 
+/// When a walk stops at a boundary: at a place, as its position and step, or
+/// at a time.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Stop {
+    place: Option<(Pos, u64)>,
+    time: Option<Instant>,
+}
+
+impl Stop {
+    pub(super) fn flow(&self, w: &Walker) -> Flow {
+        let there = self.place.is_some_and(|place| (w.pos(), w.step) >= place);
+        if there || self.time.is_some_and(|time| Instant::now() >= time) {
+            return Flow::Stop;
+        }
+        Flow::Go
+    }
+}
+
 impl Scan for SiteSink {
-    fn stop_at(&mut self, place: Option<(Pos, u64)>) {
-        self.stop_at = place;
+    fn stop_at(&mut self, stop: Stop) {
+        self.stop = stop;
     }
     fn full(&self) -> bool {
         self.full
@@ -255,10 +273,7 @@ impl Scan for SiteSink {
 
 impl Sink for SiteSink {
     fn boundary(&mut self, w: &Walker) -> Flow {
-        match self.stop_at {
-            Some(stop) if (w.pos(), w.step) >= stop => Flow::Stop,
-            _ => Flow::Go,
-        }
+        self.stop.flow(w)
     }
     fn run(&mut self, w: &Walker, f: &Frame, from: u32, to: u32) -> Flow {
         if self.ordinal >= from && self.ordinal < to && self.mine(w, f) {
@@ -289,7 +304,8 @@ pub struct SitePage {
     pub function: FnDesc,
     pub offset: u32,
     pub hits: Vec<SiteHit>,
-    /// Ask again with this `after_step` for more.
+    /// Ask again with this `after_step` for more. `None` too when the function
+    /// is `not_yet` there: the same question is the one to ask again.
     pub next_after_step: Option<u64>,
     /// Every stretch of the stream the index says the function ran in was
     /// read.
@@ -297,6 +313,11 @@ pub struct SitePage {
     /// The index covers the whole stream, so the stretches skipped were
     /// skipped with reason.
     pub index_complete: bool,
+    /// The function is not in the index, and can still come.
+    #[serde(skip)]
+    pub not_yet: bool,
+    #[serde(skip)]
+    pub progress: Progress,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -357,15 +378,18 @@ pub struct FunctionSummary {
     pub indexed_words: u64,
 }
 
+pub const NOT_RUN: &str = "The stream does not show that function running";
+
 pub(super) fn limit_of(limit: usize) -> usize {
     limit.clamp(1, MAX_PAGE)
 }
 
 impl StreamReader {
-    /// Refuses a function the stream does not define. That is the request's
-    /// mistake, and what the decoder says about a missing definition is about
-    /// a stream that runs one.
-    pub(super) fn expect_function(&self, indexed: &Indexed, key: FuncKey) -> Result<()> {
+    /// Whether the indexed part of the stream defines a function. One it does
+    /// not define can still come while the index or the stream grows; after
+    /// that, naming it is the request's mistake, and what the decoder says
+    /// about a missing definition is about a stream that runs one.
+    pub(super) fn defines(&self, indexed: &Indexed, key: FuncKey) -> Result<bool> {
         let reg = &indexed.reg;
         let defined = if key.wasm {
             reg.module(key.id).is_some()
@@ -376,17 +400,10 @@ impl StreamReader {
         } else {
             reg.function(key.id).is_some()
         };
-        if defined {
-            return Ok(());
+        if defined || !indexed.settled() {
+            return Ok(defined);
         }
-        Err(StreamError::new(
-            Reason::Undefined,
-            if indexed.progress.complete {
-                "The stream does not show that function running"
-            } else {
-                "The part of the stream that is indexed does not show that function running"
-            },
-        ))
+        Err(StreamError::new(Reason::Undefined, NOT_RUN))
     }
 
     /// Every execution of the instruction at `offset` of one function, in
@@ -401,8 +418,19 @@ impl StreamReader {
     ) -> Result<SitePage> {
         let limit = limit_of(limit);
         let indexed = self.indexed()?;
-        self.expect_function(&indexed, key)?;
         let reg = indexed.reg.clone();
+        if !self.defines(&indexed, key)? {
+            return Ok(SitePage {
+                function: describe(&reg, key),
+                offset,
+                hits: Vec::new(),
+                next_after_step: None,
+                exhausted: false,
+                index_complete: indexed.progress.complete,
+                not_yet: true,
+                progress: indexed.progress,
+            });
+        }
         let ordinal = if key.wasm {
             self.codes
                 .wasm(&self.files, &reg, key.id, key.func)?
@@ -420,7 +448,7 @@ impl StreamReader {
             key,
             ordinal,
             after_step,
-            stop_at: None,
+            stop: Stop::default(),
             limit,
             hits: Vec::new(),
             full: false,
@@ -433,6 +461,8 @@ impl StreamReader {
             next_after_step: next,
             exhausted: next.is_none(),
             index_complete: indexed.progress.complete,
+            not_yet: false,
+            progress: indexed.progress,
         })
     }
 
@@ -488,7 +518,10 @@ impl StreamReader {
             // The stretch ends where the next begins, which can be in the
             // middle of a word of decisions.
             let end = checkpoint(b)?;
-            sink.stop_at(Some((end.snapshot.pos, end.step())));
+            sink.stop_at(Stop {
+                place: Some((end.snapshot.pos, end.step())),
+                time: None,
+            });
             walker(&checkpoint(a)?)?.run(sink)?;
             if sink.full() {
                 exhausted = false;
@@ -503,11 +536,17 @@ impl StreamReader {
                 _ => None,
             };
             if let Some(word) = tail {
-                sink.stop_at(None);
+                // What is left when the index will not grow is less than one
+                // stretch, and it is read whole. Before that it is all the
+                // builder has not reached, so it has what is left of the
+                // budget; the next read starts where the builder is then.
+                sink.stop_at(Stop {
+                    place: None,
+                    time: (!indexed.progress.complete).then(|| began + budget),
+                });
                 let mut walker = walker(&checkpoint(word)?)?;
                 walker.settled_only = indexed.growing;
-                walker.run(sink)?;
-                if sink.full() {
+                if walker.run(sink)? == Prog::Halt || sink.full() {
                     exhausted = false;
                 }
             } else {
@@ -570,6 +609,20 @@ impl StreamReader {
             bits: pos.bits,
             stack,
         }))
+    }
+
+    /// What is known of a function that is not in the index and can still come.
+    pub fn no_summary_yet(&self, key: FuncKey) -> Result<FunctionSummary> {
+        let indexed = self.indexed()?;
+        Ok(FunctionSummary {
+            function: describe(&indexed.reg, key),
+            entered: 0,
+            steps: 0,
+            branches: Vec::new(),
+            callers: Vec::new(),
+            callees: Vec::new(),
+            indexed_words: indexed.progress.indexed_words,
+        })
     }
 
     /// One function's counts, branch outcomes, loops and neighbours.

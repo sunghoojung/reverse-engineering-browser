@@ -91,6 +91,8 @@ checks:
   artifact receiver is down or the category mask lacks Artifact (1024).
 - `named_gap` with a `reason` containing `budget` or `limit`: a sampling
   budget filled and later occurrences were not sampled. Recipe 6.
+- `sample_policy_excluded`: the session's own module or function filter left
+  executions out. That is no loss, and no other site is affected.
 - `queue_drops` or `sequence_gaps`: records were lost. Counts are within the
   scanned range only. Browsers through v0.6.0 also skip one sequence number for
   each request body they read, and nothing is lost there.
@@ -107,9 +109,10 @@ checks:
   your site file. The site may simply not have run: make the page do the work
   that needs it, then read the summary again.
 - `js_dispatch_sites_compile_not_recorded`: the session stores the script of
-  `count` armed sites and recorded no compile of it. Nothing compiled it, or a
-  worker compiled it before capture reached its process, and then its silence
-  says nothing. Load the page again to tell.
+  `count` armed sites and has no compile, record or gap for them. Nothing
+  compiled it, or it compiled before capture reached its process, which a Brave
+  without V8 patch `0047` does not say, and then its silence says nothing. Load
+  the page again to tell.
 - `browser_internal_excluded`: `chrome:`, `devtools:` and WebUI pages were
   counted, not recorded. Not a loss; see `exclusions`.
 - `final_headers_missing`: requests that ended with provisional headers only.
@@ -261,6 +264,8 @@ For Wasm `br_table` and `call_indirect`, `get_events` with `type`
 compact identities for samples a function, module, call-site, or stream
 budget refused. The response adds `wasm_overflow` beside the hex. Those
 records are not full observations and have no parent edge or artifact id.
+`get_session_summary` adds them up: a check about full windows has
+`stream_executions_left_out`, the executions the whole stream left out.
 To sample something else, start a new session with narrower capture options
 or reset the budgets.
 
@@ -1143,7 +1148,10 @@ browser_action {"body": {"action": "answer_dialog", "accept": true, "text": "Ada
 Read the message before you accept: a confirm may delete something. After a
 `navigate`, `close_tab` or `reload` that left the page where it was, look for
 `dialog` with kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
-permission request or a sign-in; ask the researcher to answer that one.
+permission request or a sign-in; ask the researcher to answer that one. A
+download asks where to save its file: that box has `holds_window`, clicks and
+keys answer `dialog_open` while it is open, and `press` with `Escape` cancels
+it, and the download with it. What had arrived by then stays recorded.
 
 Every `browser_action` result has `events_after`, the store position before
 it. Pass it as `after` to `get_events` or `wait_for_events` to see the

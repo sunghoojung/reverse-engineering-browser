@@ -85,13 +85,16 @@ capture_configuration_temporary="${capture_configuration_path}.tmp.$$"
   printf '  "duration_limited": %s,\n' "$(configuration_flag "${duration_limited}")"
   printf '  "duration_seconds": %s,\n' "$(if [[ "${duration_limited}" == 1 ]]; then configuration_number "${duration_seconds}"; else printf 'null'; fi)"
   # Whether Shields blocks by filter lists, and by which: the one version of the
-  # default list the profile holds, and its digest (shields-lists.sh). "loading"
-  # becomes the browser's answer once it has started.
+  # default list the profile holds, its digest, and how many filters of the
+  # profile's own apply beside it (shields-lists.sh). "loading" becomes the
+  # browser's answer once it has started.
   printf '  "shields_lists": {\n'
   printf '    "state": "%s",\n' "${shields_lists_state}"
   printf '    "default_list_version": %s,\n' "$(configuration_word "${shields_lists_version}")"
   printf '    "default_list_sha256": %s,\n' "$(configuration_word "${shields_lists_sha256}")"
-  printf '    "components": %s\n' "${shields_lists_count}"
+  printf '    "components": %s,\n' "${shields_lists_count}"
+  printf '    "custom_filters": %s,\n' "${shields_custom_filters}"
+  printf '    "subscribed_lists": %s\n' "${shields_subscribed_lists}"
   printf '  },\n'
   # What is switched off here is a named exclusion in the completeness verdict.
   printf '  "captures": {\n'

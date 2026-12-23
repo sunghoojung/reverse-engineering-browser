@@ -177,6 +177,7 @@ void NativeProbeHost::BindClient(mojo::PendingAssociatedRemote<mojom::NativeProb
 
 void NativeProbeHost::BindReceiver(mojo::PendingReceiver<mojom::NativeProbeHost> receiver) {
   receiver_.reset();
+  stream_end_waiter_.Reset();
   receiver_.Bind(std::move(receiver));
   // An unbound receiver means nothing more can arrive.
   receiver_.set_disconnect_handler(
@@ -209,6 +210,39 @@ void NativeProbeHost::FinishAfterExit(std::unique_ptr<NativeProbeHost> host) {
 
 void NativeProbeHost::EventsAvailable() {
   Drain();
+}
+
+void NativeProbeHost::AwaitStreamEnd(AwaitStreamEndCallback callback) {
+  // The one it replaces is of an earlier configuration.
+  AnswerStreamEnd(/*write_counts=*/false);
+  stream_end_waiter_ = std::move(callback);
+  if (!queue_) {
+    AnswerStreamEnd(/*write_counts=*/false);
+  }
+}
+
+void NativeProbeHost::AnswerStreamEnd(const bool write_counts) {
+  if (stream_end_waiter_) {
+    std::move(stream_end_waiter_).Run(write_counts);
+  }
+}
+
+void NativeProbeHost::RequestLastCounts() {
+  if (!queue_ || !stream_end_waiter_ || *renderer_exited_) {
+    return;
+  }
+  last_counts_requested_ = true;
+  AnswerStreamEnd(/*write_counts=*/true);
+}
+
+bool NativeProbeHost::AwaitsLastCounts() {
+  if (!last_counts_requested_) {
+    return false;
+  }
+  // The page runs on while its counts are on the way: keep room for them.
+  Drain();
+  last_counts_requested_ = queue_ && !queue_->LastCountsWritten();
+  return last_counts_requested_;
 }
 
 void NativeProbeHost::AdvanceWasmWindow(const std::uint64_t now) {
@@ -1334,6 +1368,8 @@ void NativeProbeHost::Disable(const NativeStreamEndReason reason) {
   if (client_.is_bound()) {
     client_->Disable();
   }
+  AnswerStreamEnd(/*write_counts=*/false);
+  last_counts_requested_ = false;
   queue_ = nullptr;
   reported_dropped_events_ = 0;
   anchor_ = {};

@@ -1,12 +1,15 @@
 use clap::Parser;
-use origin_trace_backend::native_probe_file::{self, NativeProbeFile};
+use origin_trace_backend::{
+    filter_lists,
+    native_probe_file::{self, NativeProbeFile},
+};
 use std::path::PathBuf;
 #[derive(Parser)]
 #[command(about = "Analyze captured JavaScript and WebAssembly for VM candidates")]
 struct Options {
-    #[arg(long, required_unless_present_any = ["prepare", "check_filter_catalog"])]
+    #[arg(long, required_unless_present_any = ["prepare", "check_filter_lists", "lock_descriptor"])]
     artifacts: Option<PathBuf>,
-    #[arg(long, required_unless_present_any = ["prepare", "check_filter_catalog"])]
+    #[arg(long, required_unless_present_any = ["prepare", "check_filter_lists", "lock_descriptor"])]
     events: Option<PathBuf>,
     #[arg(long)]
     output: Option<PathBuf>,
@@ -16,19 +19,44 @@ struct Options {
     prepare: Option<NativeProbeFile>,
     #[arg(long, requires = "prepare")]
     input: Option<PathBuf>,
-    /// Instead of analyzing, exit 0 when Brave's catalog of filter lists
-    /// enables --filter-list. The live session launcher uses this.
-    #[arg(long, value_name = "FILE", requires = "filter_list", conflicts_with_all = ["artifacts", "events", "prepare"])]
-    check_filter_catalog: Option<PathBuf>,
-    #[arg(long, value_name = "COMPONENT", requires = "check_filter_catalog")]
-    filter_list: Option<String>,
+    /// Instead of analyzing, check that Brave would block by a prepared folder
+    /// of filter lists in the profile --filter-profile, and print how many
+    /// custom filters and how many subscribed lists that profile adds. The live
+    /// session launcher uses this.
+    #[arg(long, value_name = "FOLDER", requires = "filter_profile", conflicts_with_all = ["artifacts", "events", "prepare"])]
+    check_filter_lists: Option<PathBuf>,
+    #[arg(long, value_name = "FOLDER", requires = "check_filter_lists")]
+    filter_profile: Option<PathBuf>,
+    /// Instead of analyzing, lock the file this descriptor holds open. The lock
+    /// lasts until whoever opened it closes it, the way a crash does too. Exits
+    /// 75 while another process holds it. The live session launcher uses this:
+    /// macOS 13 has no lockf(1).
+    #[arg(long, value_name = "NUMBER", conflicts_with_all = ["artifacts", "events", "prepare", "check_filter_lists"])]
+    lock_descriptor: Option<i32>,
 }
+/// `EX_TEMPFAIL` of sysexits.h, which lockf(1) answers with too.
+const BUSY: i32 = 75;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     origin_trace_backend::javascript_worker_entry();
     let options = Options::parse();
-    if let (Some(catalog), Some(component)) = (&options.check_filter_catalog, &options.filter_list)
-    {
-        if !origin_trace_backend::filter_catalog::enables(catalog, component)? {
+    // The launcher puts what these print on standard error in its own message.
+    if let (Some(folder), Some(profile)) = (&options.check_filter_lists, &options.filter_profile) {
+        match filter_lists::check(folder, profile) {
+            Ok(own) => println!("{} {}", own.custom_filters, own.subscribed_lists),
+            Err(cause) => {
+                eprintln!("{cause}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    if let Some(descriptor) = options.lock_descriptor {
+        if unsafe { libc::flock(descriptor, libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                std::process::exit(BUSY);
+            }
+            eprintln!("{error}");
             std::process::exit(1);
         }
         return Ok(());
@@ -44,7 +72,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let (Some(artifacts), Some(events)) = (&options.artifacts, &options.events) else {
-        unreachable!("clap requires both without --prepare or --check-filter-catalog");
+        unreachable!("clap requires both without --prepare and the launcher's other checks");
     };
     let analysis = origin_trace_backend::vm::store_analysis(artifacts, events)?;
     // Copied as a stream: a long session's document is larger than memory.

@@ -80,7 +80,7 @@ fn the_other_gets_still_need_an_object_as_the_holder() {
 }
 
 /// An entity record of `kind` with the flags and the words after its name.
-fn entity_stream(kind: u8, flags: u8, extra: &[u64]) -> Vec<u64> {
+pub(super) fn entity_stream(kind: u8, flags: u8, extra: &[u64]) -> Vec<u64> {
     let mut s = S::new();
     // A view needs a buffer to name.
     s.entity(6, 0, UNDEF, &[]);

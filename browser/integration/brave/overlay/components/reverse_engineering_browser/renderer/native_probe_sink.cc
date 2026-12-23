@@ -3858,6 +3858,18 @@ void NativeProbeSink::EndNativeWasmSkips(const std::uint64_t budget_epoch) noexc
   CloseNativeWasmSkips();
 }
 
+void NativeProbeSink::EndNativeWasmSampling(const std::uint64_t generation) noexcept {
+  auto ends = native_wasm_sampling_ends_ns_.load(std::memory_order_acquire);
+  const auto now = MonotonicTimeNs();
+  // The exchange fails if another configuration stored its own end since. The
+  // browser asks this only of a session that has none after it.
+  if (config_generation_.load(std::memory_order_acquire) != generation || now >= ends ||
+      !native_wasm_sampling_ends_ns_.compare_exchange_strong(ends, now, std::memory_order_acq_rel))
+    return;
+  // Instructions that skip add to the count until they call again.
+  CloseNativeWasmSkips();
+}
+
 void NativeProbeSink::FinishNativeWasmSampling(const std::uint64_t generation) noexcept {
   // Sampling ended a moment ago, so no thread adds to these counts any more.
   if (config_generation_.load(std::memory_order_acquire) != generation ||

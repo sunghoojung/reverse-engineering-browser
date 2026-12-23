@@ -1,4 +1,5 @@
 //! The whole event store's gap totals, read back from the event index.
+use super::refused_executions::{self, RefusedExecutions};
 use crate::{
     broker_refusal::{self, RefusalCount},
     error::Result,
@@ -30,6 +31,8 @@ pub struct Totals {
     /// record already held. The store keeps the first and refuses traces over
     /// the rest.
     pub duplicate_identities: u64,
+    /// The Wasm executions the sample windows refused, of `br_table` and of `call_indirect`.
+    pub refused_executions: [RefusedExecutions; 2],
 }
 
 /// The gap totals of the indexed prefix `position` names.
@@ -123,5 +126,6 @@ pub fn totals(connection: &Connection, position: &Position) -> Result<Totals> {
         unreadable: Unreadable::read(connection, position, unreadable::LINE | unreadable::INVALID)?,
         lines,
         duplicate_identities,
+        refused_executions: refused_executions::read(connection)?,
     })
 }

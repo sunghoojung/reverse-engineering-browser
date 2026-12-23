@@ -298,6 +298,9 @@
         ['native_wasm_dispatch_browser_filtered', 'Wasm br_table (browser)'],
         ['native_wasm_indirect_browser_filtered', 'Wasm call_indirect (browser)']
       ]);
+      // The rule the backend uses (excluded_by_filter in session_summary/meanings.rs),
+      // so a filter reason without a label here is no loss either.
+      const isSamplePolicyReason = reason => reason.endsWith('_filtered');
       // Wasm records whose module copy the renderer's artifact credit had too
       // little room for (#561). From the next paired Brave build each stream
       // names this once per sample window and a guest adapter once per
@@ -383,7 +386,7 @@
       // saturated count is a lower bound.
       const namedGapClassDefinitions = [
         {kind: 'lost', tone: 'loss', noun: ['lost', 'lost'], label: 'Reported lost',
-          matches: gap => !samplingBudgetGapLabels.has(gap.reason) && !samplePolicyFilterGapLabels.has(gap.reason) &&
+          matches: gap => !samplingBudgetGapLabels.has(gap.reason) && !isSamplePolicyReason(gap.reason) &&
             !moduleBacklogGapLabels.has(gap.reason),
           detail: 'A capture stage reported this evidence as lost.'},
         {kind: 'backlog', tone: 'loss', noun: ['module backlog', 'module backlogs'], label: 'Module backlog',
@@ -396,7 +399,7 @@
           matches: gap => samplingBudgetGapLabels.has(gap.reason) && !browserLimitRefusalReasons.has(gap.reason),
           detail: 'Retained observations are exact; later ones were not sampled. Each count is one time a limit filled, not a lost record.'},
         {kind: 'policy', tone: 'limit', noun: ['policy exclusion', 'policy exclusions'], label: 'Sample policy',
-          matches: gap => samplePolicyFilterGapLabels.has(gap.reason),
+          matches: gap => isSamplePolicyReason(gap.reason),
           detail: 'The sample policy excluded these executions; none took a sample slot.'}
       ];
       function captureGapClasses({sequenceGaps = 0n, queueDrops = 0n, malformedLines = 0, namedGaps = [], brokerRefusals = []} = {}) {
@@ -543,8 +546,8 @@
         if (scope === 'the scanned tail') limits.push('gap counts cover only the newest 64 MiB');
         if (gapCount > 0n) limits.push(`${state.sequenceGapsSaturated ? 'at least ' : ''}${countText(gapCount, 'sequence-gap ID was', 'sequence-gap IDs were')} observed in ${scope}`);
         if (reportedDrops > 0n) limits.push(`${state.queueDropsSaturated ? 'at least ' : ''}${countText(reportedDrops, 'queue drop was', 'queue drops were')} reported in ${scope} (may overlap sequence gaps)`);
-        const filters = namedGaps.filter(gap => samplePolicyFilterGapLabels.has(gap.reason));
-        const losses = namedGaps.filter(gap => !samplingBudgetGapLabels.has(gap.reason) && !samplePolicyFilterGapLabels.has(gap.reason));
+        const filters = namedGaps.filter(gap => isSamplePolicyReason(gap.reason));
+        const losses = namedGaps.filter(gap => !samplingBudgetGapLabels.has(gap.reason) && !isSamplePolicyReason(gap.reason));
         const budgets = namedGaps.filter(gap => samplingBudgetGapLabels.has(gap.reason));
         if (losses.length) limits.push(`capture reported lost evidence in ${scope}: ${namedGapItems(losses, gap => `${gap.category} ${gap.reason}`)}`);
         if (filters.length) limits.push(`a sample policy excluded observations in ${scope}: ${namedGapItems(filters, gap => gap.reason)}`);

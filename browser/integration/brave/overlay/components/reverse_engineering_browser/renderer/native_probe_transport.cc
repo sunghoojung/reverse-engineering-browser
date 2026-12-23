@@ -30,6 +30,7 @@
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/web/web_local_frame.h"
+#include "v8/include/v8-callbacks.h"
 #include "v8/include/v8-native-wasm-dispatch.h"
 
 namespace reb {
@@ -63,45 +64,29 @@ void EndWasmSkipsAfter(const std::uint64_t budget_epoch, const std::uint64_t del
       base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
 }
 
-void FinishWasmSamplingAfter(const std::uint64_t generation,
-                             const std::uint64_t delay_ns) noexcept {
+// The answer to AwaitStreamEnd. `queue` is in a mapping that is kept for the
+// life of the process.
+void WriteLastWasmCounts(const std::uint64_t generation,
+                         NativeProbeQueue* const queue,
+                         const bool write_counts) {
+  if (!write_counts)
+    return;
+  NativeProbeSink::Get().EndNativeWasmSampling(generation);
   blink::Platform::Current()->GetIOTaskRunner()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(
-          [](const std::uint64_t ended) { NativeProbeSink::Get().FinishNativeWasmSampling(ended); },
-          generation),
-      base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
+          [](const std::uint64_t ended, NativeProbeQueue* const counted) {
+            NativeProbeSink::Get().FinishNativeWasmSampling(ended);
+            counted->NoteLastCountsWritten();
+          },
+          generation, base::Unretained(queue)),
+      base::Nanoseconds(static_cast<std::int64_t>(NativeProbeSink::kNativeWasmFinalCountSettleNs)));
 }
 
 template <std::atomic<std::uint64_t> v8::WasmDispatchSkipCounts::*kCount>
 const std::atomic<std::uint64_t>* SkipWasmSite(const NativeProbeSink::NativeWasmSkipGroup group) {
   const auto* const counts = v8::SkipWasmDispatchSite(static_cast<v8::WasmDispatchGroup>(group));
   return counts ? &(counts->*kCount) : nullptr;
-}
-
-// The first call in the process sets them; later ones change nothing.
-void InstallWasmHooks() noexcept {
-  using Group = NativeProbeSink::NativeWasmSkipGroup;
-  static_assert(NativeProbeSink::kNativeWasmSkipGroupCount == v8::kWasmDispatchGroupCount);
-  static_assert(NativeProbeSink::kNativeWasmUnobserved == v8::kWasmDispatchUnobserved);
-  static_assert(static_cast<int>(Group::kDocument) ==
-                static_cast<int>(v8::WasmDispatchGroup::kDocument));
-  static_assert(static_cast<int>(Group::kWorker) ==
-                static_cast<int>(v8::WasmDispatchGroup::kWorker));
-  static_assert(static_cast<int>(Group::kWorklet) ==
-                static_cast<int>(v8::WasmDispatchGroup::kWorklet));
-  NativeProbeSink::NativeWasmSkipControl br_table;
-  NativeProbeSink::NativeWasmSkipControl call_indirect;
-  for (std::size_t group = 0; group < br_table.windows.size(); ++group) {
-    auto* const windows = v8::GetWasmDispatchWindows(static_cast<v8::WasmDispatchGroup>(group));
-    br_table.windows.at(group) = &windows->br_table;
-    call_indirect.windows.at(group) = &windows->call_indirect;
-  }
-  br_table.skip_site = &SkipWasmSite<&v8::WasmDispatchSkipCounts::br_table>;
-  call_indirect.skip_site = &SkipWasmSite<&v8::WasmDispatchSkipCounts::call_indirect>;
-  NativeProbeSink::Get().SetNativeWasmHostCalls(&v8::CurrentWasmHostCall, &v8::EnsureWasmHostCall);
-  NativeProbeSink::Get().SetNativeWasmSkips(br_table, call_indirect, &EndWasmSkipsAfter,
-                                            &FinishWasmSamplingAfter);
 }
 
 // The sites of a table, or nullopt for a malformed one or one the browser
@@ -123,6 +108,57 @@ NativeProbeTransport& NativeProbeTransport::Get() {
 NativeProbeTransport::NativeProbeTransport() = default;
 
 NativeProbeTransport::~NativeProbeTransport() = default;
+
+// static
+void NativeProbeTransport::FinishWasmSamplingAfter(const std::uint64_t generation,
+                                                   const std::uint64_t delay_ns) noexcept {
+  const auto io = blink::Platform::Current()->GetIOTaskRunner();
+  io->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](const std::uint64_t ended) { NativeProbeSink::Get().FinishNativeWasmSampling(ended); },
+          generation),
+      base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
+  // Configure stored this configuration's queue before it gave the sink its
+  // emitters, which is what calls this.
+  auto* const queue = Get().queue_.load(std::memory_order_acquire);
+  if (!queue || !Get().host_.is_bound())
+    return;
+  // A SharedRemote answers on the sequence that asked, so the IO thread asks.
+  io->PostTask(FROM_HERE, base::BindOnce(
+                              [](const mojo::SharedRemote<mojom::NativeProbeHost>& host,
+                                 const std::uint64_t asked, NativeProbeQueue* const counted) {
+                                host->AwaitStreamEnd(base::BindOnce(&WriteLastWasmCounts, asked,
+                                                                    base::Unretained(counted)));
+                              },
+                              Get().host_, generation, base::Unretained(queue)));
+}
+
+// The first call in the process sets them; later ones change nothing.
+// static
+void NativeProbeTransport::InstallWasmHooks() noexcept {
+  using Group = NativeProbeSink::NativeWasmSkipGroup;
+  static_assert(NativeProbeSink::kNativeWasmSkipGroupCount == v8::kWasmDispatchGroupCount);
+  static_assert(NativeProbeSink::kNativeWasmUnobserved == v8::kWasmDispatchUnobserved);
+  static_assert(static_cast<int>(Group::kDocument) ==
+                static_cast<int>(v8::WasmDispatchGroup::kDocument));
+  static_assert(static_cast<int>(Group::kWorker) ==
+                static_cast<int>(v8::WasmDispatchGroup::kWorker));
+  static_assert(static_cast<int>(Group::kWorklet) ==
+                static_cast<int>(v8::WasmDispatchGroup::kWorklet));
+  NativeProbeSink::NativeWasmSkipControl br_table;
+  NativeProbeSink::NativeWasmSkipControl call_indirect;
+  for (std::size_t group = 0; group < br_table.windows.size(); ++group) {
+    auto* const windows = v8::GetWasmDispatchWindows(static_cast<v8::WasmDispatchGroup>(group));
+    br_table.windows.at(group) = &windows->br_table;
+    call_indirect.windows.at(group) = &windows->call_indirect;
+  }
+  br_table.skip_site = &SkipWasmSite<&v8::WasmDispatchSkipCounts::br_table>;
+  call_indirect.skip_site = &SkipWasmSite<&v8::WasmDispatchSkipCounts::call_indirect>;
+  NativeProbeSink::Get().SetNativeWasmHostCalls(&v8::CurrentWasmHostCall, &v8::EnsureWasmHostCall);
+  NativeProbeSink::Get().SetNativeWasmSkips(br_table, call_indirect, &EndWasmSkipsAfter,
+                                            &NativeProbeTransport::FinishWasmSamplingAfter);
+}
 
 void NativeProbeTransport::Connect(mojo::PendingRemote<mojom::NativeProbeHost> pending_host) {
   // A browser with capture flags compiles every module with the hooks. Until a
@@ -225,6 +261,11 @@ void NativeProbeTransport::Configure(const std::uint64_t session_id,
               : std::span<const NativeJsInvocationSite>(),
         js_invocation_digests, sites.has_value());
   }
+  // After the sink holds the sites, and after the emitters: every isolate of
+  // the process, a worker's included, reads them now on its own thread, so that
+  // one which compiles nothing more still reports the sites it compiled before.
+  if (!js_dispatch_sites.empty() || js_invocation_sites)
+    v8::JsSitesChanged();
   // After emitters, so a jitless notice can be admitted.
   NativeProbeSink::Get().ProbeNativeWasmLimits();
 }
@@ -246,6 +287,7 @@ void NativeProbeTransport::UpdateJsInvocationSites(mojo_base::BigBuffer js_invoc
       sites ? std::span<const NativeJsInvocationSite>(*sites)
             : std::span<const NativeJsInvocationSite>(),
       sites.has_value());
+  v8::JsSitesChanged();
 }
 
 void NativeProbeTransport::SetDebuggerWatchScope(mojom::NativeWatchScopePtr scope) {

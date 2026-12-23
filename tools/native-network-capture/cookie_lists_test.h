@@ -202,7 +202,8 @@ void CookieLists() {
          Last(reb::NativeProbeType::kCookieList).header.artifact_id == list.header.artifact_id &&
          cookie_list_calls() == calls);
 
-  // A response with no raw request yet, and one after completion, are counted.
+  // A response with no raw request yet is counted. One that comes after its
+  // request ended still joins it.
   start(702);
   events.clear();
   reb::NotifyNativeNetworkHeaders(reb::NativeNetworkHeadersKind::kRawResponse,
@@ -211,12 +212,13 @@ void CookieLists() {
   sink.RecordRequestCompleted(701, 0, 0, 4, 5, 11, 12, status);
   reb::NotifyNativeNetworkHeaders(reb::NativeNetworkHeadersKind::kRawResponse,
                                   "reb-00000000000002bd", {}, {.received = &received}, 200);
-  assert(CountType(reb::NativeProbeType::kCookieList) == 0 &&
-         CountType(reb::NativeProbeType::kResponseHeaders) == 0);
-  // Each lost raw response is a lost header block and a lost cookie list.
+  assert(CountType(reb::NativeProbeType::kCookieList) == 1 &&
+         CountType(reb::NativeProbeType::kResponseHeaders) == 1 &&
+         Last(reb::NativeProbeType::kCookieList).header.request_id == 701);
+  // The lost raw response is a lost header block and a lost cookie list.
   reb::NotifyNativeNetworkHeaders(kRaw, "reb-00000000000002be", Raw({{"a", "b"}}), sent_cookies);
-  assert(Cookies(Last(reb::NativeProbeType::kCookieList)).unattributed_lists == 2 &&
-         Headers(Last(reb::NativeProbeType::kRequestHeaders)).unattributed_blocks == 2);
+  assert(Cookies(Last(reb::NativeProbeType::kCookieList)).unattributed_lists == 1 &&
+         Headers(Last(reb::NativeProbeType::kRequestHeaders)).unattributed_blocks == 1);
 
   // A list past version 1's 2 MiB limit is retained whole.
   std::vector<net::CookieWithAccessResult> huge(520, session);
@@ -239,6 +241,6 @@ void CookieLists() {
   sink.SetEmitter(nullptr, 0, 0, 0, true);
   std::cout << "PASS native cookie lists: metadata-only none, sent list with excluded cookie and "
                "reasons, every attribute, received list joined to its raw request's hop, "
-               "unparsed line, empty redirect list, sharing, early and late lists counted "
-               "with their response blocks, a list past 2 MiB kept whole\n";
+               "unparsed line, empty redirect list, sharing, an early list counted with its "
+               "response block, a late one joined, a list past 2 MiB kept whole\n";
 }

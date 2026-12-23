@@ -3,6 +3,7 @@
 use super::dialog::{await_dialog, name_dialog, open_dialog};
 use super::snapshot::{element, known, named_ref, stale};
 use super::*;
+use crate::count_text::plural;
 use crate::native_input::readback::Reading;
 
 /// How long a click or a key has to open a dialog before the answer.
@@ -445,8 +446,8 @@ impl Scene {
         self.hands.key(BACKSPACE, &[]);
         if !settles(until, || reading(field).is_empty()) {
             return Err(lost(format!(
-                "The field still holds {} characters after it was cleared, so nothing was typed.",
-                reading(field).characters()
+                "The field still holds {} after it was cleared, so nothing was typed.",
+                plural(reading(field).characters(), "character", "characters")
             )));
         }
         Ok(())
@@ -517,14 +518,16 @@ impl Scene {
                 return Err(Error::new(
                     408,
                     format!(
-                        "{lead} stopped after {sent} of {total} characters because the browser answered too slowly to finish within the action's 25 seconds. Type the rest in another action."
+                        "{lead} stopped after {sent} of {} because the browser answered too slowly to finish within the action's 25 seconds. Type the rest in another action.",
+                        plural(total, "character", "characters")
                     ),
                 )
                 .with_code(Code::Timeout));
             }
             if !focus_in_page(self.pid, &self.page) {
                 return Err(lost(format!(
-                    "The keyboard focus left the page, so typing stopped after {sent} of {total} characters. Click a field in the page first."
+                    "The keyboard focus left the page, so typing stopped after {sent} of {}. Click a field in the page first.",
+                    plural(total, "character", "characters")
                 )));
             }
             self.hands.key(0, character.encode_utf16(&mut units));
@@ -550,8 +553,8 @@ impl Scene {
                     Ok(())
                 } else {
                     Err(format!(
-                        "The field does not hold the text as it was typed: it held {} characters before and holds {} now. The page may have limited, changed or completed it.",
-                        before.characters(),
+                        "The field does not hold the text as it was typed: it held {} before and holds {} now. The page may have limited, changed or completed it.",
+                        plural(before.characters(), "character", "characters"),
                         after.characters(),
                     ))
                 }
@@ -721,10 +724,15 @@ pub fn act(pid: i32, input: Input, until: Instant) -> Result<Value> {
         return Ok(document);
     }
     let open = open_dialog(&app, &window);
-    if let Some((dialog, _)) = &open
-        && dialog.kind.is_from_page()
-    {
-        return Err(dialog_open(dialog.kind));
+    if let Some((dialog, on)) = &open {
+        if dialog.kind.is_from_page() {
+            return Err(dialog_open(dialog.kind));
+        }
+        // The wheel still scrolls the page behind a sheet, and Escape closes it.
+        let held = !matches!(input, Input::Press(_, ESCAPE) | Input::Scroll { .. });
+        if dialog.holds_window && held && on.same(&window) {
+            return Err(sheet_open(&dialog.title));
+        }
     }
     let mut result = send(
         pid,

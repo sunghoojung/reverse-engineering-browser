@@ -27,6 +27,7 @@ use super::{
     wasm_map::WasmFn,
     words::{Pos, kind, kind_name},
 };
+use crate::count_text::plural;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub const EMITTED: u16 = 1;
@@ -664,8 +665,9 @@ impl<'a> Walker<'a> {
                     Reason::BadWord,
                     index,
                     format!(
-                        "{} names {count} words, not {n}",
-                        super::words::kind_name(k)
+                        "{} names {}, not {n}",
+                        super::words::kind_name(k),
+                        plural(count, "word", "words")
                     ),
                 ))
             }

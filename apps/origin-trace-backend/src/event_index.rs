@@ -36,6 +36,7 @@ use std::{
 
 mod ends;
 mod fold;
+pub(crate) mod refused_executions;
 mod schema;
 mod stored;
 mod totals;
@@ -44,6 +45,7 @@ mod totals;
 pub use ends::UnreportedStream;
 pub use ends::{Ends, Problem, ReportedStream, Span, ends};
 use fold::{EventFold, fold_edge, fold_profile};
+pub use refused_executions::{RefusedExecutions, told as refused_executions_told};
 pub(crate) use schema::EVENT_SCHEMA;
 use schema::{EDGE_SCHEMA, EDGES_FORMAT, EVENTS_FORMAT, PROFILE_SCHEMA, PROFILES_FORMAT};
 pub use totals::{Totals, totals};

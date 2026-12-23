@@ -20,6 +20,7 @@ const section = (start, end) => {
   assert(from >= 0 && to > from, `Missing live launcher boundary: ${start}`);
   return launch.slice(from, to);
 };
+const startClock = section('# The app gives up on a start 60 seconds after', '# Only one browser can hold a profile');
 const startFunction = section('recorder_start_error=""\nstart_recorder() {', 'if [[ "${recording_mode}" != off ]] && ! start_recorder; then');
 const restartFunctions = section('child_ending=""', '# The last line a helper logged');
 const quote = text => `'${String(text).replaceAll("'", "'\\''")}'`;
@@ -57,7 +58,8 @@ token_path=${quote(join(directory, 'token'))}
 session_id=7
 artifact_disk_reserve_mib=${quote(reserve)}
 recorder_log=${quote(join(directory, 'recorder.log'))}
-recorder_pid=""; recording_started=0; recorder_restarts=0; recorder_exit_status=""
+recorder_pid=""; recording_started=0; recorder_restarts=0; recorder_exit_status=""; embedded_session=0
+${startClock}
 ${startFunction}
 ${restartFunctions}
 ${script}`], {encoding: 'utf8', timeout: 60000});
@@ -100,6 +102,16 @@ kill "$recorder_pid" 2>/dev/null; wait "$recorder_pid" 2>/dev/null || true`, {re
     assert.match(field(result.stdout, 'error'), /^Recorder socket did not become ready\. See: /);
     assert(Date.now() - started >= 4500, 'the launcher waits some five seconds for the socket');
     console.log('PASS start_recorder gives up on a recorder whose socket never opens');
+
+    // A start that has a deadline waits no longer than that, and says what used its time up.
+    const late = await run('silent', `start_deadline=42; SECONDS=30; start_took "waiting for the browser profile"; SECONDS=40
+start_recorder; echo "rc=$?"; echo "error=$recorder_start_error"; echo "second=$SECONDS"
+start_deadline=0; start_recorder; echo "again=$recorder_start_error"`);
+    assert.match(field(late.stdout, 'error'), /^Recorder socket did not become ready\. The start ran out of time after 4[23] seconds: 30 s waiting for the browser profile, 1[23] s waiting for the recorder\. See: /);
+    assert.equal(field(late.stdout, 'rc'), '1');
+    assert(Number(field(late.stdout, 'second')) <= 43, 'the wait ends at the deadline of the start');
+    assert.match(field(late.stdout, 'again'), /^Recorder socket did not become ready\. See: /, 'a restart in a running session has no such deadline');
+    console.log('PASS start_recorder waits no longer than the start has, and says what its time went to');
   }
 
   // A recorder that dies while Brave runs is started again, up to three times, and not when it ended itself.

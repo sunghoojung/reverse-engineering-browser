@@ -72,6 +72,8 @@ identities and omitted counts must be equal in order, bytes, sequence and time.
 A second case ends the skips from another thread while the loop runs; none may
 stay open past the last deadline, and each step is a call or a skip. The others
 check that a timed session's last omitted count is published before its limit,
+that the open window of a capture stopped by hand is counted before the queue
+closes, through the production transport and queue and while the loop runs,
 that no step is skipped before the gap that names it is stored, that skips no
 window can claim join no window's count, and that steps between sessions, and
 those of a worker or worklet once its scope gap is stored, call nothing.

@@ -2,6 +2,7 @@
 use crate::support::{Server, assert_contract_response, jsonl};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::io::Write as _;
 
 /// The backend map reads every row through the HAR joins: a response block's
 /// headers and remote address name Vercel, Next.js and Cloudflare, cookies
@@ -209,4 +210,95 @@ async fn backend_map_guesses_the_stack_from_headers_without_values() {
     assert_eq!(unchanged.status(), 304);
     let refused = server.get(&format!("{route}?credential_values=1")).await;
     assert_contract_response(refused, "get", route, 400).await;
+}
+
+/// A caller that bounds its wait is told how far the map is. The map goes on
+/// without that caller, and the next one with the same selection gets it, whole
+/// although the request index was behind, and marked when the session has
+/// recorded more since.
+#[tokio::test]
+async fn a_bounded_wait_reports_progress_and_the_next_one_collects_the_map() {
+    let server = Server::start().await;
+    let event = |sequence: u64, request: u64, kind: &str, parent: u64, payload: &[u8]| {
+        json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
+            "monotonic_time_ns":(1_000 * sequence).to_string(),"navigation_id":"0","frame_id":"9","artifact_id":"0",
+            "parent_event_id":parent.to_string(),"request_id":request.to_string(),"process_id":7,"thread_id":1,"tab_id":1,
+            "category":"network","type":kind,"flags":0,"status_code":0,"error_code":0,"encoded_data_length":"0",
+            "decoded_body_length":"0","resource_type":0,"initiator_process_id":0,"initiator_request_id":0,
+            "payload_encoding":"hex","payload":hex::encode(payload),"payload_size":payload.len(),"payload_truncated":false})
+    };
+    let requests = |first: u64, count: u64| -> Vec<Value> {
+        (first..first + count)
+            .flat_map(|request| {
+                let start = request * 2 - 1;
+                [
+                    event(
+                        start,
+                        request,
+                        "request_started",
+                        0,
+                        b"GET app.example.test",
+                    ),
+                    event(start + 1, request, "request_completed", start, b""),
+                ]
+            })
+            .collect()
+    };
+    const ROWS: u64 = 4_000;
+    server.file("events.jsonl", &jsonl(&requests(1, ROWS)));
+    let route = "/api/backend-map";
+    let get = async |query: &str| -> (u16, Value) {
+        let response = server.get(&format!("{route}?{query}")).await;
+        let status = response.status().as_u16();
+        let bytes = assert_contract_response(response, "get", route, status).await;
+        (status, serde_json::from_slice(&bytes).unwrap())
+    };
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(5));
+    // The map reads the rows once it has read the index to its end.
+    let mut seen = Vec::new();
+    while seen.last() != Some(&json!("requests")) {
+        let (status, running) = get("wait_ms=0").await;
+        assert_eq!((status, &running["status"]), (202, &json!("running")));
+        let progress = &running["progress"];
+        assert_eq!(
+            progress["phases"],
+            json!(["request_index", "requests", "scripts"])
+        );
+        if progress["phase"] == "requests" {
+            assert_eq!(progress["total"], ROWS);
+        }
+        seen.push(progress["phase"].clone());
+        pause().await;
+    }
+    // Another selection is another map, and says nothing of this one.
+    assert_eq!(get("wait_ms=0&domain=nowhere.test").await.0, 202);
+    // The recorder only ever appends.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(server.root.path().join("events.jsonl"))
+        .and_then(|mut store| store.write_all(&jsonl(&requests(ROWS + 1, 1))))
+        .unwrap();
+    let collect = async || -> Value {
+        loop {
+            let (status, answer) = get("wait_ms=60000").await;
+            if status == 200 {
+                return answer;
+            }
+            assert_eq!(status, 202, "{answer}");
+        }
+    };
+    let earlier = collect().await;
+    assert_eq!(earlier["store_changed"], true, "{}", earlier["coverage"]);
+    assert!(earlier["analyzed_up_to_ms"].as_u64().unwrap() > 0);
+    assert_eq!(earlier["coverage"]["rows"], ROWS);
+    assert_eq!(earlier["coverage"]["complete"], true);
+    let current = collect().await;
+    assert!(current.get("store_changed").is_none());
+    assert_eq!(current["coverage"]["rows"], ROWS + 1);
+    // Kept, so asked again it is there without a wait, for either caller.
+    assert_eq!(get("wait_ms=0").await, (200, current.clone()));
+    assert_eq!(get("").await, (200, current));
+    // What cannot be mapped is an answer, not a wait.
+    assert_eq!(get("wait_ms=60000&rows=none").await.0, 404);
+    assert_eq!(get("wait_ms=x").await.0, 400);
 }

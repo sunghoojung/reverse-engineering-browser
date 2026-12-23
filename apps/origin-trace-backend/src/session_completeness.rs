@@ -24,6 +24,7 @@ mod broker;
 mod derived_stores;
 pub mod files;
 mod gaps;
+mod page_ended;
 mod receiver;
 pub mod recording;
 mod recording_files;
@@ -443,7 +444,7 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
         if in_recording && recording::is_recording_gap(gap) {
             continue;
         }
-        causes.push(gaps::cause(gap));
+        causes.push(gaps::cause(gap, &totals.refused_executions));
     }
     let refused: u64 = totals
         .broker_refusals

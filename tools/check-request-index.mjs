@@ -140,7 +140,7 @@ let measured = 0;
 golden.rows.forEach(row => {
   const shown = view.trafficIndexRequest(row, 'live'), records = golden.events.filter(event => model.find(request => request.id === row.id).events.includes(event));
   const terminal = records.filter(event => ['request_completed', 'request_failed', 'response_completed'].includes(event.type)).at(-1);
-  if (terminal && BigInt(terminal.encoded_data_length) >= 0n && !shown.fromCache && !shown.fromServiceWorker) {
+  if (terminal && BigInt(terminal.encoded_data_length) >= 0n && shown.transferSize !== null && !shown.fromCache && !shown.fromServiceWorker) {
     assert.match(view.trafficSizeCell(shown).title, new RegExp(`Transferred: ${Number(terminal.encoded_data_length).toLocaleString('en-US')} byte`), `${row.id} transferred`);
     assert.match(view.trafficSizeCell(shown).title, new RegExp(`Resource: ${Number(terminal.decoded_body_length).toLocaleString('en-US')} byte`), `${row.id} resource`);
     measured += 1;
@@ -155,6 +155,10 @@ golden.rows.forEach(row => {
   if (response) assert(Math.abs(bar.left + bar.wait - percent(BigInt(response.monotonic_time_ns))) < 1e-9, `${row.id} response start`);
 });
 assert(measured >= 3, 'the fixture records completion lengths');
+// The page of each tab, named from the loaded rows as from the index.
+assert.deepEqual(golden.pages, golden.pages.map(([tab]) => [tab, RebRequestTabs.tabPage(model.filter(row => row.tabIds.includes(tab)))]));
+assert(golden.pages.length >= 3 && golden.rows.some(row => row.transfer_size === null && row.resource_size > 0),
+  'the fixture has tabs that saved files and a stopped request whose bytes are known');
 // The index resolves a script start's innermost frame; the column names it file:line.
 const scripted = view.trafficIndexRequest({...golden.rows[0], initiator: 'script', initiator_frame: {status: 'resolved', artifact_id: '21',
   url: 'https://app.test/static/a.js?v=2', line: 3, column: 7, function_name: 'load'}}, 'live');

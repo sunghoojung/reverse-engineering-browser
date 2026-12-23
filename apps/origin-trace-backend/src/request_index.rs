@@ -44,7 +44,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/4";
+const LAYOUT: &str = "reb-request-index-v2/5";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -193,7 +193,8 @@ struct Row {
     first_offset: u64,
     end_offset: u64,
     records: u64,
-    /// The last terminal record's `encoded_data_length` and `decoded_body_length`.
+    /// The last terminal record's `encoded_data_length` and `decoded_body_length`;
+    /// `view::sizes` says what the row knows of them.
     transfer: Option<i64>,
     decoded: Option<i64>,
     cache: bool,
@@ -297,6 +298,9 @@ struct Summary {
     hidden_internal: u64,
     transferred: u64,
     resources: u64,
+    /// Matching rows each total leaves out, because their size is not known.
+    transferred_unknown: u64,
+    resources_unknown: u64,
     /// First start, last record and per-bucket starts of every row the time range would admit.
     timeline: Option<(u64, u64, Vec<u64>)>,
 }
@@ -687,7 +691,9 @@ impl RequestIndex {
             "next_offset": (query.offset.saturating_add(page.len()) < matching).then_some(query.offset + page.len()),
             "previous_offset": (query.offset > 0).then(|| query.offset.saturating_sub(query.limit)),
             "failed": failed, "facets": facets, "index": index,
-            "sizes": {"transferred": summary.transferred, "resources": summary.resources},
+            "sizes": {"transferred": summary.transferred, "resources": summary.resources,
+                "transferred_unknown": summary.transferred_unknown,
+                "resources_unknown": summary.resources_unknown},
             "hidden_internal": summary.hidden_internal,
             "timeline": match &summary.timeline {
                 Some((first, last, buckets)) => json!({"first_time_ns": first.to_string(),

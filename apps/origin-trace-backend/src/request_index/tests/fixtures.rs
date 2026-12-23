@@ -90,7 +90,7 @@ pub(super) fn fixture() -> Store {
         7,
         901,
         "response_started",
-        b"application/wasm; charset=binary",
+        b"text/html; charset=utf-8",
         merge(context, json!({"status_code": 200})),
     );
     // A failure, an observation that ended, and a malformed target child.

@@ -277,7 +277,8 @@ pub(super) fn fold_lifecycle(
     }
     if kind == "request_started" {
         row.worker_started |= flags & 4 != 0;
-        row.main_frame |= number(&event["resource_type"]) == 0;
+        // Kind 2 is a download, which carries the main frame's type.
+        row.main_frame |= number(&event["resource_type"]) == 0 && loader_kind != 2;
         row.browser_start = Some(if loader_kind == 0 {
             row.browser_start.unwrap_or(0)
         } else {

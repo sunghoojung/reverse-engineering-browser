@@ -5,7 +5,10 @@ use super::{
     query::RequestQuery,
     root,
     sql::{Condition, collect, load, load_id, matching, order, row_tabs},
-    view::{body_document, duration, initiator, milliseconds, outcome, source_mismatch, view},
+    view::{
+        body_document, duration, initiator, main_frame, milliseconds, outcome, sizes,
+        source_mismatch, view,
+    },
 };
 use crate::{
     error::{Error, Result},
@@ -40,14 +43,18 @@ impl RequestIndex {
         ];
         values.extend(condition.values.iter().cloned());
         let in_range = "(r.first_ns <= ?1 AND r.last_ns >= ?2)";
-        let (hidden_internal, first, last, transferred, resources) = db
+        // What SUMs over the rows the page would list.
+        let listed = format!("NOT ({hidden}) AND {in_range}");
+        let (hidden_internal, first, last, transferred, resources, unknown) = db
             .query_row(
                 &format!(
                     "SELECT COALESCE(SUM({hidden} AND {in_range}), 0),
                         MIN(CASE WHEN NOT ({hidden}) THEN r.first_ns END),
                         MAX(CASE WHEN NOT ({hidden}) THEN r.last_ns END),
-                        COALESCE(SUM(CASE WHEN NOT ({hidden}) AND {in_range} THEN COALESCE(r.transfer, 0) END), 0),
-                        COALESCE(SUM(CASE WHEN NOT ({hidden}) AND {in_range} THEN COALESCE(r.decoded, 0) END), 0)
+                        COALESCE(SUM(CASE WHEN {listed} THEN r.transfer END), 0),
+                        COALESCE(SUM(CASE WHEN {listed} THEN r.decoded END), 0),
+                        COALESCE(SUM({listed} AND r.transfer IS NULL), 0),
+                        COALESCE(SUM({listed} AND r.decoded IS NULL), 0)
                      FROM rows r WHERE {}",
                     condition.sql
                 ),
@@ -59,6 +66,7 @@ impl RequestIndex {
                         row.get::<_, Option<i64>>(2)?,
                         row.get::<_, i64>(3)?,
                         row.get::<_, i64>(4)?,
+                        [row.get::<_, i64>(5)?, row.get::<_, i64>(6)?],
                     ))
                 },
             )
@@ -107,6 +115,8 @@ impl RequestIndex {
             hidden_internal: hidden_internal as u64,
             transferred: transferred as u64,
             resources: resources as u64,
+            transferred_unknown: unknown[0] as u64,
+            resources_unknown: unknown[1] as u64,
             timeline,
         };
         self.selection = Some((key, self.generation, summary.clone()));
@@ -117,6 +127,7 @@ impl RequestIndex {
         let db = self.db();
         let row = load(db, ordinal)?;
         let view = view(&row);
+        let (transfer, decoded) = sizes(&row);
         let tabs = row_tabs(db, &row)?;
         let member = |member: &Member| {
             json!({"session_id": member.session, "process_id": member.process,
@@ -155,13 +166,13 @@ impl RequestIndex {
             "members": row.members.iter().map(member).collect::<Vec<_>>(),
             "first_offset": row.first_offset.to_string(), "end_offset": row.end_offset.to_string(),
             "records": row.records,
-            "transfer_size": row.transfer, "resource_size": row.decoded,
+            "transfer_size": transfer, "resource_size": decoded,
             "from_cache": row.cache, "from_service_worker": row.worker_served,
             "shields": row.shields,
             "mime_type": row.mime, "protocol": row.protocol.as_deref().filter(|name| *name != NO_ALPN),
             "response_time_ns": row.response_ns.map(|time| time.to_string()),
             "error_code": outcome(&row).3, "loader_observed": row.loader, "initiator": initiator(&row),
-            "main_frame": row.main_frame, "browser_internal": view.internal,
+            "main_frame": main_frame(&row), "browser_internal": view.internal,
         });
         document["extension_id"] = json!(row.extension);
         document["watch"] = json!(row.watch.as_ref().map(|watch| json!({

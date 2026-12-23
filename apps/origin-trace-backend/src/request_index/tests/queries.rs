@@ -47,7 +47,8 @@ fn filter_tokens_flags_time_range_and_totals() {
     let totals = page(&mut index, "q=example");
     assert_eq!(
         totals["sizes"],
-        json!({"transferred": 1234 + 2048, "resources": 4567 + 12 + 20480})
+        json!({"transferred": 1234 + 2048, "resources": 4567 + 12 + 20480,
+            "transferred_unknown": 3, "resources_unknown": 2})
     );
     let timeline = &page(&mut index, "from_ns=30000000")["timeline"];
     assert_eq!(

@@ -8,7 +8,10 @@ use super::{
     root,
     sql::load,
     text,
-    view::{body_case, duration, host_of, initiator_label, outcome, site, type_label, view},
+    view::{
+        body_case, duration, host_of, initiator_label, main_frame, outcome, site, sizes,
+        type_label, view,
+    },
 };
 use crate::{
     app::validate_event,
@@ -97,6 +100,7 @@ const INSERT_STATE: &str = "INSERT OR REPLACE INTO states(ordinal, data) VALUES 
 /// Writes a row's state and the columns its queries filter, sort and count by.
 fn write_row(transaction: &Transaction<'_>, ordinal: i64, row: &Row) -> Result<()> {
     let view = view(row);
+    let (transfer, decoded) = sizes(row);
     let (case, body) = body_case(row);
     let withheld = body
         .and_then(|body| body.record.as_ref())
@@ -131,7 +135,7 @@ fn write_row(transaction: &Transaction<'_>, ordinal: i64, row: &Row) -> Result<(
             row.resource,
             outcome(row).0,
             view.internal,
-            row.main_frame,
+            main_frame(row),
             view.domain,
             domain_lower,
             host_of(&domain_lower),
@@ -139,8 +143,8 @@ fn write_row(transaction: &Transaction<'_>, ordinal: i64, row: &Row) -> Result<(
             view.haystack,
             view.method,
             view.status.as_i64(),
-            row.transfer,
-            row.decoded,
+            transfer,
+            decoded,
             row.mime,
             row.protocol,
             view.name,

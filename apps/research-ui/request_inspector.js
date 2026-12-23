@@ -251,7 +251,7 @@
             state.requestBodyViewKey = requestContentViewKey(request);
             renderTrafficHeaders(headersInspector, request, renderInspector, requestTargetView(request));
           }
-          else renderTrafficCookies(cookiesInspector, request, renderInspector, {requests: state.requests, events: state.events, selectRequest,
+          else renderTrafficCookies(cookiesInspector, request, renderInspector, {requests: state.requests, events: state.events, openRequest: openTrafficRow,
             openFrame: openResolvedFrame, storeRevision: state.eventEtag});
           return;
         }

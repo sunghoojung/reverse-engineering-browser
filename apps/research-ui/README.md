@@ -716,7 +716,9 @@ or Shift+F10 on a focused row, opens the row menu: **Copy URL**, **Copy as
 cURL**, **Copy as fetch** and **Export HAR…**. cURL and fetch are built from
 the first hop of the row's HAR entry, with the headers and body the capture
 kept, credentials included; pseudo-headers, Host, Content-Length, Connection
-and Transfer-Encoding are left to the client. The body arrives byte for byte:
+and Transfer-Encoding are left to the client. A header the page sent more than
+once stays: a cURL command has a line for each, and a fetch call lists its
+headers as pairs. The body arrives byte for byte:
 for cURL, one that is not text, holds a NUL, CR or other control character, or
 is too long for a shell argument is decoded from base64 by the shell; for fetch,
 bytes that are not text go through `atob`. A body the page sent without a
@@ -2095,7 +2097,8 @@ returns focus to the name. Provenance lists the responses that set it, the
 `document.cookie` and Cookie Store calls that used it with their script position (file, line and
 function from `get_cookie_provenance`, with **Show in Sources**, when the
 script's source was retained), and the requests that sent it, linked by value
-digest to the script write. A `document.cookie` read is listed under each
+digest to the script write. **Show request** opens a listed request's row and
+scrolls the list to it. A `document.cookie` read is listed under each
 cookie name it returned, with how many reads that script position made; a read
 recorded before reads named cookies, or with names past the 360-name bound or
 a full table, is counted in a note, since it may hold the name without naming
@@ -2341,7 +2344,8 @@ order, newest first, which the footer's **Capture order** also restores.
   polling window carries no decode.
 - **Status** colors 3xx, 4xx and 5xx apart. Failed says why in its tooltip and
   on General and Headers, in words with the net error's name and code: `Failed:
-  the connection was reset · net::ERR_CONNECTION_RESET (-101)`. Pending has no
+  the connection was reset · net::ERR_CONNECTION_RESET (-101)`. The names are
+  those of the Chromium version `browser/config` pins. Pending has no
   response yet, and No loader means only the renderer recorded
   the request. End lost means the request's service worker ended it but the
   renderer had reused the slot holding its start, so its outcome is unknown
@@ -2374,8 +2378,10 @@ order, newest first, which the footer's **Capture order** also restores.
   a resource it held, or decoded a `data:` URL or MHTML archive resource, and
   made no request. A served
   row shows its resource size only when the column is wide enough for both.
-  A cancelled request ends with zero lengths whatever had arrived; when its
-  body was retained, the cell shows a dash and the bytes that arrived.
+  A request stopped after its response began ends with zero lengths whatever had
+  arrived, so the cell shows a dash and, when a body record counted them, the
+  bytes that arrived. The sort, `larger-than:` and the footer use the same sizes:
+  one that is not known sorts last and is in no total.
   Units are decimal; the tooltip has exact bytes.
 - **Waterfall** draws each request from its first to its last record, lighter
   until `response_started`, over the matching requests or the selected range.
@@ -2397,7 +2403,9 @@ shown. A list the open Console leaves under 300 px tall does the same.
 Clearing a range hides a strip the button had not opened and moves
 focus to the button; a strip the button opened stays shown with focus on it.
 The footer reads `N / M requests · X transferred
-· Y resources` for the matching requests of the whole session. Each item
+· Y resources` for the matching requests of the whole session, and then
+`N sizes unknown` when the totals leave requests out: ones still open, or
+stopped before the browser recorded a size. Each item
 stays whole: a count never breaks across lines, and a longer item, such as a
 count of traffic not recorded, wraps inside itself only when it is wider than
 the footer. Where the counts cannot share a row with the footer's buttons they
@@ -3083,7 +3091,10 @@ valid workspace and never remove detection findings.
 Traffic is grouped by browser tab with an All tabs scope and a domain
 selector. Each chip is named by its tab's newest main-frame page (the index's
 `page` for each tab): its host, or, where tabs share a host, the page's last
-path segment, then its whole path, then the tab ID beside it. A worker
+path segment, then its whole path, then the tab ID beside it. A download leaves
+its tab on the page it was on, so it does not name the tab; a page type saved
+only for its `Content-Disposition` still does, because the index does not read
+header artifacts. A worker
 request linked to several tabs (`request_tabs.js`, from `tab_set` and
 `request_tab_link`) appears in each with a marker such as "Service worker · 2
 tabs", or "Service worker · installed from 1 tab" for a version that has had

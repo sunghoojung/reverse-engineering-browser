@@ -485,7 +485,7 @@ const wasmIdentification = typeof createWasmIdentificationPanel === 'function' ?
 // Backend: the session's guessed backend (backend_map.js); its citations open Traffic rows.
 const backendMapPanel = typeof createBackendMapPanel === 'function' ? createBackendMapPanel({
   root: document.querySelector('#screen-backend'),
-  openRow: id => { if (typeof openBackendMapRow === 'function') openBackendMapRow(id); },
+  openRow: id => { if (typeof openTrafficRow === 'function') openTrafficRow(id); },
   openArtifact: id => {
     showScreen('sources');
     if (typeof selectArtifact === 'function' && selectArtifact(id) === false) {
@@ -800,6 +800,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           showScreen('traffic');
           if (!document.querySelector('#console-experiment-traffic').hidden) document.querySelector('#console-traffic-back').click();
           selectRequest(id);
+          revealTrafficRow(id);
           const revision = investigationRevision;
           requestAnimationFrame(() => {
             if (revision !== investigationRevision || investigationScreen() !== 'traffic' || state.selectedRequestId !== id) return;

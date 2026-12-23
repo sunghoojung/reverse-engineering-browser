@@ -25947,7 +25947,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "The last completion or failure record's encoded_data_length: bytes received over the network, headers included."
+            "description": "The last completion or failure record's encoded_data_length: bytes received over the network, headers included. Null while the request is open, and when it was stopped after its response began and recorded no length."
           },
           "resource_size": {
             "type": [
@@ -25955,7 +25955,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "The same record's decoded_body_length."
+            "description": "The same record's decoded_body_length, or for a request stopped without one the decoded bytes its response_body record counted, else null."
           },
           "from_cache": {
             "type": "boolean",
@@ -26183,7 +26183,7 @@
           },
           "main_frame": {
             "type": "boolean",
-            "description": "A request_started record names a top-level document."
+            "description": "A request_started record names a top-level document, and the request was not a download: neither started as one nor answered with a MIME type the browser saves to disk. A page type sent with Content-Disposition: attachment is not told apart."
           },
           "browser_internal": {
             "type": "boolean",
@@ -26392,7 +26392,8 @@
                 "type": "string"
               },
               "httpVersion": {
-                "type": "string"
+                "type": "string",
+                "description": "HTTP/1.1, HTTP/2 or HTTP/3. HTTP/1.1 also stands for a request to an http: URL or a response that negotiated no protocol, whose exact HTTP/1.x version is not captured. Empty when nothing says which. _reb.protocol holds only what was captured."
               },
               "cookies": {
                 "type": "array",
@@ -26525,7 +26526,8 @@
                 "type": "string"
               },
               "httpVersion": {
-                "type": "string"
+                "type": "string",
+                "description": "The same as the request's."
               },
               "cookies": {
                 "type": "array",
@@ -26644,6 +26646,7 @@
               "hops",
               "outcome",
               "monotonic_time_ns",
+              "protocol",
               "url_complete",
               "request_body",
               "request_body_artifact_id",
@@ -26675,6 +26678,13 @@
               },
               "monotonic_time_ns": {
                 "$ref": "#/components/schemas/Uint64String"
+              },
+              "protocol": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The protocol TLS or QUIC negotiated for the final response, as the browser named it (h2), or null when it named none."
               },
               "url_complete": {
                 "type": "boolean",
@@ -26849,16 +26859,26 @@
             "type": "object",
             "required": [
               "transferred",
-              "resources"
+              "resources",
+              "transferred_unknown",
+              "resources_unknown"
             ],
             "additionalProperties": false,
-            "description": "Sums over the matching requests of transfer_size and resource_size; a request without one adds nothing.",
+            "description": "Sums over the matching requests of transfer_size and resource_size, and how many requests each sum leaves out because that size is null.",
             "properties": {
               "transferred": {
                 "type": "integer",
                 "minimum": 0
               },
               "resources": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "transferred_unknown": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "resources_unknown": {
                 "type": "integer",
                 "minimum": 0
               }

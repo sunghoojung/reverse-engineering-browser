@@ -44,7 +44,7 @@ Rows also carry what the lifecycle records hold beyond the row model:
 
 | Field | Source |
 | --- | --- |
-| `transfer_size`, `resource_size` | The last terminal record's `encoded_data_length` and `decoded_body_length`; null when negative or absent |
+| `transfer_size`, `resource_size` | The last terminal record's `encoded_data_length` and `decoded_body_length`; null when negative or absent. A request that failed or was interrupted after its response began ends with both zero whatever had arrived (a page that cancels it, for one), so then `transfer_size` is null, or 0 when the HTTP cache or a service worker answered, and `resource_size` the body length of its `response_body` record, or null without a record that counted one. A response Shields made keeps its zeros |
 | `from_cache`, `from_service_worker` | `response_started` flags 2 and 4, or those flags on a renderer `request_completed` or `request_failed` ([requests answered in the renderer](native-network-v3.md#requests-answered-in-the-renderer)) |
 | `shields` | `blocked` for a `request_failed` with payload `blocked_by_shields` and error -20, `replaced` for a `response_started` payload `synthetic_shields; mime`, else null ([what Shields did](native-network-v3.md#what-shields-did)) |
 | `memory_cache`, `static_data` | The row is a `memory_cache_reuse` record, and its static-data flag ([native network v3](native-network-v3.md#memory-cache-reuse)) |
@@ -63,7 +63,7 @@ Rows also carry what the lifecycle records hold beyond the row model:
 | `extension_id` | The extension its `request_extension_link` names, else null |
 | `watch` | The row's first `request_watch_match` ([native debugger observation v1](native-debugger-observation-v1.md)): its `session_id`, `process_id`, `sequence_number` and `frame_id`, and the `rule` slot and `method_matched` the debugger decoder reads, both null for a record the core refuses; else null. The renderer records at most one match per request, for the first rule that matches; a row holding more (a replayed or merged store) names its first |
 | `tab_reason` | For a row with no tab and no extension, why it has no owner: the reason `get_session_summary` gives ([unresolved requests](native-network-v3.md#unresolved-requests)) from the row's renderer and browser start records; else null. A `memory_cache_reuse` is a renderer start for it |
-| `main_frame` | `request_started` with resource type 0 |
+| `main_frame` | `request_started` with resource type 0 that did not turn into a download, which leaves its tab on the page it was on: not loader kind 2 (`download`), and no response with a MIME type Chromium saves to disk instead of showing (`saved_type` in `request_index/view.rs`: `application/` types other than JSON, XML, PDF, JavaScript and media playlists, the `text/` types of its `kUnsupportedTextTypes` such as `text/csv`, and types that are not text, image, audio, video, multipart or message). A page type sent with `Content-Disposition: attachment` is saved too, but that header is only in the response header artifact, so such a row still reads as a document |
 | `browser_internal` | The row's scheme class is browser-internal (16 to 20, [native network v3](native-network-v3.md#scheme-class)); without a scheme class, not `loader_observed`, a host-only target and a single-label host other than `localhost`, as WebUI loads are |
 
 `type` follows the pinned `blink::mojom::ResourceType`; a request whose type says
@@ -212,7 +212,7 @@ that fail this.
 | `domain:` | The domain, or the domain without its port; `*` matches any run of characters |
 | `method:` | The method |
 | `status-code:` | A numeric status, 1 to 3 digits |
-| `larger-than:` | `transfer_size` above the value; `k` and `m` multiply by 1,024 and 1,048,576; 1 to 9 digits |
+| `larger-than:` | `transfer_size` known and above the value; `k` and `m` multiply by 1,024 and 1,048,576; 1 to 9 digits |
 | `mime-type:` | `mime_type` |
 
 A third-party row has a tab and a site that differs from the site of that tab's
@@ -223,9 +223,11 @@ There is no public suffix list, so this is an approximation.
 
 The answer has exact `total`, `matching` and `through`, `failed` (failed
 requests in the snapshot), `facets.tabs` (count, first time, up to 8 domains and
-`page`, the `path` of the newest `main_frame` row or null, per tab, a linked row counted in each of its tabs, extension traffic under
+`page`, the `path` of the newest `main_frame` row (the page the tab shows) or null, per tab, a linked row counted in each of its tabs, extension traffic under
 `extension:<id>` and a row with no owner under tab `0`) and `facets.domains` (every domain within the `tab_id` filter with its count), `sizes` (the
-matching rows' summed `transfer_size` and `resource_size`), `hidden_internal`
+matching rows' summed `transfer_size` and `resource_size`, and in
+`transferred_unknown` and `resources_unknown` how many of them each total leaves
+out because that size is null), `hidden_internal`
 (rows `hide_internal` removed that every other filter admitted), `timeline`
 (first start, last record and 120 equal buckets of starts over the rows every
 filter but the time range admits), `index` coverage, the `query` echo and

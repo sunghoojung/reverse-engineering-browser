@@ -305,7 +305,16 @@
         "get_xrefs": "What points at a selection and what it points at, from links the stores already hold: parent events, request initiators and lifecycle, host links of dispatch samples, artifact creators, and Wasm imports, exports and direct calls. A link that was not recorded is listed under gaps, and no caller is inferred. Rows come oldest first and are counted over the whole store; pass the snapshot of the first answer on later pages. A scan that passes 30 seconds answers coverage.status partial. A vm_handler selection needs a VM analysis this backend has already made and otherwise answers analysis-not-ready: call get_vm_analysis first.",
         "search_wasm_inspection": "Captured content: every case-insensitive occurrence of one line of text in the rows of inspect_wasm, with the same sections. total_matches is exact; match_offset and next_offset page. Each match names its row (a row_offset of inspect_wasm), the byte_offset of that row, and its UTF-16 column and length. Researcher names and raw bytes are not searched.",
         "get_session_context": "Read this first. live_admission ready means a live capture with its broker connected; it is availability, not authorization. capture_options says what the capture browser was started with, such as request_content, request_stacks, document_start and js_invocation. The 16 newest Wasm artifacts are listed with a count of the rest, which get_artifacts with kind=wasm pages. mcp_admission is what this connection may list and call. Next: get_session_summary.",
-        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again first ends the one this connection started. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console."
+        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again first ends the one this connection started. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console.",
+        "get_vm_states": "The replays that hold the states of a guest VM, each with the VMs in it (site) and a verdict on each, and the job of vm_state_action: doing says what it does now, outcome is followed when there are states to read (job.replay and job.site name them), no_machine, no_dispatcher, stopped or failed. looked_at lists what the job looked at. tools.missing says why no job can start here.",
+        "get_vm_machine": "What each value of the VM is for (position, program, instruction, registers, variables, stack, stack_pointer, memory and so on), found by how the values behave, each with how sure that is and why, and operations: each kind of instruction with how often it ran and what it does (top is the top of the stack, next the value below it).",
+        "get_vm_program": "The instructions of the program that ran, in the order they stand in it: place, operation, what it did, how often it ran, the first step that ran it, and the places the program went on to. Go on with next_at as from.",
+        "get_vm_steps": "One row for each instruction the VM ran: its place in the program, its operation, what it did, and what it read and changed, with the values. Narrow it with operation, at (a place) or writes (a cell). understood false means does only says what changed. Go on with next_step as step.",
+        "get_vm_state": "What the VM held before the instruction of a step ran: every value that has a role, each with the step that set it (set_by) and the one that changes it next. changed and was compare with the step before, or with compare_with. last_here is the step before at the same place. items_left counts the items of a list that are not shown; get_vm_value reads any.",
+        "get_vm_value": "What stands at a cell at a step, in full and a page at a time: a text, the items of a list, the names of an object, the slots of a region, or the bytes of a memory in hex. Go on with next as offset.",
+        "trace_vm_value": "direction back gives the instructions that made what a cell holds at a step, the last one first; from names the rows a row was made of, and end says why a branch stops: constant, start (there before the first step), unknown (the rule of that instruction is not known) or not_followed (limit was reached). forward gives the instructions that read the value until it is written over.",
+        "get_vm_pictures": "How each cell or role behaves over a range of steps, in as few numbers as a picture has columns: low and high of a number or of a stack's height, how often it changed, which slots changed, or how often each part of the program ran.",
+        "vm_state_action": "start runs the recorded code of one thread again, offline and in a sandbox, finds the guest VMs in it and keeps what each held at each step; get_vm_states with wait_ms follows it. The session must have ended, with a light or complete recording, of a target its authorization covers running again. stop ends the job. dispatcher follows one place of get_recording_dispatchers whatever it looks like."
       },
       "fields": {
         "list_recording_streams": {
@@ -370,6 +379,48 @@
           "session_id": "With request_id: its session.",
           "root_process_id": "With request_id: the process of its root event.",
           "root_sequence_number": "With request_id: the sequence number of its root event."
+        },
+        "get_vm_machine": {
+          "replay": "A replay from get_vm_states.",
+          "site": "Which VM of that replay (default 0).",
+          "position": "The value that is the position, by id, when the search named the wrong one.",
+          "program": "The value that is the program, by id."
+        },
+        "get_vm_program": {
+          "replay": "A replay from get_vm_states.",
+          "site": "Which VM of that replay (default 0).",
+          "position": "The value that is the position, by id, when the search named the wrong one.",
+          "program": "The value that is the program, by id."
+        },
+        "get_vm_steps": {
+          "replay": "A replay from get_vm_states.",
+          "site": "Which VM of that replay (default 0).",
+          "position": "The value that is the position, by id, when the search named the wrong one.",
+          "program": "The value that is the program, by id."
+        },
+        "get_vm_state": {
+          "replay": "A replay from get_vm_states.",
+          "site": "Which VM of that replay (default 0).",
+          "position": "The value that is the position, by id, when the search named the wrong one.",
+          "program": "The value that is the program, by id."
+        },
+        "get_vm_value": {
+          "replay": "A replay from get_vm_states.",
+          "site": "Which VM of that replay (default 0).",
+          "position": "The value that is the position, by id, when the search named the wrong one.",
+          "program": "The value that is the program, by id."
+        },
+        "trace_vm_value": {
+          "replay": "A replay from get_vm_states.",
+          "site": "Which VM of that replay (default 0).",
+          "position": "The value that is the position, by id, when the search named the wrong one.",
+          "program": "The value that is the program, by id."
+        },
+        "get_vm_pictures": {
+          "replay": "A replay from get_vm_states.",
+          "site": "Which VM of that replay (default 0).",
+          "position": "The value that is the position, by id, when the search named the wrong one.",
+          "program": "The value that is the program, by id."
         }
       }
     }
@@ -5136,9 +5187,9 @@
             "required": false,
             "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -5165,9 +5216,10 @@
             "required": false,
             "description": "Operations to list, 1 to 1000 (default 1000), those that ran most first.",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "1000"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 1000
             }
           }
         ],
@@ -5284,9 +5336,9 @@
             "required": false,
             "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -5313,8 +5365,7 @@
             "required": false,
             "description": "Start at this place of the program. Copy next_at.",
             "schema": {
-              "type": "string",
-              "pattern": "^-?[0-9]+$"
+              "type": "integer"
             }
           },
           {
@@ -5323,9 +5374,10 @@
             "required": false,
             "description": "Instructions wanted, 1 to 1000 (default 200).",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "200"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 200
             }
           }
         ],
@@ -5454,9 +5506,9 @@
             "required": false,
             "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -5483,9 +5535,9 @@
             "required": false,
             "description": "First step to look at. Default 0. Copy next_step.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -5494,9 +5546,10 @@
             "required": false,
             "description": "Steps wanted, 1 to 1000 (default 100).",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "100"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
             }
           },
           {
@@ -5514,8 +5567,7 @@
             "required": false,
             "description": "Only steps at this place of the program.",
             "schema": {
-              "type": "string",
-              "pattern": "^-?[0-9]+$"
+              "type": "integer"
             }
           },
           {
@@ -5653,9 +5705,9 @@
             "required": false,
             "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -5682,8 +5734,8 @@
             "required": true,
             "description": "The step, counted from 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -5692,8 +5744,8 @@
             "required": false,
             "description": "Mark what changed since this step, earlier or later. Default: the step before.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -5702,9 +5754,10 @@
             "required": false,
             "description": "Items shown of each list, 1 to 256 (default 64).",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "64"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 256,
+              "default": 64
             }
           }
         ],
@@ -5821,9 +5874,9 @@
             "required": false,
             "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -5859,8 +5912,8 @@
             "required": true,
             "description": "The step, counted from 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -5869,9 +5922,9 @@
             "required": false,
             "description": "First character, item, name, slot or byte. Default 0. Copy next.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -5880,9 +5933,10 @@
             "required": false,
             "description": "Characters, items, names, slots or bytes wanted, 1 to 65536 (default 256).",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "256"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536,
+              "default": 256
             }
           }
         ],
@@ -6011,9 +6065,9 @@
             "required": false,
             "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -6049,8 +6103,8 @@
             "required": true,
             "description": "The step, counted from 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -6072,9 +6126,10 @@
             "required": false,
             "description": "Values, or instructions, wanted, 1 to 1000 (default 100).",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "100"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
             }
           }
         ],
@@ -6203,9 +6258,9 @@
             "required": false,
             "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -6241,9 +6296,9 @@
             "required": false,
             "description": "First step. Default 0.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "default": "0"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -6252,8 +6307,8 @@
             "required": false,
             "description": "Last step. Default: the last of the run.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]*)$"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -6262,9 +6317,10 @@
             "required": false,
             "description": "Columns, 1 to 2000 (default 240). A range with fewer steps has one for each.",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "240"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000,
+              "default": 240
             }
           }
         ],

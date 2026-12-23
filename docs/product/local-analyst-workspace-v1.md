@@ -105,7 +105,9 @@ loops over a large artifact.
 Neither runner exposes `process`, `require`, imports, `fetch`, sockets, DOM,
 timers, filesystem APIs, or page objects. A run has no deadline and no CPU or
 heap limit: it lasts until it settles or the researcher cancels it, and the
-toolbar shows its elapsed seconds. Cancel, or a dropped request, terminates the
+toolbar shows its elapsed seconds. **Cancel** ends a run at every stage: while
+its evidence is read, while it is sent to the runner, and while its script runs.
+The notice says which one it was. Cancel, or a dropped request, terminates the
 complete helper process. The script's realm has no timers or I/O, so a run
 whose script awaits a promise nothing can settle fails at once with that
 reason. No runner state survives a run.

@@ -182,9 +182,11 @@
           pending.evidence_summary = evidence.summary;
           showAnalystRunProgress(run.run_id);
           renderLocalAnalyst();
+          const sender = state.analystSender = new AbortController();
           const response = await fetch('/api/local-analyst/actions', {
-            method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: content
+            method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: content, signal: sender.signal
           });
+          state.analystSender = null;
           const body = await response.json();
           if (!response.ok) throw new Error(body.error || `Analyst runner returned ${response.status}`);
           if (!isLocalAnalystResult(body, run)) throw new TypeError('The analyst runner returned a malformed or mismatched result.');
@@ -194,8 +196,10 @@
             : `Run ${body.run_id} ${body.outcome.replaceAll('_', ' ')}: ${body.error}`);
         } catch (error) {
           const pending = state.analystRuns.find(run => run.run_id === state.analystActiveRunId);
-          const cancelled = state.analystReader?.signal.aborted === true;
-          const message = cancelled ? 'Cancelled while its evidence was read. The script did not start.' : error.message;
+          const unread = state.analystReader?.signal.aborted === true;
+          const cancelled = unread || state.analystSender?.signal.aborted === true;
+          const message = unread ? 'Cancelled while its evidence was read. The script did not start.'
+            : cancelled ? 'Cancelled while it was sent to the runner. There is no result.' : error.message;
           if (pending) Object.assign(pending, {
             pending: false, ok: false, outcome: cancelled ? 'cancelled' : 'failed', result_type: 'error', result_text: '',
             result_truncated: false, logs: [], logs_truncated: false, duration_ms: 0,
@@ -204,6 +208,7 @@
           setAnalystNotice(cancelled ? 'ready' : 'error', cancelled ? `Run ${state.analystActiveRunId}: ${message}` : `Analyst run failed: ${message}`);
         } finally {
           state.analystReader = null;
+          state.analystSender = null;
           state.analystReading = null;
           state.analystRunPending = false;
           state.analystRunStartedAt = null;
@@ -251,12 +256,11 @@
           if (!response.ok || body.ok !== true || body.run_id !== runId || body.cancel_requested !== true) {
             throw new Error(body.error || 'The runner rejected cancellation.');
           }
-        } catch (error) {
-          // A run that finished first owns the notice; refusing to cancel a
-          // completed run is not news, and there is nothing left to cancel.
-          if (state.analystActiveRunId !== runId) return;
-          state.analystCancelRunId = null;
-          setAnalystNotice('error', `Cancellation failed: ${error.message}`);
-          renderAnalystExecution();
+        } catch {
+          // The runner knows a run only once its whole request arrived and was
+          // checked, which takes a while for a large one. Until then ending the
+          // request is what stops it, and a runner started meanwhile ends with
+          // it. A run whose answer began is over: its result says how it ended.
+          if (state.analystActiveRunId === runId) state.analystSender?.abort();
         }
       }

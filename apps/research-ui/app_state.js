@@ -248,6 +248,7 @@
         analystRunStartedAt: null,
         // A run first reads its evidence: the request Cancel aborts, and how far it is.
         analystReader: null,
+        analystSender: null,
         analystReading: null,
         // Why the last click on Run started nothing, with the field to change.
         analystRunRefusal: null,

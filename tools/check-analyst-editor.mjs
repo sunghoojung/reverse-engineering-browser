@@ -329,7 +329,7 @@ async function checkAnalystCancel(root) {
   const state={analystRunPending:false,analystActiveRunId:null,analystCancelRunId:null,analystNextRunId:1,analystRunStartedAt:null,analystRuns:[],
     analystLogsShown:200,analystSelectedRunId:null,analystDraftDirty:false,localAnalystNeedsReload:false,localAnalystPendingSave:null,
     localAnalyst:{generation:3},localAnalystRunner:{available:true,active_run_id:null},events:[],artifacts:[],originTrace:null,signalProfile:null,
-    vmAnalysisStatus:'ready',vmFindings:[],analystReader:null,analystReading:null,analystRunRefusal:null,eventsLimited:false,artifactCatalogLimit:0};
+    vmAnalysisStatus:'ready',vmFindings:[],analystReader:null,analystSender:null,analystReading:null,analystRunRefusal:null,eventsLimited:false,artifactCatalogLimit:0};
   const posts=[],notices=[],reads=[];
   const ticks=[];
   // A run's request keeps the text parts it was made of.
@@ -346,7 +346,8 @@ async function checkAnalystCancel(root) {
     fetch:(path,options)=>new Promise((resolve,reject)=>{
       if(!options.body){reads.push({path,resolve});options.signal.addEventListener('abort',()=>reject(options.signal.reason));return;}
       const parts=options.body.parts;
-      posts.push({parts,body:JSON.parse(parts?parts.join(''):typeof options.body==='string'?options.body:new TextDecoder().decode(options.body)),sent:options.body,reply:(status,value)=>resolve({ok:status<400,status,json:async()=>value})});
+      options.signal?.addEventListener('abort',()=>reject(options.signal.reason));
+      posts.push({parts,body:JSON.parse(parts?parts.join(''):typeof options.body==='string'?options.body:new TextDecoder().decode(options.body)),sent:options.body,answer:resolve,reply:(status,value)=>resolve({ok:status<400,status,json:async()=>value})});
     })};
   const ui=runInNewContext(countTextSource+slice('      function selectedAnalystArtifact()','      let analystResultView = null;')+slice('      function analystEvidenceText(','      function renderAnalystHistory()')+
     slice('      async function runLocalAnalystScript()','      // Source ownership never comes from a URL.')+';({renderAnalystExecution,runLocalAnalystScript,cancelLocalAnalystScript,analystEvidenceText,showAnalystRunRefusal})',context);
@@ -435,17 +436,26 @@ async function checkAnalystCancel(root) {
   post('cancel_local_analyst_script').reply(409,{error:'No analyst run is active.'});await cancel;
   assert.equal(notices.at(-1),completed,'A late refusal does not replace the completion notice');
   assert.equal(analystElements.cancel.disabled,true,'Nothing remains to cancel');
-  // A refusal while the run still executes is reported and Cancel returns.
+  // The runner does not know a run whose request is still on its way, so Cancel
+  // ends that request, and the page says that the run was cancelled.
   analystElements.confirm.checked=true;
   const second=ui.runLocalAnalystScript();await settle();
   const refused=ui.cancelLocalAnalystScript();
-  post('cancel_local_analyst_script').reply(409,{error:'The runner is busy.'});await refused;
-  assert.match(notices.at(-1).message,/Cancellation failed: The runner is busy/);
-  assert.equal(analystElements.cancel.disabled,false);
-  post('run_local_analyst_script').reply(200,result(2));await second;await settle();
-  assert.equal(state.analystCancelRunId,null);
+  post('cancel_local_analyst_script').reply(400,{error:'The selected analyst run is no longer active'});await refused;await second;await settle();
+  assert.equal(notices.at(-1).message,'Run 2: Cancelled while it was sent to the runner. There is no result.');
+  assert.equal(notices.at(-1).kind,'ready');assert.equal(state.analystRuns[0].outcome,'cancelled');
+  assert.equal(state.analystCancelRunId,null);assert.equal(state.analystSender,null);assert.equal(analystElements.cancel.disabled,true);
+  posts.length=0;
+  // An answer that began is a run that ended: its result is kept.
+  analystElements.confirm.checked=true;
+  const third=ui.runLocalAnalystScript();await settle();
+  let read;post('run_local_analyst_script').answer({ok:true,status:200,json:()=>new Promise(resolve=>{read=resolve;})});await settle();
+  const after=ui.cancelLocalAnalystScript();
+  post('cancel_local_analyst_script').reply(400,{error:'The selected analyst run is no longer active'});await after;
+  read(result(3));await third;await settle();
+  assert.match(notices.at(-1).message,/^Run 3 completed/);assert.equal(state.analystRuns[0].outcome,'completed');
   console.log('PASS Analyst runs: refusals beside Run with focus on the field, every stored event and artifact by page, unreadable lines counted, a failed or cancelled read starts nothing (production functions; not rendered QA)');
-  console.log('PASS Analyst cancellation: requested state survives renders, one request per run, late refusals keep the completion notice and leave Cancel disabled (production functions; not rendered QA)');
+  console.log('PASS Analyst cancellation: requested state survives renders, one request per run, late refusals keep the completion notice and leave Cancel disabled, and a run that is still being sent ends with its request (production functions; not rendered QA)');
 }
 
 // The real Node runner over runner input v3, as analyst.rs writes it.

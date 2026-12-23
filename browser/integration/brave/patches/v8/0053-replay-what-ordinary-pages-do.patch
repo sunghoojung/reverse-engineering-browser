@@ -749,7 +749,7 @@ index 79d6bab9..54eee96a 100644
    // its instantiation did (step 1).
    virtual void OnWasmCall(uint64_t call, uint32_t step) {}
 diff --git a/src/reb-replay/engine.cc b/src/reb-replay/engine.cc
-index 91be492b..714016f6 100644
+index 91be492b..b468d6a4 100644
 --- a/src/reb-replay/engine.cc
 +++ b/src/reb-replay/engine.cc
 @@ -8,24 +8,32 @@
@@ -884,7 +884,7 @@ index 91be492b..714016f6 100644
  v8::Local<v8::Value> FunctionFoundOn(
      v8::Isolate* v8_isolate, v8::Local<v8::Object> object,
      const std::string& name, uint64_t origin,
-@@ -232,29 +301,120 @@ v8::Local<v8::Value> FunctionFoundOn(
+@@ -232,29 +301,157 @@ v8::Local<v8::Value> FunctionFoundOn(
      if (IsJSProxy(*holder)) break;
      LookupIterator it(isolate, holder, lookup, holder,
                        LookupIterator::OWN_SKIP_INTERCEPTOR);
@@ -964,6 +964,43 @@ index 91be492b..714016f6 100644
 +  return found;
 +}
 +
++std::vector<OwnProperty> PartsToCopy(v8::Isolate* isolate,
++                                     v8::Local<v8::Object> object) {
++  std::vector<OwnProperty> parts;
++  if (object->IsMap() || object->IsSet()) {
++    v8::Local<v8::Array> items = object->IsMap()
++                                     ? object.As<v8::Map>()->AsArray()
++                                     : object.As<v8::Set>()->AsArray();
++    for (uint32_t at = 0; at < items->Length(); ++at) {
++      OwnProperty item;
++      item.value =
++          items->Get(isolate->GetCurrentContext(), at).ToLocalChecked();
++      parts.push_back(item);
++    }
++    return parts;
++  }
++  if (!object->IsArray() &&
++      v8::Utils::OpenDirectHandle(*object)->map()->instance_type() !=
++          JS_OBJECT_TYPE) {
++    return parts;
++  }
++  for (const OwnProperty& own : OwnPropertiesOf(isolate, object)) {
++    if (!own.native && (own.attributes & v8::DontEnum) == 0 &&
++        !own.key->IsSymbol()) {
++      parts.push_back(own);
++    }
++  }
++  return parts;
++}
++
++bool IsFunctionAt(v8::Local<v8::Value> value, uint64_t origin,
++                  const std::function<bool(uint32_t, uint32_t)>& same_script) {
++  if (!value->IsFunction()) return false;
++  DirectHandle<Object> function = v8::Utils::OpenDirectHandle(*value);
++  return IsJSFunction(*function) &&
++         IsAt(Cast<JSFunction>(*function), origin, std::string(), same_script);
++}
++
 +std::string CalledFunctionName(v8::Isolate* v8_isolate) {
 +  Isolate* isolate = Internal(v8_isolate);
 +  HandleScope scope(isolate);
@@ -1019,7 +1056,7 @@ index 91be492b..714016f6 100644
  bool IsCompiling(v8::Isolate* isolate) {
  #if V8_ENABLE_WEBASSEMBLY
    return wasm::GetWasmEngine()->HasRunningCompileJob(Internal(isolate));
-@@ -279,26 +439,74 @@ v8::Local<v8::Value> CompileModule(v8::Isolate* isolate,
+@@ -279,26 +476,74 @@ v8::Local<v8::Value> CompileModule(v8::Isolate* isolate,
    }
    taken.constants_module() = constants;
    Isolate* const internal = Internal(isolate);
@@ -1107,7 +1144,7 @@ index 91be492b..714016f6 100644
  std::string StackText(v8::Isolate* v8_isolate) {
    Isolate* isolate = Internal(v8_isolate);
    HandleScope scope(isolate);
-@@ -326,6 +534,55 @@ std::string StackText(v8::Isolate* v8_isolate) {
+@@ -326,6 +571,55 @@ std::string StackText(v8::Isolate* v8_isolate) {
    return text;
  }
  
@@ -1164,7 +1201,7 @@ index 91be492b..714016f6 100644
    Internal(isolate)->stack_guard()->RequestApiInterrupt();
  }
 diff --git a/src/reb-replay/engine.h b/src/reb-replay/engine.h
-index 245ae5cc..1d24f36f 100644
+index 245ae5cc..ad72d2ee 100644
 --- a/src/reb-replay/engine.h
 +++ b/src/reb-replay/engine.h
 @@ -9,6 +9,7 @@
@@ -1214,7 +1251,7 @@ index 245ae5cc..1d24f36f 100644
  // The debug ID of the context, which names its realm in the stream.
  void SetContextId(v8::Local<v8::Context> context, int id);
  
-@@ -74,6 +95,38 @@ v8::Local<v8::Value> FunctionFoundOn(
+@@ -74,6 +95,45 @@ v8::Local<v8::Value> FunctionFoundOn(
      uint64_t origin,
      const std::function<bool(uint32_t, uint32_t)>& same_script);
  
@@ -1242,6 +1279,13 @@ index 245ae5cc..1d24f36f 100644
 +// array: what its data properties hold. No code of the page runs.
 +std::vector<v8::Local<v8::Value>> ObjectsIn(v8::Isolate* isolate,
 +                                            v8::Local<v8::Value> value);
++// What V8 copies of |object| when it copies a value, in the order in which it
++// does: it goes into each object, and asks each getter, before the next one.
++std::vector<OwnProperty> PartsToCopy(v8::Isolate* isolate,
++                                     v8::Local<v8::Object> object);
++// Whether |value| is the function of the page's at |origin|.
++bool IsFunctionAt(v8::Local<v8::Value> value, uint64_t origin,
++                  const std::function<bool(uint32_t, uint32_t)>& same_script);
 +
 +// What a proxy was made of. Reading it leaves no record.
 +struct ProxyParts {
@@ -1253,7 +1297,7 @@ index 245ae5cc..1d24f36f 100644
  // Compiles a WebAssembly module as the embedder did that hands it in: with the
  // address |url| (empty for none), the bits of V8's compile-time imports and the
  // module name of the string constants among them. Empty when it is no module.
-@@ -81,12 +134,34 @@ v8::Local<v8::Value> CompileModule(v8::Isolate* isolate,
+@@ -81,12 +141,34 @@ v8::Local<v8::Value> CompileModule(v8::Isolate* isolate,
                                     const std::string& bytes,
                                     const std::string& url, uint64_t imports,
                                     const std::string& constants);
@@ -2782,10 +2826,10 @@ index 00000000..72d1f7e6
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer-page.cc b/src/reb-replay/replayer-page.cc
 new file mode 100644
-index 00000000..34235be7
+index 00000000..1e02a5c6
 --- /dev/null
 +++ b/src/reb-replay/replayer-page.cc
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,725 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2936,15 +2980,10 @@ index 00000000..34235be7
 +  std::erase(proxies_, asked);
 +}
 +
-+// Which of the objects |numbers| names the page gave to a call: as an argument, or
-+// else in one, the nearest.
-+std::vector<uint64_t> Replayer::GivenNearest(
-+    size_t call, const std::vector<uint64_t>& numbers) {
-+  std::vector<uint64_t> found;
-+  if (call == records().size()) return found;
-+  const QuietScope quiet(this);
++// The objects among the arguments of a call.
++std::vector<v8::Local<v8::Value>> Replayer::GivenTo(size_t call) {
++  std::vector<v8::Local<v8::Value>> given;
 +  const Words& words = records()[call].words;
-+  std::vector<v8::Local<v8::Value>> level;
 +  size_t at = 0;
 +  SkipCell(words, &at);
 +  SkipCell(words, &at);
@@ -2952,9 +2991,20 @@ index 00000000..34235be7
 +    auto held = Is(words[at], Tag::kObject)
 +                    ? bound_.find(reb::ObjectNumber(words[at]))
 +                    : bound_.end();
-+    if (held != bound_.end()) level.push_back(held->second.Get(isolate_));
++    if (held != bound_.end()) given.push_back(held->second.Get(isolate_));
 +    SkipCell(words, &at);
 +  }
++  return given;
++}
++
++// Which of the objects |numbers| names the page gave to a call: as an argument, or
++// else in one, the nearest.
++std::vector<uint64_t> Replayer::GivenNearest(
++    size_t call, const std::vector<uint64_t>& numbers) {
++  std::vector<uint64_t> found;
++  if (call == records().size()) return found;
++  const QuietScope quiet(this);
++  std::vector<v8::Local<v8::Value>> level = GivenTo(call);
 +  std::unordered_map<int, std::vector<v8::Local<v8::Value>>> seen;
 +  while (!level.empty()) {
 +    for (uint64_t number : numbers) {
@@ -2980,6 +3030,142 @@ index 00000000..34235be7
 +    level = std::move(next);
 +  }
 +  return found;
++}
++
++// The embedder copies a value the page gave it, and asks a getter of an object
++// that is somewhere inside: nothing said of that object before. The recorder
++// describes it as it would one of the embedder's. V8 asks the getters in a fixed
++// order (PartsToCopy), so the entries of the call say one after the other which
++// getter each is of, and what it gave, in which others can be.
++bool Replayer::BindReceiverInside(size_t index) {
++  const Words& words = records()[index].words;
++  size_t at = 0;
++  SkipCell(words, &at);
++  const uint64_t receiver = words[at];
++  const size_t call = CallAround(index);
++  if (!AsksGetter(records()[index]) || call == records().size() ||
++      bound_.count(reb::ObjectNumber(receiver)) != 0) {
++    return false;
++  }
++  const auto same = [this](uint32_t recorded, uint32_t replayed) {
++    return host_->SameScript(recorded, replayed);
++  };
++  const QuietScope quiet(this);
++  auto then = [&](v8::Local<v8::Value> value, v8::Local<v8::Object> holder) {
++    if (!value->IsObject()) return;
++    inside_.left.emplace_back();
++    inside_.left.back().value.Reset(isolate_, value.As<v8::Object>());
++    inside_.left.back().holder.Reset(isolate_, holder);
++  };
++  auto pass = [&](size_t entry) {
++    const size_t exit = exit_of_[entry];
++    inside_.next = exit;
++    if (exit >= records().size() || records()[exit].words.empty() ||
++        !Is(records()[exit].words[0], Tag::kObject)) {
++      return;
++    }
++    auto got = bound_.find(reb::ObjectNumber(records()[exit].words[0]));
++    if (got != bound_.end()) then(got->second.Get(isolate_), {});
++  };
++  if (inside_.call != call) {
++    inside_ = {};
++    inside_.call = call;
++    inside_.next = call + 1;
++    const std::vector<v8::Local<v8::Value>> given = GivenTo(call);
++    for (auto one = given.rbegin(); one != given.rend(); ++one) then(*one, {});
++  } else if (inside_.next < index &&
++             records()[inside_.next].kind == reb::kRecordEnter) {
++    pass(inside_.next);  // the one that was found last
++  }
++  while (!inside_.left.empty()) {
++    v8::HandleScope scope(isolate_);
++    v8::Local<v8::Object> value = inside_.left.back().value.Get(isolate_);
++    v8::Local<v8::Object> holder = inside_.left.back().holder.Get(isolate_);
++    inside_.left.pop_back();
++    if (!holder.IsEmpty()) {
++      size_t& next = inside_.next;
++      while (next < index && !AsksGetter(records()[next])) {
++        next = records()[next].kind == reb::kRecordEnter ? exit_of_[next]
++                                                         : next + 1;
++      }
++      if (!IsFunctionAt(value, OriginOf(records()[next].words[0]), same)) {
++        continue;
++      }
++      if (next < index) {
++        pass(next);
++      } else if (!IsNamed(holder)) {
++        BindCell(receiver, holder);
++        return true;
++      }
++      continue;
++    }
++    if (value->IsProxy() || value->IsApiWrapper()) continue;
++    auto& of_this_hash = inside_.seen[value->GetIdentityHash()];
++    if (std::find(of_this_hash.begin(), of_this_hash.end(), value) !=
++        of_this_hash.end()) {
++      continue;
++    }
++    of_this_hash.emplace_back(isolate_, value);
++    const std::vector<OwnProperty> parts = PartsToCopy(isolate_, value);
++    for (auto part = parts.rbegin(); part != parts.rend(); ++part) {
++      then(part->value, part->accessor ? value : v8::Local<v8::Object>());
++    }
++  }
++  return false;
++}
++
++// Whether the entry calls a function of the page's on an object and with nothing
++// else.
++bool Replayer::AsksGetter(const HostRecord& entry) const {
++  if (entry.kind != reb::kRecordEnter || KindOf(entry) != 1 ||
++      OriginOf(entry.words[0]) == 0) {
++    return false;
++  }
++  size_t at = 0;
++  SkipCell(entry.words, &at);
++  if (!Is(entry.words[at], Tag::kObject)) return false;
++  SkipCell(entry.words, &at);
++  return entry.words[at] == 0;
++}
++
++// The script and the place there of the function the cell names, 0 for none.
++uint64_t Replayer::OriginOf(uint64_t cell) const {
++  if (!Is(cell, Tag::kObject) || reb::ObjectKind(cell) != EntityKind::kFunction) {
++    return 0;
++  }
++  auto found = definitions_.find(reb::ObjectNumber(cell));
++  return found == definitions_.end()
++             ? 0
++             : records()[found->second.record].words.back();
++}
++
++// The writes before the entry of a getter that say what its receiver has: the
++// page's own object has it.
++bool Replayer::DescribesReceiver(size_t write) {
++  size_t entry = write;
++  while (entry < records().size() &&
++         (records()[entry].kind == reb::kRecordEntity ||
++          records()[entry].kind == reb::kRecordSlots ||
++          records()[entry].kind == reb::kRecordBuffer ||
++          records()[entry].kind == reb::kRecordWrite)) {
++    ++entry;
++  }
++  if (entry == described_for_) return true;
++  if (entry == records().size() || records()[entry].kind != reb::kRecordEnter ||
++      KindOf(records()[entry]) != 1) {
++    return false;
++  }
++  const Words& words = records()[entry].words;
++  size_t at = 0;
++  SkipCell(words, &at);
++  if (!Is(words[at], Tag::kObject)) return false;
++  auto receiver = definitions_.find(reb::ObjectNumber(words[at]));
++  if (receiver == definitions_.end() || receiver->second.record > write ||
++      !BindReceiverInside(entry)) {
++    return false;
++  }
++  described_for_ = entry;
++  return true;
 +}
 +
 +// The recording names the function by where it is in its script. The embedder
@@ -3848,10 +4034,10 @@ index 2ad77c32..85bf2efd 100644
      return v8::Local<v8::Value>();
    }
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
-index 693ff68f..8f497263 100644
+index 693ff68f..4730c2af 100644
 --- a/src/reb-replay/replayer.cc
 +++ b/src/reb-replay/replayer.cc
-@@ -70,21 +70,29 @@ Replayer::~Replayer() {
+@@ -70,21 +70,30 @@ Replayer::~Replayer() {
  void Replayer::Reset() {
    for (auto& entry : bound_) entry.second.Reset();
    for (auto& entry : privates_) entry.second.Reset();
@@ -3867,6 +4053,7 @@ index 693ff68f..8f497263 100644
 +  named_modules_.clear();
 +  held_wasm_results_.clear();
 +  stacks_not_known_.clear();
++  inside_ = {};
    for (auto& entry : bound_scripts_) entry.second.Reset();
    guarded_.Reset();
 -  kept_.clear();
@@ -3883,7 +4070,7 @@ index 693ff68f..8f497263 100644
    if (questions_.count(1) != 0) {
      isolate->SetModifyCodeGenerationFromStringsCallback(AskCodeGeneration);
    }
-@@ -113,10 +121,20 @@ void Replayer::Attach(v8::Isolate* isolate) {
+@@ -113,10 +122,20 @@ void Replayer::Attach(v8::Isolate* isolate) {
    }
  }
  
@@ -3904,7 +4091,7 @@ index 693ff68f..8f497263 100644
    exit_of_.assign(records().size(), records().size());
    std::vector<size_t> open;
    uint64_t previous_entity = 0;
-@@ -125,6 +143,7 @@ void Replayer::Index() {
+@@ -125,6 +144,7 @@ void Replayer::Index() {
    // The first entity of the group before this record, 0 when there is none.
    uint64_t first_of_group = 0;
    double last_clock = 0;
@@ -3912,7 +4099,7 @@ index 693ff68f..8f497263 100644
    for (size_t at = 0; at < records().size(); ++at) {
      const HostRecord& record = records()[at];
      switch (record.kind) {
-@@ -156,10 +175,24 @@ void Replayer::Index() {
+@@ -156,10 +176,24 @@ void Replayer::Index() {
        case reb::kRecordCall:
          if (record.payload >> 42 >= 5 && record.payload >> 42 <= 17 &&
              !record.words.empty() && Is(record.words[0], Tag::kObject)) {
@@ -3938,7 +4125,7 @@ index 693ff68f..8f497263 100644
          if ((record.payload & 0xff) == 14 &&
              Unquoted(Cells(stream_, record)[0])
                  .starts_with("WasmStreaming::")) {
-@@ -177,6 +210,9 @@ void Replayer::Index() {
+@@ -177,6 +211,9 @@ void Replayer::Index() {
            continue;
          }
          break;
@@ -3948,7 +4135,7 @@ index 693ff68f..8f497263 100644
        case reb::kRecordEnter:
          open.push_back(at);
          break;
-@@ -223,6 +259,7 @@ void Replayer::Index() {
+@@ -223,6 +260,7 @@ void Replayer::Index() {
      previous_is_group = false;
      first_of_group = 0;
    }
@@ -3956,7 +4143,7 @@ index 693ff68f..8f497263 100644
  }
  
  // --- Where it is ---------------------------------------------------------------
-@@ -279,6 +316,7 @@ Address Replayer::NameCallback(Address callback, uint32_t kind) {
+@@ -279,6 +317,7 @@ Address Replayer::NameCallback(Address callback, uint32_t kind) {
      if (records()[at].payload >> 42 != kind) break;
      return static_cast<Address>(records()[at].payload & kLow42);
    }
@@ -3964,7 +4151,7 @@ index 693ff68f..8f497263 100644
    // No such call: any number the recording cannot have.
    return static_cast<Address>(kLow42);
  }
-@@ -401,6 +439,7 @@ v8::Local<v8::Value> Replayer::Entity(uint64_t number) {
+@@ -401,6 +440,7 @@ v8::Local<v8::Value> Replayer::Entity(uint64_t number) {
  void Replayer::Bind(uint64_t number, v8::Local<v8::Value> value) {
    if (bound_.count(number) != 0) return;
    bound_[number].Reset(isolate_, value);
@@ -3972,7 +4159,7 @@ index 693ff68f..8f497263 100644
    auto definition = definitions_.find(number);
    if (definition == definitions_.end()) return;
    const HostRecord& record = records()[definition->second.record];
-@@ -430,6 +469,29 @@ void Replayer::BindCell(uint64_t cell, v8::Local<v8::Value> value) {
+@@ -430,6 +470,29 @@ void Replayer::BindCell(uint64_t cell, v8::Local<v8::Value> value) {
    Bind(reb::ObjectNumber(cell), value);
  }
  
@@ -4002,7 +4189,7 @@ index 693ff68f..8f497263 100644
  v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
    auto found = definitions_.find(number);
    if (found == definitions_.end()) {
-@@ -447,23 +509,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -447,23 +510,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
    if (entity.kind == EntityKind::kHostObject &&
        (entity.name.empty() || entity.name.front() != '"') &&
        asked_by_name_.count(number) != 0) {
@@ -4027,7 +4214,7 @@ index 693ff68f..8f497263 100644
    }
    if (entity.kind == EntityKind::kHostObject &&
        (entity.name.empty() || entity.name.front() != '"') &&
-@@ -576,6 +622,10 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -576,6 +623,10 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
      case EntityKind::kView:
        return bind(MakeView(record, entity));
      case EntityKind::kPromise:
@@ -4038,7 +4225,7 @@ index 693ff68f..8f497263 100644
        return bind(
            v8::Promise::Resolver::New(context).ToLocalChecked()->GetPromise());
      case EntityKind::kOther: {
-@@ -669,7 +719,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -669,7 +720,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
      case EntityKind::kBoxed:
        return bind(MakeBoxed(record));
      case EntityKind::kProxy:
@@ -4047,7 +4234,7 @@ index 693ff68f..8f497263 100644
      default:
        break;
    }
-@@ -753,7 +803,8 @@ v8::Local<v8::Value> Replayer::MakeView(const HostRecord& record,
+@@ -753,7 +804,8 @@ v8::Local<v8::Value> Replayer::MakeView(const HostRecord& record,
  
  v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
                                           const Definition& definition) {
@@ -4057,7 +4244,7 @@ index 693ff68f..8f497263 100644
    v8::Local<v8::String> message = v8::String::Empty(isolate_);
    bool has_message = false;
    for (size_t index : definition.slots) {
-@@ -775,6 +826,8 @@ v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
+@@ -775,6 +827,8 @@ v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
        SkipCell(words, &at);
      }
    }
@@ -4066,7 +4253,7 @@ index 693ff68f..8f497263 100644
    const std::string name = Unquoted(entity.name);
    v8::Local<v8::Value> error;
    if (name == "Error") {
-@@ -799,16 +852,64 @@ v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
+@@ -799,16 +853,64 @@ v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
    }
    v8::Local<v8::Object> object = error.As<v8::Object>();
    if (!has_message) object->Delete(Context(), Text("message")).Check();
@@ -4134,7 +4321,7 @@ index 693ff68f..8f497263 100644
      object->Set(Context(), Text("stack"), stack).Check();
    }
  }
-@@ -831,6 +932,7 @@ void Replayer::FillProperties(v8::Local<v8::Object> object,
+@@ -831,6 +933,7 @@ void Replayer::FillProperties(v8::Local<v8::Object> object,
        v8::Local<v8::Value> key = Value(words, &at);
        // The stack of an error is V8's own accessor, which V8 made with it.
        if (is_error && Is(words[at], Tag::kNotKept)) {
@@ -4142,7 +4329,7 @@ index 693ff68f..8f497263 100644
          ++at;
          continue;
        }
-@@ -896,14 +998,10 @@ void Replayer::ApplyBuffer(const HostRecord& record,
+@@ -896,14 +999,10 @@ void Replayer::ApplyBuffer(const HostRecord& record,
      Refuse("a change of memory without its three words", RecordAt(record.at));
    }
    if ((flags & 2) != 0) {
@@ -4161,7 +4348,7 @@ index 693ff68f..8f497263 100644
      Refuse("the recording did not keep the bytes of a buffer the embedder "
             "changed",
             RecordAt(record.at));
-@@ -946,25 +1044,63 @@ std::shared_ptr<v8::BackingStore> Replayer::MemoryOf(size_t buffer_record) {
+@@ -946,25 +1045,63 @@ std::shared_ptr<v8::BackingStore> Replayer::MemoryOf(size_t buffer_record) {
    return StoreOf(buffer);
  }
  
@@ -4227,7 +4414,7 @@ index 693ff68f..8f497263 100644
      ApplyBufferRecord(at);
      if (((record.payload >> 42) & 2) != 0) break;
      const std::shared_ptr<v8::BackingStore> store = MemoryOf(at);
-@@ -977,10 +1113,29 @@ bool Replayer::ChangesHere(std::vector<MemoryChange>* changes) {
+@@ -977,10 +1114,29 @@ bool Replayer::ChangesHere(std::vector<MemoryChange>* changes) {
      changes->push_back({record.payload & kLow42, offset, length,
                          static_cast<const uint8_t*>(store->Data()) + offset});
    }
@@ -4258,7 +4445,7 @@ index 693ff68f..8f497263 100644
  bool Replayer::IsShared(size_t buffer_record) const {
    auto found =
        definitions_.find(records()[buffer_record].payload & kLow42);
-@@ -1030,6 +1185,7 @@ size_t Replayer::BeginAnswer(int function) {
+@@ -1030,6 +1186,7 @@ size_t Replayer::BeginAnswer(int function) {
    const size_t call = next - 1;
    pos_ = next;
    ++answered_;
@@ -4266,7 +4453,7 @@ index 693ff68f..8f497263 100644
    if (function >= 0) {
      const uint64_t callback = records()[call].payload & kLow42;
      // One entry for each realm: the browser answers a function of an isolated
-@@ -1059,10 +1215,15 @@ size_t Replayer::MatchingReturn(size_t call) const {
+@@ -1059,10 +1216,15 @@ size_t Replayer::MatchingReturn(size_t call) const {
  void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
                           v8::Local<v8::Value>* value, bool* threw) {
    const size_t end = MatchingReturn(call);
@@ -4283,7 +4470,7 @@ index 693ff68f..8f497263 100644
    const HostRecord& result = records()[end];
    const uint64_t flags = result.payload >> 42;
    *declined = false;
-@@ -1079,7 +1240,9 @@ void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
+@@ -1079,7 +1241,9 @@ void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
    } else {
      pos_ = end;
      size_t at = 0;
@@ -4293,7 +4480,7 @@ index 693ff68f..8f497263 100644
      *threw = (flags & 1) != 0;
    }
    pos_ = end + 1;
-@@ -1124,6 +1287,14 @@ v8::Intercepted Replayer::AnswerProperty(
+@@ -1124,6 +1288,14 @@ v8::Intercepted Replayer::AnswerProperty(
        reinterpret_cast<const v8::PropertyCallbackInfo<v8::Value>&>(typed);
    if (quiet_) return v8::Intercepted::kNo;
    v8::HandleScope scope(isolate_);
@@ -4308,7 +4495,7 @@ index 693ff68f..8f497263 100644
    const size_t index = BeginAnswer(-1);
    const HostRecord& call = records()[index];
    size_t at = 0;
-@@ -1287,6 +1458,14 @@ size_t Replayer::Play(size_t stop) {
+@@ -1287,6 +1459,14 @@ size_t Replayer::Play(size_t stop) {
        isolate_->DateTimeConfigurationChangeNotification(
            v8::Isolate::TimeZoneDetection::kSkip);
      }
@@ -4323,7 +4510,7 @@ index 693ff68f..8f497263 100644
      if (IsWasmCall(record)) {
        EndWasmCall(index);
        continue;
-@@ -1306,9 +1485,11 @@ size_t Replayer::Play(size_t stop) {
+@@ -1306,9 +1486,11 @@ size_t Replayer::Play(size_t stop) {
          Enter(index);
          break;
        }
@@ -4336,7 +4523,7 @@ index 693ff68f..8f497263 100644
        case reb::kRecordWrite: {
          v8::Context::Scope realm(RealmOf(record));
          Write(index);
-@@ -1323,36 +1504,22 @@ size_t Replayer::Play(size_t stop) {
+@@ -1323,36 +1505,22 @@ size_t Replayer::Play(size_t stop) {
          Label(record);
          break;
        case reb::kRecordCallback: {
@@ -4381,7 +4568,7 @@ index 693ff68f..8f497263 100644
        default:
          Refuse("a record of kind " + Hex(record.kind, 2) + " out of place",
                 index);
-@@ -1395,32 +1562,8 @@ bool Replayer::IsNamedProperties(uint64_t number) const {
+@@ -1395,32 +1563,8 @@ bool Replayer::IsNamedProperties(uint64_t number) const {
               "WindowProperties";
  }
  
@@ -4415,7 +4602,7 @@ index 693ff68f..8f497263 100644
    Play(records().size());
  }
  
-@@ -1431,7 +1574,10 @@ void Replayer::Enter(size_t index) {
+@@ -1431,7 +1575,10 @@ void Replayer::Enter(size_t index) {
      RunScript(index);
      return;
    }
@@ -4426,11 +4613,14 @@ index 693ff68f..8f497263 100644
      if (((record.payload >> 8) & 1) != 0) {
        RunAutomaticMicrotasks(isolate_);
      } else {
-@@ -1442,45 +1588,34 @@ void Replayer::Enter(size_t index) {
+@@ -1442,45 +1589,37 @@ void Replayer::Enter(size_t index) {
    v8::Local<v8::Context> context = Context();
    size_t at = 0;
    const uint64_t callee_cell = record.words[0];
-+  if (kind == 1) BindProxyAsked(index);
++  if (kind == 1) {
++    BindProxyAsked(index);
++    BindReceiverInside(index);
++  }
    if (Is(callee_cell, Tag::kObject) &&
        bound_.count(reb::ObjectNumber(callee_cell)) == 0) {
      const uint32_t script = ScriptOfFunction(reb::ObjectNumber(callee_cell));
@@ -4489,7 +4679,7 @@ index 693ff68f..8f497263 100644
      // An interface's constructor, which the embedder calls to make the object
      // that stands for one of its own, is the one the global has by that name.
      if (found.IsEmpty() && script == 0) {
-@@ -1513,10 +1648,15 @@ void Replayer::Enter(size_t index) {
+@@ -1513,10 +1652,15 @@ void Replayer::Enter(size_t index) {
    }
    const uint64_t count = record.words[at++];
    std::vector<v8::Local<v8::Value>> arguments;
@@ -4507,7 +4697,7 @@ index 693ff68f..8f497263 100644
    v8::Local<v8::Value> result;
    bool finished;
    if (kind == 1) {
-@@ -1565,7 +1705,9 @@ void Replayer::Settle(const HostRecord& record) {
+@@ -1565,7 +1709,9 @@ void Replayer::Settle(const HostRecord& record) {
    if (LetV8Settle(record)) return;
    size_t at = 0;
    v8::Local<v8::Value> promise = Value(record.words, &at);
@@ -4517,7 +4707,15 @@ index 693ff68f..8f497263 100644
    if (!promise->IsPromise()) {
      Refuse("the embedder settled an object that is no promise",
             RecordAt(record.at));
-@@ -1606,10 +1748,11 @@ void Replayer::Write(size_t index) {
+@@ -1594,6 +1740,7 @@ void Replayer::SetLevel(v8::Local<v8::Object> object, int64_t level) {
+ }
+ 
+ void Replayer::Write(size_t index) {
++  if (DescribesReceiver(index)) return;
+   const HostRecord& record = records()[index];
+   const uint32_t kind = KindOf(record);
+   if (kind == 14) {
+@@ -1606,10 +1753,11 @@ void Replayer::Write(size_t index) {
    size_t at = 0;
    if (kind == 18 && Is(words[0], Tag::kObject) &&
        bound_.count(reb::ObjectNumber(words[0])) == 0) {
@@ -4533,7 +4731,7 @@ index 693ff68f..8f497263 100644
    }
    v8::Local<v8::Value> target_value = Value(words, &at);
    if (!target_value->IsObject()) {
-@@ -1681,9 +1824,18 @@ void Replayer::Write(size_t index) {
+@@ -1681,9 +1829,18 @@ void Replayer::Write(size_t index) {
        }
        return;
      }
@@ -4553,7 +4751,7 @@ index 693ff68f..8f497263 100644
      case 5:
        (void)target->SetPrototype(context, Value(words, &at));
        return;
-@@ -1697,24 +1849,8 @@ void Replayer::Write(size_t index) {
+@@ -1697,24 +1854,8 @@ void Replayer::Write(size_t index) {
        if (!Is(key, Tag::kObject)) {
          Refuse("a private property without its symbol", index);
        }
@@ -4580,7 +4778,7 @@ index 693ff68f..8f497263 100644
        if (value->IsObject() &&
            Unquoted(ParseEntity(
                         stream_,
-@@ -1802,13 +1938,30 @@ void Replayer::WriteOther(size_t index) {
+@@ -1802,13 +1943,30 @@ void Replayer::WriteOther(size_t index) {
    const std::string name =
        *v8::String::Utf8Value(isolate_, Value(words, &at));
    v8::Local<v8::Value> target = Value(words, &at);
@@ -4612,7 +4810,7 @@ index 693ff68f..8f497263 100644
      if (Is(words[at], Tag::kObject)) {
        v8::Local<v8::Value> function = Value(words, &at);
        if (function->IsFunction()) {
-@@ -1844,12 +1997,20 @@ void Replayer::WriteOther(size_t index) {
+@@ -1844,12 +2002,20 @@ void Replayer::WriteOther(size_t index) {
      }
    } else if (name == "Exception::CaptureStackTrace" && target->IsObject()) {
      v8::Local<v8::Object> object = target.As<v8::Object>();
@@ -4637,7 +4835,7 @@ index 693ff68f..8f497263 100644
      return;
    } else if (name == "Isolate::InstallConditionalFeatures") {
      isolate_->InstallConditionalFeatures(context);
-@@ -1865,26 +2026,16 @@ void Replayer::WriteOther(size_t index) {
+@@ -1865,26 +2031,16 @@ void Replayer::WriteOther(size_t index) {
      }
    } else if (name == "Promise::Then" && target->IsPromise()) {
      v8::Local<v8::Value> fulfilled = Value(words, &at);
@@ -4669,7 +4867,7 @@ index 693ff68f..8f497263 100644
        return;
      }
    } else if (name == "Context::SetSecurityToken") {
-@@ -1934,7 +2085,7 @@ void Replayer::Get(size_t index) {
+@@ -1934,7 +2090,7 @@ void Replayer::Get(size_t index) {
        if (Is(global, Tag::kObject)) {
          const uint64_t number = reb::ObjectNumber(global);
          if (globals_.insert(number).second && globals_.size() > 1) {
@@ -4678,7 +4876,7 @@ index 693ff68f..8f497263 100644
            if (context.IsEmpty()) {
              Refuse("the browser made a second realm in this thread", index);
            }
-@@ -1955,6 +2106,9 @@ void Replayer::Get(size_t index) {
+@@ -1955,6 +2111,9 @@ void Replayer::Get(size_t index) {
        result = holder.As<v8::Proxy>()->GetTarget();
      } else if (name == "Proxy::GetHandler" && holder->IsProxy()) {
        result = holder.As<v8::Proxy>()->GetHandler();
@@ -4688,7 +4886,7 @@ index 693ff68f..8f497263 100644
      } else if (name == "Module::GetModuleNamespace") {
        result = NamespaceFor(index);
        known = !result.IsEmpty();
-@@ -1968,6 +2122,15 @@ void Replayer::Get(size_t index) {
+@@ -1968,6 +2127,15 @@ void Replayer::Get(size_t index) {
      const uint64_t key_cell = words[at];
      switch (kind) {
        case 1:
@@ -4704,7 +4902,7 @@ index 693ff68f..8f497263 100644
          (void)object->Get(context, Value(words, &at)).ToLocal(&result);
          break;
        case 2:
-@@ -2011,6 +2174,10 @@ void Replayer::Get(size_t index) {
+@@ -2011,6 +2179,10 @@ void Replayer::Get(size_t index) {
  const ScriptRecord& Replayer::ScriptOfId(uint32_t id, size_t record) {
    auto found = stream_.scripts.find(id);
    if (found == stream_.scripts.end()) {
@@ -4715,7 +4913,7 @@ index 693ff68f..8f497263 100644
      Refuse("the recording does not hold script " + std::to_string(id), record);
    }
    return found->second;
-@@ -2108,7 +2275,9 @@ void Replayer::RunScript(size_t index) {
+@@ -2108,7 +2280,9 @@ void Replayer::RunScript(size_t index) {
    if (id == 0) Refuse("a script without its number", index);
    // The receiver is the page's global.
    BindCell(record.words[1], GlobalOf(context));
@@ -4725,7 +4923,7 @@ index 693ff68f..8f497263 100644
    v8::Local<v8::Script> script;
    auto known = bound_scripts_.find(reb::ObjectNumber(callee));
    if (known != bound_scripts_.end()) {
-@@ -2124,13 +2293,13 @@ void Replayer::RunScript(size_t index) {
+@@ -2124,13 +2298,13 @@ void Replayer::RunScript(size_t index) {
                                             : std::numeric_limits<size_t>::max();
    uint32_t first = 0;
    size_t first_at = to;
@@ -4744,7 +4942,7 @@ index 693ff68f..8f497263 100644
    }
    // In a light recording it is the first that was named, not the first made.
    if (first != 0 && !stream_.light()) CompileNumber(first);
-@@ -2153,32 +2322,48 @@ void Replayer::RunScript(size_t index) {
+@@ -2153,32 +2327,48 @@ void Replayer::RunScript(size_t index) {
  }
  
  v8::Local<v8::Module> Replayer::ModuleOf(uint32_t id, size_t record) {
@@ -4802,7 +5000,7 @@ index 693ff68f..8f497263 100644
  }
  
  void Replayer::Evaluate(uint32_t root, size_t record) {
-@@ -2186,10 +2371,22 @@ void Replayer::Evaluate(uint32_t root, size_t record) {
+@@ -2186,10 +2376,22 @@ void Replayer::Evaluate(uint32_t root, size_t record) {
    std::erase(imported_, root);
    v8::TryCatch try_catch(isolate_);
    v8::Local<v8::Value> promise;
@@ -4826,7 +5024,7 @@ index 693ff68f..8f497263 100644
  }
  
  // --- What V8 asks ---------------------------------------------------------------------------
-@@ -2245,11 +2442,13 @@ v8::MaybeLocal<v8::Promise> Replayer::AskImport(v8::Local<v8::Context>,
+@@ -2245,11 +2447,13 @@ v8::MaybeLocal<v8::Promise> Replayer::AskImport(v8::Local<v8::Context>,
                                                  v8::Local<v8::String>,
                                                  v8::Local<v8::FixedArray>) {
    Replayer* self = Current();
@@ -4842,7 +5040,7 @@ index 693ff68f..8f497263 100644
    size_t at = words.size() - 1;
    if (!Is(words[at], Tag::kObject)) return {};
    if (module != 0) {
-@@ -2309,8 +2508,11 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
+@@ -2309,8 +2513,11 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
    const size_t index = self->NextQuestion(14);
    const Words& words = self->records()[index].words;
    const int64_t answer = reb::IntValue(words.back());
@@ -4855,7 +5053,7 @@ index 693ff68f..8f497263 100644
    }
    return self->ModuleOf(static_cast<uint32_t>(answer), index);
  }
-@@ -2319,10 +2521,9 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
+@@ -2319,10 +2526,9 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
  // everything up to the end of its task.
  void Replayer::PlayMicrotask() {
    v8::HandleScope scope(isolate_);
@@ -4867,7 +5065,7 @@ index 693ff68f..8f497263 100644
    pos_ = RecordAt(word);
    std::vector<uint64_t> handed;
    if (!queued_microtasks_.empty()) {
-@@ -2333,7 +2534,11 @@ void Replayer::PlayMicrotask() {
+@@ -2333,7 +2539,11 @@ void Replayer::PlayMicrotask() {
      Play(EndOfLightMicrotask(handed));
      return;
    }
@@ -4881,7 +5079,7 @@ index 693ff68f..8f497263 100644
  
  void Replayer::Microtask(void*) { Current()->PlayMicrotask(); }
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
-index 96926d2f..478b4c78 100644
+index 96926d2f..35e44bd9 100644
 --- a/src/reb-replay/replayer.h
 +++ b/src/reb-replay/replayer.h
 @@ -20,6 +20,7 @@
@@ -5101,7 +5299,7 @@ index 96926d2f..478b4c78 100644
    v8::Local<v8::Value> MakeHandler(const EntityRecord& entity,
                                     const Definition& definition);
    v8::Local<v8::Object> DocumentOf(v8::Local<v8::Context> context);
-@@ -311,9 +417,35 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -311,9 +417,39 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // object it did it to.
    v8::Local<v8::Context> RealmOf(const HostRecord& record);
    v8::Local<v8::Context> RealmOfWrapper(size_t index, const std::string& name);
@@ -5120,6 +5318,10 @@ index 96926d2f..478b4c78 100644
 +  void NoteGuess(const char* what, size_t index);
 +  bool IsNamed(v8::Local<v8::Value> value) const;
 +  void BindProxyAsked(size_t index);
++  bool BindReceiverInside(size_t index);
++  bool DescribesReceiver(size_t write);
++  bool AsksGetter(const HostRecord& entry) const;
++  uint64_t OriginOf(uint64_t cell) const;
 +  std::vector<v8::Local<v8::Value>> GivenTo(size_t call);
 +  std::vector<uint64_t> GivenNearest(size_t call,
 +                                     const std::vector<uint64_t>& numbers);
@@ -5137,7 +5339,7 @@ index 96926d2f..478b4c78 100644
    // True when the record is V8's own to settle, the promise of a compilation,
    // and V8 has now done so.
    bool LetV8Settle(const HostRecord& record);
-@@ -330,6 +462,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -330,6 +466,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    v8::Local<v8::String> SourceOf(const ScriptRecord& script, size_t record);
    v8::Local<v8::UnboundScript> UnboundOf(uint32_t id, size_t record);
    v8::Local<v8::Module> ModuleOf(uint32_t id, size_t record);
@@ -5145,7 +5347,7 @@ index 96926d2f..478b4c78 100644
    void Instantiate(uint32_t root, size_t record);
    void Evaluate(uint32_t root, size_t record);
    uint32_t ScriptOfFunction(uint64_t number) const;
-@@ -362,10 +495,72 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -362,10 +499,72 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    void PlayMicrotask();
    std::vector<uint64_t> HandedTo(size_t record) const;
    void EndWasmCall(size_t record);
@@ -5218,7 +5420,7 @@ index 96926d2f..478b4c78 100644
    const Stream& stream_;
    ReplayHost* const host_;
    v8::Isolate* isolate_ = nullptr;
-@@ -381,6 +576,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -381,6 +580,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // with, and what gives a compiled one its result, by the number of the call.
    size_t past_wasm_call_ = 0;
    std::map<uint64_t, std::function<void()>> held_wasm_calls_;
@@ -5230,7 +5432,7 @@ index 96926d2f..478b4c78 100644
    std::map<uint64_t, Definition> definitions_;
    std::vector<bool> group_buffer_;
    // Whether the recording has changes of memory that no group holds, and of
-@@ -390,22 +590,64 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -390,22 +594,78 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // Records that say how an object was when it crossed.
    std::set<const HostRecord*> levels_;
    std::vector<bool> applied_;
@@ -5252,6 +5454,20 @@ index 96926d2f..478b4c78 100644
 +  // The proxies among them, in the order in which the embedder got them, until it
 +  // asks one. The recording then names the target and the handler.
 +  std::vector<uint64_t> proxies_;
++  // The objects inside what the page gave to |call|, as far as they were looked at
++  // for the receivers of its getters.
++  struct Inside {
++    struct Part {
++      v8::Global<v8::Object> value;   // or a getter
++      v8::Global<v8::Object> holder;  // of the getter
++    };
++    size_t call = ~size_t{0};
++    size_t next = 0;         // the entry that asks the next getter, or before it
++    std::vector<Part> left;  // the next one is the last
++    std::unordered_map<int, std::vector<v8::Global<v8::Object>>> seen;
++  };
++  Inside inside_;
++  size_t described_for_ = ~size_t{0};  // see DescribesReceiver
 +  std::map<std::string, Guess> guesses_;
    // The guarded object the embedder built last. It keeps the first of a class as
    // a pattern and hands out copies, and no record says that it copied.
@@ -5297,7 +5513,7 @@ index 96926d2f..478b4c78 100644
    std::map<uint64_t, v8::Global<v8::Script>> bound_scripts_;
    std::vector<uint32_t> instantiated_;
    // The compilation the embedder was handed last, and the ones it feeds by the
-@@ -416,6 +658,10 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -416,6 +676,10 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // What Evaluate() gave the embedder last and it has not used yet, and the
    // modules that import() asked for and it has not evaluated yet.
    v8::Global<v8::Promise> evaluation_;
@@ -7154,10 +7370,10 @@ index 00000000..7d2198e5
 +}
 diff --git a/test/cctest/test-reb-replay-page-objects.cc b/test/cctest/test-reb-replay-page-objects.cc
 new file mode 100644
-index 00000000..eb31e699
+index 00000000..fdd767b4
 --- /dev/null
 +++ b/test/cctest/test-reb-replay-page-objects.cc
-@@ -0,0 +1,1020 @@
+@@ -0,0 +1,1072 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -7183,6 +7399,7 @@ index 00000000..eb31e699
 +#include "include/v8-container.h"
 +#include "include/v8-inspector.h"
 +#include "include/v8-regexp.h"
++#include "include/v8-value-serializer.h"
 +#undef UNINITIALIZED_TEST
 +#define UNINITIALIZED_TEST(Name)                                        \
 +  static void Test##Name();                                             \
@@ -7279,6 +7496,20 @@ index 00000000..eb31e699
 +              .FromJust());
 +  }
 +  isolate->ThrowException(error);
++}
++
++// copy(value): structuredClone().
++void Copy(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = ContextOf(info);
++  v8::ValueSerializer serializer(isolate);
++  serializer.WriteHeader();
++  CHECK(serializer.WriteValue(context, info[0]).FromJust());
++  const std::pair<uint8_t*, size_t> bytes = serializer.Release();
++  v8::ValueDeserializer deserializer(isolate, bytes.first, bytes.second);
++  CHECK(deserializer.ReadHeader(context).FromJust());
++  info.GetReturnValue().Set(deserializer.ReadValue(context).ToLocalChecked());
++  std::free(bytes.first);
 +}
 +
 +// A message comes with a date in it, and with one the page never sees.
@@ -7632,7 +7863,7 @@ index 00000000..eb31e699
 +      {"pair", PageHost::Give<PageHost::kPair>},
 +      {"click", Click}, {"lazyWindow", LazyWindow},
 +      {"giveUpUnseen", GiveUpUnseen}, {"errorMade", ErrorMade},
-+      {"refuse", Refuse}};
++      {"refuse", Refuse}, {"copy", Copy}};
 +  Played played = CheckPage(name, page, told);
 +  PageHost::MoreFunctions().clear();
 +  return played;
@@ -7764,6 +7995,43 @@ index 00000000..eb31e699
 +        )JS");
 +      },
 +      "TypeError: Invalid URL");
++}
++
++// The browser copies a value and asks the getters of objects inside, of which some
++// have the same code.
++UNINITIALIZED_TEST(RebReplayPageCopiesGettersInside) {
++  CheckObjects(
++      "GettersInside",
++      [](PageHost* browser) {
++        browser->Run(R"JS(
++          var asked = [];
++          class Item {
++            constructor(n) {
++              this.n = n;
++              this.inside = n > 1 ? new Item(n - 1) : null;
++              Object.defineProperty(this, 'twice', {
++                enumerable: true, get() { asked.push(this.n); return this.n * 2; }
++              });
++            }
++          }
++          class Sub extends Array {}
++          var sub = Sub.from([4, 4]);
++          sub.tag = 'sub';
++          var list = [1];
++          Object.defineProperty(list, 'got', {enumerable: true, get: () => 'ran'});
++          var got = copy({list, sub, items: [new Item(1), new Item(3)],
++                          map: new Map([['k', new Item(5)]]), again: list});
++          report([got.list.got, got.sub.tag, got.again === got.list,
++                  got.items.map((one) => one.twice), got.items[1].inside.twice,
++                  got.map.get('k').twice].join());
++          report(asked.join());
++          asked.length = 0;
++          var given = {get first() { return {list: [new Item(2)]}; }, last: new Item(7)};
++          report(copy({given}).given.first.list[0].twice);
++          for (var at = 0; at < asked.length; at += 1) report('n' + asked[at]);
++        )JS");
++      },
++      "ran,sub,true,2,6,4,10");
 +}
 +
 +UNINITIALIZED_TEST(RebReplayPageGetsDatesMadeBefore) {

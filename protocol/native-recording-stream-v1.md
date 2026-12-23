@@ -814,7 +814,10 @@ page's code, whatever the page did to their prototypes. **Content is recorded
 the first time an entity crosses towards the page** (a result, a settled value,
 an argument of an entry). An entity that crosses first from the page (an
 argument of a call) has flag bit 3 and no content: the page made it and the page
-replays it. Flag bit 3 is also set whatever way they cross for a host object
+replays it. An object of the page can also cross towards it first: the embedder found it
+inside a value it was given and asks a getter of it, as `structuredClone()` and
+`postMessage()` do. It is the receiver of that entry and has its content like any other,
+and nothing in the stream says whose it is. Flag bit 3 is also set whatever way they cross for a host object
 (the embedder made it and replays it), a function (it is its script or its
 callback), a view (it is its buffer and a range), a symbol (it is its
 description), a promise and a proxy (the page made them).

@@ -311,6 +311,7 @@ TEST_NAMES = [
     "test-reb-replay-page-objects/RebReplayPageReadsTheFirstLineOfAStack",
     "test-reb-replay-page-objects/RebReplayPageOfAnOlderBrowserReadsAStack",
     "test-reb-replay-page-objects/RebReplayPageOfAnOlderBrowserReadsNoUnknownStack",
+    "test-reb-replay-page-objects/RebReplayPageCopiesGettersInside",
     "test-reb-replay-page-objects/RebReplayPageGetsDatesMadeBefore",
     "test-reb-replay-page-objects/RebReplayPageUsesAWatchedList",
     "test-reb-replay-page-objects/RebReplayPageUsesAWindowThatIsNew",

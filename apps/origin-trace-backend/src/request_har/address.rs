@@ -75,8 +75,8 @@ pub(super) fn of_hop(hop: &Hop, artifacts: &[Value], root: &Path) -> Address {
     let recorded = u8::try_from(class)
         .ok()
         .and_then(request_index::scheme_name);
-    let (recorded, host) = spelled_scheme(host)
-        .map_or((recorded, host), |(scheme, host)| (Some(scheme), host));
+    let (recorded, host) =
+        spelled_scheme(host).map_or((recorded, host), |(scheme, host)| (Some(scheme), host));
     let recorded = recorded.and_then(known);
     let Some(child) = hop.target else {
         // A metadata-only session names the host alone.

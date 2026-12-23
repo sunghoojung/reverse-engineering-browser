@@ -133,7 +133,11 @@ pub(super) fn redirects(store: &mut Store) {
             let hop = json!({"status_code": 302});
             let parent = chain.push("request_redirected", payload, hop);
             let target = fixtures::target(0, 0, b"open?a=1", 8);
-            chain.push("request_target", &target, json!({"parent_event_id": parent}));
+            chain.push(
+                "request_target",
+                &target,
+                json!({"parent_event_id": parent}),
+            );
             chain.fail(b"failed; redirect_not_followed", -3);
         });
     }
@@ -294,7 +298,15 @@ fn a_redirect_not_followed_shows_the_request_that_was_made() {
             "interrupted",
             null
         ],
-        ["GET", "ftp://files.test", "pending", false, 0, "pending", null],
+        [
+            "GET",
+            "ftp://files.test",
+            "pending",
+            false,
+            0,
+            "pending",
+            null
+        ],
         ["GET", "myapp:", "pending", false, 0, "pending", null],
         ["GET", "other:", "pending", false, 0, "pending", null],
     ]);

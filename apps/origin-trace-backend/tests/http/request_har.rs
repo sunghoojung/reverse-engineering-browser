@@ -804,9 +804,21 @@ async fn every_entry_has_an_absolute_url_that_claims_no_more_than_was_recorded()
         let start = store.event(request, "request_started", 0, b"GET one.test", set);
         let set = json!({"status_code": 302});
         let hop = store.event(request, "request_redirected", start, named, set);
-        store.event(request, "request_target", hop, &target(0, 0, b"open"), json!({}));
+        store.event(
+            request,
+            "request_target",
+            hop,
+            &target(0, 0, b"open"),
+            json!({}),
+        );
         let end = b"failed; redirect_not_followed";
-        store.event(request, "request_failed", hop, end, json!({"error_code": -3}));
+        store.event(
+            request,
+            "request_failed",
+            hop,
+            end,
+            json!({"error_code": -3}),
+        );
     }
     store.write(&server);
     let log = archive(&server, "").await;

@@ -467,3 +467,58 @@ pub(super) fn renderer_answered(store: &mut Store) {
         merge(class(2), json!({"decoded_body_length": "64"})),
     );
 }
+
+/// A WebSocket that closed, one that was lost before a byte came, and one the
+/// page's own policy refused, which only the renderer names.
+pub(super) fn sockets(store: &mut Store) {
+    let ws = json!({"scheme_class": 4});
+    let host = b"GET socket.example.test";
+    store.push(41, 50, "request_initiated", host, ws.clone());
+    let joined = json!({"initiator_process_id": 41, "initiator_request_id": 50, "tab_id": 3,
+        "browser_context_id_high": "5", "browser_context_id_low": "6"});
+    let started = merge(
+        merge(joined.clone(), ws.clone()),
+        json!({"loader_kind": 12, "resource_type": 6}),
+    );
+    let first = 1u64 << 48;
+    let start = store.push(7, first, "request_started", host, started);
+    let child = merge(joined.clone(), json!({"parent_event_id": start}));
+    let path = target(4, 0, b"/live", 5);
+    store.push(7, first, "request_target", &path, child.clone());
+    let answer = merge(joined.clone(), json!({"status_code": 101}));
+    store.push(7, first, "response_started", b"", answer.clone());
+    let mut opened = vec![1, 0, 128, 0, 8, 0, 101, 0];
+    opened.resize(128, 0);
+    store.push(7, first, "websocket_opened", &opened, child);
+    let received = json!({"encoded_data_length": "120", "decoded_body_length": "340"});
+    store.push(
+        7,
+        first,
+        "request_completed",
+        b"completed",
+        merge(answer, received),
+    );
+
+    let lost = json!({"scheme_class": 3, "loader_kind": 12, "resource_type": 6});
+    store.push(7, first + 1, "request_started", host, lost);
+    let answer = json!({"status_code": 101});
+    store.push(7, first + 1, "response_started", b"", answer);
+    let end = json!({"status_code": 101, "error_code": -100});
+    store.push(
+        7,
+        first + 1,
+        "request_failed",
+        b"net::ERR_CONNECTION_CLOSED",
+        end,
+    );
+
+    store.push(41, 51, "request_initiated", host, ws.clone());
+    let refused = merge(ws, json!({"error_code": -30}));
+    store.push(
+        41,
+        51,
+        "request_failed",
+        b"content_security_policy",
+        refused,
+    );
+}

@@ -180,6 +180,8 @@
         "export_requests_har",
         "get_browser_screenshot",
         "get_recording_function_source",
+        "get_websocket_message",
+        "get_recording_values",
         "get_vm_states",
         "get_vm_machine",
         "get_vm_program",
@@ -190,7 +192,7 @@
         "get_vm_pictures",
         "vm_state_action"
       ],
-      "description": "Operations whose purpose is captured content (source, bytecode, disassembly and request and response bodies) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted. Larger content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit (view=text for the text alone), and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, and a compare_float32 source of type artifact returns its bytes as numbers, so without --allow-content each is refused before any request. compare_float32 on words or bytes the caller sends works at every level."
+      "description": "Operations whose purpose is captured content (source, bytecode, disassembly, request and response bodies and WebSocket messages) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted. Larger content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit (view=text for the text alone), and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, and a compare_float32 source of type artifact returns its bytes as numbers, so without --allow-content each is refused before any request. compare_float32 on words or bytes the caller sends works at every level. A parameter marked x-reb-content searches captured content, such as q of get_websocket_messages, and is refused in the same way."
     },
     "session_start": {
       "tool": "start_live_session",
@@ -258,6 +260,9 @@
         "#/components/schemas/EvidencePackage": "The whole document that export_evidence_package returned."
       },
       "texts": {
+        "get_websocket": "One WebSocket of the session, named by its request: its Traffic row with state, who closed it, close code, messages and bytes per direction and what was lost, then the handshake, every close with its reason in order, and the segments of its message log that are not stored. List the connections with get_requests and type=socket. recorder says when the browser did not look for WebSockets, so that none is never read as zero. The script line that opened it is in get_request_stack with the root of the row. Next: get_websocket_messages.",
+        "get_websocket_messages": "The messages of one WebSocket, sent and received together in true order: number in its direction, kind, size, time and the start of what it held (Full access only). offset counts messages, so any page of a million is read at once. direction, opcode, min_size, max_size, from_ns, to_ns and q narrow the list; q needs Full access. A search that has not passed the whole log answers search.complete false: call again with next_offset. Messages that are not stored are one item that says how many are missing and why. Next: get_websocket_message.",
+        "get_websocket_message": "Captured content: one WebSocket message by direction and number, whole or in pages, joined over the segments it spans. Text reads as utf-8 and binary as hex unless encoding says otherwise. Go on with next_offset; holes names the bytes that are not stored.",
         "get_session_completeness": "The verdict is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (the captures that were switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss, unproven or exclusion), a count, the stream and the evidence it touches. It checks the stop records of the broker and the artifact receiver, the browser's capture_stream_end records, sequence numbers, the capture configuration, the artifact manifest with its blobs, and the verification report of a complete recording. A burned number cannot be told from a lost event, and browsers through v0.6.0 burn one per request body, so it leaves a session unproven. Blob contents are compared only with verify=contents: before that a complete answer carries the qualifier \"stored files present, contents not checked\". A read that runs out of time says how far it got and the next call goes on. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
         "get_flow_graph": "One graph of every request, navigation, async task and script-cookie stack of a session. Nodes are functions (javascript, eval, wasm) and sinks (request, navigation, cookie_write), one per realm and code; contexts are realms with their frames, tabs and origins. Edges are call, await, task (from the stack that scheduled a timer, message or promise reaction to that task's first frame), omitted (the frames a stack past 1,024 dropped) and the edges to sinks; crosses marks a change of frame or language and a call into eval code. Pages hold the nodes by context, and each edge comes with its later end: read from cursor 0 along next_cursor and pass the generation. 409 means the graph has moved on, so start again. A call folds for at most 10 seconds: while coverage.caught_up is false call again, and complete is false until everything stored is folded. A frame that does not resolve keeps its script ID and a reason, a missing scheduling stack is chain_cut and never bridged, and not_shown lists what the records cannot hold. Next: get_flow_graph_paths for the stacks through a node.",
         "get_events": "Without filters: the newest events of the last 64 MiB and a separate network window; gap and drop counts then cover the whole store when event_window.scope is store. With any filter or cursor: up to limit matches, newest first unless after is given, with query.next_before and query.next_after to page on. Filters combine with AND. Gap fields of such a page describe only the bytes it scanned, so its sequence_gaps is no loss count, and network_events is empty. Payloads stay hex; Wasm samples also carry wasm_observation, refused samples wasm_overflow, armed calls js_invocation, and debugger observations debugger_observation with their site and stack_read, the arguments of get_request_stack. For the records of one request filter on session_id, process_id and request_id with category=network: request_body gives the body's length, type and digest, request_target the path and query, response_body whether the body was kept and as which artifact. Header blocks are read with get_request_headers. A cursor is a byte offset in this store and is invalid after a clear.",
@@ -273,8 +278,8 @@
         "run_wasm_function": "Runs one function of a hash-verified captured core module in an interpreter (wasmi) inside the local backend, by export or function_index, with no file, network, clock, random numbers or page. Every import is a stub: a function import returns the results the request gives it (results, or one sequence entry per call) and otherwise traps as import_trap; imported memories and tables are fresh and empty and imported globals zero. The start function runs only with run_start. memory_writes are applied before the call and memory_reads taken after it, whatever the outcome; get_wasm_run_memory reads their bytes. outcome.status names a trap or the limit that ended the run (fuel, memory_pages, table_elements, call_depth, deadline_ms). observe keeps a row each time the run reaches a module byte offset, with the number the instruction is about to choose by and chosen memory, up to 64 MiB of rows. expect compares results and reads exactly. The first 256 import calls are kept whole. The run is stored as a derived record, never as evidence, and get_wasm_runs lists the newest 64. Needs confirm_offline_execution true. One run at a time.",
         "export_requests_har": "Captured content: every hop of the selected rows as an entry of a HAR 1.2 archive, one page at a time. Takes the filter and sort parameters of get_requests, or rows with exact row IDs; through, from log._reb.index, keeps the pages on the same requests. A redirect keeps its own entry, and a request that failed, was interrupted or is still open keeps one with status 0. The _reb of an entry names its row, hop and outcome, which header block it wrote, what Brave Shields did, and what the entry lacks and why (missing). log._reb.complete is true only when nothing is missing, no error ended the export and the index had read the whole store. A body is there when its artifact was kept whole; bytes that are not UTF-8 are base64 (content.encoding, postData._reb_base64). startedDateTime is a monotonic clock: exact in order and spacing, and no calendar date. A page ends before 116 KiB, and a row that failed is named by error and passed by next_offset.",
         "browser_action": "click, type and scroll take a ref from get_browser_snapshot, or x and y; press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. While the page has a dialog open, which every result names under dialog, answer it with answer_dialog first. navigate opens a URL in place of the active tab, without back history, and new_tab beside the others; both say in page_state what loaded, and a dead address answers ok false. back, forward and reload say in confirmed whether a navigation followed. switch_tab and close_tab take an index from get_browser_tabs, and the last tab is never closed. tabs_changed means a popup window opened or closed, and the active_ fields say what is in front. wait returns once the page settles. Every action answers within 25 seconds. events_after is the event store position before the action: pass it as after to get_events or wait_for_events. No page JavaScript runs. Refused while capture is stopped.",
-        "get_requests": "One row per request of the whole session, oldest first: method, path (the host when the session kept no request content), status, type, time, tab, domain, sizes, MIME type and the root event that get_origin_trace takes. total and matching are exact for what is indexed. Page with offset and limit; pass the through of an earlier answer to stay on the same requests, and since to count rows added after it. Right after an action the index can be behind: index.complete is then false and incomplete says so. wait_ms (10000 is a good value) waits for it, and index.wait.timed_out says when the wait ran out. For the records of a row call get_events for each of its members: session_id, process_id and request_id with category=network, after=first_offset and limit set to its records. The answer also has the domains and tabs to filter by, the matching sizes, hidden_internal and a start timeline.",
-        "search_artifact_text": "Captured content: finds q, as literal text or with regex true as a Rust regular expression, on one line of every selected artifact, oldest first. Each artifact is searched whole and checked against its digest; ^ and $ match at line breaks, and without match_case letters fold case. The filters select artifacts as in get_artifacts. total_matches is exact, matches is one page of them from offset, and next_offset goes on. A match has its artifact, byte_offset, byte_length, line, column and up to 48 bytes of the line before and after it; files counts the matches of each artifact on the page. coverage names the artifacts that could not be read and those that are not valid UTF-8.",
+        "get_requests": "One row per request of the whole session, oldest first: method, path (the host when the session kept no request content), status, type, time, tab, domain, sizes, MIME type and the root event that get_origin_trace takes. total and matching are exact for what is indexed. Page with offset and limit; pass the through of an earlier answer to stay on the same requests, and since to count rows added after it. Right after an action the index can be behind: index.complete is then false and incomplete says so. wait_ms (10000 is a good value) waits for it, and index.wait.timed_out says when the wait ran out. For the records of a row call get_events for each of its members: session_id, process_id and request_id with category=network, after=first_offset and limit set to its records. The answer also has the domains and tabs to filter by, the matching sizes, hidden_internal and a start timeline. A WebSocket is a row of type socket with its messages counted in socket; connections says whether the browser looked for them.",
+        "search_artifact_text": "Captured content: finds q, as literal text or with regex true as a Rust regular expression, on one line of every selected artifact, oldest first. Each artifact is searched whole and checked against its digest; ^ and $ match at line breaks, and without match_case letters fold case. The filters select artifacts as in get_artifacts. total_matches is exact, matches is one page of them from offset, and next_offset goes on. A match has its artifact, byte_offset, byte_length, line, column and up to 48 bytes of the line before and after it; files counts the matches of each artifact on the page. coverage names the artifacts that could not be read and those that are not valid UTF-8. A match in a WebSocket log names its connection, direction and number in websocket.",
         "get_request_headers": "The header blocks of one request, by redirect hop, recorded only in sessions that keep request content. The source of a block is browser (a request's provisional headers, or a response as it reached the browser, without Set-Cookie), network (what was sent or received) or early_hints; a hop is provisional when it has only browser request blocks. Each block has its state, count, length and SHA-256, its status and remote endpoint or referrer policy, and when it was kept its headers in order. Header values are returned only at Full access. coverage says what was read.",
         "get_request_cookies": "By redirect hop, the cookies sent with one request, excluded ones too, and the Set-Cookie cookies received, recorded only in sessions that keep request content. Each has its name, domain, path, expiry, size, HttpOnly, Secure, SameSite, partition key, priority and source, and its exclusion and warning reasons. Values and their digests are returned only at Full access; below it a cookie has the length of its value. coverage says what was read.",
         "get_cookie_provenance": "What touched one cookie name anywhere in a session. script has the document.cookie and Cookie Store calls that wrote or read it, with frame, count, source position and stack digest; set_by the responses that set it, with attributes and block reasons; sent_with the requests that sent it. A sent cookie names the script writes whose value has the same SHA-256. Values are returned only at Full access. While coverage.complete or script_coverage.complete is false, what is absent is unknown. A name longer than 24 bytes matches by its length and first 24 bytes, and read_coverage counts the document.cookie reads that may hold the name without naming it.",
@@ -318,22 +323,22 @@
       },
       "fields": {
         "list_recording_streams": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_functions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_steps": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_site_executions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_dispatchers": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_function_source": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "start_live_session": {
           "wasm_dispatch": "Sample Wasm br_table dispatch, at most 1,024 full records a second in each renderer. The wasm_samples and filter options pace it.",
@@ -677,7 +682,7 @@
       "get": {
         "operationId": "get_session_completeness",
         "summary": "Say whether the stored session holds everything its capture produced",
-        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished + excluded must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Numbers the browser left out by a session rule (excluded_events) are a named exclusion when the session holds an exclusion record for that process and unproven when it does not. Overlapping or missing spans and stored events outside every span are causes, and so is a stream whose last span says it was reconfigured and went on with no later record that closes it, or an end record that did not take the number after its last one. The receiver's stop record is checked against the store: the manifest's length and entries against what the receiver accepted, and every blob the manifest names must be there with the size it names (a short or missing manifest or a missing blob is a loss, an unreadable or damaged manifest is unproven, and so is one with a line no reader takes for an artifact record or an artifact id listed twice, since no artifact can then be read by its id). The blobs' contents are read back only on request: verify=contents hashes every blob and compares it with its name and the manifest's digest, and every chunk file of a recording with the recording manifest's, and until that has been done an answer that would read complete or complete_with_named_exclusions carries the qualifier \"stored files present, contents not checked\". A read that runs out of time reports how far it got and the next request carries on from there. The broker's records read must equal the records it accepted, refused, rejected or expired, and its stop record must be for the session the store holds. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete, unless capture was stopped on purpose while the browser kept running (stop capture, or the session's deadline) and the stream starts at sequence number 1 with no hole: that is a named exclusion (browser_running_at_stop, and streams_open_at_stop with the highest number it is whole up to), while a stream with a hole or a later start stays unproven. A capture the browser was asked for but does not report supporting is a named exclusion when it says it lacks it (captures_unsupported) and unproven when the configuration does not confirm it (capture_support_unconfirmed). A session recorded before these records existed is unproven with causes that say so, not an error. Events must agree with the stores: every artifact id an event names must be in the manifest or be explained (artifact_ids_unaccounted), the store's lines must equal the broker's count of lines it wrote (store_lines_missing), a record identity that appears twice is never complete (duplicate_event_identity), and while the event index is behind nothing computed from the events is reported (index_behind). A capture configuration is read whole: a missing or mistyped key is configuration_unreadable, never an empty list of limits. A session whose configuration says complete_recording is judged by its recording as well, from the verification report the launcher stores beside the recording folder (recording-verification.json, written by reb-recording-verify): a report that says the recording is complete adds no cause, only a qualifier (the verifier does not run the decoder); a report that says it is not complete, a recording that holds no stream, or a recording gap event of the browser (recording_rings_unavailable, recording_ring_limit_reached, recording_process_without_probe) is one loss, recording_incomplete, that lists the report's reasons and counts and the events together; a report that is missing (recording_report_missing), unreadable (recording_report_unreadable), of another session (recording_of_another_session) or not the report of the recording on disk (recording_report_stale) leaves the session unproven; while the session or its recorder runs the recording is not judged yet (recording_not_judged_yet), never a loss; the browser's own pages, which get no ring, are a named exclusion (recording_renderers_excluded); the report says what the recording was when the session ended, so the files are compared with the recording manifest in every answer, and one that is gone (recording_files_missing) or is not what the manifest lists (recording_files_damaged) is a loss named by its path, whatever the report says; and a recording folder or report beside a configuration that says there was none is configuration_contradicts_store. An event store that is gone while the broker's stop record says it was written is a loss (store_missing). origin-trace.jsonl and request-signals.jsonl hold no evidence of their own, so one that is gone or not what the broker wrote (derived_store_missing, derived_store_damaged) leaves the session unproven: without it traces and signal profiles read as if there were none. A named gap says in unit what its count counts: records, or for Wasm sampling the windows. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
+        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished + excluded must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Numbers the browser left out by a session rule (excluded_events) are a named exclusion when the session holds an exclusion record for that process and unproven when it does not. Overlapping or missing spans and stored events outside every span are causes, and so is a stream whose last span says it was reconfigured and went on with no later record that closes it, or an end record that did not take the number after its last one. The receiver's stop record is checked against the store: the manifest's length and entries against what the receiver accepted, and every blob the manifest names must be there with the size it names (a short or missing manifest or a missing blob is a loss, an unreadable or damaged manifest is unproven, and so is one with a line no reader takes for an artifact record or an artifact id listed twice, since no artifact can then be read by its id). The blobs' contents are read back only on request: verify=contents hashes every blob and compares it with its name and the manifest's digest, and every chunk file of a recording with the recording manifest's, and until that has been done an answer that would read complete or complete_with_named_exclusions carries the qualifier \"stored files present, contents not checked\". A read that runs out of time reports how far it got and the next request carries on from there. The broker's records read must equal the records it accepted, refused, rejected or expired, and its stop record must be for the session the store holds. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete, unless capture was stopped on purpose while the browser kept running (stop capture, or the session's deadline) and the stream starts at sequence number 1 with no hole: that is a named exclusion (browser_running_at_stop, and streams_open_at_stop with the highest number it is whole up to), while a stream with a hole or a later start stays unproven. A capture the browser was asked for but does not report supporting is a named exclusion when it says it lacks it (captures_unsupported) and unproven when the configuration does not confirm it (capture_support_unconfirmed). A session recorded before these records existed is unproven with causes that say so, not an error. Events must agree with the stores: every artifact id an event names must be in the manifest or be explained (artifact_ids_unaccounted), every script text a compile record says was sent must be a stored source (script_text_missing, or script_text_unchecked when it was not looked up), the store's lines must equal the broker's count of lines it wrote (store_lines_missing), a record identity that appears twice is never complete (duplicate_event_identity), and while the event index is behind nothing computed from the events is reported (index_behind). A capture configuration is read whole: a missing or mistyped key is configuration_unreadable, never an empty list of limits. A session whose configuration says complete_recording is judged by its recording as well, from the verification report the launcher stores beside the recording folder (recording-verification.json, written by reb-recording-verify): a report that says the recording is complete adds no cause, only a qualifier (the verifier does not run the decoder); a report that says it is not complete, a recording that holds no stream, or a recording gap event of the browser (recording_rings_unavailable, recording_ring_limit_reached, recording_process_without_probe) is one loss, recording_incomplete, that lists the report's reasons and counts and the events together; a report that is missing (recording_report_missing), unreadable (recording_report_unreadable), of another session (recording_of_another_session) or not the report of the recording on disk (recording_report_stale) leaves the session unproven; while the session or its recorder runs the recording is not judged yet (recording_not_judged_yet), never a loss; the browser's own pages, which get no ring, are a named exclusion (recording_renderers_excluded); the report says what the recording was when the session ended, so the files are compared with the recording manifest in every answer, and one that is gone (recording_files_missing) or is not what the manifest lists (recording_files_damaged) is a loss named by its path, whatever the report says; and a recording folder or report beside a configuration that says there was none is configuration_contradicts_store. An event store that is gone while the broker's stop record says it was written is a loss (store_missing). origin-trace.jsonl and request-signals.jsonl hold no evidence of their own, so one that is gone or not what the broker wrote (derived_store_missing, derived_store_damaged) leaves the session unproven: without it traces and signal profiles read as if there were none. A named gap says in unit what its count counts: records, or for Wasm sampling the windows. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
         "tags": [
           "health"
         ],
@@ -2193,6 +2198,940 @@
         }
       }
     },
+    "/api/websocket": {
+      "get": {
+        "operationId": "get_websocket",
+        "summary": "Read one WebSocket connection",
+        "description": "One WebSocket of the session, by its request: its Traffic row with the state, who closed it, close code, messages and bytes in each direction and what was lost, then the handshake, the closes with their reasons in order, and the segments of its message log that are not stored (protocol/native-websocket-v1.md). List the connections with get_requests and type=socket. A session whose browser did not look for WebSockets says so in recorder and never reads as one without any. The script line that opened the connection is in get_request_stack with the root of the row, the headers and sub-protocols of the handshake in get_request_headers. Next: get_websocket_messages.",
+        "tags": [
+          "websockets"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Websocket"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "ETag unchanged; no response body.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown or malformed parameter, a request that is no WebSocket, or a request ID that several processes have a WebSocket with.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host/Origin/Sec-Fetch-Site rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such request, or the connection no such message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The artifact manifest lookup exceeded its deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "499": {
+            "description": "The request went away and its read stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Store, read, validation, or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "apps/origin-trace-backend/src/app.rs",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": true,
+            "description": "Session of the connection.",
+            "schema": {
+              "$ref": "#/components/schemas/NonzeroUint64String"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": true,
+            "description": "Request ID of the row: root.request_id, or the request_id of any of its members.",
+            "schema": {
+              "$ref": "#/components/schemas/NonzeroUint64String"
+            }
+          },
+          {
+            "name": "process_id",
+            "in": "query",
+            "required": false,
+            "description": "Process of that request ID, needed only when several processes have a WebSocket with it.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Exact server ETag from a previous response.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads stored evidence and verifies the digest of each segment it reads. Nothing is changed.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app.rs",
+              "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/websockets.rs",
+              "symbol": "App::websocket_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/websocket/messages": {
+      "get": {
+        "operationId": "get_websocket_messages",
+        "summary": "Page through the messages of one WebSocket",
+        "description": "The messages of one connection, sent and received together in the order they passed the browser, each with its number in its direction, kind, size, size on the wire, time and the start of what it held. offset counts messages, so a page anywhere in a million of them is read at once: only the parts of the log it falls into are opened. Messages in a part that is not stored are one item that names how many of each direction are missing and why. direction, opcode, min_size, max_size, from_ns, to_ns and q narrow the list; offset then counts the matches, and a search that has not passed the whole log within two seconds answers with what it found and search.complete false, and the next call goes on from there. A connection that is still open is read up to its newest stored segment, a few seconds behind. Next: get_websocket_message for one message whole.",
+        "tags": [
+          "websockets"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebsocketMessages"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "required": false,
+                "description": "Absent while a search has not passed every message.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "ETag unchanged; no response body.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown or malformed parameter, a request that is no WebSocket, or a request ID that several processes have a WebSocket with.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host/Origin/Sec-Fetch-Site rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such request, or the connection no such message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The artifact manifest lookup exceeded its deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "499": {
+            "description": "The request went away and its read stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Store, read, validation, or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "apps/origin-trace-backend/src/app.rs",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": true,
+            "description": "Session of the connection.",
+            "schema": {
+              "$ref": "#/components/schemas/NonzeroUint64String"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": true,
+            "description": "Request ID of the row: root.request_id, or the request_id of any of its members.",
+            "schema": {
+              "$ref": "#/components/schemas/NonzeroUint64String"
+            }
+          },
+          {
+            "name": "process_id",
+            "in": "query",
+            "required": false,
+            "description": "Process of that request ID, needed only when several processes have a WebSocket with it.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "First message to return, counted from 0; with a filter, the first match.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Messages to return, clamped to 1..1000.",
+            "schema": {
+              "type": "integer",
+              "default": 100
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "description": "Only messages sent by the page or received by it.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sent",
+                "received"
+              ]
+            }
+          },
+          {
+            "name": "opcode",
+            "in": "query",
+            "required": false,
+            "description": "Only text or only binary messages.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "text",
+                "binary"
+              ]
+            }
+          },
+          {
+            "name": "min_size",
+            "in": "query",
+            "required": false,
+            "description": "Only messages of at least this many bytes.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "max_size",
+            "in": "query",
+            "required": false,
+            "description": "Only messages of at most this many bytes.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "from_ns",
+            "in": "query",
+            "required": false,
+            "description": "Only messages that began at or after this monotonic time.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "to_ns",
+            "in": "query",
+            "required": false,
+            "description": "Only messages that began at or before this monotonic time.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Only messages that hold this text, in any case, in text and binary messages alike. It reads what the messages held, so reb-api mcp takes it only with --allow-content (--permission full).",
+            "schema": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "x-reb-content": true
+          },
+          {
+            "name": "preview_bytes",
+            "in": "query",
+            "required": false,
+            "description": "Bytes of each message to show the start of.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4096,
+              "default": 256
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Exact server ETag from a previous response.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next_offset"
+              }
+            }
+          ]
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads stored evidence and verifies the digest of each segment it reads. Nothing is changed.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app.rs",
+              "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/websockets.rs",
+              "symbol": "App::websocket_messages_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/websocket/message": {
+      "get": {
+        "operationId": "get_websocket_message",
+        "summary": "Read one WebSocket message",
+        "description": "Captured content: one message, named by its direction and number, whole when it fits a page and in pages otherwise. A message that spans segments of the log is joined, and only the segments a page falls into are read, so one of any size reads. Text reads as utf-8 and a binary message as hex unless encoding says otherwise. A page covers at most 65,536 bytes as utf-8, 32,768 as hex and 49,152 as base64, and less when escapes would make its JSON longer than 98,304 bytes. next_offset continues the read. holes names bytes that are not stored, and a page ends in front of one. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
+        "tags": [
+          "websockets"
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebsocketMessage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown or malformed parameter, a request that is no WebSocket, or a request ID that several processes have a WebSocket with.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host/Origin/Sec-Fetch-Site rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such request, or the connection no such message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The artifact manifest lookup exceeded its deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "499": {
+            "description": "The request went away and its read stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Store, read, validation, or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "apps/origin-trace-backend/src/app.rs",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": true,
+            "description": "Session of the connection.",
+            "schema": {
+              "$ref": "#/components/schemas/NonzeroUint64String"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": true,
+            "description": "Request ID of the row: root.request_id, or the request_id of any of its members.",
+            "schema": {
+              "$ref": "#/components/schemas/NonzeroUint64String"
+            }
+          },
+          {
+            "name": "process_id",
+            "in": "query",
+            "required": false,
+            "description": "Process of that request ID, needed only when several processes have a WebSocket with it.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": true,
+            "description": "sent by the page or received by it.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sent",
+                "received"
+              ]
+            }
+          },
+          {
+            "name": "number",
+            "in": "query",
+            "required": true,
+            "description": "Number of the message in its direction, from 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Byte of the message to start from.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "length",
+            "in": "query",
+            "required": false,
+            "description": "Bytes to read, clamped to the page limit of the encoding. Default: that limit.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536
+            }
+          },
+          {
+            "name": "encoding",
+            "in": "query",
+            "required": false,
+            "description": "utf-8, hex or base64. Default: utf-8 for a text message, hex for a binary one.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "utf-8",
+                "hex",
+                "base64"
+              ]
+            }
+          }
+        ],
+        "x-reb-mcp-defaults": {
+          "length": 65536
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "length"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next_offset"
+              }
+            }
+          ]
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads stored evidence and verifies the digest of each segment it reads. Nothing is changed.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app.rs",
+              "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/websockets.rs",
+              "symbol": "App::websocket_message_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/websocket/message/content": {
+      "get": {
+        "operationId": "get_websocket_message_content",
+        "summary": "Read the bytes of one WebSocket message",
+        "description": "The bytes of one message as they are, from offset up to the end or to the first place where some are not stored, however large it is. HTTP 200 also for a part; X-Message-Whole says which. The answer is written to a private temporary file before it is sent when it is over 4 MiB, so it is never held in memory whole.",
+        "tags": [
+          "websockets"
+        ],
+        "responses": {
+          "200": {
+            "description": "The bytes.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Message-Bytes": {
+                "description": "Bytes the message held, as far as they are known.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$"
+                }
+              },
+              "X-Message-Whole": {
+                "description": "true when the body is the whole message.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "true",
+                    "false"
+                  ]
+                }
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "attachment; filename=\"message.bin\""
+              },
+              "Content-Security-Policy": {
+                "schema": {
+                  "type": "string",
+                  "const": "sandbox"
+                },
+                "description": "sandbox"
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string",
+                  "const": "nosniff"
+                },
+                "description": "nosniff"
+              }
+            }
+          },
+          "400": {
+            "description": "An unknown or malformed parameter, a request that is no WebSocket, or a request ID that several processes have a WebSocket with.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host/Origin/Sec-Fetch-Site rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such request, or the connection no such message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The artifact manifest lookup exceeded its deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "499": {
+            "description": "The request went away and its read stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Store, read, validation, or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-source": "apps/origin-trace-backend/src/app.rs",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": true,
+            "description": "Session of the connection.",
+            "schema": {
+              "$ref": "#/components/schemas/NonzeroUint64String"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": true,
+            "description": "Request ID of the row: root.request_id, or the request_id of any of its members.",
+            "schema": {
+              "$ref": "#/components/schemas/NonzeroUint64String"
+            }
+          },
+          {
+            "name": "process_id",
+            "in": "query",
+            "required": false,
+            "description": "Process of that request ID, needed only when several processes have a WebSocket with it.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": true,
+            "description": "sent by the page or received by it.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sent",
+                "received"
+              ]
+            }
+          },
+          {
+            "name": "number",
+            "in": "query",
+            "required": true,
+            "description": "Number of the message in its direction, from 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Byte of the message to start from.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Bytes to return at most. Default: the rest of the message.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads stored evidence and verifies the digest of each segment it reads. Nothing is changed.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app.rs",
+              "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/websockets.rs",
+              "symbol": "App::websocket_message_content_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
     "/api/request-signal-profile": {
       "get": {
         "operationId": "get_request_signal_profile",
@@ -2948,7 +3887,7 @@
             "name": "type",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
+            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, websocket_recorder, websocket_opened, websocket_messages, websocket_closed, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -3134,7 +4073,7 @@
       "get": {
         "operationId": "get_requests",
         "summary": "Page through every network request of the session",
-        "description": "One row per request of the whole session, from an on-disk index the backend folds incrementally from the event store and keeps beside it (protocol/request-index-v2.md), so counts, filters, search and paging cover every request of the session with no row limit. A row is a Traffic row: method, path (URL path and query only when the session retained request content, else the host), status, type, time, tab, domain and the root event that get_origin_trace takes. Default order is capture order, oldest first. Page with offset and limit; pass a previous answer's through to keep paging the same requests, and since to count rows added after it. total and matching are exact for the indexed bytes. The index follows the store in the background, so right after a page or action, or on a large store, it can be behind: then index.complete is false, rows and counts miss records, and a top-level incomplete sentence says so. Pass wait_ms (10000 is a good value) to wait until everything stored at the time of the call is indexed; index.wait says timed_out if the wait ran out first, and records written after the call can still leave index.complete false. At most eight waiting reads, wait_for_events included, run at once. index counts unreadable records. Read one request's records with get_events: for each member pass its session_id, process_id and request_id with category=network, after=first_offset and limit set to that member's records. Each row also carries the recorded transfer and resource sizes, MIME type, protocol, initiator class and response time; the answer adds the matching sizes, hidden_internal and a 120-bucket start timeline. Unknown parameters are rejected.",
+        "description": "One row per request of the whole session, from an on-disk index the backend folds incrementally from the event store and keeps beside it (protocol/request-index-v2.md), so counts, filters, search and paging cover every request of the session with no row limit. A row is a Traffic row: method, path (URL path and query only when the session retained request content, else the host), status, type, time, tab, domain and the root event that get_origin_trace takes. Default order is capture order, oldest first. Page with offset and limit; pass a previous answer's through to keep paging the same requests, and since to count rows added after it. total and matching are exact for the indexed bytes. The index follows the store in the background, so right after a page or action, or on a large store, it can be behind: then index.complete is false, rows and counts miss records, and a top-level incomplete sentence says so. Pass wait_ms (10000 is a good value) to wait until everything stored at the time of the call is indexed; index.wait says timed_out if the wait ran out first, and records written after the call can still leave index.complete false. At most eight waiting reads, wait_for_events included, run at once. index counts unreadable records. Read one request's records with get_events: for each member pass its session_id, process_id and request_id with category=network, after=first_offset and limit set to that member's records. Each row also carries the recorded transfer and resource sizes, MIME type, protocol, initiator class and response time; the answer adds the matching sizes, hidden_internal and a 120-bucket start timeline. A WebSocket is a row of type socket, whose socket member has its state, messages and bytes in each direction and what was lost; connections says whether the browser of the session looked for WebSockets at all, and no answer says there were none without it. Read one with get_websocket and its messages with get_websocket_messages. Unknown parameters are rejected.",
         "tags": [
           "events"
         ],
@@ -3874,7 +4813,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4046,7 +4985,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4281,7 +5220,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4490,7 +5429,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4742,7 +5681,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4938,7 +5877,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -6651,6 +7590,193 @@
         }
       }
     },
+    "/api/recording/values": {
+      "get": {
+        "operationId": "get_recording_values",
+        "summary": "Read the values a replay of a recording read at the places it was asked for",
+        "description": "Captured content: what a replay read of the page's state at each pause at a place its recipe names (--values of tools/replay-recording.py). sites lists the places in the order of the recipe: names says what each value of a row is, offset where the replay stopped for it, states how often. Each row is one pause: its site, its number among all that the replay read (state), the values, and the step of the replay's stream that was about to run then, as get_recording_steps with the same replay counts it, with its word and bits. Numbers, texts, true, false, null and arrays of the page stand as in JSON. Every object is a description of something else, and its is says of what: undefined, NaN, an object with properties, a Map with entries, a name that is not there (absent) and others, listed in docs/product/replay-tool-v1.md, \"The lines\". agreed is false for a row behind the first difference between the replay and the recording. Rows are in the order of the run. A page ends at limit rows, at 1 MiB or when budget_ms is used up; next_cursor is null at the end, and a page read for one site can be empty and still go on. cut says why the replay wrote no more rows, when some are missing. step is null for a row the index of the replay does not cover yet, and for one whose place no step was found at: rows_without_step counts them. A place that follows its dispatcher (follow) has no rows here, only its number of states. Values that an earlier replay-recording.py wrote in another form are refused with 409: play the recording again. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Only the rows of this place, by its number in sites. Default: every place.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "from_word",
+            "in": "query",
+            "required": false,
+            "description": "Start at the first row at or after this word of the replay's stream. Not with cursor.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "next_cursor of the page before.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows wanted, 1 to 1000 (default 100).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          },
+          {
+            "name": "budget_ms",
+            "in": "query",
+            "required": false,
+            "description": "How long the read may look for rows, and then for their steps, 1 to 10000 milliseconds (default 2000). A page the budget cut short goes on at next_cursor.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 2000
+            }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay that read the values: a number from replays in list_recording_streams. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingValues"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording or no such stream or replay, or the replay was not asked to read values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream or a file of the replay cannot be read: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-mcp-page": {
+          "parameters": ["limit"],
+          "next": [{"cursor": {"cursor": "/next_cursor"}}]
+        },
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/replay_values.rs",
+              "symbol": "Values::page"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
     "/api/recording/locate": {
       "get": {
         "operationId": "locate_recording_event",
@@ -7185,7 +8311,7 @@
             "name": "type",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
+            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, websocket_recorder, websocket_opened, websocket_messages, websocket_closed, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -7497,7 +8623,7 @@
             "name": "kind",
             "in": "query",
             "required": false,
-            "description": "Comma-separated artifact kinds: javascript, wasm, source_map, response_body, request_body, request_target, request_headers, response_headers, cookie_list, canvas_data_url, bytecode_buffer, wasm_guest_adapter, stack, wasm_error. Another name is refused. request_body, request_target and response_body exist only in sessions that retain request content.",
+            "description": "Comma-separated artifact kinds: javascript, wasm, source_map, response_body, request_body, request_target, request_headers, response_headers, cookie_list, canvas_data_url, bytecode_buffer, wasm_guest_adapter, stack, wasm_error, websocket_messages. Another name is refused. request_body, request_target and response_body exist only in sessions that retain request content.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -8107,7 +9233,7 @@
             "name": "kind",
             "in": "query",
             "required": false,
-            "description": "Comma-separated artifact kinds: javascript, wasm, source_map, response_body, request_body, request_target, request_headers, response_headers, cookie_list, canvas_data_url, bytecode_buffer, wasm_guest_adapter, stack, wasm_error. Another name is refused.",
+            "description": "Comma-separated artifact kinds: javascript, wasm, source_map, response_body, request_body, request_target, request_headers, response_headers, cookie_list, canvas_data_url, bytecode_buffer, wasm_guest_adapter, stack, wasm_error, websocket_messages. Another name is refused.",
             "schema": {
               "type": "string",
               "maxLength": 512
@@ -17957,7 +19083,8 @@
                 "description": "The request index had folded the whole store when the rows were chosen."
               },
               "index": {
-                "type": "object"
+                "type": "object",
+                "description": "How much of the store the request index had read. websockets_recorded is false when the browser of the session did not record WebSockets: a map without one then does not say that the site has none."
               },
               "rows": {
                 "type": "integer",
@@ -19614,6 +20741,11 @@
           }
         }
       },
+      "ChromiumNamesNote": {
+        "type": "string",
+        "x-reb-content": false,
+        "description": "Present only when the session's browser is built on another major version of Chromium than the names in this answer (capture-configuration-v1.json, browser_version). Chromium renumbers these lists between versions, so a name can be wrong. Absent for a session whose browser version is not known."
+      },
       "RequestHeaders": {
         "type": "object",
         "additionalProperties": false,
@@ -19627,6 +20759,9 @@
           "credential_values"
         ],
         "properties": {
+          "chromium_names_note": {
+            "$ref": "#/components/schemas/ChromiumNamesNote"
+          },
           "credential_values": {
             "enum": [
               "withheld",
@@ -19869,6 +21004,9 @@
           "credential_values"
         ],
         "properties": {
+          "chromium_names_note": {
+            "$ref": "#/components/schemas/ChromiumNamesNote"
+          },
           "credential_values": {
             "enum": [
               "withheld",
@@ -20244,6 +21382,9 @@
           "credential_values"
         ],
         "properties": {
+          "chromium_names_note": {
+            "$ref": "#/components/schemas/ChromiumNamesNote"
+          },
           "credential_values": {
             "enum": [
               "withheld",
@@ -27588,6 +28729,15 @@
             ],
             "description": "Live capture lifecycle, from the kernel lock the native event broker holds on its event store for its whole life. not_live: idle or demo backend. running: the broker is running. stop_requested: stop was delivered and the broker has not exited yet. stopped: the broker exited after this backend asked it to stop. ended: the broker exited through its own shutdown (session expiry, browser disconnect, or a failure in its log). lost: the broker is gone and left its socket behind, so it was killed or crashed. Exits are final for a backend."
           },
+          "browser_state": {
+            "description": "The capture browser of a live backend: starting until it first holds its profile, when it cannot be driven yet, then running, and closed once it was closed. Null for a backend that was not started with one.",
+            "enum": [
+              "starting",
+              "running",
+              "closed",
+              null
+            ]
+          },
           "api_calls": {
             "type": "object",
             "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts. A body that is still being sent never holds a reader slot; while it holds one of the export places it is counted in streaming.",
@@ -28323,6 +29473,7 @@
           "race_network",
           "end_lost",
           "response_body",
+            "socket",
           "memory_cache_source",
           "watch",
           "mime_type",
@@ -28644,6 +29795,9 @@
           },
             "response_body": {
               "$ref": "#/components/schemas/RequestRowResponseBody"
+            },
+            "socket": {
+              "$ref": "#/components/schemas/RequestSocket"
             },
             "memory_cache_source": {
               "type": [
@@ -28974,9 +30128,14 @@
                       "store_end",
                       "complete",
                       "malformed_records",
-                      "through"
+                      "through",
+                      "websockets_recorded"
                     ],
                     "properties": {
+                      "websockets_recorded": {
+                        "type": "boolean",
+                        "description": "The browser of the session recorded WebSockets. When false, an archive without one does not say that there was none."
+                      },
                       "through": {
                         "type": "integer",
                         "minimum": 0,
@@ -29009,7 +30168,8 @@
           "request_headers",
           "request_body",
           "response_headers",
-          "response_body"
+          "response_body",
+          "websocket_messages"
         ]
       },
       "RequestHarEntry": {
@@ -29035,6 +30195,63 @@
           },
           "serverIPAddress": {
             "type": "string"
+          },
+          "_resourceType": {
+            "const": "websocket",
+            "description": "Set on the entry of a WebSocket, as Chrome sets it."
+          },
+          "_webSocketMessages": {
+            "type": "array",
+            "description": "What a WebSocket said, in order, in the form Chrome's export uses. A message the store lacks is not listed: _reb_number then steps past it and _reb.missing says why.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "time",
+                "opcode",
+                "data",
+                "_reb_number"
+              ],
+              "properties": {
+                "type": {
+                  "enum": [
+                    "send",
+                    "receive"
+                  ]
+                },
+                "time": {
+                  "type": "number",
+                  "description": "Seconds on the clock startedDateTime is on."
+                },
+                "opcode": {
+                  "enum": [
+                    1,
+                    2
+                  ],
+                  "description": "1 is a text, 2 a binary message."
+                },
+                "data": {
+                  "type": "string",
+                  "x-reb-content": true,
+                  "description": "The text, or the base64 of a binary message. It ends where the stored bytes do."
+                },
+                "_reb_number": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Its number among the messages of its direction."
+                },
+                "_reb_length": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The bytes it held, on one that data does not hold whole."
+                },
+                "_reb_missing": {
+                  "type": "string",
+                  "description": "Why data does not hold it whole."
+                }
+              }
+            }
           },
           "request": {
             "type": "object",
@@ -29400,6 +30617,9 @@
                 ],
                 "description": "The response_body artifact, or the source artifact of a script or Wasm response."
               },
+              "websocket": {
+                "description": "The connection of a WebSocket's entry, as get_requests describes it; null when the browser has no record of it."
+              },
               "missing": {
                 "type": "array",
                 "description": "What the entry does not hold as it was on the wire (protocol/http-api.md, Request HAR export). Empty when nothing is missing.",
@@ -29453,6 +30673,7 @@
           "sizes",
           "hidden_internal",
           "timeline",
+          "connections",
           "query",
           "requests"
         ],
@@ -29503,7 +30724,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only when rows and counts miss records: the index was behind the store and the call did not wait, or its wait ran out."
+            "description": "Present only when rows and counts miss records: the index was behind the store and the call did not wait, or its wait ran out. With type=socket also when the browser of the session did not record WebSockets, so that no row is not read as no WebSocket."
           },
           "added": {
             "type": "integer",
@@ -29756,6 +30977,9 @@
               }
             }
           },
+          "connections": {
+            "$ref": "#/components/schemas/WebsocketRecorder"
+          },
           "query": {
             "type": "object",
             "additionalProperties": true
@@ -29816,7 +31040,8 @@
               "response_headers",
               "cookie_list",
               "stack",
-              "wasm_error"
+              "wasm_error",
+              "websocket_messages"
             ]
           },
           "url": {
@@ -33613,7 +34838,7 @@
             ]
           },
           "agreed_to_word": {
-            "description": "The word of that stream up to which the replay agreed with it. What a replay that left or was refused ran after it is its own.",
+            "description": "The word of that stream, not of the replay, up to which the replay agreed with it. What a replay that left or was refused ran after it is its own: proven_to_step says from which step on.",
             "anyOf": [
               {
                 "type": "integer",
@@ -33623,6 +34848,23 @@
                 "type": "null"
               }
             ]
+          },
+          "proven_to_step": {
+            "description": "Only in an answer read from a replay that left the recording or could not go on: its steps below this number are proven to be what the page did, and none from it on. Counted in the replay, as every step of the answer is. null while the index of the replay does not reach the place, and absent when the place is not known: then no step is proven.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proven_to_word": {
+            "description": "The word of the replay's own stream where that is. Of a light recording only what crossed between the page and the browser was compared, so there it is the end of the crossing before the steps that led to the one that did not agree.",
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -33637,6 +34879,11 @@
         "properties": {
           "replay": {
             "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "replays": {
             "type": "array",
@@ -33861,7 +35108,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -34038,7 +35285,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -34065,6 +35312,11 @@
         "properties": {
           "replay": {
             "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "schema": {
             "const": "recording-steps-v1"
@@ -34360,7 +35612,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           }
         }
       },
@@ -34596,7 +35848,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -34812,7 +36064,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "returned": {
             "type": "integer",
@@ -34910,6 +36162,235 @@
           }
         }
       },
+      "RecordingValues": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "sites",
+          "total_rows",
+          "rows",
+          "rows_without_step",
+          "cut",
+          "next_cursor",
+          "index",
+          "replay"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present while the index of the replay does not cover its whole stream: how much is indexed. Also present when the replay left the recording or could not go on: which of its steps are proven."
+          },
+          "schema": {
+            "const": "recording-values-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sites": {
+            "type": "array",
+            "description": "The places the recipe names, in the order the rows number them.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "site",
+                "language",
+                "sha256",
+                "names",
+                "follow",
+                "found",
+                "copies",
+                "asked",
+                "offset",
+                "states",
+                "left_out",
+                "problem"
+              ],
+              "properties": {
+                "site": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "language": {
+                  "enum": [
+                    "javascript",
+                    "wasm"
+                  ]
+                },
+                "sha256": {
+                  "type": "string",
+                  "x-reb-content": false,
+                  "description": "The digest of the script's UTF-16 units, or of the Wasm module."
+                },
+                "names": {
+                  "type": "array",
+                  "description": "What each value of a row is, in their order: a text, or an object as in values for one that is no text in JSON.",
+                  "items": {
+                    "x-reb-content": true
+                  }
+                },
+                "follow": {
+                  "type": "boolean",
+                  "description": "The place follows its dispatcher: its states are in states.bin and have no rows here."
+                },
+                "found": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "False when the replay ran no such script or module, or V8 could not pause there: problem says why. This and the numbers below are null when the replay was stopped before it said."
+                },
+                "copies": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "How often the page compiled the script or the module. Every copy is read."
+                },
+                "asked": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "The place the recipe names: UTF-16 units into the script, or bytes into the module."
+                },
+                "offset": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Where the replay paused for it, the last place at or before asked where V8 can."
+                },
+                "states": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "How often it paused there."
+                },
+                "left_out": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "How many values were left out of its states: a row says so where they would stand."
+                },
+                "problem": {
+                  "x-reb-content": true,
+                  "description": "What went wrong at this place, empty when nothing did."
+                }
+              }
+            }
+          },
+          "total_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "How many rows there are, of every place together. Null when the replay did not say."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "site",
+                "state",
+                "step",
+                "word",
+                "bits",
+                "agreed",
+                "values"
+              ],
+              "properties": {
+                "site": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "state": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The number of this state among all that the replay read, from 0. Places that follow count too and have no row."
+                },
+                "step": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "The step of the replay's stream that was about to run. Null when the index does not cover it yet or no step was found there."
+                },
+                "word": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "How many words of its stream the replay had written, and in bits how many decisions of the word that was open."
+                },
+                "bits": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "agreed": {
+                  "type": "boolean",
+                  "description": "Whether all that the replay and the recording wrote before this row is the same. Only a replay that matched proves the values: an input that differs shows at the next decision, call or input it changes."
+                },
+                "values": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "description": "One for each of names, as JSON. Null for a row above 16 MiB, whose size values_bytes says.",
+                  "items": {
+                    "x-reb-content": true
+                  }
+                },
+                "values_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "rows_without_step": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The rows of this page whose step is null."
+          },
+          "cut": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-reb-content": false,
+            "description": "Why the replay wrote no more rows, when some are missing: they would have been larger than 1 GiB, the disk was nearly full, or it was stopped. tools/replay_values.py prints them all."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
       "RecordingFunctionSource": {
         "type": "object",
         "additionalProperties": false,
@@ -34928,7 +36409,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "schema": {
             "const": "recording-function-source-v1"
@@ -42797,6 +44278,73 @@
                 "kind": {
                   "type": "string"
                 },
+                "websocket": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "Only in a match inside a WebSocket message log (kind websocket_messages): the connection and the message that hold it, for get_websocket_message. Each message, and each close reason or failure, is searched on its own, and line and column count from its start. A message cut between two segments of a log is searched in its parts here; q of get_websocket_messages searches it whole.",
+                  "required": [
+                    "entry",
+                    "direction",
+                    "number",
+                    "offset",
+                    "process_id",
+                    "request_id"
+                  ],
+                  "properties": {
+                    "entry": {
+                      "type": "string",
+                      "enum": [
+                        "message",
+                        "page_close",
+                        "server_close",
+                        "dropped",
+                        "failed"
+                      ]
+                    },
+                    "direction": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "enum": [
+                        "sent",
+                        "received",
+                        null
+                      ]
+                    },
+                    "number": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "description": "Number of the message in its direction, from 0. Null in a reason."
+                    },
+                    "offset": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0,
+                      "description": "Byte of the message where the match begins. Null when the message began in an earlier segment."
+                    },
+                    "process_id": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "request_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^(0|[1-9][0-9]{0,19})$",
+                      "description": "Request of the connection. Null while its record is not indexed."
+                    }
+                  }
+                },
                 "byte_offset": {
                   "type": "integer",
                   "minimum": 0
@@ -49950,7 +51498,11 @@
               "debugger_attached",
               "debugger_paused",
               "debugger_resumed",
-              "debugger_breakpoint"
+              "debugger_breakpoint",
+              "websocket_recorder",
+              "websocket_opened",
+              "websocket_messages",
+              "websocket_closed"
             ]
           },
           "status_code": {
@@ -50161,7 +51713,8 @@
               "webassembly_imported",
               "webassembly_deserialized",
               "webassembly_validate",
-              "shields_injected"
+              "shields_injected",
+              "websocket"
             ]
           },
           "kind": {
@@ -50180,7 +51733,8 @@
               "response_headers",
               "cookie_list",
               "stack",
-              "wasm_error"
+              "wasm_error",
+              "websocket_messages"
             ]
           },
           "byte_size": {
@@ -57312,6 +58866,1127 @@
         ],
         "description": "A filtered get_events document. event_window covers every byte read while waiting."
       },
+        "RequestSocket": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "description": "The connection of a WebSocket's row (protocol/native-websocket-v1.md). Null for every other request, and for a WebSocket the browser process has no record of. Read its messages with get_websocket_messages.",
+          "required": [
+            "state",
+            "closer",
+            "refusal",
+            "clean",
+            "code",
+            "net_error",
+            "handshake_status",
+            "sent",
+            "received",
+            "segments",
+            "segments_not_stored",
+            "contents"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "connecting",
+                "open",
+                "still_open",
+                "closed",
+                "failed",
+                "refused"
+              ],
+              "description": "connecting: no answer to the handshake is recorded, also when the capture ended first (closer is then still_open). open: no end is recorded, so it goes on or the browser ended without saying. still_open: it was open when the capture ended. closed: it was open and ended. failed: it never opened. refused: the page's own security refused it before the browser was asked."
+            },
+            "closer": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "page",
+                "server",
+                "network",
+                "page_gone",
+                "browser",
+                "still_open",
+                "page_policy",
+                null
+              ],
+              "description": "Whose close came first: the script (page, also when it gave the connection up before it opened: state is then failed), the server, neither (network), the page that went away with it open (page_gone), the browser that refused it (browser: Shields, which the row's shields field then names, an extension, a policy or a check of its own), nobody yet (still_open), or the page's own security (page_policy). Null while no end is recorded."
+            },
+            "refusal": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "content_security_policy",
+                "mixed_content",
+                "subresource_filter",
+                "too_many_sockets",
+                null
+              ],
+              "description": "Which rule of the page refused it, for state refused."
+            },
+            "clean": {
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "description": "The page's wasClean."
+            },
+            "code": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "maximum": 65535,
+              "description": "The close code the page saw: 1006 for a connection that was lost."
+            },
+            "net_error": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "maximum": -1,
+              "description": "Chromium's network error when it named one."
+            },
+            "handshake_status": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 100,
+              "maximum": 999,
+              "description": "HTTP status of the handshake: 101 when it opened."
+            },
+            "sent": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "messages",
+                "bytes",
+                "wire_bytes",
+                "lost"
+              ],
+              "properties": {
+                "messages": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Messages that began."
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Bytes the messages held, after masking and compression are undone."
+                },
+                "wire_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "Bytes the messages took on the wire, without the heads of their frames. Null when that is not known for every message."
+                },
+                "lost": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Messages of which no byte or not every byte is stored."
+                }
+              }
+            },
+            "received": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "messages",
+                "bytes",
+                "wire_bytes",
+                "lost"
+              ],
+              "properties": {
+                "messages": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Messages that began."
+                },
+                "bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Bytes the messages held, after masking and compression are undone."
+                },
+                "wire_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "Bytes the messages took on the wire, without the heads of their frames. Null when that is not known for every message."
+                },
+                "lost": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Messages of which no byte or not every byte is stored."
+                }
+              }
+            },
+            "segments": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Segments of the message log there must be."
+            },
+            "segments_not_stored": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Of those, segments whose bytes are not in the store."
+            },
+            "contents": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "kept",
+                "sizes_only",
+                null
+              ],
+              "description": "Whether the log keeps what the messages held or only their number, direction, kind, size and time. Null while no segment is written."
+            }
+          }
+        },
+        "WebsocketRecorder": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Whether the session's browser looked for WebSocket connections.",
+          "required": [
+            "recorded",
+            "contents",
+            "others_counted"
+          ],
+          "properties": {
+            "recorded": {
+              "type": "boolean",
+              "description": "False: this browser recorded no WebSocket connections, so a list without one does not say that there was none."
+            },
+            "contents": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "kept",
+                "sizes_only",
+                "totals_only",
+                null
+              ],
+              "description": "What this session keeps of the messages: what they held, only their sizes and times, or no message log at all."
+            },
+            "others_counted": {
+              "type": "boolean",
+              "description": "The browser counts WebTransport and WebRTC connections, which it does not record."
+            }
+          }
+        },
+        "Websocket": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "One WebSocket connection: its row as get_requests lists it with its state and totals in socket, the handshake, how it ended and what of its log is not stored.",
+          "required": [
+            "format",
+            "session_id",
+            "process_id",
+            "request_id",
+            "incomplete",
+            "index",
+            "recorder",
+            "connection",
+            "request"
+          ],
+          "properties": {
+            "format": {
+              "const": "reb-websocket-v1"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "process_id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "request_id": {
+              "type": "string",
+              "description": "The request ID of the row's root event."
+            },
+            "incomplete": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-reb-content": false,
+              "description": "What this answer cannot say, in one sentence."
+            },
+            "index": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How much of the event store the answer covers.",
+              "required": [
+                "indexed_end",
+                "store_end",
+                "complete"
+              ],
+              "properties": {
+                "indexed_end": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "store_end": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "complete": {
+                  "type": "boolean",
+                  "description": "False while records are not indexed yet: messages may be missing from the end."
+                }
+              }
+            },
+            "recorder": {
+              "$ref": "#/components/schemas/WebsocketRecorder"
+            },
+            "connection": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "description": "Null when only the page's own request is stored.",
+              "required": [
+                "handshake",
+                "ending",
+                "control_frames",
+                "log"
+              ],
+              "properties": {
+                "handshake": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "description": "What the two sides agreed on. Null when it never opened.",
+                  "required": [
+                    "status",
+                    "extensions",
+                    "extensions_cut",
+                    "compressed",
+                    "wire_sizes_observed",
+                    "subprotocols_asked",
+                    "subprotocol_length"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "integer"
+                    },
+                    "extensions": {
+                      "type": "string",
+                      "description": "The Sec-WebSocket-Extensions in use."
+                    },
+                    "extensions_cut": {
+                      "type": "boolean"
+                    },
+                    "compressed": {
+                      "type": "boolean",
+                      "description": "permessage-deflate is in use."
+                    },
+                    "wire_sizes_observed": {
+                      "type": "boolean"
+                    },
+                    "subprotocols_asked": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "How many sub-protocols the page asked for. Their names are in the header blocks, which get_request_headers reads."
+                    },
+                    "subprotocol_length": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Length of the selected one, 0 for none."
+                    }
+                  }
+                },
+                "ending": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "The closes and the end, in the order the browser saw them.",
+                  "required": [
+                    "entries",
+                    "complete",
+                    "reason_length",
+                    "reason_stored"
+                  ],
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "kind",
+                          "time_ns",
+                          "code",
+                          "net_error",
+                          "clean",
+                          "reason"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "page_close",
+                              "server_close",
+                              "dropped",
+                              "failed"
+                            ],
+                            "description": "page_close: the script asked to close. server_close: the server's close frame arrived. dropped: the connection is closed and the page was told so. failed: it failed."
+                          },
+                          "time_ns": {
+                            "type": "string",
+                            "pattern": "^[1-9][0-9]{0,19}$"
+                          },
+                          "code": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 1,
+                            "description": "Close code, when one was given."
+                          },
+                          "net_error": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "maximum": -1
+                          },
+                          "clean": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ],
+                            "description": "Of a dropped entry: wasClean."
+                          },
+                          "reason": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "x-reb-content": true,
+                            "description": "The reason that was given, or the message the browser prints for a failure. Null when the session kept no contents."
+                          }
+                        }
+                      }
+                    },
+                    "complete": {
+                      "type": "boolean",
+                      "description": "False when an entry may be in a part of the log that is not stored or was not searched."
+                    },
+                    "reason_length": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "minimum": 0
+                    },
+                    "reason_stored": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    }
+                  }
+                },
+                "control_frames": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "Ping and pong frames that arrived. Null while no end is recorded."
+                },
+                "log": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "segments",
+                    "first_time_ns",
+                    "missing_count",
+                    "missing"
+                  ],
+                  "properties": {
+                    "segments": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "first_time_ns": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[1-9][0-9]{0,19}$"
+                    },
+                    "missing_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "Segments that are not stored."
+                    },
+                    "missing": {
+                      "type": "array",
+                      "maxItems": 100,
+                      "description": "The first of them. A lost record can stand for several segments.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "segment",
+                          "bytes",
+                          "sent",
+                          "received",
+                          "reason"
+                        ],
+                        "properties": {
+                          "segment": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Index in the log."
+                          },
+                          "bytes": {
+                            "type": [
+                              "integer",
+                              "null"
+                            ],
+                            "minimum": 0,
+                            "description": "Bytes of messages it held. Null when its record is lost too."
+                          },
+                          "sent": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "first",
+                              "count"
+                            ],
+                            "properties": {
+                              "first": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Number of the first message."
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            }
+                          },
+                          "received": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "first",
+                              "count"
+                            ],
+                            "properties": {
+                              "first": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Number of the first message."
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            }
+                          },
+                          "reason": {
+                            "type": "string",
+                            "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "request": {
+              "$ref": "#/components/schemas/RequestRow"
+            }
+          }
+        },
+        "WebsocketMessages": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The messages of one connection, both directions in their true order.",
+          "required": [
+            "format",
+            "session_id",
+            "process_id",
+            "request_id",
+            "incomplete",
+            "index",
+            "socket",
+            "total",
+            "matching",
+            "search",
+            "offset",
+            "limit",
+            "returned",
+            "next_offset",
+            "messages"
+          ],
+          "properties": {
+            "format": {
+              "const": "reb-websocket-messages-v1"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "process_id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "request_id": {
+              "type": "string",
+              "description": "The request ID of the row's root event."
+            },
+            "incomplete": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-reb-content": false,
+              "description": "What this answer cannot say, in one sentence."
+            },
+            "index": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How much of the event store the answer covers.",
+              "required": [
+                "indexed_end",
+                "store_end",
+                "complete"
+              ],
+              "properties": {
+                "indexed_end": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "store_end": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "complete": {
+                  "type": "boolean",
+                  "description": "False while records are not indexed yet: messages may be missing from the end."
+                }
+              }
+            },
+            "socket": {
+              "$ref": "#/components/schemas/RequestSocket"
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Messages of the connection so far, both directions, those that are not stored included."
+            },
+            "matching": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Messages the filters match, as far as search says. The same as total without a filter."
+            },
+            "search": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "description": "How far the filters were applied. Null without a filter.",
+              "required": [
+                "complete",
+                "searched",
+                "searched_segments",
+                "not_judged"
+              ],
+              "properties": {
+                "complete": {
+                  "type": "boolean",
+                  "description": "False when the call ran out of time. The same call goes on from there, so ask again with next_offset."
+                },
+                "searched": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Messages the search has passed."
+                },
+                "searched_segments": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Segments of the log the search has passed. A long message can fill many, so this goes up with every call that goes on."
+                },
+                "not_judged": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Messages it cannot say anything about, since what the filter asks for is not stored."
+                }
+              }
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "returned": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "next_offset": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "offset of the next page, or null at the end. A list of an open connection grows, so ask again from total."
+            },
+            "messages": {
+              "type": "array",
+              "maxItems": 1000,
+              "description": "In the order the messages passed the browser.",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "A message.",
+                    "required": [
+                      "position",
+                      "direction",
+                      "number",
+                      "opcode",
+                      "time_ns",
+                      "end_time_ns",
+                      "length",
+                      "stored_length",
+                      "wire_length",
+                      "complete",
+                      "missing",
+                      "preview"
+                    ],
+                    "properties": {
+                      "position": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "How many messages of both directions began before it: the order they passed the browser in."
+                      },
+                      "direction": {
+                        "type": "string",
+                        "enum": [
+                          "sent",
+                          "received"
+                        ],
+                        "description": "sent by the page or received by it."
+                      },
+                      "number": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Its number in its direction, from 0."
+                      },
+                      "opcode": {
+                        "type": "string",
+                        "enum": [
+                          "text",
+                          "binary"
+                        ]
+                      },
+                      "time_ns": {
+                        "type": "string",
+                        "pattern": "^[1-9][0-9]{0,19}$",
+                        "description": "When its first part passed, on the clock of every event."
+                      },
+                      "end_time_ns": {
+                        "type": "string",
+                        "pattern": "^[1-9][0-9]{0,19}$",
+                        "description": "When its last part known passed."
+                      },
+                      "length": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Bytes it held, as far as they are known."
+                      },
+                      "stored_length": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Bytes of it that are stored."
+                      },
+                      "wire_length": {
+                        "type": [
+                          "integer",
+                          "null"
+                        ],
+                        "minimum": 0,
+                        "description": "Bytes it took on the wire, without the heads of its frames. Null when that was not found or not observed; wire_bytes of the connection is then still the exact sum, unless it is null too."
+                      },
+                      "complete": {
+                        "type": "boolean",
+                        "description": "Its last part was seen and none is missing."
+                      },
+                      "missing": {
+                        "type": [
+                          "string",
+                          "null"
+                        ],
+                        "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+                      },
+                      "preview": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "additionalProperties": false,
+                        "description": "Null when the session kept sizes only.",
+                        "required": [
+                          "encoding",
+                          "text",
+                          "whole"
+                        ],
+                        "properties": {
+                          "encoding": {
+                            "type": "string",
+                            "enum": [
+                              "utf-8",
+                              "hex"
+                            ]
+                          },
+                          "text": {
+                            "type": "string",
+                            "x-reb-content": true,
+                            "description": "The start of what it held: text, or the bytes of a binary message as hex."
+                          },
+                          "whole": {
+                            "type": "boolean",
+                            "description": "This is all of it that is stored."
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "Messages that began in a part of the log that is not stored. How they followed one another is not known, so those sent are counted first.",
+                    "required": [
+                      "position",
+                      "not_stored",
+                      "missing"
+                    ],
+                    "properties": {
+                      "position": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "not_stored": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "sent",
+                          "received"
+                        ],
+                        "properties": {
+                          "sent": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "first",
+                              "count"
+                            ],
+                            "properties": {
+                              "first": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Number of the first message."
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            }
+                          },
+                          "received": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "first",
+                              "count"
+                            ],
+                            "properties": {
+                              "first": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Number of the first message."
+                              },
+                              "count": {
+                                "type": "integer",
+                                "minimum": 0
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "missing": {
+                        "type": "string",
+                        "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "WebsocketMessage": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "One message, whole or in pages.",
+          "required": [
+            "format",
+            "session_id",
+            "process_id",
+            "request_id",
+            "incomplete",
+            "index",
+            "message"
+          ],
+          "properties": {
+            "format": {
+              "const": "reb-websocket-message-v1"
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "process_id": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "request_id": {
+              "type": "string",
+              "description": "The request ID of the row's root event."
+            },
+            "incomplete": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-reb-content": false,
+              "description": "What this answer cannot say, in one sentence."
+            },
+            "index": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "How much of the event store the answer covers.",
+              "required": [
+                "indexed_end",
+                "store_end",
+                "complete"
+              ],
+              "properties": {
+                "indexed_end": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "store_end": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "complete": {
+                  "type": "boolean",
+                  "description": "False while records are not indexed yet: messages may be missing from the end."
+                }
+              }
+            },
+            "message": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "additionalProperties": false,
+              "description": "Null when its first part is not stored; missing then says why.",
+              "required": [
+                "position",
+                "direction",
+                "number",
+                "opcode",
+                "time_ns",
+                "end_time_ns",
+                "length",
+                "stored_length",
+                "wire_length",
+                "complete",
+                "missing"
+              ],
+              "properties": {
+                "position": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "How many messages of both directions began before it: the order they passed the browser in."
+                },
+                "direction": {
+                  "type": "string",
+                  "enum": [
+                    "sent",
+                    "received"
+                  ],
+                  "description": "sent by the page or received by it."
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Its number in its direction, from 0."
+                },
+                "opcode": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "binary"
+                  ]
+                },
+                "time_ns": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,19}$",
+                  "description": "When its first part passed, on the clock of every event."
+                },
+                "end_time_ns": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,19}$",
+                  "description": "When its last part known passed."
+                },
+                "length": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Bytes it held, as far as they are known."
+                },
+                "stored_length": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Bytes of it that are stored."
+                },
+                "wire_length": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "Bytes it took on the wire, without the heads of its frames. Null when that was not found or not observed; wire_bytes of the connection is then still the exact sum, unless it is null too."
+                },
+                "complete": {
+                  "type": "boolean",
+                  "description": "Its last part was seen and none is missing."
+                },
+                "missing": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+                }
+              }
+            },
+            "direction": {
+              "type": "string",
+              "enum": [
+                "sent",
+                "received"
+              ]
+            },
+            "number": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "missing": {
+              "type": "string",
+              "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+            },
+            "encoding": {
+              "type": "string",
+              "enum": [
+                "utf-8",
+                "hex",
+                "base64"
+              ]
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "First byte of text. A UTF-8 page that would begin inside a character begins at the next one."
+            },
+            "length": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Bytes text covers."
+            },
+            "next_offset": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "offset of the next page, past a hole whose size is known. Null at the end."
+            },
+            "complete": {
+              "type": "boolean",
+              "description": "text is the whole message."
+            },
+            "replacements": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Sequences that are no UTF-8, each shown as U+FFFD."
+            },
+            "holes": {
+              "type": "array",
+              "description": "Bytes of the message that are not stored, seen on the way to this page.",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "offset",
+                  "length",
+                  "reason"
+                ],
+                "properties": {
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "length": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Null when its size is not known either."
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+                  }
+                }
+              }
+            },
+            "page_limit_bytes": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "text": {
+              "type": "string",
+              "x-reb-content": true
+            }
+          }
+        },
         "RequestRowResponseBody": {
           "type": "object",
           "additionalProperties": false,
@@ -57358,7 +60033,8 @@
                 "end_lost",
                 "pending",
                 "renderer_answered",
-                "no_response"
+                "no_response",
+                "websocket"
               ]
             },
             "artifact_id": {
@@ -57506,7 +60182,7 @@
           "certainty",
           "message"
         ],
-        "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end; for recording_files_ causes files (paths in the session folder, at most 16, with files_omitted), for artifact_manifest_damaged and derived_store_ causes file, for named_gap and sample_policy_excluded unit (records, sampling_windows, guest_adapter_configurations or evicted_answers: what count counts) and stream_executions_left_out (the executions every window of that br_table or call_indirect stream refused, for any reason, a lower bound; absent when no record holds a number); for recording_incomplete also events (the browser's recording gap events with their counts), streams_not_whole (the streams the verifier finds not whole, at most 16, with streams_not_whole_omitted) and the report's streams and whole_streams.",
+        "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end; for recording_files_ causes files (paths in the session folder, at most 16, with files_omitted), for artifact_manifest_damaged and derived_store_ causes file, for named_gap and sample_policy_excluded unit (records, sampling_windows, guest_adapter_configurations or evicted_answers: what count counts) and stream_executions_left_out (the executions every window of that br_table or call_indirect stream refused, for any reason, a lower bound; absent when no record holds a number); for recording_incomplete also events (the browser's recording gap events with their counts), streams_not_whole (the streams the verifier finds not whole, at most 16, with streams_not_whole_omitted) and the report's streams and whole_streams; for websocket_messages_lost sent, received and segments (the segments of the message logs that are not stored); for connections_not_recorded kind (what nothing looked for).",
         "properties": {
           "code": {
             "x-reb-content": false,
@@ -57974,6 +60650,7 @@
           "exclusions",
           "request_tabs",
           "response_bodies",
+          "connections",
           "script_sources",
           "completeness"
         ],
@@ -58306,7 +60983,7 @@
           },
           "exclusions": {
             "type": "array",
-            "description": "Evidence the capture counted instead of recording, by class, from capture_exclusion records (protocol/native-network-v3.md). Requests are chrome, chrome_untrusted, brave, devtools and chrome_search scheme loads, webui_request requests WebUI renderers sent through the browser proxy, extension_worker requests of extension workers, devtools_load requests of the DevTools factory, service_worker_no_page requests of service workers no page used in this browser and browser_prefetch browser-initiated prefetches with no page; webui_renderer counts renderer processes with WebUI bindings or a WebUI process lock that were not admitted; memory_cache_reuse counts the memory-cache reuses a renderer from an earlier build did not record past its 4,096 per configuration, which would have been tab rows (current renderers record every reuse); non_ordinary_page_reuse counts its reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns. These are named exclusions, never gaps or drops. Empty when nothing was excluded or REB_CAPTURE_BROWSER_INTERNAL=1 recorded browser-internal loads.",
+            "description": "Evidence the capture counted instead of recording, by class, from capture_exclusion records (protocol/native-network-v3.md). Requests are chrome, chrome_untrusted, brave, devtools and chrome_search scheme loads, webui_request requests WebUI renderers sent through the browser proxy, extension_worker requests of extension workers, devtools_load requests of the DevTools factory, service_worker_no_page requests of service workers no page used in this browser and browser_prefetch browser-initiated prefetches with no page; webui_renderer counts renderer processes with WebUI bindings or a WebUI process lock that were not admitted; memory_cache_reuse counts the memory-cache reuses a renderer from an earlier build did not record past its 4,096 per configuration, which would have been tab rows (current renderers record every reuse); web_transport and web_rtc_connection count the connections of those kinds, whose messages and addresses are not recorded; non_ordinary_page_reuse counts its reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns. These are named exclusions, never gaps or drops. Empty when nothing was excluded or REB_CAPTURE_BROWSER_INTERNAL=1 recorded browser-internal loads.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -58331,7 +61008,9 @@
                     "service_worker_no_page",
                     "browser_prefetch",
                     "memory_cache_reuse",
-                    "non_ordinary_page_reuse"
+                    "non_ordinary_page_reuse",
+                    "web_transport",
+                    "web_rtc_connection"
                   ]
                 },
                 "unit": {
@@ -58339,7 +61018,8 @@
                   "enum": [
                     "requests",
                     "renderer_processes",
-                    "reuses"
+                    "reuses",
+                    "connections"
                   ]
                 },
                 "count": {
@@ -58581,7 +61261,8 @@
                           "end_lost",
                           "pending",
                           "renderer_answered",
-                          "no_response"
+                          "no_response",
+                          "websocket"
                         ]
                       },
                       "count": {
@@ -58687,6 +61368,129 @@
                       }
                     }
                   }
+                }
+              }
+            },
+            "connections": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The WebSocket connections of the session and the WebTransport and WebRTC ones the browser counted (protocol/native-websocket-v1.md). A number is null when nothing looked for what it counts, so null is never 0.",
+              "required": [
+                "recorded",
+                "contents",
+                "others_counted",
+                "websockets",
+                "refused_by_page",
+                "open",
+                "messages_sent",
+                "messages_received",
+                "messages_lost",
+                "segments",
+                "segments_not_stored",
+                "web_transport",
+                "web_rtc"
+              ],
+              "properties": {
+                "recorded": {
+                  "type": "boolean",
+                  "description": "The browser recorded WebSocket connections."
+                },
+                "contents": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "enum": [
+                    "kept",
+                    "sizes_only",
+                    "totals_only",
+                    null
+                  ],
+                  "description": "What the session keeps of the messages."
+                },
+                "others_counted": {
+                  "type": "boolean",
+                  "description": "The browser counted WebTransport and WebRTC connections."
+                },
+                "websockets": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "WebSockets the pages tried to open."
+                },
+                "refused_by_page": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "Of those, the ones the page's own security refused before the browser was asked."
+                },
+                "open": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "Of those, the ones without an end: still open when the capture ended, or no end is recorded."
+                },
+                "messages_sent": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "Messages the pages sent."
+                },
+                "messages_received": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "Messages the pages received."
+                },
+                "messages_lost": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "Messages of which no byte or not every byte is stored."
+                },
+                "segments": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "Segments of all message logs."
+                },
+                "segments_not_stored": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "Of those, the ones that are not stored."
+                },
+                "web_transport": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "WebTransport sessions opened, whose messages and addresses are not recorded."
+                },
+                "web_rtc": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^(0|[1-9][0-9]{0,19})$",
+                  "description": "WebRTC peer connections opened, whose messages and addresses are not recorded."
                 }
               }
             },
@@ -58871,7 +61675,15 @@
                     "script_join_indexing",
                     "js_dispatch_sites_left_out",
                     "js_dispatch_workers_unsupported",
-                    "js_dispatch_workers_unknown"
+                    "js_dispatch_workers_unknown",
+                    "connections_not_recorded",
+                    "connections_counted_only",
+                    "websocket_messages_lost",
+                    "js_dispatch_sites_quiet",
+                    "js_dispatch_sites_compile_not_recorded",
+                    "js_dispatch_sites_unreadable",
+                    "artifact_answers_missing",
+                    "chromium_names_of_another_version"
                   ]
                 },
                 "severity": {

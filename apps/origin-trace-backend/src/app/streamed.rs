@@ -33,12 +33,13 @@ const PIECE: usize = 64 << 10;
 /// How long a client may take nothing before its answer gives its place up.
 const UNREAD: Duration = Duration::from_secs(2);
 
-/// One JSON answer, written whole before it is sent: in memory while it is
+/// One answer, JSON unless it says otherwise, written whole before it is sent: in memory while it is
 /// small, then in a private temporary file without a name, which is gone with
 /// the answer. The work that writes it never waits for the client.
 pub(super) struct Spool<'a> {
     file: SpooledTempFile,
     cancelled: &'a AtomicBool,
+    mime: &'static str,
     failed: Option<std::io::Error>,
 }
 impl<'a> Spool<'a> {
@@ -46,7 +47,22 @@ impl<'a> Spool<'a> {
         Self {
             file: spooled_tempfile(IN_MEMORY),
             cancelled,
+            mime: "application/json",
             failed: None,
+        }
+    }
+    /// An answer of raw bytes instead of JSON.
+    pub(super) fn bytes(cancelled: &'a AtomicBool) -> Self {
+        Self {
+            mime: "application/octet-stream",
+            ..Self::new(cancelled)
+        }
+    }
+    pub(super) fn write(&mut self, bytes: &[u8]) {
+        if self.failed.is_none()
+            && let Err(error) = self.file.write_all(bytes)
+        {
+            self.failed = Some(error);
         }
     }
     /// The answer, once everything is written. `what` names it in an error.
@@ -76,7 +92,7 @@ impl<'a> Spool<'a> {
                 (Body::from_stream(file), length)
             }
         };
-        let mut response = super::response::bytes_response(body, "application/json");
+        let mut response = super::response::bytes_response(body, self.mime);
         response
             .headers_mut()
             .insert(CONTENT_LENGTH, HeaderValue::from(length));
@@ -88,9 +104,7 @@ impl wasm_graph::Out for Spool<'_> {
         if self.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
-        if let Err(error) = self.file.write_all(text.as_bytes()) {
-            self.failed = Some(error);
-        }
+        self.write(text.as_bytes());
         self.failed.is_none()
     }
 }

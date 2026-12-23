@@ -42,6 +42,11 @@ class Sampled:
         return "; ".join(parts) or None
 
 
+def _window(event: dict) -> tuple:
+    """The sampling window of a count of refused executions."""
+    return event["session_id"], event["process_id"], event["monotonic_time_ns"]
+
+
 def samples(session: Session, site: Site) -> Sampled:
     """One dispatcher's samples in record order. A `br_table` sample names the slot only."""
     stream = "indirect" if site.indirect else "dispatch"
@@ -50,7 +55,13 @@ def samples(session: Session, site: Site) -> Sampled:
     digests = {artifact["artifact_id"]: artifact["sha256"] for artifact in session.artifacts("wasm")}
     events.sort(key=lambda event: (event["session_id"], event["process_id"], int(event["sequence_number"])))
     seen: dict[tuple, list[int]] = defaultdict(list)
+    # A window's count of refused executions can be written more than once. All of them carry the time that opened
+    # it, and the largest is the count (protocol/native-wasm-dispatch-v1.md, "Overflow identities").
+    windows: Counter = Counter()
     for event in events:
+        overflow = event.get("wasm_overflow") or {}
+        if overflow.get("kind") == "omitted":
+            windows[_window(event)] = max(windows[_window(event)], overflow["omitted_count"])
         sample = event.get("wasm_observation") or {}
         if sample.get("status") == "decoded":
             seen[event["session_id"], event["process_id"]].append(sample["sample_index"])
@@ -74,8 +85,9 @@ def samples(session: Session, site: Site) -> Sampled:
         overflow = event.get("wasm_overflow")
         if overflow is not None:
             if overflow.get("kind") == "omitted":
-                out.refused += overflow["omitted_count"]
-                out.lines.append(f"GAP: {overflow['omitted_count']} executions refused in one window")
+                if refused := windows.pop(_window(event), 0):
+                    out.refused += refused
+                    out.lines.append(f"GAP: {refused} executions refused in one window")
             elif (overflow.get("function_index"), overflow.get("module_byte_offset")) == (site.function, site.offset):
                 out.refused += 1
                 out.lines.append(f"GAP: one execution refused, slot {overflow.get('slot', overflow.get('selector'))}")

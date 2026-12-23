@@ -10,6 +10,7 @@ mod backend_map;
 mod broker_refusal;
 mod capture;
 mod capture_end;
+mod chromium_names;
 mod compiled_script;
 mod config;
 mod control_dependence;
@@ -100,6 +101,7 @@ mod wasm_value_flow_fuzz;
 #[cfg(test)]
 mod wasm_value_flow_fuzz_extended;
 pub mod wasm_value_slice;
+mod websocket;
 mod worker;
 mod workspace;
 mod workspace_lease;

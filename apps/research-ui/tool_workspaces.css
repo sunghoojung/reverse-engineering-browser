@@ -266,7 +266,9 @@
       .analyst-snapshot span { display: block; color: var(--faint); font: 10px var(--mono); text-transform: none; }
       .analyst-snapshot strong { display: block; margin-top: 4px; font: 11px var(--mono); }
 
-      #screen-tools:not([hidden]) { display: grid; grid-template-rows: 60px auto minmax(0, 1fr); }
+      /* The notice's row is max-content, not auto: WebKit keeps an auto row at its
+         old height when a new width wraps or unwraps the text in it. */
+      #screen-tools:not([hidden]) { display: grid; grid-template-rows: 60px max-content minmax(0, 1fr); }
       .tools-notice { min-height: 34px; display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-size: 11px; }
       .tools-notice::before { content: ""; width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--green); }
       .tools-notice[data-kind="loading"]::before, .tools-notice[data-kind="running"]::before { background: var(--accent); }

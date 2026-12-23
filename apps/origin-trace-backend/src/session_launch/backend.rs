@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 /// The process-lifetime instance identity of a healthy backend in this capture
-/// mode, `live` with a connected broker or `idle`.
+/// mode: `idle`, or `live` with a connected broker and a browser that holds its
+/// profile, as before that every browser action is refused.
 pub(super) async fn instance(
     client: &reqwest::Client,
     endpoint: &str,
@@ -21,7 +22,8 @@ pub(super) async fn instance(
         .ok()?;
     (health["status"] == "ok"
         && health["capture_mode"] == mode
-        && (mode != "live" || health["broker_connected"] == true))
+        && (mode != "live"
+            || (health["broker_connected"] == true && health["browser_state"] != "starting")))
         .then(|| health["instance_id"].as_str().map(str::to_owned))
         .flatten()
         .filter(|id| {
@@ -41,8 +43,8 @@ pub(super) struct FirstPage {
     pub(super) error: Option<String>,
 }
 
-/// Opens the first page. The ready line can come a moment before the browser
-/// holds its profile, so a not-yet-running browser is retried briefly.
+/// Opens the first page. A browser that holds its profile can still need a
+/// moment to take a URL, so one it could not open is retried briefly.
 pub(super) async fn open_url(
     client: &reqwest::Client,
     endpoint: &str,

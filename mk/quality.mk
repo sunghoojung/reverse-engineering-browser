@@ -209,6 +209,7 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-wasm-diff-ui.mjs
 	node tools/check-traffic-payload-ui.mjs
 	node tools/check-traffic-response-ui.mjs
+	node tools/check-traffic-messages-ui.mjs
 	node tools/check-wasm-readable-ui.mjs
 	node tools/check-traffic-headers-ui.mjs
 	node tools/check-traffic-cookies-ui.mjs
@@ -392,6 +393,7 @@ python-check: vm-lab-check
 	python3 tools/check-cookie-import-terminal.py
 	python3 tools/check-header-observer-patch.py
 	python3 tools/check-project-headers.py
+	python3 tools/update-chromium-names.py --check
 	python3 tools/check-live-acceptance-test.py
 	python3 tools/check-twin-runs-test.py
 	python3 tools/check-first-real-recording.py

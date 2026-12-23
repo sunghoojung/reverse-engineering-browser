@@ -97,6 +97,10 @@ Every option is off unless the start names it, and none is inherited.
 | Guest VMs of a recording: which value is the position, the program, the registers, the stack; what each instruction did; everything held at a step; where a value came from | `get_vm_states`, `get_vm_machine`, `get_vm_program`, `get_vm_steps`, `get_vm_state`, `get_vm_value`, `trace_vm_value`, `get_vm_pictures` | F | Added; Full access only, because every value is captured content |
 | Guest VMs of a recording: find them | `vm_state_action` | F | Added; runs the recorded code again, offline, only with `confirm_offline_execution` |
 | Recording streams: the source text of one recorded JavaScript function, or of every handler of a dispatcher | `get_recording_function_source` (`replay` too) | F | Added; Full access only, because it returns captured source |
+| WebSocket rows and one connection: state, close code, who closed it, messages and bytes per direction, loss | `get_requests` with `type` `socket`, `get_websocket` | R | Added; the close reason, the sub-protocol and a failure's message are returned at Full access and withheld below it |
+| Messages tab: the list, its filters by direction, opcode, size and time | `get_websocket_messages` | R | Added; previews are returned at Full access and withheld below it |
+| Messages tab: text filter, one message whole | `get_websocket_messages` `q`, `get_websocket_message` | F | Added; Full access only, because both read what the messages say |
+| Recording streams: the values a replay read at the places its recipe names, each with its step | `get_recording_values` | F | Added; Full access only, because it returns what the page held |
 | Evidence tab and Inspect observations & artifacts | `get_events`, `get_artifacts` with filters | R | Covered |
 | Trace origin | `get_origin_trace` | R | Covered |
 | Decode value | `decoder_action` `transform` with the value | A, or F to read the value | Partial: below Full access captured values are omitted, so the agent can decode only values it can see or the researcher pinned |
@@ -212,9 +216,9 @@ Every option is off unless the start names it, and none is inherited.
 
 ## Totals
 
-The tables have 128 rows.
+The tables have 131 rows.
 
-- **115 rows are covered**: 84 marked Covered and 31 marked Added. The in-app
+- **118 rows are covered**: 84 marked Covered and 34 marked Added. The in-app
   agent can use every one of them at the level its row names, including session
   control at Full access.
 - **4 rows are partial**: Decode value and Decode range need the value read

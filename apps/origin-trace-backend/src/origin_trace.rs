@@ -281,6 +281,10 @@ fn binary_record_summary(value: &Value, size: usize) -> Option<String> {
                 | "navigation_initiator_link"
                 | "async_task_stack"
                 | "request_watch_match"
+                | "websocket_recorder"
+                | "websocket_opened"
+                | "websocket_messages"
+                | "websocket_closed"
         );
     let observation = value["category"] == "runtime"
         && matches!(

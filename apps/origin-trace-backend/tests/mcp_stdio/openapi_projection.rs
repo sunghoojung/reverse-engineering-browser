@@ -69,6 +69,8 @@ async fn openapi_mcp_matches_the_live_loopback_api() {
             "export_requests_har",
             "get_browser_screenshot",
             "get_recording_function_source",
+            "get_websocket_message",
+            "get_recording_values",
             "get_vm_states",
             "get_vm_machine",
             "get_vm_program",
@@ -111,7 +113,13 @@ async fn openapi_mcp_matches_the_live_loopback_api() {
         if is_binary(definition) {
             let mut arguments = serde_json::Map::new();
             for name in &required {
-                arguments.insert(name.clone(), json!("1"));
+                let parameters = definition["parameters"].as_array().unwrap();
+                let schema = &parameters
+                    .iter()
+                    .find(|p| p["name"] == name.as_str())
+                    .unwrap()["schema"];
+                let one = schema["enum"].get(0).cloned();
+                arguments.insert(name.clone(), one.unwrap_or(json!("1")));
             }
             let response = mcp.request("tools/call", json!({"name": name, "arguments": arguments}));
             assert_eq!(response["result"]["isError"], true, "{name}");

@@ -6,13 +6,14 @@ import {performance} from 'node:perf_hooks';
 import {runInNewContext} from 'node:vm';
 import {readResearchUiApp, researchUiAppAt} from './research-ui-app.mjs';
 import {countTextSource} from './count-text-source.mjs';
+import {chromiumNamesSource} from './evidence-models-source.mjs';
 
 // Deterministic production-controller/DOM-work checks, not rendered latency.
 // Layout getters below count requests for geometry; they do not simulate a browser.
 const app = await readResearchUiApp();
 const RebRequestTabs = createRequire(import.meta.url)('../apps/research-ui/request_tabs.js');
 const trafficParts = ['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js'];
-const traffic = countTextSource + (await Promise.all(trafficParts.map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
+const traffic = countTextSource + chromiumNamesSource + (await Promise.all(trafficParts.map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   await readFile(new URL('../apps/research-ui/traffic_filter.js', import.meta.url), 'utf8') +
   await readFile(new URL('../apps/research-ui/traffic_index.js', import.meta.url), 'utf8');
 const part = (source, first, last) => {
@@ -898,8 +899,9 @@ console.log('PASS Traffic empty states name every active filter with one Clear f
   // outside the loaded rows and still show, exact, naming no control to raise.
   {
     const stored = footer({summary: {events: {scope: 'store'}, checks: [check('response_body', 'not_captured_session_budget', 5),
-      check('request_target', 'not_retained_session_budget', 2)]}});
+      check('request_target', 'not_retained_session_budget', 2), {code: 'chromium_names_of_another_version', severity: 'warning', message: ''}]}});
     stored.api.renderTrafficNotKept(); await settle();
+    assert.equal(stored.t.state.chromiumNamesDiffer, true, 'the Cookies tab is told from the same read');
     assert.equal(stored.notice.hidden, false);
     assert.equal(stored.line.textContent, `Older content budget: 7 bodies or URLs ${older}.`);
     assert.doesNotMatch(stored.line.textContent, /Raise|New Live Session|REB_|MiB/);
@@ -932,6 +934,7 @@ console.log('PASS Traffic empty states name every active filter with one Clear f
   // The summary's whole count, exact while the store is as it was when it was read.
   resume(); await settle();
   assert.deepEqual(reads, ['/api/session/summary']);
+  assert.equal(t.state.chromiumNamesDiffer, false);
   assert.equal(line.textContent, `Disk reserve reached: 2,430 bodies ${disk}.`);
   // More bodies are refused and 3 of them load: the store changed since the
   // summary was read, so its figure is a lower bound until the next read.

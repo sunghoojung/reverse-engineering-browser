@@ -57,6 +57,18 @@ export async function checkPackageContract() {
   }
   const nativeRoutes = native.slice(native.indexOf('switch requestURL.path'), native.indexOf('case "/api/health"'));
   assert.deepEqual([...nativeRoutes.matchAll(/"\/([^"/]+\.(?:js|css|html))"/g)].map(match => match[1]).sort(), [...publicAssets].sort());
+  // The offline reb:// workspace reads the artifact manifest itself, and one
+  // record it does not know refuses the whole of it.
+  const evidence = await readFile(join(root, 'apps/origin-trace-backend/src/evidence.rs'), 'utf8');
+  const words = (text, pattern) => [...text.match(pattern)[1].matchAll(/"([^"]+)"/g)].map(match => match[1]).sort();
+  for (const [list, set] of [['ARTIFACT_KINDS', 'artifactKinds'], ['CAPTURE_ORIGINS', 'captureOrigins']]) {
+    assert.deepEqual(words(native, new RegExp(`static let ${set}: Set<String> = \\[([\\s\\S]+?)\\n  \\]`)),
+      words(evidence, new RegExp(`const ${list}: \\[&str; \\d+\\] = \\[([\\s\\S]+?)\\];`)), `The app knows what ${list} of evidence.rs names`);
+  }
+  // The dock offers at Full access what reb-api mcp lists only there.
+  const {content_reads: reads, session_start: start} = JSON.parse(await readFile(join(root, 'protocol/openapi.json'), 'utf8'))['x-reb-mcp'];
+  assert.deepEqual(words(await readFile(join(root, 'apps/research-ui/macos/AgentCore.swift'), 'utf8'), /static let fullOnly: Set<String> = \[([\s\S]+?)\n  \]/),
+    [...new Set([...reads.operations, start.tool, ...start.operations])].sort(), 'AgentToolGate.fullOnly is what x-reb-mcp keeps for Full access');
   const backend = await readFile(join(root, 'apps/origin-trace-backend/src/app.rs'), 'utf8');
   // The agent runtime bundles are built from their lockfile, not copied from
   // the source tree. The live page loads them on demand; the offline reb://

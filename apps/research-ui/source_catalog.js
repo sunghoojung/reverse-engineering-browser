@@ -17,7 +17,7 @@
       // as a source file. The error text of a refused Wasm module is listed with its
       // compiled script record, not as a source.
       function isSourceArtifact(artifact) {
-        return Boolean(artifact) && !['canvas_data_url', 'request_body', 'request_target', 'request_headers', 'response_headers', 'cookie_list', 'stack', 'wasm_error'].includes(artifact.kind);
+        return Boolean(artifact) && !['canvas_data_url', 'request_body', 'request_target', 'request_headers', 'response_headers', 'cookie_list', 'stack', 'wasm_error', 'websocket_messages'].includes(artifact.kind);
       }
 
       function sourceIsCurrent(source) {

@@ -709,6 +709,7 @@ std::string FormatReport(const VerifyReport& report) {
   if (report.streams.empty()) {
     out += "  recording is incomplete: it holds no stream, so nothing was recorded\n";
   }
+  std::size_t with_marks = 0;
   for (const StreamVerdict& verdict : report.streams) {
     out += "  stream " + std::to_string(verdict.stream) + " (" +
            ThreadKindName(verdict.thread_kind) + ", process " + std::to_string(verdict.process_id) +
@@ -718,26 +719,25 @@ std::string FormatReport(const VerifyReport& report) {
     const char* const ended =
         verdict.ended_in_page_code ? "    its process went away while the page's code ran\n" : "";
     if (verdict.whole()) {
-      out += std::string("whole, conditions 1 to 4 hold\n") + ended;
-      continue;
+      out += "whole, conditions 1 to 4 hold";
+      out += verdict.not_held.empty() ? "\n" : ", NOT every input held\n";
+    } else if (!verdict.sound()) {
+      out += "NOT whole\n";
+    } else if (verdict.inputs_held()) {
+      out += "light, conditions 1 to 4 hold, every input held, steps not recorded\n";
+    } else {
+      out += "light, conditions 1 to 4 hold, NOT every input held\n";
     }
-    if (verdict.sound() && verdict.inputs_held()) {
-      out += std::string("light, conditions 1 to 4 hold, every input held, steps not recorded\n") +
-             ended;
-      continue;
-    }
-    out +=
-        verdict.sound() ? "light, conditions 1 to 4 hold, NOT every input held\n" : "NOT whole\n";
     out += ended;
     for (const std::string& failure : verdict.failures) {
       out += "    " + failure + "\n";
     }
-    // Only a light stream's inputs are judged: a stream of steps holds what
-    // its page did whatever it marks.
+    // Only a light stream's verdict turns on its inputs: a stream of steps
+    // holds what its page did whatever it marks. The marks are said for both.
+    if (!verdict.light && !verdict.not_held.empty()) {
+      ++with_marks;
+    }
     for (const auto& [mark, held] : verdict.not_held) {
-      if (!verdict.light) {
-        break;
-      }
       out += "    not held: " + std::to_string(held.count) + " " + NotHeldName(mark.first) +
              " in " + InputRecordName(mark.second) + ", first at word " +
              std::to_string(held.first_word) + "\n";
@@ -748,6 +748,11 @@ std::string FormatReport(const VerifyReport& report) {
   if (report.light_streams() > 0) {
     out += "  " + std::to_string(report.light_streams()) +
            " are light: they record the outside inputs, and the steps need a replay\n";
+  }
+  if (with_marks > 0) {
+    out += "  inputs not held in " + std::to_string(with_marks) +
+           " of the streams with steps, listed above: the steps are recorded, those values are "
+           "not\n";
   }
   out +=
       "  condition 5, that the decoder consumes every word and finds every function, module\n"

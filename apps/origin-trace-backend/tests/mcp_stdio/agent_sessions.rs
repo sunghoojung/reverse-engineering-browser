@@ -123,6 +123,39 @@ fn an_agent_drives_its_browser_and_reads_what_each_action_caused() {
     fixture.wait_ended("4242");
 }
 
+/// A start that answered before the browser held its profile made every agent's
+/// first page a refusal.
+#[cfg(unix)]
+#[test]
+fn a_page_opens_right_after_the_start_of_a_slow_browser() {
+    let fixture = AgentFixture::new();
+    std::fs::write(fixture.home().join("browser-is-slow"), b"").unwrap();
+    let mut mcp = fixture.mcp();
+    let started = mcp.request(
+        "tools/call",
+        json!({"name": "start_live_session", "arguments": {"timeout_seconds": 30}}),
+    );
+    assert_eq!(
+        started["result"]["isError"],
+        false,
+        "{}",
+        tool_text(&started)
+    );
+    let opened = mcp.request(
+        "tools/call",
+        json!({"name": "session_action", "arguments": {"body": {
+            "action": "open_url", "url": "https://example.test/first"
+        }}}),
+    );
+    assert_eq!(opened["result"]["isError"], false, "{}", tool_text(&opened));
+    let end = mcp.request(
+        "tools/call",
+        json!({"name": "session_action", "arguments": {"body": {"action": "end", "confirm": true}}}),
+    );
+    assert_eq!(end["result"]["isError"], false, "{}", tool_text(&end));
+    fixture.wait_ended("4242");
+}
+
 /// The agent path end to end: an unbound connection starts a session with
 /// named options, is moved to that exact backend, opens a URL in its capture
 /// browser, ends it, and is unbound again.

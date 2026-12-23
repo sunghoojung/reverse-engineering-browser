@@ -7,7 +7,10 @@ bootstrap-dev-tools:
 brave-doctor:
 	./scripts/brave-toolchain.sh doctor
 
+# The names of Chromium's enum values must also be those of the tree the probes
+# are compiled against.
 brave-probe-check:
+	python3 tools/update-chromium-names.py --check --source "$(or $(REB_BRAVE_DIRECTORY),browser/worktree/src/brave)/.."
 	./scripts/brave-toolchain.sh probe-check
 
 brave-foundation-check:

@@ -216,8 +216,9 @@ class Recorder final {
   std::map<std::uint64_t, ProcessRecord> processes_;
   // The owners among them that the browser released: their process is over.
   std::set<std::uint64_t> ended_processes_;
-  // Sealed streams whose ring file is gone but whose mapping the recorder
-  // keeps, so that what a page writes into it afterwards is still read.
+  // Sealed streams whose ring file is gone, or about to go, but whose mapping the
+  // recorder keeps, so that what a page writes into it afterwards is still read.
+  // Every stream of a process is in this list or in `streams_`, never in neither.
   std::vector<std::shared_ptr<detail::Stream>> retired_streams_;
   // The chunks, with their digests, that an earlier recorder's last manifest
   // listed for each stream it was still storing. A recorder started again

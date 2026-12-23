@@ -176,6 +176,11 @@ not by its name (`x-reb-mcp.withheld_content`):
 | Any other string | Returned up to `summary_string_chars` (160) with no control character; a longer one is `{"omitted":"string","chars":...,"bytes":...}`. A `data:` or `javascript:` URL is the document itself, so it is withheld at any length |
 | No mark, and a name that reads as content (`text`, `body`, `source`, `code`, `value`, `hex` and similar) | Withheld. A unit test refuses such a field until the contract marks it |
 
+A question can say what content holds as well as an answer can. A parameter the
+contract marks `x-reb-content: true` searches captured content, such as `q` of
+`get_websocket_messages`, and a call that passes it without `--allow-content` is
+refused before any request.
+
 A new operation must mark its fields. `mcp_stdio::content_boundary` plants one
 secret in every kind of stored content, calls every tool listed without
 `--allow-content`, and fails when an answer holds it as text, hex, base64 or
@@ -219,7 +224,8 @@ and the refusal names the flag and the levels that list it.
 
 `x-reb-mcp.content_reads` names the operations whose purpose is captured
 content, `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`,
-`get_recording_function_source` and `export_requests_har`, the offline Wasm runs
+`get_websocket_message`, `get_recording_function_source`,
+`get_recording_values` and `export_requests_har`, the offline Wasm runs
 `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, since running
 captured code
 discloses what it computes, and `get_browser_screenshot`, whose pixels are
@@ -664,7 +670,9 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   `--brave-binary` with the session's `--brave-profile` and the URL. It
   refuses with 409 `native_capture_unavailable` unless `capture_state` is
   `running`, and with 409 `target_unavailable` when no live
-  process holds the profile's `SingletonLock`. The relay carries proxy and
+  process holds the profile's `SingletonLock`: health's `browser_state` is then
+  `starting` or `closed`. A session start waits until it is `running`, so the
+  first action after one is not refused for that. The relay carries proxy and
   resolver switches that the running browser ignores but that leave a relay
   with no network if it ever starts a browser of its own; such a relay is
   stopped after 10 seconds and reported. A running broker proves only that the
@@ -1157,7 +1165,8 @@ plain message:
 | `no_events` | The store is empty. Not said while its events are still being indexed or cannot be. |
 | `store_missing`, `derived_store_missing`, `derived_store_damaged`, `recording_files_missing`, `recording_files_damaged` | A file of the session is gone or is not what was written. The message names it; the same causes are in `get_session_completeness` ([capture completeness v1](capture-completeness-v1.md#cause-codes)). |
 | `wasm_without_artifacts` | Wasm compiled, but no Wasm module was stored. |
-| `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that kept more than 256 MiB of buffers and their scripts waiting for its checkpoint; builds through v0.6.1 counted instead, at 64 buffers, or 16 through v0.6.0. Only builds through v0.6.1 report `runtime_typed_array_session_limit`, a page process or session that filled its snapshot count, and `allocating_script_registry_limit` and `runtime_buffer_snapshot_contention`, the same counts seen from the allocating scripts and from two threads. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
+| `artifact_answers_missing` | Severity `warning`: the artifact receiver had not answered `count` transfers when the capture ended, and the list of stored artifacts cannot yet say whether they are stored. |
+| `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `capture_ended_before_acknowledgment` is counted only for artifacts the list of stored ones does not hold. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that kept more than 256 MiB of buffers and their scripts waiting for its checkpoint; builds through v0.6.1 counted instead, at 64 buffers, or 16 through v0.6.0. Only builds through v0.6.1 report `runtime_typed_array_session_limit`, a page process or session that filled its snapshot count, and `allocating_script_registry_limit` and `runtime_buffer_snapshot_contention`, the same counts seen from the allocating scripts and from two threads. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
 | `request_content_not_retained` | A content session kept less than the whole of some request bodies, full targets, response bodies, header blocks or cookie lists; `category` names which (`request_headers`, `response_headers` and `cookie_list` among them), `reason` the state and `count` how many. `not_captured_disk_reserve` means the artifact receiver's free-disk reserve refused the content. For a request or response body it also counts one whose own record says `captured` and whose artifact an `artifact_capture_failed` record then reports refused for `disk_reserve`: the browser had read the body before the refusal arrived. The budget reasons (`not_captured_session_budget`, `not_retained_session_budget`), `captured_truncated` and `not_captured_type` appear only in records an older browser wrote, and their messages say so; current capture has no budget, size limit or media exception. |
 | `network_headers_unattributed` | Severity `warning`: `blocks` network header blocks and `lists` cookie lists arrived for requests the capture no longer tracked, so no row shows them. |
 | `final_headers_missing` | `count` requests of a content session ended with provisional headers and no cookie lists, one check per `reason`: `download`, `service_worker`, `from_cache` or `failed` (`info`, no request reached the network or it failed first), `not_reported` (`warning`, no observer or an untracked block) and `record_dropped` (`warning`, a full queue dropped records while it ran, so the block may have been lost). See [missing final blocks](native-network-v3.md#missing-final-blocks). |
@@ -1169,6 +1178,9 @@ plain message:
 | `browser_internal_excluded` | Capture counted `chrome:`, `devtools:` and other browser-internal requests, requests WebUI renderers sent (`webui_request`), or WebUI renderers, instead of recording them; `count` is the requests. Not a gap. |
 | `no_tab_traffic_excluded` | Capture counted extension-worker requests, DevTools loads, requests of service workers no page used in this browser, and browser-initiated prefetches with no page, instead of recording them; `count` is the requests. Not a gap. `REB_CAPTURE_EXTENSION_TRAFFIC=1` records the extension requests instead. |
 | `memory_cache_reuse_not_recorded` | Renderers from an earlier build counted memory-cache reuses past their 4,096 records per capture configuration instead of recording them; `count` is the reuses. Not a gap. Current renderers record every reuse, so it appears only for such evidence. Reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns, are the separate `non_ordinary_page_reuse` exclusion. |
+| `connections_not_recorded` | Severity `info`: no `websocket_recorder` record, so this browser did not look for WebSocket, WebTransport and WebRTC connections (or, when it recorded the first, not for the last two), and the session cannot say there were none. |
+| `connections_counted_only` | Severity `info`: `count` WebTransport and WebRTC connections were opened. The capture counts them and records neither their messages nor their addresses. |
+| `websocket_messages_lost` | Severity `warning`: `count` WebSocket messages are not stored whole. The message says how many segments of the logs are not there. |
 | `response_bodies_not_observed` | `count` responses never reached the browser proxy, so their bodies are not retained under their own request: the message counts those a service worker served, those reused from the memory cache and those answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, where those were retained. |
 | `response_snapshots_withheld` | `count` response bodies had a snapshot withheld while they arrived: one body's snapshots together copy at most four times what it kept plus 64 MiB, so their newest snapshot is older than the schedule would make it ([partial bodies](native-network-v3.md#partial-bodies)). Older sessions also withheld snapshots at their response body budget's shares. The body itself is retained whole when it ends. |
 | `network_tab_unresolved` | Severity `error`: `count` request rows have no tab, and the message counts them by reason. A capture bug; `request_tabs.unresolved_requests` names up to 16 by `process_id` and `request_id`, each with its `reason`. |
@@ -1186,6 +1198,7 @@ plain message:
 | `js_dispatch_sites_quiet` | Severity `info`: `count` execution contexts compiled a script that holds an armed JavaScript dispatch site and have neither a record nor a `compiled_before_arming` gap for it; `js_dispatch_sites.contexts` names them. Not a known loss: the site may not have run ([contract](native-js-dispatch-v1.md#quiet-sites)). |
 | `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, with no recorded compile, no record and no `compiled_before_arming` gap; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, which only a Brave with V8 patch `0047` marks with a gap. |
 | `js_dispatch_sites_unreadable` | Severity `warning`: the session folder's armed site file cannot be read, so quiet contexts are not checked. |
+| `chromium_names_of_another_version` | Severity `warning`: the session's browser is built on another major version of Chromium than the names this backend gives to Chromium's numbers (cookie reasons, priorities and schemes, referrer policies, resource types, CSP directives and network errors), and Chromium renumbers such lists, so a name can be wrong. `get_request_cookies`, `get_cookie_provenance` and `get_request_headers` repeat it as `chromium_names_note`. A session from before the launcher recorded the browser's version says nothing. |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `js_dispatch_sites` is present when the session folder holds the launcher's
@@ -1211,6 +1224,13 @@ total beside `cases`, count those rows, which Traffic opens.
 `complete` is false while the index is still reading the store. When the
 index cannot answer, `available` is false with a `reason` and the rest of the
 summary stands.
+
+`connections` counts the WebSockets of the session, the messages in each
+direction and what is lost of them, and the WebTransport and WebRTC connections
+([native WebSocket v1](native-websocket-v1.md)). `recorded` says whether the
+browser looked for WebSockets and `others_counted` whether it counted the other
+two; a number nothing looked for is null, never 0. `contents` is `kept`,
+`sizes_only` (a session without content) or `totals_only`.
 
 `script_sources` counts every `script_compiled` record by kind (a WebAssembly
 module is `wasm_module`), outcome (`compiled`, `syntax_error`, `blocked`,
@@ -1686,7 +1706,7 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/18`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/22`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
 every broker refusal pair, the Wasm executions each stream's windows refused,
 every `capture_stream_end` record (one row each, so every span of a stream is
@@ -1932,6 +1952,66 @@ contract, bounds and invalidation rules are in
 [request-index-v2.md](request-index-v2.md). The `reb://` stored-evidence
 workspace answers it through the bundled backend.
 
+### WebSockets
+
+A WebSocket is a row of `get_requests` with type `socket`
+([native WebSocket v1](native-websocket-v1.md), [request index v2](request-index-v2.md#websockets)).
+Its `socket` says how it stands, who closed it, and how many messages and bytes
+went each way. `connections` in every answer says whether the browser of the
+session looked for WebSockets, and `type=socket` without that adds an
+`incomplete` sentence, so an empty list is never read as "none".
+
+| Operation | Answers |
+| --- | --- |
+| `GET /api/websocket` (`get_websocket`) | One connection: its row, the handshake, every close and failure with its reason in order, the count of ping and pong frames, and the segments of its log that are not stored |
+| `GET /api/websocket/messages` (`get_websocket_messages`) | Its messages, sent and received together in the order they passed the browser |
+| `GET /api/websocket/message` (`get_websocket_message`) | One message as text, hex or base64, in pages. A content read |
+| `GET /api/websocket/message/content` (`get_websocket_message_content`) | The bytes of one message, of any size |
+
+`session_id` and `request_id` name the connection: those of the row's `root`, or
+of any of its members, such as the renderer's own request. `process_id` is
+needed only when two processes have a WebSocket with that request ID.
+
+`offset` of the messages counts messages from the first one of the connection,
+and `limit` is 1 to 1,000 (default 100). The records in the event store say which
+messages each segment holds, so a page opens only the segments it falls into
+and reads the same in the first and the last of a million messages. A message is
+named by its `direction` and its `number` in that direction, from 0, which never change;
+`position` is where it stands among both. Messages in a segment that is not
+stored are one item with `not_stored` (the range in each direction) and `missing`
+(why). A message has `complete: false` and `missing` when part of it is not
+stored, and `wire_length` null when its size on the wire was not found or not
+observed; `wire_bytes` of the connection is the exact sum, or null.
+`preview` is the start of what it held, at most `preview_bytes` (default 256, up to
+4,096); a session without content has none, and its messages say
+`missing: not_kept`.
+
+`direction`, `opcode` (`text` or `binary`), `min_size`, `max_size`, `from_ns`,
+`to_ns` and `q` narrow the list. `offset` and `matching` then count matches. `q`
+finds a text in any letter case in what text and binary messages held, across the
+parts of a long one. A call searches for at most two seconds: `search.complete`
+is false when it stopped before the end, `next_offset` is then not null, and the
+next call goes on where it stopped, so `search.searched_segments` goes up with
+each. A segment the store does not have yet is passed and searched once it is
+there. `search.not_judged` counts messages that could not be compared because
+their bytes are not stored.
+
+A message is read only from the segments a page of it falls into, and each
+segment is checked against its digest. `holes` names the bytes that are missing,
+and `next_offset` goes on behind them. The content route writes a message to a
+private temporary file as it reads it, so one of any size is never whole in
+memory, and stops at the first hole: `X-Message-Whole` is then `false` and
+`X-Message-Bytes` says how long the message was.
+
+A handshake can be sent twice, for a sign-in or because the reused connection had
+just closed. `get_request_headers` then has a `network` block for each time, in
+order, and the HAR writes the last.
+
+A connection that is still open is read up to its newest stored segment, which
+is a few seconds old. Payloads, reasons, failure messages and sub-protocols are
+[withheld](#withheld-content) without `--allow-content`; sizes, times, numbers,
+codes and states are not.
+
 ### Request HAR export
 
 `GET /api/requests/har` (`export_requests_har`) writes every row a
@@ -1994,9 +2074,24 @@ waits for one when its client reads on.
   `malformed` when no known payload version explains it. `_reb.response_body`
   is the response's [body case](native-network-v3.md#bodies-the-proxy-never-sees).
   `request_body_artifact_id` and `response_body_artifact_id` name the bytes.
+- The entry of a [WebSocket](native-websocket-v1.md) has `_resourceType`
+  `websocket` and `_webSocketMessages`, the form Chrome's export uses and other
+  tools read: every message in order with its `type` (`send` or `receive`),
+  `time` in seconds, `opcode` (1 text, 2 binary) and `data`, the text or the
+  base64 of the bytes. `_reb_number` is its number among those of its direction.
+  A message that is not whole ends where its stored bytes do and has its length
+  in `_reb_length` and the reason in `_reb_missing` (`not_kept` in a session
+  without contents); one the store lacks is not listed, so the numbers step past
+  it, and `_reb.missing` has the part `websocket_messages` with the reason.
+  `_reb.websocket` is the connection as `get_requests` describes it. Each
+  segment of the log is checked against its record before the entry is written,
+  and one is in memory at a time, so a message of any size and any number of
+  them are written. `log._reb.index.websockets_recorded` is false when the
+  browser of the session did not record WebSockets: an archive without one then
+  does not say there was none.
 - `_reb.missing` lists what the entry does not hold as it was on the wire, each
   with its `part` (`url`, `request_headers`, `request_body`,
-  `response_headers`, `response_body`), a `reason`, and the `artifact_id` of
+  `response_headers`, `response_body`, `websocket_messages`), a `reason`, and the `artifact_id` of
   what was kept, if any. A reason is a body state or case;
   `artifact_missing`, `artifact_mismatch` (its bytes no longer have their size
   or SHA-256) or `artifact_unreadable`; `source_artifact_missing` or
@@ -2106,6 +2201,8 @@ reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-
 - `coverage` counts rows, entries, entries with response headers and URLs,
   bodies read, dropped credential values and declarations, so a
   Metadata-only session (no URLs or headers) reads as one.
+  `coverage.index.websockets_recorded` is false when the browser of the session
+  did not record WebSockets, so a map without one does not say there was none.
 
 Through MCP it is listed by default: it returns derived names, counts,
 templates and short tokens, never a body or a credential value. Below Full
@@ -2158,9 +2255,9 @@ hashing is 409 `state_conflict` and says to ask again. When `recording/` or its 
 `not_complete` and names it, never `recorded: false`, and the other reads
 answer 422 with the same reason. A recording that was
 replaced in the same folder, longer or shorter, therefore never answers `whole`
-from the old one. Until the first checkpoint of a rebuilt index exists, a step,
-word or locate request that needs one answers 500 `the index holds no checkpoint
-yet; ask again when it has begun`; `index.checkpoints` says when it has.
+from the old one. While a rebuilt index has no checkpoint yet
+(`index.checkpoints` 0), a request reads from the start of the stream, so it
+answers from what is indexed like any other.
 
 Steps follow the executor of the stream, not the Wasm text format: every
 instruction that runs is one step, the structure instructions included, as the
@@ -2192,6 +2289,17 @@ it. An answer without `replay` is about the recording. The stream of a replay ke
 the recorded number, and its words and steps are counted anew. A replay that `failed`
 or is `unfinished` answers 404, and none of these operations starts a replay. One
 does, for [the states of a guest VM](#guest-vm-states).
+A replay that `left` or was `refused` ran on with steps the page never took. Its
+answers then have two more fields in `replay`: `proven_to_step`, the first of its own
+steps not known to be what the page did (`null` while its index does not reach there),
+and `proven_to_word`, the word of its own stream where that is. For a complete
+recording it stands where `agreed_to_word` does. For a light one only what crossed
+between the page and the browser was compared, so it is the end of the crossing before
+the steps that led to the one that did not agree. Its `complete` is never true, `incomplete` says the same in words, and the
+`recording` of `list_recording_streams` is `not_complete` with the reason, as it is
+for one that is `matched_incomplete`. The calls a dispatcher row offers
+(`sequence_call`, `source_call`) name the replay the row was read from. A stream that
+replay does not hold answers 404 and names the replay that does.
 
 - `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
   verdict of the recording as a whole, and `streams`, each stream with the
@@ -2205,7 +2313,10 @@ does, for [the states of a guest VM](#guest-vm-states).
   replay beside the recording (`verdict` is `matched`, `matched_incomplete`, `left`,
   `refused`, `failed` or `unfinished`); why and where one stopped can name what the
   page held, so that stays in its files. A reason
-  a stream is not whole names the place. A kind or sub-kind of record this
+  a stream is not whole names the place. What is wrong with the recording is wrong
+  with each of its streams, so condition 1 names the first of the manifest's
+  reasons and how many more `recording.incomplete` holds, and `recording.reasons`
+  says a reason that streams share once, with their numbers. A kind or sub-kind of record this
   reader does not decode is a failure of condition 5 ("this reader is older than
   the recording"), never a skip, and so is a reserved field that is not 0, a second `stream_end`, any word after it, a return bit of 1, and a
   `wasm_suspend` or `wasm_unwind` that does not match the stacks the stream has
@@ -2404,6 +2515,31 @@ does, for [the states of a guest VM](#guest-vm-states).
   `next_cursor` is null at the end. The ranges are in the dispatcher answers at
   every level. A Wasm function has no source text (400), and `not_javascript`
   says how many handlers of a dispatcher are such functions.
+- `GET /api/recording/values` (`get_recording_values`): captured content, listed
+  by MCP only with `--allow-content`. What a replay read at the places its
+  [recipe](../docs/product/replay-tool-v1.md#values) names, so `replay=` is
+  required here. It reads the replay's `values.jsonl` in the form
+  [`reb-replayed-values-v1`](../docs/product/replay-tool-v1.md#the-lines), and
+  no other: 409 for one that an earlier `replay-recording.py` wrote, which has
+  to be played again. `sites` lists the places as the first line of that file
+  does: `names` says what each value of a row is, `offset` where the replay
+  stopped for it, `states` how often, and `problem` why not. A row is one pause:
+  its `site`, its number among all states (`state`), the `values`, whether all
+  before it `agreed` with the recording, and the `step` of the replay's stream
+  that was about to run, with its `word` and `bits`, so `get_recording_steps`
+  with the same `replay` goes on from there. The choice a dispatcher then makes
+  has a later `step` in `get_recording_dispatchers`: the one it led to. A value
+  is the JSON the replay wrote: every object in it is a description, whose `is`
+  says of what, such as `{"is": "undefined"}`. The keys of an object come
+  sorted. The order in which the page sees its properties is in the file.
+  `site=` keeps one place, `from_word=` starts at a word, and pages of `limit`
+  rows (1 to 1000, default 100) follow `next_cursor` to null. A page also ends
+  at 1 MiB, and when `budget_ms` is used up. `cut` says why rows are missing at
+  the end, where some are, and `total_rows` counts those that are there. `step`
+  is null, and counted in `rows_without_step`, for a row past what the index
+  covers and for one at whose place no step was found. The rows of a place that
+  follows its dispatcher (`follow`) are in `states.bin` and not here. 404 for a
+  replay without values.
 - `GET /api/recording/locate` (`locate_recording_event`): the step, word and
   frames at which the stream holds a copy of the event with `process_id` and
   `sequence`. A Wasm frame whose function has returned to the embedder is not
@@ -2417,8 +2553,7 @@ Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
 or event that a finished stream does not show; 409 for a dispatcher `cursor` whose reading the
 grown index no longer holds; 422 for a stream the reader cannot decode (the
 message names the reason, word and bit); 500 when the recording or the index
-cannot be read (500 also answers a request that needs a checkpoint the index
-has not written yet, see above). A definition table is bounded at 256 MiB of
+cannot be read. A definition table is bounded at 256 MiB of
 heap (limit 422 `resource_limit`), because a stream can name up to 2^24
 definitions of a kind and the index stores about the size of a
 definition-heavy stream (1.03 times, measured, 4 imports per instance, at the
@@ -2755,6 +2890,14 @@ which keeps every byte and UTF-16 offset, and each file in `files` gives its
 a later page reads only the files whose matches it lists. v1 skipped files over
 16 MiB, read at most 64 MiB per call, stopped after 10 seconds and took at most
 100 matches from a file; v2 has none of those limits.
+
+In a WebSocket message log (`websocket_messages`,
+[native WebSocket v1](native-websocket-v1.md)) each message, and each close
+reason or failure, is searched on its own, without the heads between them, and
+`line` and `column` count from its start. The match's `websocket` names the
+connection (`process_id`, `request_id`) and the message (`direction`, `number`,
+`offset`) for `get_websocket_message`. A message cut between two segments of a log
+is searched in its parts; `q` of `get_websocket_messages` searches it whole.
 
 `inspect_wasm` returns one window of a module of any size: `row_offset` (or
 `byte_offset`, which starts at the row for an original byte) and `row_limit`

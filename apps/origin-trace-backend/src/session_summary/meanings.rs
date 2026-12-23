@@ -7,6 +7,9 @@ use crate::count_text::plural;
 /// not say it. Unknown reasons are reported as they are.
 pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
     Some(match reason {
+        super::refusals::NO_ANSWER => {
+            "the artifact receiver had not answered when the capture ended, and the list of stored artifacts does not hold them"
+        }
         "disk_reserve" => {
             "storing them would have left less free disk than the artifact receiver's reserve (4 GiB by default). Free space on the store's volume: later artifacts are kept again once there is room"
         }
@@ -230,16 +233,16 @@ pub(super) fn gap_meaning(reason: &str) -> &'static str {
         "The record was malformed or outside a structural bound, so it was refused before a sample slot was taken."
     } else if filled_window(reason) {
         "A one-second Wasm sampling budget filled. Retained samples are exact, and the next second samples again. The count is the windows that filled, not lost records. A session started with wasm_every_record has no such window (protocol/native-wasm-dispatch-v1.md)."
+    } else if reason.contains("_parent_") {
+        "The activation or dispatch these observations ran under could not be established, so they are recorded without that link."
     } else if reason.contains("budget") || reason.contains("limit") || reason.contains("capped") {
         "A sampling budget or limit was reached, so later occurrences were not sampled. Sample fewer sites, or start a new session for a fresh budget."
     } else if reason.contains("unavailable") || reason.contains("lost") {
         "A capture stage was unavailable, so these observations were not recorded."
-    } else if reason.contains("unresolved")
-        || reason.contains("mismatch")
-        || reason.contains("omitted")
-        || reason.contains("unbound")
-    {
-        "Linkage for these observations could not be established, so they are recorded without it."
+    } else if reason.contains("unbound") || reason.contains("unresolved") {
+        "The browser could not tell which Wasm module these observations belong to, so it refused them and they were not kept."
+    } else if reason.contains("mismatch") {
+        "These observations came with another Wasm module or guest adapter than the one this session tracks, so they were refused and not kept."
     } else if reason.contains("unsupported") || reason.contains("left_liftoff") {
         "This execution was outside document Liftoff code, so it was named and not sampled."
     } else {
@@ -311,6 +314,9 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
             "a service worker ended it, but its start slot was reused, so its outcome was not recorded"
         }
         "pending" => "no response or end yet",
+        "websocket" => {
+            "a WebSocket, which has no response body: get_websocket_messages has what it carried"
+        }
         "renderer_answered" => {
             "answered in the renderer without a URL loader (data:, blob: and other local schemes)"
         }

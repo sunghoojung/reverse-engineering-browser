@@ -15,6 +15,24 @@ pub(super) fn source_format_body(bytes: &[u8]) -> bool {
         .map_or(true, |document| document["source"]["kind"] != "javascript")
 }
 
+/// The refusal of a call that asks what captured content holds: a parameter
+/// marked `x-reb-content` in the contract, whose answer tells whether a text
+/// is in it even with the content itself withheld.
+pub(super) fn content_question(
+    definition: &Value,
+    given: &std::collections::BTreeMap<String, String>,
+) -> Option<String> {
+    let name = definition["parameters"]
+        .as_array()?
+        .iter()
+        .filter(|parameter| parameter[super::fields::CONTENT_MARK] == true)
+        .filter_map(|parameter| parameter["name"].as_str())
+        .find(|name| given.contains_key(*name))?;
+    Some(format!(
+        "{name} searches captured content, so it needs --allow-content (--permission full). Leave it out, or search in Origin Trace. No request was sent"
+    ))
+}
+
 /// The parameters `x-reb-mcp.credential_values` and `x-reb-mcp.page_text`
 /// name for operation `name`. They are left out of the tool's input schema,
 /// so a call that passes one is refused, and the projection sets each itself

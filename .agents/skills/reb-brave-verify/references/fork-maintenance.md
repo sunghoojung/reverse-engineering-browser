@@ -32,6 +32,13 @@ gives the cadence and the check to run after a build.
    checkout intact. A pin mismatch must not be bypassed with environment
    overrides to make validation look green.
 
+5. Take the names of Chromium's enum values from the new version:
+   `python3 tools/update-chromium-names.py --write --source <src>`, or
+   `--download` without a checkout. The probes record cookie reasons, net
+   errors, resource types and others as Chromium's own numbers, and Chromium
+   renumbers them; `make lint` fails until the names are those of the pin. A
+   value the tool does not know stops it: say there what it is called.
+
 Brave initialization installs its own Chromium/V8 modifications and dependencies.
 Record that known baseline before applying REB's patches. Brave's `sync` and
 `update_patches` commands maintain Brave's own upstream patch system; they do

@@ -186,7 +186,7 @@ void RuntimeSnapshotsWithoutCountLimit(NativeArtifactCaptureSink& sink,
                            const bool with_source) {
     sink.CaptureRuntimeTypedArray(
         1, session, script, false, 0, 71, kFrame, "https://fixture.test/stack.js",
-        with_source ? mojo_base::BigBuffer(source) : mojo_base::BigBuffer({}), {},
+        with_source ? mojo_base::BigBuffer(source) : mojo_base::BigBuffer(), {},
         mojo_base::BigBuffer(buffer), {});
   };
   const auto refused = [&](const std::uint64_t session) {

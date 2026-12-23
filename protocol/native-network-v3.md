@@ -1398,16 +1398,18 @@ are kept, as those of any other body are, and the manifest record has a
 | `cancelled` | `cancelled` | Was stopped: `ERR_ABORTED`, or the page let go of it |
 | `unobserved` | `completion_unobserved` | Had no end ten seconds after its last byte, or was still arriving when the capture ended |
 
-This holds for a classic script, a module, a worker's script, `importScripts`
-and a module compiled from a response, whether the network or a service worker
-answered. The bytes may be only the start of the file: a chunked answer can
-break off after its last byte. A capture that ends, or starts anew with another
-configuration, keeps every script and module that is still open with what arrived
-of it, as it keeps every open body: `unobserved`, unless its request had failed
-before. Its record is `capture_ended_before_acknowledgment`, for the receiver's
-answer comes after the last one, and the manifest says what it holds. A browser
-before v0.6.2 throws away one that is still arriving then; the same record names
-it, and the manifest does not hold it.
+This holds for a classic script, a module, a worker's script, `importScripts`, a
+module compiled from a response and a script or module read with `fetch` or XHR,
+whether the network or a service worker answered. The bytes may be only the
+start of the file: a chunked answer can break off after its last byte.
+
+A capture that ends, or starts anew with another configuration, keeps every
+script and module that is still open with what arrived of it, as it keeps every
+open body: `unobserved`, unless its request had failed before. Its record is
+`capture_ended_before_acknowledgment`, for the receiver's answer comes after the
+last one, and the manifest says what it holds. A browser up to v0.6.1 throws
+away one that is still arriving then; the same record names it, and the manifest
+does not hold it.
 
 Traffic says it under Response, Sources above the code, in the status bar and
 in the file tree. The artifact list, a page of its text, a search's `files` and
@@ -1658,9 +1660,9 @@ see; else in this order:
 | Case | The request |
 | --- | --- |
 | `websocket` | Is a [WebSocket](native-websocket-v1.md), which has no response body whatever its state: its messages are in its log |
-| `source_artifact` | A script or Wasm response: kinds 1 and 2 are its body, which say themselves that they were [cut short](#scripts-and-modules-cut-short) |
 | `preflight` | Is a [CORS preflight](#cors-preflights) with a response: the network service reads its status and headers and drops any body |
-| `no_record` | Has a response but no body record: a metadata session, a body still arriving, or a record outside what was read |
+| `source_artifact` | Is one the browser keeps as a script or a module: its loader asked for a script (`resource_type` 3), or its MIME type is Wasm or one of JavaScript, whoever asked, so also what `fetch` or XHR read. Kinds 1 and 2 are its body, which say themselves that they were [cut short](#scripts-and-modules-cut-short) |
+| `no_record` | Has a response but no body record: a metadata session, a body still arriving, a record outside what was read, or [Shields' own answer](#what-shields-did), which is stored nowhere |
 | `memory_cache` | Is a `memory_cache_reuse`: Blink answered from a resource it held and made no request |
 | `service_worker` | Ended with a renderer completion flagged `from_service_worker`, and [the worker's answer](#what-a-service-worker-answers) has no record |
 | `redirected` | Was answered with a [redirect that nothing followed](#redirects-that-are-not-followed), whose body Chromium discards |
@@ -3391,7 +3393,7 @@ The renderer's sequence travels in `BeginNavigationParams`
 it, with the initiator's OS process ID, to `common/native_navigation_initiator_hook.h`
 keyed by the request's DevTools ID. When DevTools gave none, the loader makes one,
 `reb-` and the navigation's DevTools token (Chromium patch `0083`; the token alone
-before v0.6.2), and assigns it to the request. When the browser records that
+up to v0.6.1), and assigns it to the request. When the browser records that
 navigation's `request_started`, it emits this child: same session, process,
 thread, tab, frame, request ID, BrowserContext and initiator fields,
 `parent_event_id` the start's sequence. Payload 128 bytes:

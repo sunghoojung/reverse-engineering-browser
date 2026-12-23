@@ -17,9 +17,20 @@ async fn read(server: &Server, query: &str) -> Value {
 
 const HALF: &[u8] = b"const half = [1, 2,\n";
 
-/// Request `id` for a script or module, how it ended, and its stored bytes.
-fn answered(store: &mut Store, id: u64, mime: &str, bytes: &[u8], error: i64) -> String {
-    let resource = json!({"resource_type": if mime == "application/wasm" { 13 } else { 3 }});
+/// `blink::mojom::ResourceType` of a script element and of `fetch` or XHR.
+const SCRIPT: i64 = 3;
+const FETCH: i64 = 13;
+
+/// Request `id` for a script or module, which `asked` for, how it ended, and
+/// its stored bytes.
+fn answered(
+    store: &mut Store,
+    (id, asked): (u64, i64),
+    mime: &str,
+    bytes: &[u8],
+    error: i64,
+) -> String {
+    let resource = json!({"resource_type": asked});
     let start = store.event(id, "request_started", 0, b"GET example.test", resource);
     let set = json!({"status_code": 200});
     let response = store.event(id, "response_started", start, mime.as_bytes(), set);
@@ -52,32 +63,47 @@ async fn half_a_script_says_so_wherever_it_is_read() {
     let names = module.windows(4).position(|at| at == b"name").unwrap() - 3;
     let mut made = Vec::new();
     for (request, mime, bytes, error, completion) in [
-        (11, "text/javascript", HALF, -354, Some("aborted")),
-        (12, "text/javascript", HALF, -3, Some("cancelled")),
-        (13, "text/javascript", HALF, 0, Some("unobserved")),
-        (14, "text/javascript", b"const whole = 1;\n", 0, None),
-        // Stored by a browser that marked none: only its request says it.
-        (15, "text/javascript", HALF, -355, None),
+        ((11, SCRIPT), "text/javascript", HALF, -354, Some("aborted")),
+        ((12, SCRIPT), "text/javascript", HALF, -3, Some("cancelled")),
+        ((13, SCRIPT), "text/javascript", HALF, 0, Some("unobserved")),
         (
-            16,
+            (14, SCRIPT),
+            "text/javascript",
+            b"const whole = 1;\n",
+            0,
+            None,
+        ),
+        // Stored by a browser that marked none: only its request says it.
+        ((15, SCRIPT), "text/javascript", HALF, -355, None),
+        (
+            (16, FETCH),
             "application/wasm",
             &module[..names],
             -355,
             Some("aborted"),
         ),
         (
-            17,
+            (17, FETCH),
             "application/wasm",
             &module[..names - 2],
             -355,
             Some("aborted"),
+        ),
+        // A loader that reads its script with fetch and evaluates it.
+        ((18, FETCH), "text/javascript", HALF, -354, Some("aborted")),
+        (
+            (19, FETCH),
+            "text/javascript",
+            b"const read = 1;\n",
+            0,
+            None,
         ),
     ] {
         let id = answered(&mut store, request, mime, bytes, error);
         if let Some(completion) = completion {
             store.manifest.last_mut().unwrap()["completion"] = json!(completion);
         }
-        made.push((id, request, bytes, completion));
+        made.push((id, request.0, bytes, completion));
     }
     store.write(&server);
 
@@ -123,6 +149,10 @@ async fn half_a_script_says_so_wherever_it_is_read() {
     let refused = String::from_utf8_lossy(&refused);
     assert!(refused.contains("WASM decoding failed") && refused.contains("Cut short: the answer"));
 
+    let rows = read(&server, "/api/requests").await;
+    for row in rows["requests"].as_array().unwrap() {
+        assert_eq!(row["response_body"]["case"], "source_artifact");
+    }
     let log = archive(&server, "").await;
     for (_, request, bytes, completion) in &made {
         let entry = entries(&log, *request)[0];
@@ -132,7 +162,7 @@ async fn half_a_script_says_so_wherever_it_is_read() {
             Vec::from_iter(expected),
             "{request}"
         );
-        if *request < 16 {
+        if !(16..18).contains(request) {
             let content = &entry["response"]["content"];
             assert_eq!(content["text"], String::from_utf8_lossy(bytes).as_ref());
         }
@@ -190,7 +220,7 @@ async fn a_mark_only_a_script_of_the_network_can_carry() {
     ] {
         let server = Server::start().await;
         let mut store = Store::default();
-        answered(&mut store, 11, "text/javascript", HALF, -354);
+        answered(&mut store, (11, SCRIPT), "text/javascript", HALF, -354);
         let record = store.manifest.last_mut().unwrap();
         record["completion"] = json!("aborted");
         record[field] = value;

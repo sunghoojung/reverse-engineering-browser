@@ -55,7 +55,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/12";
+const LAYOUT: &str = "reb-request-index-v2/13";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -264,6 +264,8 @@ struct Row {
     renderer: bool,
     worker_started: bool,
     main_frame: bool,
+    /// Its loader was asked for a script, whatever the answer says it is.
+    script: bool,
     /// The newest nonzero envelope scheme class (protocol/native-network-v3.md).
     scheme_class: u8,
     /// The renderer's request_initiator_stack state, or 0.

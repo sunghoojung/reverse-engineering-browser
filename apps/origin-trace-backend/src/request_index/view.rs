@@ -1,6 +1,9 @@
 //! How a folded row reads in Traffic: its outcome, name, initiator, site,
 //! domain and response body case, ported from the Traffic model.
-use super::{BodyChild, Row, TYPES, UNIDENTIFIED, View, clamp, js_space, redirects::stopped, text};
+use super::{
+    BodyChild, Row, TYPES, UNIDENTIFIED, View, clamp, js_space, records::source_mime,
+    redirects::stopped, text,
+};
 use serde_json::{Value, json};
 
 /// Chromium's `net::ERR_ABORTED`: someone or something stopped the request.
@@ -171,7 +174,7 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
     let case = if row.response.is_some() {
         if row.preflight_of.is_some() {
             "preflight"
-        } else if matches!(row.resource.as_str(), "js" | "wasm") {
+        } else if kept_as_source(row) {
             "source_artifact"
         } else {
             "no_record"
@@ -205,6 +208,13 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
         "no_response"
     };
     (case, None)
+}
+/// Whether the browser stores the row's final response as a script or a module,
+/// which has no body record: it was asked for as a script, or its type says so,
+/// as one read with `fetch` does. Shields' own answer is not stored at all.
+fn kept_as_source(row: &Row) -> bool {
+    row.shields.as_deref() != Some("replaced")
+        && (row.script || row.mime.as_deref().is_some_and(source_mime))
 }
 /// The row's transferred and resource bytes, as far as they are known. A request
 /// stopped after its response began ends with both lengths zero whatever had

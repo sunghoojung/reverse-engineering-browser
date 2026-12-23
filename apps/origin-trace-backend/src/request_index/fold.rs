@@ -20,6 +20,9 @@ use serde_json::Value;
 /// (protocol/native-network-v3.md "CORS preflights").
 pub(super) const CORS_PREFLIGHT_KIND: u8 = 11;
 
+/// `blink::mojom::ResourceType::kScript`.
+const SCRIPT_TYPE: i64 = 3;
+
 impl Row {
     pub(super) fn new(id: String, kind: &str, start: u64, end: u64) -> Self {
         Self {
@@ -70,6 +73,7 @@ impl Row {
             renderer: false,
             worker_started: false,
             main_frame: false,
+            script: false,
             scheme_class: 0,
             stack_state: 0,
             navigation_script: false,
@@ -323,6 +327,7 @@ pub(super) fn fold_lifecycle(
     }
     if kind == "request_started" {
         row.worker_started |= flags & 4 != 0;
+        row.script = number(&event["resource_type"]) == SCRIPT_TYPE;
         // Kind 2 is a download, which carries the main frame's type.
         row.main_frame |=
             number(&event["resource_type"]) == 0 && !matches!(loader_kind, 2 | CORS_PREFLIGHT_KIND);

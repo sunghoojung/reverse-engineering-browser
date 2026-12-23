@@ -182,6 +182,32 @@ pub(super) fn mime_class(mime: &str) -> &'static str {
         _ => "other",
     }
 }
+/// Whether the browser keeps an answer of this type as a script or a module of
+/// its own, with no `response_body` record, whoever asked for it: the types of
+/// `Classify` in its `native_artifact_capture_sink.cc`, which
+/// `request-index-check` holds this list and Traffic's to.
+pub(super) fn source_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "application/wasm"
+            | "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
+}
 /// What Shields did to a request: the proxy's refusal names them, as does the
 /// response they answer with in the server's place.
 pub(super) fn shields_outcome(

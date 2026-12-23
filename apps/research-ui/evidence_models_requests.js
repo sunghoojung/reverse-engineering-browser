@@ -458,6 +458,8 @@
             status,
             time: terminal ? formatMilliseconds(lastTimestamp - firstTimestamp) : 'pending',
             type: resourceTypeFilter(event, previous, payload, response),
+            // Its loader was asked for a script (ResourceType 3), whatever the answer says it is.
+            scriptRequest: versioned && event.type === 'request_started' ? event.resource_type === 3 : Boolean(previous?.scriptRequest),
             origin: ['live', 'demo'].includes(origin) ? origin : 'live',
             targetKind: updatesTarget ? target.kind : previous?.targetKind ?? 'unknown',
             hostOnly: (updatesTarget ? target.kind : previous?.targetKind) === 'host',

@@ -81,6 +81,19 @@ function trafficResponseSnapshots(request) {
   return earlier ? [earlier] : [];
 }
 
+// The types the browser keeps as a script or a module of its own, whoever asked
+// for the answer: `Classify` in native_artifact_capture_sink.cc.
+const TRAFFIC_SOURCE_TYPES = new Set(['application/wasm', 'application/ecmascript', 'application/javascript', 'application/x-ecmascript',
+  'application/x-javascript', 'text/ecmascript', 'text/javascript', 'text/javascript1.0', 'text/javascript1.1', 'text/javascript1.2',
+  'text/javascript1.3', 'text/javascript1.4', 'text/javascript1.5', 'text/jscript', 'text/livescript', 'text/x-ecmascript', 'text/x-javascript']);
+
+// Whether the browser stores the final response as a script or a module, which
+// has no body record: it was asked for as a script, or its type says so, as one
+// read with fetch does. Shields' own answer is not stored at all.
+function trafficKeptAsSource(request) {
+  return request.shields !== 'replaced' && (request.scriptRequest === true || TRAFFIC_SOURCE_TYPES.has(request.mimeType));
+}
+
 // Why a request's response body is or is not retained (protocol/native-network-v3.md
 // "Bodies the proxy never sees"). The request index's body_case is the same
 // decision, held equal by tools/check-request-index.mjs, and decides when the
@@ -93,7 +106,7 @@ function responseBodyCase(request) {
   if (request.rank === undefined && !request.responseBody && !request.responseStarted) return 'unknown';
   const record = request.responseBody;
   if (record) return record.malformed ? 'malformed' : trafficResponseState(record);
-  if (request.responseStarted) return request.initiator === 'preflight' ? 'preflight' : ['js', 'wasm'].includes(request.type) ? 'source_artifact' : 'no_record';
+  if (request.responseStarted) return request.initiator === 'preflight' ? 'preflight' : trafficKeptAsSource(request) ? 'source_artifact' : 'no_record';
   if (request.memoryCache) return 'memory_cache';
   if (request.fromServiceWorker && !request.failed && !request.interrupted && request.rank >= 5) return 'service_worker';
   if (request.unfollowedRedirect) return 'redirected';
@@ -122,7 +135,8 @@ function trafficResponseUnseen(request, contentSession, kind = responseBodyCase(
   return {
     websocket: 'A WebSocket has no response body. What it carried is in Messages.',
     source_artifact: 'Scripts and Wasm are retained as source artifacts. This one is not in the current catalog: its acknowledgment is pending, it was refused (see artifact_capture_failed in Evidence), or the session retains more than the 100,000 sources the catalog loads.',
-    no_record: contentSession
+    no_record: request?.shields === 'replaced' ? 'Shields answered this request itself. The browser does not record what it answers with.'
+      : contentSession
       ? 'No response body record. The body may still be arriving, or its record left the retained window.'
       : 'Response bodies are retained only in content capture sessions. Scripts and Wasm are retained in every session.',
     preflight: 'The browser reads the status and headers of a CORS preflight and drops any body.',

@@ -135,9 +135,21 @@ assert(archiveCell && archiveCell.text === 'Finished' && archiveCell.title.start
 const cases = new Set(golden.rows.map(row => row.response_body.case));
 for (const kind of ['captured', 'not_modified', 'malformed', 'redirected', 'cancelled_before_response', 'service_worker',
   'memory_cache', 'failed_before_response', 'renderer_answered', 'pending', 'end_lost', 'no_record', 'partial',
-  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget', 'preflight', 'blocked_by_orb', 'websocket', 'unobserved']) {
+  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget', 'source_artifact', 'preflight', 'blocked_by_orb', 'websocket', 'unobserved']) {
   assert(cases.has(kind), `the fixture has a ${kind} row`);
 }
+// The browser says which answers it keeps as a script or a module; both models
+// ask for the same types.
+const quoted = (file, start, end) => {
+  const source = fs.readFileSync(new URL(file, root), 'utf8'), from = source.indexOf(start);
+  assert(from >= 0, `${file} has ${start}`);
+  return [...source.slice(from, source.indexOf(end, from)).matchAll(/["']((?:application|text)\/[^"']+)["']/g)].map(match => match[1]).sort();
+};
+const keptTypes = quoted('browser/integration/brave/overlay/components/reverse_engineering_browser/browser/native_artifact_capture_sink.cc',
+  'bool IsJavaScriptMimeType', 'return NativeArtifactKind::kUnknown;');
+assert(keptTypes.length > 10 && keptTypes.includes('application/wasm'));
+assert.deepEqual(quoted('apps/research-ui/traffic_response.js', 'const TRAFFIC_SOURCE_TYPES', ']);'), keptTypes, 'Traffic keeps to the browser\'s types');
+assert.deepEqual(quoted('apps/origin-trace-backend/src/request_index/records.rs', 'fn source_mime', '\n}'), keptTypes, 'the index keeps to the browser\'s types');
 const named = golden.rows.find(row => row.memory_cache_source);
 assert(named && named.memory_cache_source.found && named.memory_cache_source.response_body.case === 'captured' &&
   named.memory_cache_source.response_body.artifact_id === '78' && named.memory_cache_source.response_body.partial_index === 0,

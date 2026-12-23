@@ -73,8 +73,12 @@ pub struct RecordingSummary {
     pub closed: bool,
     /// The manifest's own reasons the recording is incomplete.
     pub incomplete: Vec<String>,
-    /// Stream folders the manifest does not list.
+    /// Stream folders the manifest does not list, and that hold something or
+    /// belong to a finished recording.
     pub unlisted_streams: Vec<u64>,
+    /// Folders a running recorder keeps ready for threads that may start
+    /// (`Recording::waiting`). They hold no word and are no streams.
+    pub waiting_folders: Vec<u64>,
     /// Streams the manifest lists, and how many of them are whole.
     pub streams: u64,
     pub whole_streams: u64,
@@ -110,11 +114,16 @@ pub struct Listing {
     pub streams: Vec<StreamSummary>,
 }
 
-fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSummary {
+fn summarize(
+    recording: &Recording,
+    waiting: Vec<u64>,
+    streams: &[StreamSummary],
+) -> RecordingSummary {
     let manifest = recording.manifest.as_ref();
     let closed = manifest.is_some_and(|m| m.closed);
     let incomplete = manifest.map_or_else(Vec::new, |m| m.incomplete.clone());
-    let unlisted = recording.unlisted();
+    let mut unlisted = recording.unlisted();
+    unlisted.retain(|number| !waiting.contains(number));
     let listed: Vec<&StreamSummary> = streams.iter().filter(|s| s.state != "unlisted").collect();
     let whole = listed
         .iter()
@@ -263,6 +272,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
         closed,
         incomplete,
         unlisted_streams: unlisted,
+        waiting_folders: waiting,
         streams: manifest.map_or(0, |m| m.streams.len() as u64),
         whole_streams: whole,
         inputs_complete_streams: inputs_complete,
@@ -349,7 +359,10 @@ impl Service {
         };
         let mut out = Vec::new();
         let hashing = Instant::now() + LISTING_HASHING;
-        for stream in recording.stream_numbers() {
+        let waiting = recording.waiting()?;
+        let mut numbers = recording.stream_numbers();
+        numbers.retain(|number| !waiting.contains(number));
+        for stream in numbers {
             let listed = recording.manifest.as_ref().and_then(|m| m.stream(stream));
             let mut summary = StreamSummary {
                 stream,
@@ -377,7 +390,7 @@ impl Service {
             out.push(summary);
         }
         Ok(Some(Listing {
-            recording: summarize(&recording, &out),
+            recording: summarize(&recording, waiting, &out),
             streams: out,
         }))
     }

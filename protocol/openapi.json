@@ -31817,6 +31817,7 @@
           "closed",
           "incomplete",
           "unlisted_streams",
+          "waiting_folders",
           "streams",
           "whole_streams",
           "inputs_complete_streams",
@@ -31867,6 +31868,15 @@
               "type": "integer",
               "minimum": 0
             }
+          },
+          "waiting_folders": {
+            "x-reb-content": false,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Stream folders a running recorder made in advance, one for each thread that may still start. They hold no word, so they are no streams and nothing is missing from them."
           },
           "streams": {
             "type": "integer",

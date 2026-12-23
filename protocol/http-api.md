@@ -2298,9 +2298,12 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   failed and something is undecided: a recorder still writing, a chunk whose
   digest is `null` because the chunk is still open, an index still being built,
   chunks not compared with their digests yet (condition 2 says how many; one
-  answer hashes for up to two seconds, and a worker goes on). When a chunk file
-  is gone or cut, conditions 3 to 5 are pending too: they say how many of the
-  stream's words the files hold, and claim nothing about its end.
+  answer hashes for up to two seconds, and a worker goes on). While the recorder
+  runs it has a folder ready for each thread that may still start. Those hold no
+  word, so they are not among `streams`: `recording.waiting_folders` lists their
+  numbers. When a chunk file is gone or cut, conditions 3 to 5 are pending too:
+  they say how many of the stream's words the files hold, and claim nothing about
+  its end.
   A closed recording with no stream is `not_complete` (it recorded nothing; an
   open one is `pending`), never complete by having nothing to check. It answers
   as `reb-recording-verify` of the recorder does for the same folder, plus

@@ -244,8 +244,8 @@ pages uses the narrower setup below.
    as for a permission request, go on. With true, `answer_dialog` with `accept`
    false cancels the question where to save a download, the print preview and a
    sign-in.
-   `tabs_changed` means a tab or popup window opened or closed; the browser
-   tools act on the one `active_title` names, and `switch_tab` goes back.
+   `tabs_changed` means a tab or popup window opened or closed meanwhile; the
+   browser tools act on the one `active_title` names, and `switch_tab` goes back.
    `page_state` says what an opened page shows, a dead address included.
    `browser_marks` names a popup window the browser blocked.
 4. `browser_action {"body": {"action": "wait", "until": "load"}}` (or the
@@ -259,9 +259,11 @@ pages uses the narrower setup below.
    them with `get_request_headers`, `get_request_stack` or `get_artifacts` as
    usual.
 6. Take a new snapshot after the page changes. A ref whose element left the
-   page is refused (`state_conflict`), never clicked elsewhere; one the page
-   only drew again in the same place among the same things still works, and
-   `note` says so. Rows of a table that read alike are refused then.
+   page or became another control is refused (`state_conflict`), never clicked
+   elsewhere; one the page only drew again in the same place among the same
+   things still works, and `note` says so. Rows of a table that read alike are
+   refused then. On a page that redraws itself all the time, click by `role` and
+   `name`.
 7. `session_action {"body": {"action": "end", "confirm": true}}`. After it, or
    when the browser was closed by hand, `start_live_session` starts the next
    session on the same connection; the evidence stays in `session_dir`.

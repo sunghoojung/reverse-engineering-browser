@@ -493,12 +493,16 @@ it.
   name can include label text that embeds one. No DevTools protocol or page JavaScript is involved.
   `browser_action` `click`, `type`, `press` and `scroll` are the same input
   under the same checks, and `hover` moves the pointer there and presses
-  nothing. A ref names an element of the latest `get_browser_snapshot`. Once the
-  page has made that element anew, another one stands for it only when it has
-  the same role, name and place, stands among the same things, and has no ref
-  of its own, and the result says so. Where several controls read alike, as in
-  the rows of a table, something beside it must also tell it from the others.
-  In every other case the ref is refused.
+  nothing. A ref names an element of the latest `get_browser_snapshot`, as it
+  was read there. When the page has kept the element and made another control of
+  it, with another role, name or address, the ref is refused, and so it is when
+  several controls read alike, as in the rows of a list, and what stood beside
+  this one and told it from the others has changed. Both are asked again right
+  before the button goes down, before the first key and before an option is
+  chosen. Once the page has made the element anew, another one stands for it
+  only when it has the same role, name and place, stands among the same things,
+  and has no ref of its own, and the result says so. In every other case the ref
+  is refused. A control inside the named one gets no click meant for that.
 - The browser tools touch browser UI in exactly these ways, each on an
   element the capture browser exposes for people, in a window of the
   process that holds this session's profile, and only with Accessibility:
@@ -820,7 +824,7 @@ of the data-handling policy:
 | Browser tools only on the agent's own session; page text and screenshots only at Full access | `x-reb-mcp.session_start`, `content_reads`, `page_text` and `image_results` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs) and `project_image` in [`mcp/results.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/results.rs); `AgentToolGate.fullOnly` in [`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift); `PageRequest` and `render_page` in [`browser_page/snapshot.rs`](apps/origin-trace-backend/src/browser_page/snapshot.rs) |
 | Browser UI actions limited to selecting a tab or bringing a popup window to the front, their own close buttons, the Back, Forward and Reload menu items, the buttons of a page's own dialog, cancelling a box of the browser's own and the URL relay | `parse_action` in [`browser_page/actions.rs`](apps/origin-trace-backend/src/browser_page/actions.rs), `read_window` and `close_button` in [`browser_page/tabs.rs`](apps/origin-trace-backend/src/browser_page/tabs.rs), `menu_item` in [`browser_page/menu.rs`](apps/origin-trace-backend/src/browser_page/menu.rs), `read_dialog` in [`browser_page/dialog.rs`](apps/origin-trace-backend/src/browser_page/dialog.rs); `answer_dialog` in [`native_input/mac/dialog.rs`](apps/origin-trace-backend/src/native_input/mac/dialog.rs); `switch_tab`, `close_tab`, `history` and `opened` in [`native_input.rs`](apps/origin-trace-backend/src/native_input.rs) and [`native_input/mac/tabs.rs`](apps/origin-trace-backend/src/native_input/mac/tabs.rs); `LiveBrowser::browser_action` in [`live_browser.rs`](apps/origin-trace-backend/src/live_browser.rs), which refuses while capture is stopped |
 | Agent input sent only where the last look said it goes, and none under a dialog that takes it | `Scene::key` and `refuse_under_dialog` in [`native_input/steps.rs`](apps/origin-trace-backend/src/native_input/steps.rs), `ready_on` in [`native_input/steps/aim.rs`](apps/origin-trace-backend/src/native_input/steps/aim.rs), `escape_action` in [`native_input/steps/input.rs`](apps/origin-trace-backend/src/native_input/steps/input.rs); checked by [`native_input/steps/tests.rs`](apps/origin-trace-backend/src/native_input/steps/tests.rs), which changes the page before every question they ask |
-| A ref never given another control | `again` in [`browser_page/again.rs`](apps/origin-trace-backend/src/browser_page/again.rs) |
+| A ref never given another control | For an element the page kept, `reads_now` in [`browser_page/snapshot.rs`](apps/origin-trace-backend/src/browser_page/snapshot.rs) and `tells_apart` in [`browser_page/again.rs`](apps/origin-trace-backend/src/browser_page/again.rs), asked by [`native_input/steps/living.rs`](apps/origin-trace-backend/src/native_input/steps/living.rs); for one it made anew, `again` in `browser_page/again.rs`; for a control inside another, `reach` in [`native_input/steps/label.rs`](apps/origin-trace-backend/src/native_input/steps/label.rs) |
 | No modifier in agent input, and no key or button left down | `Hands` in [`native_input/hands.rs`](apps/origin-trace-backend/src/native_input/hands.rs) |
 | Screenshot cropped to the capture browser's page, bounded and never stored | `capture` in [`native_screen.rs`](apps/origin-trace-backend/src/native_screen.rs) |
 | Message task origins bounded before they are read and validated before use | `CloneableMessage` traits and `ShallowClone` in Chromium patch `0047-carry-message-task-origins.patch`, then `DecodeNativeTaskOrigin` in the overlay's `common/native_request_stack.h` |

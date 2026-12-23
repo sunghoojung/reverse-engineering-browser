@@ -48,6 +48,19 @@ impl Ran {
         assert_eq!(refusal.reason.code, code, "{refusal}");
         &refusal.message
     }
+    /// Holds the answer to its contract.
+    fn kept_to_contract(&self) {
+        let mut answer = self.answer().clone();
+        if answer["action"] != "scroll" && answer["action"] != "press" {
+            answer["events_after"] = json!("7");
+            crate::validation::schema("BrowserActionResult", &answer, 500).unwrap();
+            return;
+        }
+        // `session_action` answers with these as they are.
+        crate::validation::schema("SessionActionResult", &answer, 500).unwrap();
+        answer["events_after"] = json!("7");
+        crate::validation::schema("BrowserActionResult", &answer, 500).unwrap();
+    }
     /// The elements the button went down on.
     fn pressed(&self) -> Vec<Option<usize>> {
         let pressed = |did: &Did| match did {
@@ -207,6 +220,7 @@ fn the_last_question_before_every_event_is_where_it_goes() {
     for input in inputs() {
         let ran = run(&page(), input.clone());
         assert!(!ran.events().is_empty(), "{input:?}: {:?}", ran.said);
+        ran.kept_to_contract();
         for pair in ran.log.windows(2) {
             let asked = match &pair[1] {
                 Did::Asked(_) | Did::Chosen(_) => continue,

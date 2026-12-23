@@ -284,7 +284,7 @@
         "#/components/schemas/EvidencePackage": "The whole document that export_evidence_package returned."
       },
       "written_for": {
-        "browser_action": "6047dbd7b3a7",
+        "browser_action": "bced0b28f6c3",
         "capture_action": "e8343d4649f6",
         "compare_evidence_packages": "0353c2bcfece",
         "export_evidence_package": "58399fa835f4",
@@ -292,8 +292,8 @@
         "get_artifact_text": "4d250fbf2b10",
         "get_backend_map": "7a15b2e116ec",
         "get_browser_screenshot": "bc2e697bc18d",
-        "get_browser_snapshot": "3d91a387f70b",
-        "get_browser_tabs": "438b6980d927",
+        "get_browser_snapshot": "4eb704d86cad",
+        "get_browser_tabs": "8467b96575a0",
         "get_cookie_provenance": "fd308199ca65",
         "get_events": "0ecb2f9e8d6f",
         "get_flow_graph": "4d61198a5643",
@@ -406,7 +406,7 @@
         "locate_recording_event": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 means it holds no copy, or the index has not reached it yet.",
         "run_wasm_function": "Runs one function of a hash-verified captured core module in an interpreter (wasmi) inside the local backend, by export or function_index, with no file, network, clock, random numbers or page. Every import is a stub: a function import returns the results the request gives it (results, or one sequence entry per call) and otherwise traps as import_trap; imported memories and tables are fresh and empty and imported globals zero. The start function runs only with run_start. memory_writes are applied before the call and memory_reads taken after it, whatever the outcome; get_wasm_run_memory reads their bytes. outcome.status names a trap or the limit that ended the run (fuel, memory_pages, table_elements, call_depth, deadline_ms). observe keeps a row each time the run reaches a module byte offset, with the number the instruction is about to choose by and chosen memory, up to 64 MiB of rows. expect compares results and reads exactly. The first 256 import calls are kept whole. The run is stored as a derived record, never as evidence, and get_wasm_runs lists the newest 64. Needs confirm_offline_execution true. One run at a time.",
         "export_requests_har": "Captured content: every hop of the selected rows as an entry of a HAR 1.2 archive, one page at a time. Takes the filter and sort parameters of get_requests, or rows with exact row IDs; through, from log._reb.index, keeps the pages on the same requests. A redirect keeps its own entry, and a request that failed, was interrupted or is still open keeps one with status 0. The _reb of an entry names its row, hop and outcome, which header block it wrote, what Brave Shields did, and what the entry lacks and why (missing). log._reb.complete is true only when nothing is missing, no error ended the export and the index had read the whole store. A body is there when its artifact was kept whole; bytes that are not UTF-8 are base64 (content.encoding, postData._reb_base64). startedDateTime is a monotonic clock: exact in order and spacing, and no calendar date. A page ends before 116 KiB, and a row that failed is named by error and passed by next_offset.",
-        "browser_action": "click, hover, type and scroll take a ref from get_browser_snapshot, or x and y; press sends one named key. Each says in confirmed whether its effect was seen, and in unconfirmed why not. hover lists in appeared what the page shows under the pointer. While the page has a dialog open, which every result names under dialog, answer it with answer_dialog first; for one of the browser's own its note says what to do, and answer_dialog with accept false cancels a save question, a print preview or a sign-in. navigate opens a URL in place of the active tab, without back history, and new_tab beside the others; both say in page_state what loaded, and a dead address answers ok false. back, forward and reload say in confirmed whether a navigation followed. switch_tab and close_tab take an index from get_browser_tabs, and the last tab is never closed. tabs_changed means a popup window opened or closed, and the active_ fields say what is in front. wait returns once the page settles, and with until load only for the page a click asked for, whose url it names. Every action answers within 25 seconds. events_after is the event store position before the action: pass it as after to get_events or wait_for_events. No page JavaScript runs. Refused while capture is stopped.",
+        "browser_action": "click, hover, type and scroll take a ref from get_browser_snapshot, or x and y; press sends one named key. Each says in confirmed whether its effect was seen, and in unconfirmed why not. A ref whose control is called something else by now is refused with state_conflict: take a new snapshot, or click by role and name. hover lists in appeared what the page shows under the pointer. While the page has a dialog open, which every result names under dialog, answer it with answer_dialog first; for one of the browser's own its note says what to do, and answer_dialog with accept false cancels a save question, a print preview or a sign-in. navigate opens a URL in place of the active tab, without back history, and new_tab beside the others; both say in page_state what loaded, and a dead address answers ok false. back, forward and reload say in confirmed whether a navigation followed. switch_tab and close_tab take an index from get_browser_tabs, and the last tab is never closed. tabs_changed means a tab or popup window opened or closed meanwhile, and the active_ fields say what is in front. wait returns once the page settles, and with until load only for the page a click asked for, whose url it names. Every action answers within 25 seconds. events_after is the event store position before the action: pass it as after to get_events or wait_for_events. No page JavaScript runs. Refused while capture is stopped.",
         "get_requests": "One row per request of the whole session, oldest first: method, path (the host when the session kept no request content), status, type, time, tab, domain, sizes, MIME type and the root event that get_origin_trace takes. blocked_reason says why the page's renderer refused a request before it was sent, and headers_lost names the headers and cookies of a request that the capture did not keep. total and matching are exact for what is indexed. Page with offset and limit; pass the through of an earlier answer to stay on the same requests, and since to count rows added after it. Right after an action the index can be behind: index.complete is then false and incomplete says so. wait_ms (10000 is a good value) waits for it, and index.wait.timed_out says when the wait ran out. For the records of a row call get_events for each of its members: session_id, process_id and request_id with category=network, after=first_offset and limit set to its records. The answer also has the domains and tabs to filter by, the matching sizes, hidden_internal and a start timeline. A WebSocket is a row of type socket with its messages counted in socket; connections says whether the browser looked for them.",
         "search_artifact_text": "Captured content: finds q, as literal text or with regex true as a Rust regular expression, on one line of every selected artifact, oldest first. Each artifact is searched whole and checked against its digest; ^ and $ match at line breaks, and without match_case letters fold case. The filters select artifacts as in get_artifacts. total_matches is exact, matches is one page of them from offset, and next_offset goes on. A match has its artifact, byte_offset, byte_length, line, column and up to 48 bytes of the line before and after it; files counts the matches of each artifact on the page. coverage names the artifacts that could not be read and those that are not valid UTF-8. A match in a WebSocket log names its connection, direction and number in websocket.",
         "get_request_headers": "The header blocks of one request, by redirect hop, recorded only in sessions that keep request content. The source of a block is browser (a request's provisional headers, or a response as it reached the browser, without Set-Cookie), network (what was sent or received) or early_hints; a hop is provisional when it has only browser request blocks. Each block has its state, count, length and SHA-256, its status and remote endpoint or referrer policy, and when it was kept its headers in order. Header values are returned only at Full access. coverage says what was read.",
@@ -423,7 +423,7 @@
         "get_wasm_identification": "Static identification of one module, in three parts. toolchain: conclusions such as Rust, wasm-bindgen, Emscripten, WASI, Go or AssemblyScript, each with a confidence and the evidence it rests on. functions: suggested labels for imported and defined functions, such as JS glue, a WASI call, an allocator or a std function; they are guesses of the analyzer, never captured or researcher names, and page with row_offset and row_limit. constants: SHA, MD5, AES, ChaCha, CRC-32 and Base64 tables and the magic values of hashes and random number generators, in data segments or const instructions, complete or partial, with the functions that address a table. Nothing is concluded from absence.",
         "get_wasm_pseudocode": "Lifts one defined function into nested expressions such as l3 = i32.load(l1, offset 8) + 1, with if and else, loops, br_table as a switch and calls by name. Every instruction belongs to exactly one line, and each line has the module byte ranges it covers; what the lift does not model stays as raw instructions and is counted in fallbacks. byte_offset finds the function and line that hold a module byte, and view=text returns the listing without the per-line structure. Go on with window.next_line_offset as line_offset. The text is returned only at Full access; lines, ranges, nesting and callee names at every level. A function that does not validate gets a named 422.",
         "get_native_debugger": "threads lists the Console documents, the recorded workers and the frames that observation records came from. watch is what the Console watch command has armed and the scope the browser keeps for later documents. observations are the newest decoded records, chosen by type and by session_id, process_id and frame_id together and paged with before; wait_for_events waits for new ones. The pausing fields come from the browser itself: availability unsupported means no debugger answered, with the reason, and is not an empty breakpoint list. Reading never pauses, steps or resumes anything.",
-        "get_browser_snapshot": "Links with their URLs, form controls with their role, name and state, the options of an open select, and frames of the active tab, cross-origin frames included; headings, text and field values only at Full access. Every node has a ref such as e12 that browser_action takes, and an element keeps its ref in later snapshots. Positions are viewport points. The value of a password field is never read. truncated says a limit was reached: 2,000 links, controls and frames, as many texts, 10,000 nodes. Page with snapshot_id and next_offset. An open dialog is named under dialog. No page JavaScript runs.",
+        "get_browser_snapshot": "Links with their URLs, form controls with their role, name and state, the options of an open select, and frames of the active tab, cross-origin frames included; headings, text and field values only at Full access. Every node has a ref such as e12 that browser_action takes, and an element keeps its ref in later snapshots. One without a name has its dom_id and dom_class. Positions are viewport points. The value of a password field is never read. truncated says a limit was reached: 2,000 links, controls and frames, as many texts, 10,000 nodes. Page with snapshot_id and next_offset. An open dialog is named under dialog. No page JavaScript runs.",
         "get_browser_screenshot": "The web content of the active tab as an image, without browser chrome, desktop or other apps, scaled to max_width. With refs true the refs of the latest snapshot are drawn beside their controls, to match what you see to get_browser_snapshot. An open dialog is not in the image; dialog names it. macOS must grant Screen Recording to the app that started the session, and a refusal names that app.",
         "get_browser_tabs": "The tabs and popup windows of the capture browser with index, title and which one is active, and the URL and page_state (loaded, loading, network_error, crashed, sign_in, blank or browser_page) of the active page. browser_marks names a popup the browser blocked. A popup window follows the window that opened it and has popup true. The index is what browser_action switch_tab and close_tab take.",
         "get_native_console": "First Console step: lists the HTTP(S) documents of the capture browser and the binding_id. Each target has an id, valid only with this binding_id, frame (top or child), origin, url and label, and a child also top_relation and out_of_process. There is no parent link, so evaluate location.ancestorOrigins after connecting to confirm the parents. Next: native_console_action connect_live with binding_id, target_id and confirm_live true. While connected, selection stale means the document navigated, reloaded or was removed: stop, then connect_live with a current id. document_start_supported says whether arm_document_start is permitted. live_available false means there is no Console binding: restart the capture.",
@@ -12796,7 +12796,7 @@
       "post": {
         "operationId": "browser_action",
         "summary": "Click, type, navigate or manage tabs in the capture browser, then wait for it to settle",
-        "description": "Drives this live session's capture browser the way a person does. click, hover, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after, and reads the field back. press sends one named key. Each of these says in confirmed whether its effect was seen, and in unconfirmed why not. hover rests the pointer without a click and lists in appeared the links and controls that came. answer_dialog accepts or dismisses the alert, confirm, prompt or beforeunload dialog the page has open; until then the page takes no input and the other actions that need it are refused with dialog_open. With accept false it also cancels the browser's own boxes that keep input from the page: the question where to save a download, the print preview and a sign-in. Every result names an open dialog under dialog, whose blocks_input says whether the page still takes input. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. Both say in page_state what the new page shows, and a dead address answers ok false. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs, popup windows included; the last tab is never closed. When a click opened a popup window, or it closed itself, the result has tabs_changed and the active_ fields say what is in front: follow the popup there, and switch_tab goes back to its opener. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded and for a page a click asked for, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read the records stored since the action started, which can include other tabs, timers and late records of earlier actions. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "Drives this live session's capture browser the way a person does. click, hover, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after, and reads the field back. press sends one named key, and says in focus_role what had the focus. Each of these says in confirmed whether its effect was seen, and in unconfirmed why not. A ref whose control has another role, name or address by now is refused with state_conflict, also when the page kept the element, as is one in a list of controls that read alike once the text beside it changed; role and name find what is there now. A control inside the named one, such as a button in a card that is a link, is not clicked for it. hover rests the pointer without a click and lists in appeared the links and controls that came. answer_dialog accepts or dismisses the alert, confirm, prompt or beforeunload dialog the page has open; until then the page takes no input and the other actions that need it are refused with dialog_open. With accept false it also cancels the browser's own boxes that keep input from the page: the question where to save a download, the print preview and a sign-in. Every result names an open dialog under dialog, whose blocks_input says whether the page still takes input. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. Both say in page_state what the new page shows, and a dead address answers ok false. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs, popup windows included; the last tab is never closed. When a tab or popup window opened or closed meanwhile, the result has tabs_changed and the active_ fields say what is in front: follow a popup there, and switch_tab goes back to its opener. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded and for a page a click asked for, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read the records stored since the action started, which can include other tabs, timers and late records of earlier actions. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -58475,12 +58475,12 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 200,
-                "description": "Up to 200 characters without line breaks or control characters. A date or time field takes the form the page's script gets: 2026-12-23, 09:30, 2026-12-23T09:30, 2026-12 for a month or 2026-W52 for a week."
+                "description": "Up to 200 characters without line breaks or control characters. A date or time field takes the form the page's script gets: 2026-12-23, 09:30, 2026-12-23T09:30, 2026-12 for a month or 2026-W52 for a week. One the calendar does not have is refused."
               },
               "ref": {
                 "type": "string",
                 "pattern": "^e[1-9][0-9]{0,8}$",
-                "description": "Click this element first, so the text goes into it: a field, or its label. Without ref the text goes to the focused control."
+                "description": "Click this element first, so the text goes into it: a field, or its label. Without ref the text goes to the focused control. A page that gives the focus to another field gets the text there, and note says so."
               },
               "clear": {
                 "type": "boolean",
@@ -58490,7 +58490,7 @@
               "submit": {
                 "type": "boolean",
                 "default": false,
-                "description": "Press Enter after typing. Pressed only when the field was read back and holds the text; otherwise submitted is false and unconfirmed says why."
+                "description": "Press Enter after typing. Pressed only when the field was read back and holds the text, and is the one ref names; otherwise submitted is false and unconfirmed says why."
               }
             },
             "x-reb-execution": {
@@ -59236,7 +59236,7 @@
               "tabs_changed": {
                 "const": true,
                 "type": "boolean",
-                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+                "description": "While this action ran, a tab or popup window opened or closed, or another one came to the front. It is usually what the action did, but a page can do it with a timer too. The active_ fields then say which is in front. Absent when nothing changed."
               },
               "active_index": {
                 "$ref": "#/components/schemas/ActiveTabIndex"
@@ -59366,7 +59366,7 @@
               "tabs_changed": {
                 "const": true,
                 "type": "boolean",
-                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+                "description": "While this action ran, a tab or popup window opened or closed, or another one came to the front. It is usually what the action did, but a page can do it with a timer too. The active_ fields then say which is in front. Absent when nothing changed."
               },
               "active_index": {
                 "$ref": "#/components/schemas/ActiveTabIndex"
@@ -59451,7 +59451,7 @@
               "tabs_changed": {
                 "const": true,
                 "type": "boolean",
-                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+                "description": "While this action ran, a tab or popup window opened or closed, or another one came to the front. It is usually what the action did, but a page can do it with a timer too. The active_ fields then say which is in front. Absent when nothing changed."
               },
               "active_index": {
                 "$ref": "#/components/schemas/ActiveTabIndex"
@@ -59521,6 +59521,12 @@
                   "End"
                 ]
               },
+              "focus_role": {
+                "x-reb-content": false,
+                "type": "string",
+                "maxLength": 32,
+                "description": "The role of what had the keyboard focus and got the key, such as button or textfield: Enter presses a button that a page moved the focus to. page is the page itself, and other a part of it that is no control. Absent for an Escape sent while the focus was not in the page."
+              },
               "confirmed": {
                 "$ref": "#/components/schemas/InputConfirmed"
               },
@@ -59533,7 +59539,7 @@
               "tabs_changed": {
                 "const": true,
                 "type": "boolean",
-                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+                "description": "While this action ran, a tab or popup window opened or closed, or another one came to the front. It is usually what the action did, but a page can do it with a timer too. The active_ fields then say which is in front. Absent when nothing changed."
               },
               "active_index": {
                 "$ref": "#/components/schemas/ActiveTabIndex"
@@ -59609,7 +59615,7 @@
               "tabs_changed": {
                 "const": true,
                 "type": "boolean",
-                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+                "description": "While this action ran, a tab or popup window opened or closed, or another one came to the front. It is usually what the action did, but a page can do it with a timer too. The active_ fields then say which is in front. Absent when nothing changed."
               },
               "active_index": {
                 "$ref": "#/components/schemas/ActiveTabIndex"
@@ -60080,7 +60086,7 @@
               "tabs_changed": {
                 "const": true,
                 "type": "boolean",
-                "description": "This action opened or closed a tab or popup window, or another one is in front now. The active_ fields then say which. Absent when nothing changed."
+                "description": "While this action ran, a tab or popup window opened or closed, or another one came to the front. It is usually what the action did, but a page can do it with a timer too. The active_ fields then say which is in front. Absent when nothing changed."
               },
               "active_index": {
                 "$ref": "#/components/schemas/ActiveTabIndex"
@@ -60445,6 +60451,7 @@
                   "description": "Only on a link or control without a name: its classes, which often name the icon it shows."
                 },
                 "image": {
+                  "x-reb-content": true,
                   "type": "string",
                   "maxLength": 480,
                   "description": "Only on a link or control without a name, and only with page_text: the browser's name for the first picture in it."
@@ -60756,7 +60763,7 @@
       },
       "InputConfirmed": {
         "type": "boolean",
-        "description": "The effect was seen: the field holds the text, the control's state changed, a text field took the focus, the page moved, a link's page began to load, or a dialog opened. False comes with unconfirmed, which says why, also when something loads that a timer of the page can have started."
+        "description": "The effect was seen: the field holds the text, the control's state changed, a text field took the focus, the page moved, a link's page began to load, or a dialog, a tab or a popup window opened. False comes with unconfirmed, which says why, also when something loads that a timer of the page can have started."
       },
       "InputUnconfirmed": {
         "x-reb-content": false,
@@ -61602,6 +61609,12 @@
                   "Home",
                   "End"
                 ]
+              },
+              "focus_role": {
+                "x-reb-content": false,
+                "type": "string",
+                "maxLength": 32,
+                "description": "The role of what had the keyboard focus and got the key, as in browser_action."
               },
               "confirmed": {
                 "$ref": "#/components/schemas/InputConfirmed"

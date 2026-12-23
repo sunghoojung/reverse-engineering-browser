@@ -1122,8 +1122,10 @@ false means outside the viewport or a frame: `click`, `type` and `scroll` with
 that `ref` bring it into view. A ref stays with its element across snapshots, so
 take a new snapshot after the page changes and keep the refs that still apply.
 One the page drew again in the same place still works when nothing else can be
-meant; rows that read alike, moved or changed are refused with `state_conflict`,
-and a new snapshot has their refs. `truncated` with `truncation`
+meant. A control that is called something else by now is refused with
+`state_conflict`, a name that only counts up ("Inbox 4") included, and so are
+rows that read alike, moved or changed; a new snapshot has their refs. On a page
+that redraws itself all the time, click by `role` and `name` instead. `truncated` with `truncation`
 says a page was too large for one snapshot; `next_offset` with the same
 `snapshot_id` reads more. The screenshot comes back as an image with the
 clickable refs drawn on it, each number beside its box.
@@ -1131,8 +1133,11 @@ clickable refs drawn on it, each number beside its box.
 Read `ok`, `confirmed` and `unconfirmed` of every action as in recipe 17. `type`
 with `clear` empties the field and then types; `submit` presses Enter only
 when the field was read back and holds the text, and `submitted` says whether it
-did. A date or time field takes `2026-12-23`, `09:30`, `2026-12` or `2026-W52`,
-whatever order it shows its parts in. When the page opens a date picker that
+did. A code with one box for each digit is typed whole into the first box; the
+answer is `ok` false, since that box holds one digit, so look at a new snapshot
+and press Enter then. A date or time field takes `2026-12-23`, `09:30`, `2026-12`
+or `2026-W52`, whatever order it shows its parts in, and only one the calendar
+has. When the page opens a date picker that
 takes the focus, nothing is typed: use the picker.
 
 The `wait` after a click on a link waits for the next page, even while a slow

@@ -99,6 +99,7 @@ fn a_box_without_a_button_is_closed_only_while_it_has_the_focus() {
     let window = world.0.borrow_mut().open_print();
     let ran = cancel(&world);
     assert_eq!(ran.answer()["ok"], true, "{:?}", ran.said);
+    ran.kept_to_contract();
     assert!(ran.element(window).gone);
     let world = page();
     world.0.borrow_mut().open_print();
@@ -106,6 +107,7 @@ fn a_box_without_a_button_is_closed_only_while_it_has_the_focus() {
     let ran = cancel(&world);
     assert!(ran.events().is_empty(), "{:?}", ran.events());
     assert_eq!(ran.answer()["ok"], false);
+    ran.kept_to_contract();
     let reason = ran.answer()["unconfirmed"].as_str().unwrap();
     assert!(
         reason.contains("does not have the keyboard focus"),

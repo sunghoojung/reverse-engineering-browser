@@ -1118,12 +1118,25 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   the field's text first, without any key combination, `submit` to press Enter
   after, which is pressed only when the field was read back and holds the
   text), `press` and `scroll` (`dx` and `dy`, or `ref` to scroll that element
-  into view) are the input actions above with refs. A ref whose element the page
-  has made anew names another one only when that has the same role, name and
-  place, stands among the same things, and has no ref of its own; `note` says so.
-  Of controls that read alike, as in the rows of a table, something beside it
-  must tell it from the others. In every other case the answer is 409
-  `state_conflict`, and a new snapshot has the refs to use. `hover` rests the
+  into view) are the input actions above with refs. A ref names what the
+  snapshot read there. An element that the page has kept is compared with that
+  before the button goes down, before the first key and before an option is
+  chosen: when its role, its name or its address is another one now, the answer
+  is 409 `state_conflict` and says what it is called now, and nothing is sent,
+  also for a name that only counts up. Role and `name` then find what is there.
+  Of controls that read alike, as "Delete" in every row of a list, the texts
+  beside it that tell it from the others are compared as well. A ref whose
+  element the page has made anew names another one only when that has the same
+  role, name and place, stands among the same things, and has no ref of its own;
+  `note` says so. In every other case the answer is 409 `state_conflict`, and a
+  new snapshot has the refs to use. A control inside the named one, such as a
+  button in a card that is a link, gets no click meant for the card: another
+  place of the card is pressed, and where there is none the answer names the
+  control inside. `type` without a date follows the keyboard focus: a page that
+  gives it to another field than `ref` names gets the text there, `note` says so,
+  and Enter is not pressed. A date or a week that the calendar does not have is
+  refused before anything is typed, since the page would get an empty value for
+  it. `press` goes to what has the focus, whose role is in `focus_role`. `hover` rests the
   pointer on what `click` would press, without pressing, and for up to 2 seconds
   looks for what the page shows then: `appeared` lists the new links and
   controls with their refs, and `texts_appeared` counts the new texts. It takes a
@@ -1162,9 +1175,11 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   selected again. `ok`, `closed` and `confirmed` are false when the tab was not
   seen to go, `unconfirmed` says why, and a page that asks before it is left
   has its question under `dialog`. Every action that can change the tabs
-  returns `active_index`, `active_title`, `active_popup` and `tab_count`; an
-  input or an answer that changed them also has `tabs_changed`, as when a click
-  opened a popup window or a popup closed itself. While a page is paused in
+  returns `active_index`, `active_title`, `active_popup` and `tab_count`. An
+  input or an answer during which a tab or popup window opened or closed, or
+  another one came to the front, also has `tabs_changed`. A click or a key that
+  was sent whole is `confirmed` by it; one that has `ok` false stays so, and
+  `note` says that the tabs changed meanwhile. While a page is paused in
   the debugger, each result has `debugger_paused`. `answer_dialog` presses the OK or Cancel button of the
   page's open dialog (`accept` true or false), after writing `text` into a
   prompt, and waits for it to close; it answers `ok` false when the dialog is

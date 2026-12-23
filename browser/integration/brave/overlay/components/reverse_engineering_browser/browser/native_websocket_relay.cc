@@ -53,8 +53,9 @@ NativeUrlLoaderFactoryKind FactoryKindOf(const NativeWebSocketOwner owner) {
     case NativeWebSocketOwner::kSharedWorker:
       return NativeUrlLoaderFactoryKind::kWorkerSubResource;
     case NativeWebSocketOwner::kServiceWorker:
-      return NativeUrlLoaderFactoryKind::kServiceWorkerSubResource;
+      break;
   }
+  return NativeUrlLoaderFactoryKind::kServiceWorkerSubResource;
 }
 
 // The identity BraveProxyingURLLoaderFactory gives a request of the same page.

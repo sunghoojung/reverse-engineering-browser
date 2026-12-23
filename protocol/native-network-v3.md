@@ -114,6 +114,14 @@ completion below does too. It is one byte
 of metadata, so metadata-only sessions can tell a browser-internal row from a
 web row whose path was not captured.
 
+The payload of a start or a redirect, `METHOD host`, spells out a scheme that
+nothing else in the record says: `GET ftp://host`, or `GET myapp:` for a URL
+without a host. A start does so in class 15 only. A `request_redirected`, which has no
+class, does so for every target but an `http`, `https`, `ws` or `wss` one, whose
+scheme its `request_target` child names. An earlier browser left it out, so there
+a redirect to a URL without a host is `GET ` alone. Readers show `unknown:` for
+that, and `other:` for a start of class 15 without a name.
+
 ### Browser-internal exclusion
 
 Browser-internal evidence is not recorded by default, and every exclusion is
@@ -1228,22 +1236,23 @@ request says that it was never asked for:
   for its target (Brave patch `0032`). It is set where the redirect is recorded
   and cleared where the target is asked for, so it says what the browser did, not
   why. The error code is the one the browser ended the request with: mostly -3,
-  -2 for a `keepalive` request, -20 from Shields, -311 for a scheme.
+  -2 for a `keepalive` request, -20 from Shields.
   With `redirect: "manual"` the loader of a `keepalive` request does go on, and
   the network service refuses that without asking anybody, so the proxy marks it too.
 - `redirect_handoff` says it by itself: that loader never follows the redirect it
   hands over. Another loader that goes on with it has a `request_started` of its own.
 - A redirect the network service refuses itself reaches the proxy only as an
-  error: -310 past the 20th redirect, -303 for a `Location` that is no URL, -2 for
-  one with a user name or password that CORS forbids. It has no
+  error: -310 past the 20th redirect, -303 for a `Location` that is no URL, -311
+  for one of a scheme a page may not be sent to (`file:`, `data:`, `chrome:`), -2
+  for one with a user name or password that CORS forbids. It has no
   `request_redirected`, and its status and target are those of the `network`
   response block of that hop. Chromium reports no block for the first two, so
   Chromium patch `0083` has the network service report it to the capture alone,
   which it knows by the `reb-` ID. A navigation the page started has the ID its
   stack was noted under, which begins with `reb-` too. A request that DevTools
   gave an ID stays without one.
-- A target of a scheme a page may not be sent to (`file:`, `data:`, `chrome:`) is
-  refused by the proxy with -311. Since patch `0032` its redirect is recorded first.
+- The proxy refuses a scheme with -311 too, where the network service let it
+  through. It records that redirect first, and marks it as above.
 
 The row is then the request that was made: the method, host and path of the last
 hop that was asked for, with the redirect's own status. The request index field

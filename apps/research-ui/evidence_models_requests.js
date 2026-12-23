@@ -353,12 +353,21 @@
         return host ? {method: null, value: host, kind: 'host'} : null;
       }
 
-      // Hostless URLs (data:, blob:) and browser schemes name their scheme, so
-      // a row never reads as a bare host of the web.
+      // Hostless URLs (data:, blob:) and schemes other than the web's name their
+      // scheme, so a row never reads as a bare host of the web. The payload says
+      // it itself where the record has no class for it: `myapp:`, `ftp://host`.
       function scopedNetworkTarget(target, payload, event) {
-        const scheme = requestSchemeClassNames.get(event.scheme_class);
-        if (!scheme || event.scheme_class <= 4 || !['request_initiated', 'request_started'].includes(event.type)) return target;
-        if (target?.kind === 'host' && target.method) return {...target, value: `${scheme}://${target.value}`};
+        // A redirect has no class. An earlier browser named neither the scheme
+        // nor the host of a target that has no host.
+        const redirect = event.type === 'request_redirected';
+        const start = event.scheme_class > 4 && ['request_initiated', 'request_started'].includes(event.type);
+        const scheme = redirect ? 'unknown' : start ? requestSchemeClassNames.get(event.scheme_class) : null;
+        if (!scheme) return target;
+        if (target?.kind === 'host' && target.method) {
+          const schemeOnly = target.value.endsWith(':') && !target.value.includes('://');
+          return schemeOnly ? {...target, schemeOnly}
+            : redirect || target.value.includes('://') ? target : {...target, value: `${scheme}://${target.value}`};
+        }
         const method = target ? null : payload.match(/^([A-Z][A-Z0-9!#$%&'*+.^_`|~-]{0,31}) $/)?.[1];
         return method ? {method, value: `${scheme}:`, kind: 'host', schemeOnly: true} : target;
       }

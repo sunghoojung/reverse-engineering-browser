@@ -38,7 +38,8 @@ mod view;
 
 pub use query::RequestQuery;
 pub(crate) use records::{
-    decode_target, network_target, response_metadata, reuse_host, scheme_name,
+    UNKNOWN_SCHEME, decode_target, network_target, response_metadata, reuse_host, scheme_name,
+    spelled_scheme,
 };
 pub(crate) use selection::{Socket, SocketQuery};
 pub use shared::SharedIndex;

@@ -88,10 +88,12 @@ assert.deepEqual(unfollowed.map(row => [row.method, view.trafficStatusCell(row).
   ['POST', '302', 'HTTP 302; its redirect to http://b.test/end was not followed.'],
   ['GET', '301', 'HTTP 301; its redirect to http://b.test/third was not followed.'],
   ['GET', '302', 'HTTP 302; Shields blocked its redirect to http://b.test/tracker.js.'],
-  ['GET', '303', 'HTTP 303; its redirect to settings was refused: the redirect was not safe · net::ERR_UNSAFE_REDIRECT (-311).'],
+  ['GET', '303', 'HTTP 303; its redirect to chrome://settings was refused: the redirect was not safe · net::ERR_UNSAFE_REDIRECT (-311).'],
   ['GET', '307', 'HTTP 307; its redirect was refused: there were too many redirects · net::ERR_TOO_MANY_REDIRECTS (-310).'],
   ['GET', '302', 'HTTP 302; its redirect to http://b.test/over was not followed.'],
-  ['GET', '302', 'HTTP 302; its redirect to http://b.test/kept was not followed.']]);
+  ['GET', '302', 'HTTP 302; its redirect to http://b.test/kept was not followed.'],
+  ['GET', '302', 'HTTP 302; its redirect to myapp:open?a=1 was not followed.'],
+  ['GET', '302', 'HTTP 302; its redirect to unknown:open?a=1 was not followed.']]);
 // What the index says was lost of a row reads in the words of the interface.
 const lossy = shownRows.filter(row => row.headersLost.length);
 assert(lossy.length >= 2, 'the golden holds rows that lost headers');

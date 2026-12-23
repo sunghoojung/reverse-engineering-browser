@@ -61,10 +61,13 @@ namespace {
 void SetPayload(NativeProbeEvent& event,
                 const std::string_view first,
                 const std::string_view second = {},
-                const std::string_view third = {}) noexcept {
+                const std::string_view third = {},
+                const std::string_view fourth = {},
+                const std::string_view fifth = {}) noexcept {
   std::size_t written = 0;
   bool complete = true;
-  for (const std::string_view value : std::array<std::string_view, 3>{first, second, third}) {
+  for (const std::string_view value :
+       std::array<std::string_view, 5>{first, second, third, fourth, fifth}) {
     const std::size_t available = event.inline_payload.size() - written;
     const std::size_t size = std::min(value.size(), available);
     std::transform(value.begin(), value.begin() + static_cast<std::ptrdiff_t>(size),
@@ -945,7 +948,9 @@ NativeProbeHeader NativeNetworkCaptureSink::RecordRequestStarted(
   if (request.originated_from_service_worker) {
     event.header.flags |= static_cast<std::uint16_t>(NativeProbeFlag::kFromServiceWorker);
   }
-  SetPayload(event, request.method, " ", request.url.host());
+  const std::string_view host = request.url.host();
+  const NativeSpelledScheme spelled = SpellNativeStartScheme(request.url.scheme(), host);
+  SetPayload(event, request.method, " ", spelled.scheme, spelled.separator, host);
   // A renderer-issued record is linked through its renderer record instead.
   const NativeTabResolution clients =
       (loader_kind == NativeLoaderKind::kServiceWorkerScript ||
@@ -1218,7 +1223,10 @@ void NativeNetworkCaptureSink::RecordRequestRedirected(
       browser_context_id_low);
   event.header.status_code = response_head.headers ? response_head.headers->response_code() : 0;
   event.header.encoded_data_length = response_head.encoded_data_length;
-  SetPayload(event, redirect_info.new_method, " ", redirect_info.new_url.host());
+  const std::string_view host = redirect_info.new_url.host();
+  const NativeSpelledScheme spelled =
+      SpellNativeRedirectScheme(redirect_info.new_url.scheme(), host);
+  SetPayload(event, redirect_info.new_method, " ", spelled.scheme, spelled.separator, host);
   emitter(event);
   RedirectUnreportedCors(request_id, redirect_info);
   if (!capture_content_.load(std::memory_order_relaxed)) {

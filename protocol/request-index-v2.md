@@ -75,9 +75,10 @@ Rows also carry what the lifecycle records hold beyond the row model:
 only "other" is classed by its MIME type, and a memory-cache row by its Blink
 `ResourceType`.
 
-A start of a hostless URL (`data:`, `blob:`) or a browser scheme names its
-scheme, as `scopedNetworkTarget` does: `data:` alone, with its target child
-the whole URL, or `chrome://host`.
+A start or a redirect to a hostless URL (`data:`, `myapp:`) or of a scheme other
+than the web's names its scheme, as `scopedNetworkTarget` does: `data:` alone,
+with its target child the whole URL, or `chrome://host`. A scheme that the record
+does not say is `other:` or `unknown:` ([scheme class](native-network-v3.md#scheme-class)).
 
 Each row also names its root event (`request_started`, else
 `request_initiated`, else the first record with a request ID), the

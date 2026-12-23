@@ -406,6 +406,31 @@ int main() {
   head.headers->code = 302;
   sink.RecordRequestRedirected(17, 9, 42, 3, 5, 11, 12, redirect, head);
   assert(events.back().header.status_code == 302 && Payload(events.back()) == "GET fixture.test");
+  // Without its scheme a target that has no host would be nothing at all.
+  for (const auto& [target, named] : std::initializer_list<std::pair<GURL, std::string_view>>{
+           {{"myapp", "", "open"}, "GET myapp:"},
+           {{"ftp", "files.test", "/x"}, "GET ftp://files.test"},
+           {{"chrome", "settings", "/"}, "GET chrome://settings"},
+           {{"data", "", "text/plain,x"}, "GET data:"},
+           {{"", "", ""}, "GET "}}) {
+    redirect.new_url = target;
+    sink.RecordRequestRedirected(17, 9, 42, 3, 5, 11, 12, redirect, head);
+    assert(Payload(events.back()) == named);
+  }
+  // A start spells out only the scheme its class does not say.
+  request.method = "GET";
+  for (const auto& [url, named, scheme_class] :
+       std::initializer_list<std::tuple<GURL, std::string_view, int>>{
+           {{"myapp", "", "open"}, "GET myapp:", 15},
+           {{"ftp", "files.test", "/x"}, "GET ftp://files.test", 15},
+           {{"data", "", "text/plain,x"}, "GET ", 5},
+           {{"chrome", "settings", "/"}, "GET settings", 16}}) {
+    request.url = url;
+    start();
+    started = &Last(reb::NativeProbeType::kRequestStarted);
+    assert(Payload(*started) == named && started->header.scheme_class == scheme_class);
+  }
+  request.url = GURL();
   head.headers->code = 200;
   head.was_fetched_via_cache = true;
   head.was_fetched_via_service_worker = true;

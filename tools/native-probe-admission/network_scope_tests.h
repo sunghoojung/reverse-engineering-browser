@@ -80,6 +80,23 @@ void BrowserInternalExclusion() {
     assert(event.header.scheme_class == expected && Core(event).header.scheme_class == expected);
   }
 
+  // The payload spells out the one scheme the class does not say.
+  const std::string long_host(200, 'h');
+  for (const auto& [scheme, host, payload] : std::array<std::array<std::string_view, 3>, 6>{
+           {{"myapp", "", "GET myapp:"},
+            {"ftp", "files.test", "GET ftp://files.test"},
+            {"https", "a.test", "GET a.test"},
+            {"blob", "", "GET "},
+            {"", "", "GET "},
+            {"https", long_host, ""}}}) {
+    static_cast<void>(sink.RecordRequestInitiated(4, "GET", scheme, host));
+    const auto event = One(queue);
+    const bool cut = host.size() == long_host.size();
+    assert((event.header.flags & 1) == (cut ? 1 : 0));
+    assert(cut ? PayloadText(event) == "GET " + long_host.substr(0, 124)
+               : PayloadText(event) == payload);
+  }
+
   auto opted_ring = std::make_unique<NativeProbeQueue>();
   auto& opted = *opted_ring;
   ConfigureScope(opted, false, true, 52);

@@ -771,13 +771,42 @@ async fn every_entry_has_an_absolute_url_that_claims_no_more_than_was_recorded()
     store.event(4, "request_started", 0, b"GET ", data);
     store.event(5, "request_completed", 0, b"", json!({}));
     // A target with a port and no scheme, and one with both.
+    let target = |scheme: u8, port: u16, text: &[u8]| {
+        let mut target = vec![0u8; 128];
+        (target[0], target[2], target[4], target[8]) = (2, 128, text.len() as u8, scheme);
+        target[10..12].copy_from_slice(&port.to_le_bytes());
+        target[12..12 + text.len()].copy_from_slice(text);
+        target
+    };
     for (request, scheme, port) in [(6, 0u8, 8080u16), (7, 2, 0)] {
         let start = store.event(request, "request_started", 0, b"GET four.test", json!({}));
-        let mut target = vec![0u8; 128];
-        (target[0], target[2], target[4], target[8]) = (2, 128, 6, scheme);
-        target[10..12].copy_from_slice(&port.to_le_bytes());
-        target[12..18].copy_from_slice(b"/a?b=1");
+        let target = target(scheme, port, b"/a?b=1");
         store.event(request, "request_target", start, &target, json!({}));
+    }
+    // Schemes that are not the web's: with a class of their own, spelled out in
+    // the record, and one that an earlier browser did not name.
+    for (request, kind, class, named, text) in [
+        (8, "request_initiated", 16, "GET settings", "/x"),
+        (9, "request_initiated", 15, "GET myapp:", "open"),
+        (10, "request_initiated", 15, "GET ", "open"),
+        (11, "request_started", 15, "GET ftp://files.test", "/x"),
+        (12, "request_started", 15, "GET myapp:", "open"),
+        (13, "request_started", 15, "GET ", "open"),
+    ] {
+        let set = json!({"scheme_class": class});
+        let start = store.event(request, kind, 0, named.as_bytes(), set);
+        let target = target(0, 0, text.as_bytes());
+        store.event(request, "request_target", start, &target, json!({}));
+    }
+    // Where a redirect went that nothing followed.
+    for (request, named) in [(14, b"GET myapp:".as_slice()), (15, b"GET ")] {
+        let set = json!({"scheme_class": 1});
+        let start = store.event(request, "request_started", 0, b"GET one.test", set);
+        let set = json!({"status_code": 302});
+        let hop = store.event(request, "request_redirected", start, named, set);
+        store.event(request, "request_target", hop, &target(0, 0, b"open"), json!({}));
+        let end = b"failed; redirect_not_followed";
+        store.event(request, "request_failed", hop, end, json!({"error_code": -3}));
     }
     store.write(&server);
     let log = archive(&server, "").await;
@@ -822,8 +851,18 @@ async fn every_entry_has_an_absolute_url_that_claims_no_more_than_was_recorded()
                 vec!["scheme_unknown"]
             ),
             ("https://four.test/a?b=1", "", vec![]),
+            ("chrome://settings/x", "", vec![]),
+            ("myapp:open", "", vec![]),
+            ("unknown:open", unknown, vec!["scheme_unknown"]),
+            ("ftp://files.test/x", "", vec![]),
+            ("myapp:open", "", vec![]),
+            ("unknown:open", unknown, vec!["scheme_unknown"]),
+            ("http://one.test", both, vec!["host_only"]),
+            ("http://one.test", both, vec!["host_only", "scheme_unknown"]),
         ]
     );
+    let sent_to = |entry: usize| log["entries"][entry]["response"]["redirectURL"].clone();
+    assert_eq!([sent_to(14), sent_to(15)], ["myapp:open", "unknown:open"]);
     let redirect = &log["entries"][0]["response"];
     assert_eq!(redirect["redirectURL"], "unknown://two.test");
     // The backend map does not take the URL of a bare host for the path `/`.

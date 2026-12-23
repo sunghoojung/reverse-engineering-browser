@@ -2275,7 +2275,7 @@ transfer ends as HTTP ends one is whole.
   false. The URL is absolute all the same, since a strict HAR reader refuses the
   whole archive over one that is not: it is what was recorded and nothing more,
   such as `https://example.test`, with `unknown:` for a scheme that was not
-  recorded, and `request.comment` says what it lacks.
+  recorded or not named, and `request.comment` says what it lacks.
 - `httpVersion` is the protocol the final response negotiated, in the form
   HAR 1.2 shows and Firefox writes: `HTTP/1.1`, `HTTP/2` for `h2` or `HTTP/3`
   for `h3`. Readers do not know the captured tokens: ZAP drops an `h2` entry and

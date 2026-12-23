@@ -101,7 +101,7 @@ pub(super) fn redirects(store: &mut Store) {
     chain(4, "GET", "/settings", &|chain| {
         chain.push(
             "request_redirected",
-            b"GET settings",
+            b"GET chrome://settings",
             json!({"status_code": 303}),
         );
         chain.fail(b"failed; redirect_not_followed", -311);
@@ -127,6 +127,16 @@ pub(super) fn redirects(store: &mut Store) {
         to(chain, b"/kept", 302);
         chain.fail(b"failed; redirect_not_followed", -2);
     });
+    // A target without a host is its scheme, which an earlier browser left out.
+    for (at, payload) in [(9, b"GET myapp:".as_slice()), (10, b"GET ")] {
+        chain(at, "GET", "/hostless", &|chain| {
+            let hop = json!({"status_code": 302});
+            let parent = chain.push("request_redirected", payload, hop);
+            let target = fixtures::target(0, 0, b"open?a=1", 8);
+            chain.push("request_target", &target, json!({"parent_event_id": parent}));
+            chain.fail(b"failed; redirect_not_followed", -3);
+        });
+    }
     // Another did, for the same request of a page.
     let page = json!({"initiator_process_id": 41, "initiator_request_id": 1360, "tab_id": 18,
         "browser_context_id_high": "5", "browser_context_id_low": "6"});
@@ -143,6 +153,16 @@ pub(super) fn redirects(store: &mut Store) {
         set(json!({"error_code": -3})),
     );
     store.push(7, 1361, "request_started", b"GET c.test", set(kind));
+    // Starts of a scheme without a class of its own: a host, none, and one that
+    // an earlier browser did not name.
+    for (request, payload) in [
+        (1362, b"GET ftp://files.test".as_slice()),
+        (1363, b"GET myapp:"),
+        (1364, b"GET "),
+    ] {
+        let extra = json!({"scheme_class": 15, "tab_id": 18});
+        store.push(7, request, "request_started", payload, extra);
+    }
 }
 
 #[test]
@@ -209,7 +229,7 @@ fn a_redirect_not_followed_shows_the_request_that_was_made() {
             true,
             -311,
             "redirected",
-            "settings"
+            "chrome://settings"
         ],
         [
             "GET",
@@ -249,6 +269,24 @@ fn a_redirect_not_followed_shows_the_request_that_was_made() {
         ],
         [
             "GET",
+            "http://a.test/hostless",
+            302,
+            false,
+            -3,
+            "redirected",
+            "myapp:open?a=1"
+        ],
+        [
+            "GET",
+            "http://a.test/hostless",
+            302,
+            false,
+            -3,
+            "redirected",
+            "unknown:open?a=1"
+        ],
+        [
+            "GET",
             "c.test",
             "incomplete",
             false,
@@ -256,6 +294,9 @@ fn a_redirect_not_followed_shows_the_request_that_was_made() {
             "interrupted",
             null
         ],
+        ["GET", "ftp://files.test", "pending", false, 0, "pending", null],
+        ["GET", "myapp:", "pending", false, 0, "pending", null],
+        ["GET", "other:", "pending", false, 0, "pending", null],
     ]);
     assert_eq!(json!(rows), expected);
     // Null says that the chain did not stop at a redirect; one the network
@@ -269,6 +310,7 @@ fn a_redirect_not_followed_shows_the_request_that_was_made() {
     assert_eq!(found(&mut index, "q=a.test/manual"), 1);
     assert_eq!(found(&mut index, "q=b.test/end"), 1);
     assert_eq!(found(&mut index, "q=method:post"), 1);
-    assert_eq!(found(&mut index, "q=status-code:302"), 4);
+    assert_eq!(found(&mut index, "q=ftp://files"), 1);
+    assert_eq!(found(&mut index, "q=status-code:302"), 6);
     assert_eq!(found(&mut index, "failed=1"), 5);
 }

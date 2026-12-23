@@ -770,11 +770,12 @@ class Session final {
     }
     // The owner learns from the listing whether this browser session permits
     // document-start scripts at all, so it never sends operation 4 to a browser
-    // that would reject it and retire a working session.
-    answer.flags = static_cast<std::uint16_t>((truncated ? kNativeConsoleTruncated : 0) |
-                                              (NativeConsoleDocumentStartRegistry::IsPermitted()
-                                                   ? kNativeConsoleDocumentStartSupported
-                                                   : 0));
+    // that would reject it and retire a working session. GiveUp() is what the
+    // third flag promises.
+    answer.flags = static_cast<std::uint16_t>(
+        kNativeConsoleStopAnswered | (truncated ? kNativeConsoleTruncated : 0) |
+        (NativeConsoleDocumentStartRegistry::IsPermitted() ? kNativeConsoleDocumentStartSupported
+                                                           : 0));
     reply->Finish(std::move(answer));
   }
 

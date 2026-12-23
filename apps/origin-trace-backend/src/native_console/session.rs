@@ -69,6 +69,10 @@ pub(super) struct Session {
     // older browser leaves it clear, so operation 4 is never sent to a browser
     // that would reject it and retire this working session.
     pub(super) document_start: bool,
+    // The browser says on its target listing that it answers a Stop itself for
+    // a page that does not. One from before 2026-12-23 ends the connection
+    // instead, for the rest of the capture, so it gets no Stop of ours.
+    pub(super) stop_answered: bool,
     // The browser may hold an armed set. Raised before an arm is sent, because
     // an ambiguous failure can still have armed it, and lowered only by a
     // browser reply that lists no script. A live binding outlives each Console
@@ -222,9 +226,10 @@ impl Session {
     }
     // Reads and drops the answer still owed for an earlier request. Until it
     // came nothing else is sent, since the browser takes one request at a time.
-    // A page's command is stopped after the first wait, so a page that never
-    // answers cannot hold the Console; and a browser that owes an answer for
-    // LATE_LIMIT is not waited for any more.
+    // A page's command is stopped after the first wait, where the browser
+    // answers that Stop whatever the page does, so a page that never answers
+    // cannot hold the Console; and a browser that owes an answer for LATE_LIMIT
+    // is not waited for any more.
     async fn settle_late(&mut self) -> Result<()> {
         let Some(mut late) = self.late.take() else {
             return Ok(());
@@ -234,7 +239,7 @@ impl Session {
             if late.since.elapsed() >= LATE_LIMIT {
                 return Err(gave_up());
             }
-            if late.operation == 3 && !late.stopped {
+            if late.operation == 3 && !late.stopped && self.stop_answered {
                 write_stop(&mut *self.input.lock().await, late.request).await?;
                 late.stopped = true;
             }
@@ -245,14 +250,15 @@ impl Session {
         let parsed = ResponseHeader::parse(&head, late.request, late.operation)?;
         let payload = read_moving(&mut self.output, parsed.bytes).await?;
         let value = parsed.value(&payload, &self.id)?;
-        self.learn(late.operation, &value);
+        self.learn(late.operation, &parsed, &value);
         self.poisoned = false;
         Ok(())
     }
     // What any answer of the browser says about this connection.
-    fn learn(&mut self, operation: u16, answer: &Value) {
+    fn learn(&mut self, operation: u16, header: &ResponseHeader, answer: &Value) {
         if operation == 1 {
-            self.document_start = answer["document_start_supported"] == json!(true);
+            self.document_start = header.document_start;
+            self.stop_answered = header.stop_answered;
         }
         // Every document-start reply, including a refusal, lists what is armed.
         if operation == 4
@@ -318,7 +324,7 @@ impl Session {
             if parsed.kind == 11 {
                 value["request_id"] = json!(id.to_string());
             }
-            Ok(Some(value))
+            Ok(Some((parsed, value)))
         }
         .await
         .map_err(|mut e: Error| {
@@ -336,7 +342,7 @@ impl Session {
             e
         })?;
         self.poisoned = false;
-        let Some(result) = result else {
+        let Some((header, result)) = result else {
             self.late = Some(Late {
                 request: id,
                 operation,
@@ -345,7 +351,7 @@ impl Session {
             });
             return Err(no_answer(operation));
         };
-        self.learn(operation, &result);
+        self.learn(operation, &header, &result);
         Ok(result)
     }
 }

@@ -72,6 +72,10 @@ def connect(path):
             time.sleep(0.02)
 
 
+# The flag of a listing whose browser answers a Stop for a page that does not.
+STOP_ANSWERED = 4
+
+
 def response(stream, request, kind, payload=b"", status=0, count=0, flags=0):
     stream.sendall(RESPONSE.pack(MAGIC, VERSION, status, request, kind, flags, count, len(payload), 0) + payload)
 

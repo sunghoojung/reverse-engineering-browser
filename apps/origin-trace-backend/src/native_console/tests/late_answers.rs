@@ -130,6 +130,31 @@ async fn a_command_a_page_does_not_answer_is_stopped_once() {
     console.stop().await;
 }
 
+/// A browser from before 2026-12-23 ends its Console connection, which it makes
+/// once, over a Stop that the page does not answer. So it gets none, and its
+/// answer is waited for.
+#[tokio::test]
+async fn an_older_browser_is_waited_for_and_sent_no_stop() {
+    let (console, directory) = live_fixture().await;
+    std::fs::write(directory.path().join("older-browser"), "").unwrap();
+    console.state().await;
+    let identity = connect_fixture(&console, "22").await;
+    console.action(&evaluate(&identity)).await.unwrap();
+    std::fs::write(directory.path().join("silent-page"), "").unwrap();
+    let stop = json!({"action":"stop","session_id":identity});
+    assert_eq!(console.action(&stop).await.unwrap_err().status, 408);
+    for _ in 0..2 {
+        let state = console.state().await;
+        assert_eq!(state["binding_state"], "connected", "{state}");
+        assert_eq!(state["busy"], true, "{state}");
+    }
+    assert_eq!(sent(&directory, 5), 0, "it would end the connection");
+    std::fs::remove_file(directory.path().join("silent-page")).unwrap();
+    console.action(&stop).await.unwrap();
+    assert_eq!(console.state().await["binding_state"], "ready");
+    console.stop().await;
+}
+
 /// An answer that never comes ends the binding with a reason, not another wait.
 #[tokio::test]
 async fn an_answer_owed_past_the_limit_ends_the_binding() {

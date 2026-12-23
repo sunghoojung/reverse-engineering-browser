@@ -156,6 +156,7 @@ pub(super) struct ResponseHeader {
     pub(super) kind: u16,
     pub(super) truncated: bool,
     pub(super) document_start: bool,
+    pub(super) stop_answered: bool,
     pub(super) count: usize,
     pub(super) bytes: usize,
 }
@@ -169,6 +170,7 @@ impl ResponseHeader {
             kind: u16_at(16),
             truncated: flags & 1 != 0,
             document_start: flags & 2 != 0,
+            stop_answered: flags & 4 != 0,
             count: u32_at(20) as usize,
             bytes: u32_at(24) as usize,
         };
@@ -182,8 +184,8 @@ impl ResponseHeader {
             || (parsed.kind == 12 && operation != 4)
             || (operation == 3 && parsed.status == 0 && parsed.kind != 11)
             || (operation == 4 && parsed.status == 0 && parsed.kind != 12)
-            || flags > 3
-            // Both flags describe a listing, so a command reply can never
+            || flags > 7
+            // The flags describe a listing, so a command reply can never
             // smuggle in a claim that this browser supports the experiment,
             // and nothing else is ever cut to fit a record.
             || (flags != 0 && parsed.kind != 10)

@@ -60,7 +60,10 @@ UID check and operations 1 to 5 keep their meanings.
 - **Flags.** Response flags are allowed only on a target listing. Flag 1 means
   a listed document did not describe itself in time, so the listing is
   partial; a browser since 2026-12-23 asks no document and never sets it. Flag 2
-  is v3's document-start support. Nothing else is ever cut to
+  is v3's document-start support. Flag 4 is set since 2026-12-23: this browser
+  [answers a Stop](native-console-v2.md#running-and-stopping-a-command) for a page
+  that does not. A helper or backend from before refuses a listing with it, as
+  it does every flag it does not know. Nothing else is ever cut to
   fit a record, so any other response with a flag is malformed.
 - **Pages.** A reply that drains a queue, a message `poll`, a `traffic` read or
   a document-start `state`, carries at least one record and stops adding them

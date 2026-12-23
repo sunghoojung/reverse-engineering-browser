@@ -140,6 +140,7 @@ impl BridgeProcess {
             native_targets: BTreeSet::new(),
             accessed_targets: BTreeSet::new(),
             document_start: false,
+            stop_answered: false,
             document_start_armed: false,
             watch: None,
             kept: None,

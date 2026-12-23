@@ -207,15 +207,18 @@ dialog open or while one of its scripts keeps running. A request that was sent
 whole and has no byte of an answer at its deadline is therefore owed: the state
 says `busy`, with the last known documents and, for a dialog, `dialog`; every
 action that needs the browser answers 408 (`dialog_open` for a page's dialog,
-otherwise `timeout`, or `command_outcome_unknown` for one that was sent, such as
-a Stop) and sends nothing; and the next request first reads the owed answer,
+otherwise `timeout`, or `command_outcome_unknown` for one that was sent, such
+as a Stop) and sends nothing; and the next request first reads the owed answer,
 checks it against its own request and drops it. When a runtime command's answer
 is still owed at that next request, the backend sends its Stop, once, and goes
-on waiting. An answer owed for five minutes ends the binding, `lost` with that
-reason, because no browser that works takes that long to answer a Stop. Until
-then the binding is `ready` or `connected`, and nothing is ever sent twice. A
-connection has no lifetime of its own: an idle binding stays bound until one of
-these or the end of the capture.
+on waiting. It does so only where the listing says that the browser answers a
+Stop whatever the page does (flag 4): a browser from before 2026-12-23 ends its
+one Console connection over a Stop its page does not answer, so its answer is
+waited for as it is. An answer owed for five minutes ends the binding, `lost`
+with that reason, because no browser that works takes that long to answer a
+Stop. Until then the binding is `ready` or `connected`, and nothing is ever
+sent twice. A connection has no lifetime of its own: an idle binding stays
+bound until one of these or the end of the capture.
 
 The `binding` file is the launcher's one-time handshake record and stays with
 the capture's files; the helper removes its socket as soon as the browser
@@ -237,6 +240,8 @@ A target is a 24-byte header followed by its origin, label and URL bytes, as
 [v4](native-console-v4.md#wire) lays out. Target flag 2 is top frame, and
 reserved fields remain zero. Response flags appear only on a listing: flag 1
 means the listing is partial, which only a browser from before 2026-12-23 sends.
+Flag 4, on every listing since then, means that the browser answers a Stop itself
+for a page that does not, and that the connection goes on.
 
 Runtime commands are evaluate, inspect, complete, poll, await, cancel, release,
 store, clear, last, source, listeners, monitor, unmonitor, traffic, watch and

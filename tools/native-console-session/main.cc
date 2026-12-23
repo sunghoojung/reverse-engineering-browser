@@ -308,7 +308,8 @@ void ListingAsksNoPage(Browser& browser) {
   });
   const Answer listing = browser.List();
   Check(listing.targets.size() == 2, "every page of the browser in the listing");
-  Check(listing.header.flags == 0, "a listing that is whole");
+  Check(listing.header.flags == reb::kNativeConsoleStopAnswered,
+        "a listing that is whole and says that a Stop is always answered");
   browser.Do([] { World::Get().renderer_blocked = false; });
   browser.Eventually([&] { return browser.top->agent->asked == 0; }, "a page that was not asked");
   CheckGoesOn(browser);

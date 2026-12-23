@@ -96,8 +96,13 @@ inline constexpr std::uint16_t kNativeConsoleTruncated = 1;
 // with the document-start switch. An older browser leaves it clear, so the owner
 // refuses to send operation 4 instead of breaking a working v2 session.
 inline constexpr std::uint16_t kNativeConsoleDocumentStartSupported = 2;
+// Set on every target listing since 2026-12-23: this browser answers a Stop
+// itself for a page that does not, and the session goes on. An older browser
+// leaves it clear and ends the session over such a Stop, so the owner sends it
+// none that nobody asked for.
+inline constexpr std::uint16_t kNativeConsoleStopAnswered = 4;
 inline constexpr std::uint16_t kNativeConsoleResponseFlags =
-    kNativeConsoleTruncated | kNativeConsoleDocumentStartSupported;
+    kNativeConsoleTruncated | kNativeConsoleDocumentStartSupported | kNativeConsoleStopAnswered;
 
 // Same-machine, little-endian records. No pointers or padding-dependent
 // payloads, and a payload is stored only as its bytes arrive, never allocated
@@ -195,7 +200,7 @@ inline constexpr std::uint16_t kNativeConsoleTargetTopFrame = 2;
       (response.flags & ~kNativeConsoleResponseFlags) != 0) {
     return false;
   }
-  // Both flags describe a listing. Nothing else is ever cut to fit a record.
+  // Every flag describes a listing. Nothing else is ever cut to fit a record.
   if (response.flags != 0 && response.type != NativeConsoleType::kTargets) {
     return false;
   }

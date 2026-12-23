@@ -294,6 +294,8 @@ async function sourceHistoryFixture(kind = 'artifact') {
     sourceFactsPanel:{original:()=>undefined,sync:noop,cancel:noop},float32Panel:{cancel:noop},evidenceWorkspace:{setVisible:noop,sync:noop},
     renderDebugger:noop,renderSourceTree:noop,renderSourcePane:noop,renderSourceTabs:noop,renderSourceFacts:noop,renderDeobfuscationReport:noop,
     renderTools:noop,refreshDecoderEngine:noop,formatByteSize:String,applySourceSearch:noop,
+    // Sources names no main control, and this check opens no other screen by a link.
+    screenMainControls:{},
     appendSourceSyntax(node,tokens){node.textContent=tokens.map(token=>token.text).join('');},
     fetch:async(url,options)=>{reads.push({url,signal:options.signal});if(url.startsWith('/api/artifacts?'))return Response.json({count:1,artifacts:[Object.fromEntries(sourceFactsUI.sourceFactsFields.filter(key=>Object.hasOwn(artifact,key)).map(key=>[key,artifact[key]]))]});return held.promise;},
     productionFunctions:[...ownershipFunctionNames.filter(name=>!['renderSourceTabs','renderDeobfuscationReport'].includes(name)), 'renderSources','showScreen','focusScreen','loadWasmInspection'],

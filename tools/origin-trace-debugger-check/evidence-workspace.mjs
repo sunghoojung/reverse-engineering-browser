@@ -310,7 +310,9 @@ n['evidence-package-toggle'].click();n['evidence-compare-toggle'].click();hostRe
 let hideResponse;hostReply=()=>new Promise(resolve=>{hideResponse=resolve;});const hidePending=hostHandle().controller.compare();while(!hideResponse)await new Promise(resolve=>setTimeout(resolve,0));hc.panel.setVisible(false);assert.equal(await hidePending,false);hideResponse(Response.json(comparisonResult));await new Promise(resolve=>setTimeout(resolve,0));hc.panel.setVisible(true);assert.equal(n['evidence-comparison-section'].hidden,true);assert.equal(hostHandle().controller.model.files[1],hostInputs[1].files[0]);assert.equal(hostCalls.length,beforeHostFile+1);
 assert.deepEqual(Object.keys(hc.panel.snapshot()).sort(),['packages','page','pane','requestKey','selectedKey'],'Navigation stores bounded view metadata, never comparison files or result objects');
 n['evidence-compare-toggle'].click();const disposedHost=hostHandle();hc.panel.disposeComparison();assert.equal(hostHandle(),undefined);n['evidence-compare-toggle'].click();const replacementHost=hostHandle();assert.notEqual(replacementHost,disposedHost);assert.equal(replacementHost.controller.model.files[0],null);disposedHost.dispose();assert.equal(hostHandle(),replacementHost);assert(n['evidence-comparison-panel'].children.length>0);hc.panel.disposeComparison();
-const storedComparison=observationPanelFixture(false,{protocol:'reb:',fetcher:()=>{throw new Error('Stored-native comparison must not dispatch');}});storedComparison.nodes['evidence-package-toggle'].click();storedComparison.nodes['evidence-compare-toggle'].click();assert.equal(storedComparison.nodes['evidence-comparison-panel'].rebEvidenceComparison,undefined);assert.match(storedComparison.nodes['evidence-comparison-unavailable'].textContent,/unavailable in stored-evidence native mode/);
+// The stored window compares packages like a live page; only a page opened from a file has no backend for it.
+const storedComparison=observationPanelFixture(false,{protocol:'reb:'});storedComparison.nodes['evidence-package-toggle'].click();storedComparison.nodes['evidence-compare-toggle'].click();assert(storedComparison.nodes['evidence-comparison-panel'].rebEvidenceComparison);assert.equal(storedComparison.nodes['evidence-comparison-unavailable'].hidden,true);storedComparison.panel.disposeComparison();
+const fileComparison=observationPanelFixture(false,{protocol:'file:',fetcher:()=>{throw new Error('A page with no backend must not dispatch');}});fileComparison.nodes['evidence-package-toggle'].click();fileComparison.nodes['evidence-compare-toggle'].click();assert.equal(fileComparison.nodes['evidence-comparison-panel'].rebEvidenceComparison,undefined);assert.match(fileComparison.nodes['evidence-comparison-unavailable'].textContent,/needs a backend/);
 // Unlike directly emitting on the section, a physical key begins at the current
 // focus owner. Native disabled buttons lose focus before Escape can bubble.
 for(const action of ['compare','previous','next']) {
@@ -444,13 +446,13 @@ for(const phase of ['service','file']){
   assert.equal(screen,'evidence');assert.equal(state.selectedRequestId,request.id);assert.equal(fixture.panel.snapshot().selectedKey,'7:42:102');assert.equal(nodes['evidence-search'].value,'newer filter');assert.equal(nodes['evidence-scope'].value,'all');assert.equal(owner.activeElement,nodes['evidence-compare-toggle']);assert.equal(nodes['evidence-rows'].scrollTop,55);assert.equal(nodes['evidence-inspector'].scrollTop,81);assert.equal(nodes['evidence-package-mode'].scrollTop,27);
   assert.equal(nodes['evidence-comparison-section'].hidden,true);assert(handle.controller.model.files.every((f,i)=>f===files[i]));assert.equal(handle.controller.model.result,phase==='file'?null:previous);assert.equal(requests,phase==='file'?1:2);
   const calls=requests;fixture.panel.showComparison(true);assert.equal(requests,calls);assert.equal(nodes['evidence-comparison-panel'].rebEvidenceComparison,handle);fixture.panel.showComparison(false);fixture.panel.showPackages(false);assert.equal(fixture.panel.snapshot().selectedKey,'7:42:102');assert.equal(nodes['evidence-search'].value,'newer filter');assert.equal(nodes['evidence-rows'].scrollTop,55);
-  // The actual workspace arrow consumes shared Back; returning to that saved
+  // The history bar's Back leaves Evidence; returning to that saved
   // Evidence stop must use Forward, not a second Back on an empty back stack.
   const trafficRoot={id:'screen-traffic',dataset:{},contains:()=>false,querySelectorAll:()=>[],querySelector:()=>null};
   const sourceRoot={...trafficRoot,id:'screen-sources'},originalQuery=document.querySelector;
   document.querySelector=selector=>selector==='#screen-traffic'?trafficRoot:selector==='#screen-sources'?sourceRoot:selector==='#console-experiment-traffic'?{dataset:{}}:originalQuery(selector);
   sandbox.fieldSets={body:[]};sandbox.renderInspector=()=>{};state.fieldTab='body';
-  let historyState,workspaceClick,fallbacks=0;
+  let historyState;
   const history=nav.history({snapshot:nav.snapshot,restore:nav.restore,changed:value=>{historyState=value;}});
   const flush=async()=>{await Promise.resolve();for(const callback of raf.splice(0))callback();};
   screen='traffic';fixture.panel.setVisible(false);history.record();
@@ -460,11 +462,8 @@ for(const phase of ['service','file']){
   fixture.panel.showPackages(true);fixture.panel.showComparison(true);release=null;
   const leaving=handle.controller.compare();while(!release)await new Promise(resolve=>setTimeout(resolve,0));
   const ownedFiles=[...handle.controller.model.files],beforeLeave=requests;
-  const arrow={dataset:{screen:'traffic'},classList:{contains:name=>name==='back-button'},addEventListener:(name,callback)=>{assert.equal(name,'click');workspaceClick=callback;}};
-  const workspaceHandler=appSection("      document.querySelectorAll('[data-screen]').forEach(",'      bindFingerprintingControls();');
-  runInNewContext(workspaceHandler,{document:{querySelectorAll:()=>[arrow]},investigationNavigation:history,showScreen:()=>{fallbacks++;}});
-  owner.activeElement=arrow;await workspaceClick();await flush();
-  assert.equal(await leaving,false);assert.equal(screen,'traffic');assert.equal(fallbacks,0,'The arrow must use shared history rather than create a new navigation branch');
+  owner.activeElement=back;assert(history.back());await flush();
+  assert.equal(await leaving,false);assert.equal(screen,'traffic');
   assert.equal(historyState.back,null);assert.equal(historyState.forward.screen,'evidence');
   assert.equal(history.back(),false,'The old second-Back driver action cannot return to Evidence');assert.equal(screen,'traffic');
   release(phase==='file'?packageGoldenBytes.buffer:Response.json(comparisonResult));await new Promise(resolve=>setTimeout(resolve,0));
@@ -475,7 +474,7 @@ for(const phase of ['service','file']){
   assert(handle.controller.model.files.every((file,index)=>file===ownedFiles[index]));
   assert.equal(handle.controller.model.busy,false);assert.equal(nodes['evidence-comparison-section'].hidden,true);assert.equal(requests,beforeLeave,'Forward must not replay the cancelled comparison');
   assert.equal(nodes['evidence-search'].value,'newer filter');assert.equal(nodes['evidence-scope'].value,'all');
-  assert.equal(owner.activeElement,back,'The workspace arrow has no stable selector; its return must retain the guarded shared fallback focus');
+  assert.equal(owner.activeElement,back,'Leaving by the bar keeps the guarded shared fallback focus on return');
   assert.equal(nodes['evidence-rows'].scrollTop,55);assert.equal(nodes['evidence-inspector'].scrollTop,81);
   fixture.panel.showComparison(true);assert.equal(owner.activeElement,nodes['evidence-comparison-panel'].querySelector('[data-comparison-side="0"]'));assert.equal(requests,beforeLeave);
   fixture.panel.disposeComparison();

@@ -261,7 +261,11 @@
     box.style.left = `${Math.round(left)}px`;
     box.style.top = `${Math.round(Math.max(margin, top))}px`;
     box.dataset.side = side;
+    markMore(box);
   }
+  // A box taller than its room says that it goes on: without it a panel cut
+  // between two rows reads as its end, since the scroll bar is often hidden.
+  const markMore = box => box.toggleAttribute?.('data-more', box.scrollHeight - box.scrollTop - box.clientHeight > 4);
 
   async function copyText(text, element, confirmation) {
     try {
@@ -466,20 +470,36 @@
     if (spec.breakdown) {
       if (spec.breakdown.detail) parts.push(node('p', 'ev-panel-lede', spec.breakdown.detail));
       if (spec.breakdown.reasons?.length) parts.push(reasonList(spec.breakdown.reasons));
-      if (spec.breakdown.rows?.length) {
-        const list = node('ul', 'ev-panel-rows');
-        for (const row of spec.breakdown.rows) {
-          const item = node('li', 'ev-panel-row');
-          if (row.tone) item.dataset.tone = row.tone;
-          const line = node('div', 'ev-panel-line');
-          line.append(node('span', 'ev-panel-label', row.label));
-          if (row.count !== undefined) line.append(node('span', 'ev-panel-count', countText(row.count, row.atLeast)));
-          item.append(line);
-          if (row.detail) item.append(node('p', 'ev-panel-detail', row.detail));
-          if (row.reasons?.length) item.append(reasonList(row.reasons));
-          list.append(item);
+      // Rows that name a group start a list of their own under its name.
+      let list = null, group;
+      for (const row of spec.breakdown.rows ?? []) {
+        if (!list || row.group !== group) {
+          group = row.group;
+          list = node('ul', 'ev-panel-rows');
+          if (group) {
+            list.setAttribute('aria-label', group);
+            parts.push(node('p', 'ev-panel-group', group));
+          }
+          parts.push(list);
         }
-        parts.push(list);
+        const item = node('li', 'ev-panel-row');
+        if (row.tone) item.dataset.tone = row.tone;
+        const line = node('div', 'ev-panel-line');
+        const label = node('span', 'ev-panel-label', row.raw ? null : row.label);
+        line.append(label);
+        if (row.count !== undefined) line.append(node('span', 'ev-panel-count', `${countText(row.count, row.atLeast)}${row.times ? ` ${nounFor(row.count, 'time')}` : ''}`));
+        item.append(line);
+        if (row.raw) {
+          // The raw name is a tooltip on the label, and a click copies it.
+          const name = node('button', 'ev-panel-name', row.label);
+          name.type = 'button';
+          label.append(name);
+          describe(name, `${row.raw.text} Click to copy ${row.raw.copy.replaceAll('\n', ', ')}.`, item);
+          name.addEventListener('click', () => copyText(row.raw.copy, name, `Copied ${row.raw.copy.replaceAll('\n', ', ')}`));
+        }
+        if (row.detail) item.append(node('p', 'ev-panel-detail', row.detail));
+        if (row.reasons?.length) item.append(reasonList(row.reasons));
+        list.append(item);
       }
     } else {
       const list = node('dl', 'ev-panel-facts');
@@ -551,6 +571,7 @@
         button.append(chevron);
         panel = node('div', 'ev-panel');
         panel.setAttribute('role', 'group');
+        panel.addEventListener('scroll', () => markMore(panel));
         element.append(panel);
         control = disclosure(button, panel, {prefer: spec.prefer ?? 'below', render: renderOpen});
       }

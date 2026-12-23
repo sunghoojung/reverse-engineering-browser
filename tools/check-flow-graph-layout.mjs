@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Flow graph layout engine (flow_graph_layout.js), offline: drawing invariants
-// on seeded call graphs from empty to 20,000 cards. No rendered output is
-// claimed; the packaged-app gate draws the Graph pane.
+// on seeded call graphs from empty to 20,000 cards, and where the view opens
+// on them (flowGraphPlaces). No rendered output is claimed; the packaged-app
+// gate draws the Graph pane.
 //
 // The scripts run in this realm, as the page and the worker load them: in a
 // separate vm context every global lookup (Math, Array) goes through the
@@ -12,12 +13,13 @@ import {readFile} from 'node:fs/promises';
 import {performance} from 'node:perf_hooks';
 import {runInThisContext} from 'node:vm';
 
-for (const file of ['graph_layout_client.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js']) {
+for (const file of ['graph_layout_client.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js', 'flow_graph_viewport.js']) {
   const url = new URL(`../apps/research-ui/${file}`, import.meta.url);
   runInThisContext(await readFile(url, 'utf8'), {filename: url.pathname});
 }
 const engine = runInThisContext('flowGraphLayout');
 const {CURVE} = engine.ROUTE;
+const places = runInThisContext('flowGraphPlaces');
 
 /** A seeded call graph: realms of call trees with chains, fan-in, calls
  * that skip layers, recursion, cycles and calls between realms. */
@@ -247,6 +249,53 @@ const run = async (name, graph, metrics = {}) => {
     if (cards === 20000) assert(ms < 60000, `20,000 cards lay out in under a minute: ${Math.round(ms)} ms`);
   }
   console.log(`PASS flow graph layout: seeded sessions, every call routed between cards on lines of its own ${JSON.stringify(rows)}`);
+}
+
+{
+  // Where the view opens on a graph larger than the pane: on the pane sizes of
+  // the three windows, the most whole cards a view can hold, with none in part
+  // under the heading or the minimap.
+  const panes = [{w: 700, h: 270, top: 92, mini: {w: 126, h: 94}}, {w: 640, h: 390, top: 92, mini: null}, {w: 1060, h: 464, top: 68, mini: {w: 184, h: 122}}];
+  const rows = [], z = 0.92;
+  for (const [cards, realms, seed] of [[60, 3, 1], [800, 6, 2], [20000, 24, 4]]) {
+    const layout = await layOut(callGraph(cards, realms, seed));
+    for (const {w, h, top, mini} of panes) {
+      const name = `${cards} cards in ${w}x${h}`, area = {top, bottom: h - 8, left: 8, right: w - 8, mini};
+      const started = performance.now(), {densest, clear, look} = places(layout, area, {w, h, z}), at = densest(), ms = performance.now() - started;
+      const shown = look(at.x, at.y);
+      /** Where a card is drawn, counted here from the boxes alone. */
+      const drawn = (view, index) => ({left: (layout.x[index] - view.x) * z, top: (layout.y[index] - view.y) * z, right: (layout.x[index] + layout.w[index] - view.x) * z, bottom: (layout.y[index] + layout.h[index] - view.y) * z});
+      const whole = (view, index) => {
+        const card = drawn(view, index);
+        return card.left >= area.left && card.right <= area.right && card.top >= area.top && card.bottom <= area.bottom && !(mini && card.right > w - mini.w && card.bottom > h - mini.h);
+      };
+      const count = view => { let n = 0; for (let index = 0; index < cards; index += 1) n += whole(view, index) ? 1 : 0; return n; };
+      const covered = view => {
+        const list = [];
+        for (let index = 0; index < cards; index += 1) {
+          const card = drawn(view, index);
+          if (card.right <= 0 || card.left >= w || card.top >= h || card.bottom <= area.top - 10) continue;
+          if (card.top < area.top || (mini && card.right > w - mini.w && card.bottom > h - mini.h)) list.push(index);
+        }
+        return list;
+      };
+      assert(shown.whole > 0 && count(at) === shown.whole, `${name}: opens on ${count(at)} whole cards, counted as ${shown.whole}`);
+      assert.deepEqual(covered(at), [], `${name}: no card opens in part under the heading or the minimap`);
+      const first = layout.lanes[0], old = {x: first.x - 24, y: first.y - (area.top + 24) / z};
+      assert(count(at) >= count(old), `${name}: opens on at least the cards the top of the first band has, ${count(at)} against ${count(old)}`);
+      assert(ms < 2000, `${name}: the place is found in ${Math.round(ms)} ms`);
+      rows.push({cards, pane: `${w}x${h}`, whole: count(at), firstBand: count(old), ms: Math.round(ms)});
+      // A selected card stays whole while its view moves off covered ones.
+      for (const index of [0, Math.floor(cards / 3), cards - 1]) {
+        const middle = {x: layout.x[index] + layout.w[index] / 2 - (w - (mini?.w ?? 0)) / 2 / z, y: layout.y[index] + layout.h[index] / 2 - (area.top + area.bottom) / 2 / z};
+        const moved = clear(middle, [index]);
+        assert(whole(moved, index) || !whole(middle, index), `${name}: card ${index} stays whole`);
+        assert(covered(moved).length <= covered(middle).length, `${name}: moving for card ${index} covers no more cards`);
+      }
+    }
+  }
+  assert.equal(places({x: [0], y: [0], w: [4000], h: [40]}, {top: 60, bottom: 400, left: 8, right: 600, mini: null}, {w: 608, h: 408, z}).densest(), null, 'a card wider than the pane has no place it fits whole');
+  console.log(`PASS flow graph layout: a large graph opens on its densest part, clear of the heading and the minimap ${JSON.stringify(rows)}`);
 }
 
 console.log('PASS flow graph layout engine (offline; rendered acceptance is the packaged-app gate)');

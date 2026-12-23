@@ -2,6 +2,85 @@
  * (createFlowGraphPanel in flow_graph.js): the minimap, and where the view
  * starts, fits, zooms and centres. `panel` is the view's shared state (see
  * flow_graph.js). */
+
+/** Judges where a view of `size` (its width and height in pixels, and its
+ * zoom) may sit on `layout`. `area` is the part of it a card can be shown in
+ * (freeArea): below the heading, and clear of the minimap in its corner. Two
+ * answers: `densest()`, the view with the most whole cards, null when none
+ * fits whole; and `clear(view, cards)`, the one near `view` that keeps `cards`
+ * whole and cuts the fewest others. Cards the heading or the minimap covers in
+ * part count against a view far more than cards cut at an edge, where a graph
+ * goes on. */
+function flowGraphPlaces(layout, area, {w, h, z}) {
+  const cards = [];
+  for (let index = 0; index < layout.x.length; index += 1) if (Number.isFinite(layout.x[index])) cards.push(index);
+  // Cards by the tiles they touch, each as large as the view: a view touches four.
+  const tileW = w / z, tileH = h / z, tiles = new Map(), seen = new Int32Array(layout.x.length);
+  const span = (from, to, tile) => [Math.floor(from / tile), Math.floor(to / tile)];
+  for (const index of cards) {
+    const [x0, x1] = span(layout.x[index], layout.x[index] + layout.w[index], tileW), [y0, y1] = span(layout.y[index], layout.y[index] + layout.h[index], tileH);
+    for (let x = x0; x <= x1; x += 1) for (let y = y0; y <= y1; y += 1) {
+      const key = `${x}:${y}`;
+      if (tiles.has(key)) tiles.get(key).push(index); else tiles.set(key, [index]);
+    }
+  }
+  const box = (index, x, y) => {
+    const left = (layout.x[index] - x) * z, top = (layout.y[index] - y) * z;
+    return {left, top, right: left + layout.w[index] * z, bottom: top + layout.h[index] * z};
+  };
+  const underMini = ({right, bottom}) => Boolean(area.mini) && right > w - area.mini.w - 6 && bottom > h - area.mini.h - 6;
+  const isWhole = card => card.top >= area.top && card.left >= area.left && card.right <= area.right && card.bottom <= area.bottom && !underMini(card);
+  let stamp = 0;
+  /** What a view at x, y shows: cards whole, covered in part, cut at an edge, and the bounds of the whole ones. */
+  const look = (x, y) => {
+    const place = {x, y, whole: 0, covered: 0, cut: 0, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity};
+    stamp += 1;
+    const [tx0, tx1] = span(x, x + tileW, tileW), [ty0, ty1] = span(y, y + tileH, tileH);
+    for (let tx = tx0; tx <= tx1; tx += 1) for (let ty = ty0; ty <= ty1; ty += 1) for (const index of tiles.get(`${tx}:${ty}`) ?? []) {
+      if (seen[index] === stamp) continue;
+      seen[index] = stamp;
+      const card = box(index, x, y);
+      // Off the view, or wholly behind the heading, which is opaque there.
+      if (card.right <= 0 || card.left >= w || card.top >= h || card.bottom <= area.top - 10) continue;
+      if (isWhole(card)) {
+        place.whole += 1;
+        place.x0 = Math.min(place.x0, card.left); place.x1 = Math.max(place.x1, card.right); place.y0 = Math.min(place.y0, card.top); place.y1 = Math.max(place.y1, card.bottom);
+      } else if (card.top < area.top || underMini(card)) place.covered += 1;
+      else place.cut += 1;
+    }
+    place.score = place.whole - 3 * place.covered - 0.5 * place.cut;
+    return place;
+  };
+  /** Every card is tried as the top left one, with and without room over it
+   * for its realm's label; the best place is centred as far as that shows no
+   * less, and of equal places the topmost wins. */
+  function densest() {
+    let best = null;
+    for (const index of [...cards].sort((a, b) => layout.y[a] - layout.y[b] || layout.x[a] - layout.x[b])) {
+      for (const over of [44, 14]) {
+        const place = look(layout.x[index] - (area.left + 16) / z, layout.y[index] - (area.top + over) / z);
+        if (place.whole && (!best || place.score > best.score)) best = place;
+      }
+    }
+    if (!best) return null;
+    const dx = (best.x0 + best.x1 - area.left - area.right) / 2 / z, dy = (best.y0 + best.y1 - area.top - area.bottom) / 2 / z;
+    const centred = [[dx, dy], [dx, dy / 2], [dx, 0], [dx / 2, 0], [0, dy]].map(([mx, my]) => look(best.x + mx, best.y + my)).find(place => place.score >= best.score) ?? best;
+    return {x: centred.x, y: centred.y};
+  }
+  function clear(view, keep) {
+    const step = 16 / z, reach = 12;
+    let best = null;
+    for (let i = -reach; i <= reach; i += 1) for (let j = -reach; j <= reach; j += 1) {
+      const x = view.x + i * step, y = view.y + j * step;
+      if ((i || j) && !keep.every(index => isWhole(box(index, x, y)))) continue;
+      const place = look(x, y), cost = 3 * place.covered + 0.5 * place.cut + Math.hypot(i, j) / 20;
+      if (!best || cost < best.cost) best = {x, y, cost};
+    }
+    return {x: best.x, y: best.y};
+  }
+  return {densest, clear, look};
+}
+
 function createFlowGraphViewport(panel) {
   const {host, canvas, heading, tools, minimap, miniCtx, requestDraw, drawerWidth} = panel;
   // Made by a later part, so looked up when called.
@@ -44,15 +123,19 @@ function createFlowGraphViewport(panel) {
       g.fillRect(ox + panel.layout.x[index] * scale, oy + panel.layout.y[index] * scale, Math.max(1.5, panel.layout.w[index] * scale), Math.max(1.5, panel.layout.h[index] * scale));
     }
   }
+  /** The minimap takes the graph's shape: a tall graph gets a tall column,
+   * like a disassembler's overview, a wide one a short strip. */
+  function miniSize() {
+    const shape = panel.layout.width / Math.max(1, panel.layout.height), maxW = Math.max(72, Math.min(170, panel.cssW * 0.16)), maxH = Math.max(80, Math.min(440, panel.cssH * 0.55, panel.cssH - topInset() - 40));
+    const w = Math.round(Math.max(72, Math.min(maxW, maxH * shape)));
+    return {w, h: Math.round(Math.max(60, Math.min(maxH, w / shape)))};
+  }
   function drawMinimap() {
     // The minimap is for a graph larger than the view.
     const inView = panel.view.x <= 0 && panel.view.y <= 0 && panel.view.x + panel.cssW / panel.view.z >= panel.layout.width && panel.view.y + panel.cssH / panel.view.z >= panel.layout.height;
     host.toggleAttribute('data-all-in-view', inView);
     if (!miniCtx || !miniShown() || inView) return;
-    // The minimap takes the graph's shape: a tall graph gets a tall column,
-    // like a disassembler's overview, a wide one a short strip.
-    const shape = panel.layout.width / Math.max(1, panel.layout.height), maxW = Math.max(72, Math.min(170, panel.cssW * 0.16)), maxH = Math.max(80, Math.min(440, panel.cssH * 0.55, panel.cssH - topInset() - 40));
-    const wantW = Math.round(Math.max(72, Math.min(maxW, maxH * shape))), wantH = Math.round(Math.max(60, Math.min(maxH, wantW / shape)));
+    const {w: wantW, h: wantH} = miniSize();
     if (minimap.style.width !== `${wantW}px`) minimap.style.width = `${wantW}px`;
     if (minimap.style.height !== `${wantH}px`) minimap.style.height = `${wantH}px`;
     const mw = minimap.clientWidth || wantW, mh = minimap.clientHeight || wantH;
@@ -150,36 +233,60 @@ function createFlowGraphViewport(panel) {
     const drawer = drawerWidth(), box = miniRect(), mini = box ? {w: box.w + 14, h: box.h + 14} : null;
     return {top: topInset(), bottom: panel.cssH - 8, left: 8, right: panel.cssW - drawer - 8, mini: drawer ? null : mini};
   }
-  /** First view: the whole graph when its rows stay legible; else reading
-   * size at the top of the first band, the full width in view when it fits,
-   * so a tall session reads from its top down like a CFG. A card the left
-   * edge would cut is shown whole. */
+  /** Puts the view somewhere for the reader, and keeps how: until the reader
+   * moves it or selects something else, a new size of the pane and a realm laid
+   * out again do the same again, since both would cut what it showed. */
+  let settled = null;
+  function settle(how) {
+    how();
+    requestDraw();
+    settled = {how, selected: panel.selected, view: {...panel.view}};
+  }
+  /** Does again what put the view where it still is; false once it has moved. */
+  function resettle() {
+    if (!settled || settled.selected !== panel.selected || ['x', 'y', 'z'].some(key => settled.view[key] !== panel.view[key])) return false;
+    settle(settled.how);
+    return true;
+  }
+  /** After another fold or layout the cards it named are others. */
+  const unsettle = () => { settled = null; };
+  /** The free area with the minimap as large as it will be drawn: before the
+   * first drawing it still has the size its style gives it. */
+  function openArea() {
+    host.removeAttribute('data-all-in-view');
+    const area = freeArea(), mini = area.mini && miniShown() && minimap.offsetWidth ? miniSize() : null;
+    return {...area, mini: mini && {w: mini.w + 14, h: mini.h + 14}};
+  }
+  const places = z => flowGraphPlaces(panel.layout, openArea(), {w: panel.cssW, h: panel.cssH, z});
+  /** First view: the whole graph when its rows stay legible, else its densest
+   * part at reading size, as wide as the graph when that fits. */
   function start() {
     if (!panel.layout || panel.cssW <= 1) { panel.needsStart = true; return; }
-    const whole = fitted();
-    if (whole.z >= FLOW_GRAPH_TEXT_ZOOM) { panel.view = whole; requestDraw(); return; }
-    const room = Math.max(120, panel.cssW - 32 - (miniShown() ? Math.max(72, Math.min(170, panel.cssW * 0.16)) + 14 : 0)), first = panel.layout.lanes[0];
-    panel.view.z = Math.min(1, room / panel.layout.width);
-    if (panel.view.z >= FLOW_GRAPH_START_ZOOM) panel.view.x = panel.layout.width / 2 - (16 + room / 2) / panel.view.z;
-    else {
-      panel.view.z = FLOW_GRAPH_START_ZOOM;
+    settle(() => {
+      const whole = fitted();
+      if (whole.z >= FLOW_GRAPH_TEXT_ZOOM) { panel.view = whole; return; }
+      const z = Math.max(FLOW_GRAPH_START_ZOOM, Math.min(1, (panel.cssW - 32 - (openArea().mini?.w ?? 0)) / panel.layout.width));
+      const at = places(z).densest();
+      if (at) { panel.view = {...at, z}; return; }
+      // No card fits whole: the top of the busiest one.
       let best = -1;
       panel.display.nodes.forEach((node, index) => {
-        if (node.context !== first?.key || panel.layout.layer[index] !== 0 || !Number.isFinite(panel.layout.x[index])) return;
-        if (best < 0 || (node.hits ?? 0) > (panel.display.nodes[best].hits ?? 0)) best = index;
+        if (Number.isFinite(panel.layout.x[index]) && (best < 0 || (node.hits ?? 0) > (panel.display.nodes[best].hits ?? 0))) best = index;
       });
-      const at = best >= 0 ? panel.layout.x[best] + panel.layout.w[best] / 2 : panel.layout.width / 2;
-      panel.view.x = Math.max(-16, Math.min(at - (16 + room / 2) / panel.view.z, panel.layout.width - panel.cssW / panel.view.z));
-    }
-    panel.view.y = (first ? first.y : 0) - (topInset() + 4) / panel.view.z;
-    const edge = panel.view.x + 8 / panel.view.z, bottom = panel.view.y + panel.cssH / panel.view.z;
-    let left = Infinity;
-    for (let index = 0; index < panel.display.nodes.length; index += 1) {
-      const x = panel.layout.x[index];
-      if (x < edge && x + panel.layout.w[index] > edge && panel.layout.y[index] < bottom && panel.layout.y[index] + panel.layout.h[index] > panel.view.y) left = Math.min(left, x);
-    }
-    if (left < Infinity) panel.view.x = left - 16 / panel.view.z;
-    requestDraw();
+      panel.view.z = z;
+      if (best >= 0) centerOn(best);
+    });
+  }
+  /** Shows the cards of a selection when they fit legibly, else the one that
+   * matters, moved off the middle where that uncovers its neighbours. */
+  function reveal(indexes, target) {
+    if (!panel.layout || panel.cssW <= 1) return;
+    settle(() => {
+      const fits = showCards(indexes);
+      if (!fits && target >= 0) centerOn(target);
+      const keep = fits ? indexes : target >= 0 ? [target] : [];
+      if (keep.length) Object.assign(panel.view, places(panel.view.z).clear(panel.view, keep));
+    });
   }
 
   function zoomAt(factor, cx = panel.cssW / 2, cy = panel.cssH / 2) {
@@ -225,5 +332,5 @@ function createFlowGraphViewport(panel) {
     return false;
   }
 
-  return {miniShown, miniRect, drawMinimap, topInset, fitted, openEdge, freeArea, start, zoomAt, centerOn, ensureVisible, showRealm, showCards};
+  return {miniShown, miniRect, drawMinimap, topInset, fitted, openEdge, freeArea, start, reveal, resettle, unsettle, zoomAt, centerOn, ensureVisible, showRealm, showCards};
 }

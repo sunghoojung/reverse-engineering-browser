@@ -1,6 +1,6 @@
 /* Header coverage of the loaded Traffic rows: why a hop has no final header
  * block or cookie list, records a full queue may have dropped, and the
- * footer's header gaps count and breakdown. Counts only; it reads no block. */
+ * footer's count of missing header sets and its breakdown. Counts only; it reads no block. */
 
 // Why a content session's hop has a provisional request block and no
 // `network` one ("Missing final blocks" in protocol/native-network-v3.md),
@@ -22,8 +22,9 @@ const TRAFFIC_MISSING_RECEIVED_REASONS = Object.freeze({
   record_dropped: 'A full queue dropped records while this request ran, so its response cookie list may have been reported and lost.',
   no_raw_response: 'The network stack reported what was sent for this hop but no response headers: no response arrived, or it arrived after the capture stopped tracking the request.'
 });
-const TRAFFIC_MISSING_LABELS = Object.freeze({download: 'download', service_worker: 'service worker',
-  from_cache: 'HTTP cache', failed: 'failed', not_reported: 'not reported', record_dropped: 'possibly dropped'});
+const TRAFFIC_MISSING_LABELS = Object.freeze({download: 'became a download', service_worker: 'answered by a service worker',
+  from_cache: 'answered by the HTTP cache', failed: 'failed first', not_reported: 'not reported by the browser',
+  record_dropped: 'a record may have been dropped'});
 
 // The records a gap says a full queue dropped, as the backend weighs them
 // (event_window.rs): a named reason (an identifier category of at most 32
@@ -144,42 +145,44 @@ function trafficHeaderCoverage(requests, events = typeof state === 'object' ? st
   return {notRetained, missing, unattributedBlocks, unattributedLists};
 }
 
-const TRAFFIC_NOT_RETAINED_LABELS = Object.freeze({not_captured_block_limit: 'size limit',
-  not_captured_artifact_unavailable: 'no artifact channel', not_captured_transfer_refused: 'queue refused',
-  not_captured_session_budget: 'older header budget', not_captured_url: 'no HTTP(S) URL or hop'});
+const TRAFFIC_NOT_RETAINED_LABELS = Object.freeze({not_captured_block_limit: 'too large',
+  not_captured_artifact_unavailable: 'file storage was off', not_captured_transfer_refused: 'the queue was full',
+  not_captured_session_budget: 'past the limit of an older browser', not_captured_url: 'no HTTP(S) address'});
 
-// "(reason)" for one reason, else "(n reason, m reason)": the footer stays short.
+// "reason" for one reason, else "n reason, m reason".
 function trafficReasonList(reasons, labels) {
   const label = reason => labels[reason] ?? reason.replaceAll('_', ' ');
-  return reasons.length === 1 ? `(${label(reasons[0][0])})`
-    : `(${reasons.map(([reason, value]) => `${value} ${label(reason)}`).join(', ')})`;
+  return reasons.length === 1 ? label(reasons[0][0])
+    : reasons.map(([reason, value]) => `${value} ${label(reason)}`).join(', ');
 }
 
-// What was not retained or joined, and why: one line each for the footer's
-// breakdown.
+// What was not kept or joined, and why: one line each for the footer's
+// breakdown, as {text, raw}, `raw` the recorded reason names for its tooltip.
 function trafficHeaderCoverageParts(coverage) {
   if (!coverage) return [];
   const parts = [];
-  for (const [kind, noun] of [['headers', 'header block'], ['cookies', 'cookie list']]) {
+  const add = (text, reasons) => parts.push({text, raw: reasons.map(([reason, value]) => `${reason} ×${value}`).join(', ')});
+  for (const [kind, noun] of [['headers', 'header set'], ['cookies', 'cookie list']]) {
     const reasons = [...coverage.notRetained].filter(([key]) => key.startsWith(`${kind}:`))
       .map(([key, total]) => [key.slice(kind.length + 1), total]);
     const total = reasons.reduce((sum, [, value]) => sum + value, 0);
     if (!total) continue;
-    parts.push(`${total} ${noun}${total === 1 ? '' : 's'} not retained ${trafficReasonList(reasons, TRAFFIC_NOT_RETAINED_LABELS)}`);
+    add(`${countText(total, noun)} not kept: ${trafficReasonList(reasons, TRAFFIC_NOT_RETAINED_LABELS)}`, reasons);
   }
   // Network blocks and lists that arrived after their request ended: on no row.
-  const late = coverage.unattributedBlocks + coverage.unattributedLists;
-  if (late) parts.push(`${late} late header ${late === 1 ? 'record' : 'records'} on no row`);
+  const late = [['unattributed_header_blocks', coverage.unattributedBlocks], ['unattributed_cookie_lists', coverage.unattributedLists]].filter(([, value]) => value);
+  const lateTotal = late.reduce((sum, [, value]) => sum + value, 0);
+  if (lateTotal) add(`${countText(lateTotal, 'header set')} arrived too late to belong to a request`, late);
   const missing = [...coverage.missing];
   const total = missing.reduce((sum, [, value]) => sum + value, 0);
   if (total) {
-    parts.push(`${total} ${total === 1 ? 'request' : 'requests'} without final headers ${trafficReasonList(missing, TRAFFIC_MISSING_LABELS)}`);
+    add(`${countText(total, 'request')} without the headers that were sent: ${trafficReasonList(missing, TRAFFIC_MISSING_LABELS)}`, missing);
   }
   return parts;
 }
 
 function trafficHeaderCoverageNotice(coverage) {
-  return trafficHeaderCoverageParts(coverage).join(' · ');
+  return trafficHeaderCoverageParts(coverage).map(({text}) => text).join(' · ');
 }
 
 // Every block and list not retained, late record and request without final
@@ -191,13 +194,13 @@ function trafficHeaderGapCount(coverage) {
     sum(coverage.missing.values());
 }
 
-// The footer keeps one item, "N header gaps", a button that opens its
+// The footer keeps one item, "N header sets missing", a button that opens its
 // breakdown below it, so the footer stays the size it was however many
 // reasons there are; the breakdown is text only.
 function renderTrafficHeaderGaps(button, detail, coverage) {
   if (!button || !detail) return;
   const count = trafficHeaderGapCount(coverage);
-  const label = `${count.toLocaleString('en-US')} header ${count === 1 ? 'gap' : 'gaps'}`;
+  const label = `${countText(count, 'header set')} missing`;
   button.hidden = count === 0;
   if (button.textContent !== label) button.textContent = label;
   if (count === 0) setTrafficHeaderGapsOpen(button, detail, false);
@@ -206,7 +209,11 @@ function renderTrafficHeaderGaps(button, detail, coverage) {
   if (detail.dataset.renderKey === key) return;
   detail.dataset.renderKey = key;
   const list = trafficNode('ul', 'request-header-gaps-list');
-  list.append(...parts.map(part => trafficNode('li', '', part)));
+  list.append(...parts.map(({text, raw}) => {
+    const item = trafficNode('li', '', text);
+    item.title = raw;
+    return item;
+  }));
   detail.replaceChildren(list);
 }
 

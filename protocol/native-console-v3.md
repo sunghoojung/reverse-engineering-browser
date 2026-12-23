@@ -43,7 +43,7 @@ Three independent gates must all be satisfied; none of them is implied.
      researcher sets `REB_CONSOLE_DOCUMENT_START=1`. A live capture that was
      started without it cannot arm, and nothing is relaunched to change that.
      An agent session (`reb-api session start`, MCP `start_live_session`)
-     launches with it only when the start request names `document_start: true`,
+     launches with it unless the start request names `document_start: false`,
      never from an inherited switch.
 3. **Explicit arming.** A separate confirmed action registers the set, or adds
    to it. Removing a script, clearing the set, disconnecting or ending the

@@ -135,7 +135,8 @@ and on differing evidence. Its test cases live in `live_acceptance_tests/`.
 
 `vmre.py VERB --endpoint-file FILE` takes a virtual machine in a captured page
 apart, in JavaScript or Wasm: which code interprets, what each handler is, and
-the guest program. It works over `reb-api mcp`, at the permission level you give:
+the guest program. `open-session.py SESSION_FOLDER` opens a finished session for it
+and for every other reader. It works over `reb-api mcp`, at the permission level you give:
 [vmre](vmre_kit/README.md). `agent-swarm.py` puts many agents on one owned
 session, as a load test and as a scripted run of the
 [swarm playbook](../docs/development/agent-swarm-playbook.md):

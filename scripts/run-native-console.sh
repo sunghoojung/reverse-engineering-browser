@@ -51,8 +51,11 @@ with os.fdopen(os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 PY
 
 echo "Opening a disposable native-console browser. Page commands may change its state." >&2
+# -ApplePersistenceIgnoreState keeps macOS from asking about windows of an earlier
+# crash (scripts/live-session/browser.sh says why it has this form).
 "${brave_binary}" \
   --user-data-dir="${session_directory}/profile" \
+  -ApplePersistenceIgnoreState "<true/>" \
   --no-first-run \
   --no-default-browser-check \
   --password-store=basic \

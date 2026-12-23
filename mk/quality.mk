@@ -103,6 +103,8 @@ vm-benchmark-check:
 agent-swarm-check: origin-trace-backend
 	python3 tools/check-agent-swarm-test.py
 	python3 tools/check-vmre-machines-test.py
+	python3 tools/check-vmre-wasm-test.py
+	python3 tools/check-open-session-test.py
 	python3 tools/check-vmre-test.py
 
 agent-swarm-stress:

@@ -11,10 +11,11 @@ Nothing here knows any machine, and nothing runs."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from heapq import nlargest
 from itertools import product
 import math
+from typing import NamedTuple
 
 BEAM = 100          # walks followed at once
 WORTH = 40          # bits a walk may be behind the best before it is given up
@@ -60,6 +61,8 @@ class Fit:
     edges: dict             # position to the positions that followed it
     learned: bool = False   # the opcodes come from this fit, not from the code
     jumps: Jumps | None = None
+    reads: dict = field(default_factory=dict)       # handler to Reads, where its calls say what it reads
+    layouts: dict = field(default_factory=dict)     # handler to the widths of its operands in order, where that is known
 
     @property
     def end(self) -> int:
@@ -276,6 +279,47 @@ def _readers(calls: dict) -> list[dict]:
     return list(out.values())
 
 
+class Reads(NamedTuple):
+    """What a handler reads after its opcode: numbers of one byte, and numbers of `width` bytes, each through a function."""
+
+    units: int
+    wide: int = 0
+    width: int = 1
+    unit_reader: object = None
+    wide_reader: object = None
+
+
+def _reads(calls: dict, lengths: dict) -> dict:
+    """What each handler reads, as far as every reading of the calls that gives these lengths agrees on it.
+
+    A length alone does not say it: five units are five numbers or one number and one of four bytes."""
+    callers = Counter(callee for _, called in calls.values() for callee in called)
+    sizes = {handler: (length[1], length[0] == "counted") for handler, length in lengths.items() if handler in calls}
+
+    def way(unit: object, whole: object, width: int) -> dict | None:
+        out = {}
+        for handler, (times, called) in calls.items():
+            units, wide = called.get(unit, 0), called.get(whole, 0) if whole is not None else 0
+            size, counted = sizes.get(handler, (None, False))
+            if units % times or wide % times:
+                if size is not None and not counted:
+                    return None
+                continue
+            units, wide = units // times, wide // times
+            if size is not None and size != 1 + units + wide * width:
+                return None
+            out[handler] = Reads(units, wide, width, unit, whole) if wide else Reads(units)
+        return out
+    agreed: dict | None = None
+    for unit in (callee for callee, count in callers.items() if count >= 2):
+        for whole, width in [(None, 1), *product((one for one in callers if one != unit), (2, 4, 8))]:
+            found = way(unit, whole, width)
+            if found is not None:
+                agreed = found if agreed is None else {
+                    handler: reads for handler, reads in agreed.items() if found.get(handler) == reads}
+    return agreed or {}
+
+
 def _straight(order: list, depths: list[int], values: list, worth: dict, sizes: dict, position: int) -> float:
     """The bits that lengths explain from one start until the first step that has to be a jump."""
     bits, held, bound = 0.0, {}, {}
@@ -367,7 +411,18 @@ def fit(order: list, depths: list[int], buffers: list[Buffer], known: dict | Non
     out.sort(key=lambda one: one.first)
     for one, end in zip(out, [*(other.first for other in out[1:]), len(order)]):
         _resume(one, order, depths, end)
+        one.reads = _reads(calls or {}, one.lengths) if one.buffer.is_bytes else {}
+        one.layouts = {handler: layout for handler, reads in one.reads.items() if (layout := _layout(one, handler, reads))}
     return out
+
+
+def _layout(found: Fit, handler: object, reads: Reads) -> tuple | None:
+    """The widths of a handler's operands in order. Between narrow and wide ones only a jump's operand says the order here."""
+    if not reads.units or not reads.wide:
+        return (reads.width,) * reads.wide or (1,) * reads.units
+    rule = found.jumps
+    at = rule.offset.get(handler) if rule and rule.width == reads.width and reads.wide == 1 else None
+    return (*(1,) * (at - 1), reads.width, *(1,) * (reads.units - at + 1)) if at and at <= reads.units + 1 else None
 
 
 def _whole(found: Fit, order: list, kept: list[int], start: int, stop: int) -> Fit:
@@ -541,6 +596,7 @@ class Line:
     size: int
     count: int
     targets: list
+    sure: bool = True       # False where no step showed its length, so `size` is only the most it can be
 
 
 def listing(found: Fit) -> list[Line]:
@@ -568,7 +624,7 @@ def listing(found: Fit) -> list[Line]:
     for position, following in zip(starts, [*starts[1:], len(values)]):
         if not lines[position].size:
             # Its length was never seen, because it always jumped. The next known instruction ends it at the latest.
-            lines[position].size = min(following - position, longest)
+            lines[position].size, lines[position].sure = min(following - position, longest), False
     # What lies between: decode on, and keep it only when it meets the next known instruction exactly.
     for position in starts:
         at, between = position + lines[position].size, []

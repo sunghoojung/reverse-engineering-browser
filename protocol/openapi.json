@@ -56372,8 +56372,8 @@
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "type": "boolean",
+                "description": "False when the page the tab went to crashed, or could not be opened. page_state says which, and note what to do."
               },
               "action": {
                 "type": "string",
@@ -56390,6 +56390,14 @@
               "confirmed": {
                 "type": "boolean",
                 "description": "Whether a navigation was seen after the press: a page was requested, or the tab shows another one."
+              },
+              "page_state": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PageState"
+                  }
+                ],
+                "description": "What the tab showed of that page for the first moment. Absent when no navigation was seen."
               },
               "unconfirmed": {
                 "$ref": "#/components/schemas/InputUnconfirmed"

@@ -1064,8 +1064,12 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   first page, is refused with 409 `target_unavailable`. The menu takes a press
   even when the browser does nothing with it, so `confirmed` is true only when
   a navigation was seen within 5 seconds: the browser requested a page, or the
-  tab shows another one. Otherwise `unconfirmed` says what is known. `switch_tab` brings the window of the tab or popup at `index` to the front and
-  presses the tab,
+  tab shows another one. Otherwise `unconfirmed` says what is known. A
+  navigation that was seen is followed for a moment, as for `navigate`:
+  `page_state` says what the tab shows of the page it went to, with `ok` false
+  and the next step in `note` for a crash or a dead address, and `dialog` names
+  one that opened with the page. `switch_tab` brings the window of the tab or
+  popup at `index` to the front and presses the tab,
   and answers 409 `command_outcome_unknown` when the browser does not show
   it selected in time, since the press was already sent; `close_tab` presses
   the close button of the tab at `index` or of the active tab, identified by

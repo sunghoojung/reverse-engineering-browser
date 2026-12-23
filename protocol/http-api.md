@@ -298,7 +298,10 @@ operation or parameter has a shorter text in `x-reb-mcp.list`, and a versioned
 request document, such as an evidence package, is named there and not spelled
 out. The server checks the arguments against the whole schema, so a listed one
 is never stricter, and `reb-api describe OPERATION` prints the operation with
-nothing left out.
+nothing left out. `written_for` holds, for each shorter text, the start of the
+SHA-256 of the long one it was written for. When a long text changes, a test of
+`reb-api` names it: read the shorter one again, then put in the digest the test
+prints.
 
 Counts and offsets are listed as integers. Identifiers, cursors and times are
 listed as decimal strings, since a 64-bit number does not fit every client's
@@ -2031,7 +2034,9 @@ its artifact in 96 KiB pieces while it is written. So memory holds one batch, on
 row's records and one piece of a body, however long the session and however
 large the body is. At most two exports run at once; a third is refused with 429.
 An export whose client takes nothing for two seconds gives its place up, and
-waits for one when its client reads on.
+waits for one when its client reads on. When the backend fails while it writes,
+it breaks the transfer off and says so in its log: status 200 was already sent,
+so only an answer whose transfer ends as HTTP ends one is whole.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
   status and `redirectURL`, the next hop's URL. A request that failed, was
@@ -2909,6 +2914,11 @@ published one, it answers instead of a new run. Otherwise the current analysis
 does, so compare the digests. `offset` and `limit` page `results` of
 `/api/analysis/vm`, with the total and `next_offset` in `page`.
 
+A run writes the documents to `analysis/` in the artifact store, for other
+programs that read them. Where the store is read-only, as a session opened from a
+folder nobody can write, they are kept in memory until the backend stops, its log
+says so, and every read, the artifact map's included, answers from them.
+
 A run folds each record into what the documents need of it and lets the record
 go. What it keeps grows with the distinct sites, modules, functions and opcodes
 of the session, its requests and its sampled guest dispatches; of any other
@@ -2918,7 +2928,8 @@ record it keeps a bit or two that say it was read.
 
 `GET /api/analysis/vm` without selectors remains session analysis. It lists
 every analyzed artifact. The backend spools each result to an unnamed private
-file in the artifact store as it is produced and streams the published canonical
+file in the artifact store, or in the system's temporary folder when the store is
+read-only, as it is produced and streams the published canonical
 bytes, so memory holds the document's other fields and a byte range per result,
 however long the session. `view=findings` lists only failed results and those
 with a candidate or likely-vm tier, and `results_view` counts the tier-none

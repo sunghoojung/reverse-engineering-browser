@@ -374,7 +374,9 @@ different purpose, and nothing here changes it.
 
 1. A row whose `request_started` has `loader_kind` 12 is a WebSocket (`socket`).
    Do not go by the scheme: a `request_initiated` alone, refused in the page,
-   has no loader kind 12 and is one when its scheme class is 3 or 4.
+   has no loader kind 12 and is one when its scheme class is 3 or 4. A start can
+   be lost: a request with a record 56, 57 or 58 is a WebSocket whatever else is
+   stored of it.
 2. The children 56, 57 and 58 name the row's `request_started` as parent and
    carry its request, tab and frame. They are not row states.
 3. Read the messages of a connection from its 57 records in `index` order. A

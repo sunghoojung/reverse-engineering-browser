@@ -89,8 +89,10 @@
         const byId = new Map(requests.map(request => [request.id, request]));
         for (const event of events) {
           if (event.category !== 'network' || !networkRequestDetailTypes.has(event.type)) continue;
-          // A child whose lifecycle record left the retained window stays unattached.
-          byId.get(requestIdentity(event, browserRequestKeys))?.details.push(event);
+          // A child whose lifecycle record left the retained window stays
+          // unattached, and the record that made its row is there already.
+          const request = byId.get(requestIdentity(event, browserRequestKeys));
+          if (request && request.events[0] !== event) request.details.push(event);
         }
         for (const request of requests) {
           const start = request.events.find(event => event.type === 'request_started') ?? null;
@@ -253,9 +255,14 @@
 
       // A WebSocket (protocol/native-websocket-v1.md): the browser's start names
       // its loader kind, and one the page's own security refused has only the
-      // renderer's records, whose scheme says it. The request index's fold.rs
-      // is the same rule.
+      // renderer's records, whose scheme says it. One whose start was lost has
+      // those only a connection has. The request index's fold.rs is the same rule.
+      function connectionRecord(event) {
+        return ['websocket_opened', 'websocket_messages', 'websocket_closed'].includes(event.type) && decodeWebSocketRecord(event) !== null;
+      }
+
       function webSocketRow(event, previous) {
+        if (connectionRecord(event)) return true;
         if (event.type === 'request_started') return event.loader_kind === 12;
         return ['request_initiated', 'request_failed'].includes(event.type) && event.initiator_process_id === 0 &&
           [3, 4].includes(event.scheme_class) && !previous?.events.some(item => item.type === 'request_started');
@@ -334,12 +341,15 @@
         const requests = new Map();
         const lifecycleEvents = events.filter(event => event.category === 'network' && networkLifecycleTypes.has(event.type));
         const browserRequestKeys = buildBrowserRequestKeys(lifecycleEvents);
-        lifecycleEvents.forEach(event => {
+        // What a WebSocket says of itself makes its row when its start was lost.
+        const rowEvents = events.filter(event => event.category === 'network' && (networkLifecycleTypes.has(event.type) || connectionRecord(event)));
+        rowEvents.forEach(event => {
+          const id = requestIdentity(event, browserRequestKeys);
+          const previous = requests.get(id);
+          if (previous && !networkLifecycleTypes.has(event.type)) { previous.type = 'socket'; return; }
           const payload = decodePayload(event);
           const target = event.type === 'memory_cache_reuse' ? memoryCacheTarget(event)
             : scopedNetworkTarget(networkTargetFromPayload(payload, event.type), payload, event);
-          const id = requestIdentity(event, browserRequestKeys);
-          const previous = requests.get(id);
           const timestamp = integerValue(event, 'monotonic_time_ns');
           const firstTimestamp = previous && previous.firstTimestamp < timestamp ? previous.firstTimestamp : timestamp;
           const lastTimestamp = previous && previous.lastTimestamp > timestamp ? previous.lastTimestamp : timestamp;

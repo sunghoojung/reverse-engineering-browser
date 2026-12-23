@@ -100,8 +100,12 @@ request content (protocol/native-network-v2.md). Consumers insert them as text.
 A WebSocket ([native WebSocket v1](native-websocket-v1.md)) is a row like any
 other, of type `socket`: its `request_started` has loader kind 12, or it is a
 renderer start with the scheme `ws` or `wss` that the page's own security
-refused, which the browser never saw. Its `response_body` case is `websocket`,
-since a handshake has no body, and its messages are in the log.
+refused, which the browser never saw. When a full queue lost the start, the first
+`websocket_opened`, `websocket_messages` or `websocket_closed` of the request
+makes the row or its type, so every connection the session counts has a row:
+without any start its `path` says that it is unidentified and its `root` is that
+record. Its `response_body` case is `websocket`, since a handshake has no body,
+and its messages are in the log.
 
 | `socket` field | Meaning |
 | --- | --- |
@@ -257,8 +261,10 @@ Operation `get_requests`, read-only for MCP (`analysis` effect).
 | `locate` | At most 4 row IDs; `located` maps each to its position, or null |
 
 Ties and rows without a sort value keep capture order; rows without a value sort
-last in both directions. Text keys compare case-folded, then exactly. `time`
-compares the displayed microseconds.
+last in both directions. Text keys compare case-folded, then exactly, each by
+Unicode code point, so the order is the same in every language; the domains of
+`facets.domains` compare exactly. Traffic keeps this order for the rows it lists
+before the index answers. `time` compares the displayed microseconds.
 
 `q` is lowercased and split on whitespace. A word `key:value` with a key below
 and a valid value is a token; `-` before it negates it. Any other word starting
@@ -287,7 +293,9 @@ requests in the snapshot), `facets.tabs` (count, first time, up to 8 domains and
 `extension:<id>` and a row with no owner under tab `0`) and `facets.domains` (every domain within the `tab_id` filter with its count), `sizes` (the
 matching rows' summed `transfer_size` and `resource_size`, and in
 `transferred_unknown` and `resources_unknown` how many of them each total leaves
-out because that size is null), `hidden_internal`
+out because that size is null), `headers_lost` (`requests`, the matching rows
+whose own `headers_lost` is not empty, `cookies_only`, those of them that lost no
+headers, and `parts`, how many of them list each `{part, reason}`), `hidden_internal`
 (rows `hide_internal` removed that every other filter admitted), `timeline`
 (first start, last record and 120 equal buckets of starts over the rows every
 filter but the time range admits), `index` coverage, the `query` echo and

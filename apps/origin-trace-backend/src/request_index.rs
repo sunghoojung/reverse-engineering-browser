@@ -52,7 +52,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/10";
+const LAYOUT: &str = "reb-request-index-v2/11";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -310,6 +310,9 @@ pub struct RequestIndex {
     empty_epoch: String,
     /// Where the index stood at the last refresh; None before the first.
     position: Option<Position>,
+    /// [`READ_FOLD`]. None at all keeps the index behind its store, for a test
+    /// of what is answered meanwhile however fast the machine is.
+    pub(crate) read_fold: Duration,
     /// The store did not exist at the last refresh.
     missing: bool,
     /// Changes whenever the indexed rows may have changed.
@@ -332,6 +335,9 @@ struct Summary {
     /// Matching rows each total leaves out, because their size is not known.
     transferred_unknown: u64,
     resources_unknown: u64,
+    /// Matching rows that lost headers or cookies, and how many lost each part
+    /// for each reason.
+    headers_lost: Value,
     /// First start, last record and per-bucket starts of every row the time range would admit.
     timeline: Option<(u64, u64, Vec<u64>)>,
 }
@@ -387,6 +393,7 @@ impl RequestIndex {
                 ))[..8],
             ),
             position: None,
+            read_fold: READ_FOLD,
             missing: false,
             generation: 0,
             total: 0,
@@ -495,7 +502,7 @@ impl RequestIndex {
     }
 
     pub fn read(&mut self) -> Result<()> {
-        self.refresh(READ_FOLD)
+        self.refresh(self.read_fold)
     }
 
     /// Whether the index has folded every complete record in the store, as of
@@ -790,6 +797,7 @@ impl RequestIndex {
             "sizes": {"transferred": summary.transferred, "resources": summary.resources,
                 "transferred_unknown": summary.transferred_unknown,
                 "resources_unknown": summary.resources_unknown},
+            "headers_lost": summary.headers_lost,
             "hidden_internal": summary.hidden_internal,
             "timeline": match &summary.timeline {
                 Some((first, last, buckets)) => json!({"first_time_ns": first.to_string(),

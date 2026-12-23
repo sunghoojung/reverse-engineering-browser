@@ -54,7 +54,9 @@ CREATE TABLE IF NOT EXISTS rows(
     end_offset INTEGER NOT NULL,
     loader INTEGER NOT NULL,
     start_request TEXT,
-    cookie_lists INTEGER NOT NULL);
+    cookie_lists INTEGER NOT NULL,
+    -- What of its headers and cookies was lost, and why (`lost_headers::Lost`).
+    lost INTEGER NOT NULL);
 -- Each row's folded state as JSON (`encode`).
 CREATE TABLE IF NOT EXISTS states(ordinal INTEGER PRIMARY KEY, data BLOB NOT NULL);
 -- Third-party rows compare their site with their tab's latest document.
@@ -342,7 +344,8 @@ pub(super) fn matching(query: &RequestQuery, through: usize) -> Condition {
 }
 
 /// Nulls last in either direction, then capture order; text compares
-/// case-folded first, then exactly, as a locale collation would.
+/// case-folded first, then exactly, by code point: `trafficTextOrder` of the
+/// page is the same order.
 pub(super) fn order(sort: &str, descending: bool) -> String {
     let direction = if descending { "DESC" } else { "ASC" };
     let numeric = |column: &str| format!("{column} IS NULL, {column} {direction}, r.ordinal");

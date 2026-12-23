@@ -33,12 +33,20 @@ pub struct Replay {
     pub verdict: &'static str,
     /// The stream of the recording that was played.
     pub recorded_stream: Option<u64>,
-    /// The word of that stream up to which the replay agreed with it.
+    /// The word of that stream up to which the replay agreed with it. The words
+    /// of the replay are counted anew: [`super::replay_point`] finds the one that
+    /// stands there.
     pub agreed_to_word: Option<u64>,
 }
 
 impl Replay {
-    fn has_an_answer(&self) -> bool {
+    /// Whether it ended before the recording did, so that the steps it goes on
+    /// with are its own.
+    pub fn went_its_own_way(&self) -> bool {
+        matches!(self.verdict, "left" | "refused")
+    }
+
+    pub fn has_an_answer(&self) -> bool {
         !matches!(self.verdict, "failed" | "unfinished")
     }
 }

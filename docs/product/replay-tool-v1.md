@@ -382,7 +382,9 @@ same read, `get_recording_functions`, `get_recording_steps`,
 a page that was recorded light are read. Such an answer always has `replay`, with
 `derived: true` and the verdict: nothing in it was captured from the page. Below a
 verdict other than `matched`, only what comes before `agreed_to_word` (a word of the
-recording) is known to be what the page did. A replay without a verdict is listed
+recording) is known to be what the page did. For a replay that `left` or was `refused`
+the answer gives that place in the replay's own count too, `proven_to_step`, is never
+`complete` and says why in `incomplete`. A replay without a verdict is listed
 and never read. The stream keeps the number it has in the recording; its words and
 steps are counted anew. `locate_recording_event` takes no `replay`: the browser's
 copies of events are in the recording alone.

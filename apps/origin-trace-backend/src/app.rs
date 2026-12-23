@@ -676,7 +676,7 @@ impl App {
             _ => return self.ui_asset_route(path).await,
         };
         if let Some(replay) = replay {
-            value["replay"] = replay;
+            self.mark_replay(&mut value, replay).await?;
         }
         Ok(axum::Json(value).into_response())
     }

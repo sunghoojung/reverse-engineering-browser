@@ -46,9 +46,13 @@ fn replay(session: &Path, number: u64, run: Option<Value>, words: Option<Vec<u64
 }
 
 fn run(verdict: &str) -> Value {
+    run_to(verdict, 6)
+}
+
+fn run_to(verdict: &str, word: u64) -> Value {
     json!({
         "schema": "reb-recording-replay-run-v1", "derived": true, "verdict": verdict,
-        "stream": 1, "word": 6, "why": "https://owned.example/private", "place": "secretName",
+        "stream": 1, "word": word, "why": "https://owned.example/private", "place": "secretName",
     })
 }
 
@@ -207,5 +211,144 @@ async fn a_replay_of_a_light_recording_is_read_with_its_steps_and_says_what_it_i
     );
     let listed = get(&app, "streams", "").await.unwrap();
     assert_eq!(listed["replays"], json!([]));
+    app.stop().await;
+}
+
+/// What the clock gave the page, as an outside input record.
+fn clock(value: u64) -> [u64; 2] {
+    [1 << 63 | 0x39 << 56 | 1 << 48 | 1, value]
+}
+
+/// The switch that chose six times, with a clock read just before the fourth.
+fn switched_around_a_clock_read() -> Vec<u64> {
+    let kind = |word: u64| (word >> 62 == 2).then_some(word >> 56 & 0x3f);
+    let mut words = switched();
+    let choices: Vec<usize> = (0..words.len())
+        .filter(|at| kind(words[*at]) == Some(0x12))
+        .collect();
+    assert_eq!(choices.len(), 6);
+    words.splice(choices[3]..choices[3], clock(77));
+    // The end of a stream names its own word.
+    let end = words.len() - 2;
+    assert_eq!(kind(words[end]), Some(0x08));
+    words[end + 1] = end as u64;
+    words
+}
+
+/// A replay that left goes on with steps of its own, and the stream it wrote is
+/// as whole as any. Its answers say from which step on that is so, in the steps
+/// of the replay: the word its report names is one of the recording.
+#[tokio::test]
+async fn a_replay_that_left_says_which_of_its_steps_are_the_pages() {
+    let disk = Disk::new();
+    let mut recorded = light();
+    recorded.splice(5..5, [clock(77), clock(78)].concat());
+    recorded[10] = 9;
+    disk.write(
+        &[
+            StreamSpec::new(1, recorded, "ended"),
+            StreamSpec::new(17, light(), "ended"),
+        ],
+        true,
+    );
+    let session = disk.session();
+    replay(
+        session,
+        1,
+        Some(run_to("left", 7)),
+        Some(switched_around_a_clock_read()),
+    );
+    replay(
+        session,
+        2,
+        Some(run_to("left", 5)),
+        Some(switched_around_a_clock_read()),
+    );
+    replay(
+        session,
+        3,
+        Some(run_to("matched_incomplete", 9)),
+        Some(switched_around_a_clock_read()),
+    );
+    let mut other = run_to("matched", 5);
+    other["stream"] = json!(17);
+    replay(session, 4, Some(other), None);
+    let app = app_in(session).await;
+    for number in 1..=3 {
+        let folder = session.join(format!("recording-replays/{number}"));
+        let reader = app.recordings.reader(&folder, 1).unwrap();
+        reader.build(None).unwrap();
+    }
+
+    let listed = get(&app, "streams", "replay=1").await.unwrap();
+    validation::schema("RecordingStreams", &listed, 500).unwrap();
+    let recording = &listed["recording"];
+    assert_eq!(recording["verdict"], "not_complete", "{listed:#}");
+    assert_eq!(recording["complete"], false);
+    let reasons = recording["reasons"].to_string();
+    assert!(
+        reasons.contains("replay 1 left the recording at word 7 of stream 1"),
+        "{reasons}"
+    );
+    let proven = listed["replay"]["proven_to_step"].as_u64().unwrap();
+    let said = format!("only its steps below {proven} are proven to be what the page did");
+    assert!(
+        listed["incomplete"].as_str().unwrap().contains(&said),
+        "{listed:#}"
+    );
+
+    // The calls an answer gives lead back to the same replay.
+    let ranked = get(&app, "dispatchers", "stream=1&replay=1").await.unwrap();
+    validation::schema("RecordingDispatchers", &ranked, 500).unwrap();
+    assert_eq!(ranked["complete"], false, "{ranked:#}");
+    assert!(ranked["incomplete"].as_str().unwrap().contains(&said));
+    let follow = |call: &str| -> String {
+        ranked["dispatchers"][0][call]["arguments"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, value)| format!("{name}={}", value.as_str().unwrap()))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    let texts = get(&app, "source", &follow("source_call")).await.unwrap();
+    assert_eq!(texts["replay"]["number"], 1, "{texts:#}");
+    let sequence = get(&app, "dispatchers", &follow("sequence_call"))
+        .await
+        .unwrap();
+    assert_eq!(sequence["replay"]["number"], 1, "{sequence:#}");
+    let choices = sequence["sequence"]["choices"].as_array().unwrap();
+    let proven_choices = choices
+        .iter()
+        .filter(|choice| choice["step"].as_u64().unwrap() < proven)
+        .count();
+    assert_eq!((choices.len(), proven_choices), (6, 3), "{sequence:#}");
+    let steps = get(&app, "steps", "stream=1&replay=1").await.unwrap();
+    validation::schema("RecordingSteps", &steps, 500).unwrap();
+    assert!(steps["incomplete"].as_str().unwrap().contains(&said));
+
+    // Nothing was compared before the first input, so nothing is proven.
+    let steps = get(&app, "steps", "stream=1&replay=2").await.unwrap();
+    assert_eq!(steps["replay"]["proven_to_step"], 0, "{steps:#}");
+    let said = steps["incomplete"].as_str().unwrap();
+    assert!(said.contains("none of its steps is proven"), "{said}");
+
+    // All that the recording holds matched, and it does not hold everything.
+    let listed = get(&app, "streams", "replay=3").await.unwrap();
+    assert_eq!(listed["recording"]["verdict"], "not_complete");
+    assert!(listed.get("incomplete").is_none(), "{listed:#}");
+    assert!(listed["replay"].get("proven_to_step").is_none());
+
+    // A replay holds the one stream it played.
+    let error = get(&app, "steps", "stream=17&replay=1").await.unwrap_err();
+    assert_eq!(
+        (error.status, error.message.as_str()),
+        (
+            404,
+            "Replay 1 played stream 1 and holds no stream 17: stream 17 is in replay 4 (matched)"
+        )
+    );
+    let error = get(&app, "steps", "stream=5&replay=4").await.unwrap_err();
+    assert_eq!(error.status, 404, "{}", error.message);
     app.stop().await;
 }

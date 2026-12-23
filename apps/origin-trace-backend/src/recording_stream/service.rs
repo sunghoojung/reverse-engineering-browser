@@ -9,7 +9,8 @@ use super::{
     error::Result,
     inputs::ByReason,
     reader::{Progress, StreamReader},
-    replays,
+    replay_point::agreed_in_replay,
+    replays::{self, Replay},
     source::Recording,
     verify::Verdict,
 };
@@ -102,6 +103,20 @@ pub struct RecordingInputs {
     pub marks_by_reason: ByReason,
     pub reasons: Vec<String>,
 }
+
+/// Up to where a replay is known to be the recorded run, counted in the words
+/// and steps of the replay's own stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Proven {
+    pub word: u64,
+    /// The first step that is not known to be the page's, `None` while the index
+    /// of the replay does not reach it.
+    pub step: Option<u64>,
+}
+
+/// The fact of a replay's index that holds [`Proven::word`]: finding it reads
+/// both streams up to there, and neither changes.
+const PROVEN_WORD: &str = "replay_proven_word";
 
 /// The streams of a session and what the recording they make is.
 #[derive(Clone, Debug, Serialize)]
@@ -379,6 +394,41 @@ impl Service {
         Ok(Some(Listing {
             recording: summarize(&recording, &out),
             streams: out,
+        }))
+    }
+
+    /// Up to where the replay in `folder` is the run that the recording of
+    /// `session` holds. `None` when its report names no place, or it wrote no
+    /// stream.
+    pub fn proven(&self, session: &Path, folder: &Path, replay: &Replay) -> Result<Option<Proven>> {
+        let (Some(stream), Some(agreed_to)) = (replay.recorded_stream, replay.agreed_to_word)
+        else {
+            return Ok(None);
+        };
+        let holds = |recording: &Recording| recording.stream_numbers().contains(&stream);
+        let (Some(recorded), Some(replayed)) = (
+            Recording::open(session)?.filter(holds),
+            Recording::open(folder)?.filter(holds),
+        ) else {
+            return Ok(None);
+        };
+        let reader = self.reader(folder, stream)?;
+        let known = reader.with_index(|index| index.meta_int(PROVEN_WORD))?;
+        let word = match known {
+            Some(word) => word as u64,
+            None => {
+                let word = agreed_in_replay(
+                    &recorded.files(stream)?,
+                    agreed_to,
+                    &replayed.files(stream)?,
+                )?;
+                reader.with_index(|index| index.set_meta_int(PROVEN_WORD, word as i64))?;
+                word
+            }
+        };
+        Ok(Some(Proven {
+            word,
+            step: reader.step_at_word(word)?,
         }))
     }
 

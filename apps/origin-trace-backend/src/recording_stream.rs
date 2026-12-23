@@ -28,6 +28,7 @@ pub mod js_code;
 pub mod query;
 pub mod reader;
 pub mod registry;
+pub mod replay_point;
 pub mod replays;
 pub mod script_text;
 pub mod service;

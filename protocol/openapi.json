@@ -300,22 +300,22 @@
       },
       "fields": {
         "list_recording_streams": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_functions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_steps": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_site_executions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_dispatchers": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_function_source": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "start_live_session": {
           "wasm_dispatch": "Sample Wasm br_table dispatch, at most 1,024 full records a second in each renderer. The wasm_samples and filter options pace it.",
@@ -3805,7 +3805,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -3977,7 +3977,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4212,7 +4212,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4421,7 +4421,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4673,7 +4673,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4869,7 +4869,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -31953,7 +31953,7 @@
             ]
           },
           "agreed_to_word": {
-            "description": "The word of that stream up to which the replay agreed with it. What a replay that left or was refused ran after it is its own.",
+            "description": "The word of that stream, not of the replay, up to which the replay agreed with it. What a replay that left or was refused ran after it is its own: proven_to_step says from which step on.",
             "anyOf": [
               {
                 "type": "integer",
@@ -31963,6 +31963,23 @@
                 "type": "null"
               }
             ]
+          },
+          "proven_to_step": {
+            "description": "Only in an answer read from a replay that left the recording or could not go on: its steps below this number are proven to be what the page did, and none from it on. Counted in the replay, as every step of the answer is. null while the index of the replay does not reach the place, and absent when the place is not known: then no step is proven.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proven_to_word": {
+            "description": "The word of the replay's own stream where that is. The inputs of a light recording are all that was compared, so there it is the end of the last one that agreed.",
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -31977,6 +31994,11 @@
         "properties": {
           "replay": {
             "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "replays": {
             "type": "array",
@@ -32201,7 +32223,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -32378,7 +32400,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -32405,6 +32427,11 @@
         "properties": {
           "replay": {
             "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "schema": {
             "const": "recording-steps-v1"
@@ -32700,7 +32727,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           }
         }
       },
@@ -32936,7 +32963,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -33152,7 +33179,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "returned": {
             "type": "integer",
@@ -33268,7 +33295,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "schema": {
             "const": "recording-function-source-v1"

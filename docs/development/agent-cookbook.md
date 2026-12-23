@@ -1251,7 +1251,9 @@ every thread offline and says for each whether it was the same run.
 `get_recording_functions`, `get_recording_site_executions`,
 `get_recording_dispatchers` and `get_recording_function_source` read it with
 `replay` and its number. Say in a report
-that such an answer comes from a replay, with its `verdict`.
+that such an answer comes from a replay, with its `verdict`. Trust all of its steps
+only when that is `matched`. When it is `left` or `refused`, use only the steps below
+`replay.proven_to_step`: the page never took the ones after it.
 
 ## 35. Check that capture did not change what the page did
 
@@ -1323,7 +1325,8 @@ get_recording_dispatchers {"stream": "<stream>", "kind": "wasm", "id": "<functio
 `wait_ms` waits for the index; without it a large recording answers from
 part of itself and the answer says so in `incomplete`. Ask again while
 `index.wait.timed_out` is true. Each ranked row has `sequence_call` and, for
-JavaScript, `source_call`: pass their `arguments` as they stand. `tools/vmre.py
+JavaScript, `source_call`: pass their `arguments` as they stand (they name the
+replay when the row came from one). `tools/vmre.py
 scan` and `trace` do all of this for you ([vmre](../../tools/vmre_kit/README.md)).
 
 The first `get_recording_dispatchers` ranks the places that chose between many

@@ -2181,6 +2181,15 @@ nothing in the answer was captured from the page), `verdict`, `recorded_stream` 
 it. An answer without `replay` is about the recording. The stream of a replay keeps
 the recorded number, and its words and steps are counted anew. A replay that `failed`
 or is `unfinished` answers 404, and nothing starts a replay from here.
+A replay that `left` or was `refused` ran on with steps the page never took. Its
+answers then have two more fields in `replay`: `proven_to_step`, the first of its own
+steps not known to be what the page did (`null` while its index does not reach there),
+and `proven_to_word`, the word of its own stream that stands where `agreed_to_word`
+does. Its `complete` is never true, `incomplete` says the same in words, and the
+`recording` of `list_recording_streams` is `not_complete` with the reason, as it is
+for one that is `matched_incomplete`. The calls a dispatcher row offers
+(`sequence_call`, `source_call`) name the replay the row was read from. A stream that
+replay does not hold answers 404 and names the replay that does.
 
 - `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
   verdict of the recording as a whole, and `streams`, each stream with the

@@ -9,7 +9,7 @@
 //! (`Indexed::open`). A read that failed this way is run once more
 //! (`again`, and a whole GET in `app::http`), and finds the index rebuilt.
 use super::open::Refused;
-use crate::error::{Code, Error, Result};
+use crate::error::{Code, Error};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, ffi};
 use std::{
     cell::RefCell,
@@ -38,7 +38,9 @@ pub fn suspected() -> u64 {
 /// Runs `read`, and once more when it failed on what may be a damaged index,
 /// which is built again when it is next opened. Only for what changes nothing
 /// but indexes: what the first run did is not taken back.
-pub fn again<T>(mut read: impl FnMut() -> Result<T>) -> Result<T> {
+pub fn again<T, E>(
+    mut read: impl FnMut() -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
     let before = suspected();
     match read() {
         Err(_) if suspected() != before => read(),
@@ -103,15 +105,22 @@ pub(super) fn cause(error: &rusqlite::Error) -> Cause {
     }
 }
 
-pub(super) fn error(error: rusqlite::Error) -> Error {
-    let cause = cause(&error);
+/// Notes what an SQLite error says about the index it came from, and returns
+/// its text.
+pub fn failed(error: &rusqlite::Error) -> String {
+    let cause = cause(error);
     if cause != Cause::Other {
         SUSPECTED.fetch_add(1, Ordering::AcqRel);
     }
-    let error = message(&error);
+    let error = message(error);
     if cause == Cause::Unwritable {
         UNWRITABLE.set(Some(error.clone()));
     }
+    error
+}
+
+pub(super) fn error(error: rusqlite::Error) -> Error {
+    let error = failed(&error);
     Error::new(
         500,
         format!(
@@ -167,6 +176,9 @@ pub(super) fn writable(connection: &Connection) -> rusqlite::Result<()> {
 pub(super) fn refused(connection: &Connection, format: &str, schema: &str) -> Option<Refused> {
     let checked = || -> rusqlite::Result<bool> {
         writable(connection)?;
+        // The damage is in the file: a page this connection read before is
+        // read again.
+        connection.execute_batch("PRAGMA shrink_memory")?;
         let pages: String = connection.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
         let stored: Option<String> = connection
             .query_row("SELECT format FROM meta WHERE id = 0", [], |row| row.get(0))

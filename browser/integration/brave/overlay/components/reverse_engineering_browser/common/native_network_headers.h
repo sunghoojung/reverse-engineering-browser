@@ -27,6 +27,8 @@ inline constexpr std::uint64_t kNativeHeaderLengthUnrepresentable = 0xffff'ffffU
 // bound costs only dedupe, never a block.
 inline constexpr std::size_t kNativeHeaderShareEntries = 65'536;
 inline constexpr std::size_t kNativeHeaderTrackedRequests = 4096;
+// Ended requests a late block can still join, the newest ones.
+inline constexpr std::size_t kNativeHeaderEndedRequests = 1024;
 
 enum class NativeHeaderSource : std::uint8_t {
   kBrowser = 1,

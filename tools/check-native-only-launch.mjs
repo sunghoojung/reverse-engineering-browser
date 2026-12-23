@@ -447,7 +447,7 @@ waited=0; until /bin/ps -ww -o command= -p "$holder" | grep -q -F -e "--user-dat
   ((waited++ < 500)) || { echo "The stand-in holder never ran"; exit 3; }; sleep 0.01; done`;
       return spawnSync(shell, ['-c', `set -eu; fail_live_session() { shift; printf '%s' "$*"; exit 2; }
 trap '[[ -z "$holder" ]] || kill "$holder" 2>/dev/null || true' EXIT
-profile_kind=${kind}; profile_path="$1"; ${holder}
+embedded_session=0; profile_kind=${kind}; profile_path="$1"; ${holder}
 ${quick}echo started`, 'holder', profile], {encoding:'utf8'});
     };
     const closing = await run('research', 'closing');
@@ -602,7 +602,7 @@ exec /bin/sleep "$@"
   const recorder = role => `#!/bin/sh\nprintf '%s\\n' ${quote(role)} >> ${quote(receipts)}\nexit 3\n`;
   const helpers = {};
   for (const [variable, role] of [['REB_BROKER_BINARY','broker'], ['REB_ARTIFACT_RECEIVER_BINARY','receiver'],
-    ['REB_HEAP_SNAPSHOT_BINARY','heap-snapshot'], ['REB_DECODER_BINARY','decoder'],
+    ['REB_DECODER_BINARY','decoder'],
     ['REB_RECORDER_BINARY','recorder'], ['REB_RECORDING_VERIFY_BINARY','recording-verify'],
     ['REB_ORIGIN_TRACE_BACKEND','backend'], ['REB_VM_ANALYZER','analyzer']]) {
     helpers[variable] = join(bin, role);
@@ -610,7 +610,9 @@ exec /bin/sleep "$@"
   }
   // The analyzer prepares the native probe files during the preflight, as the
   // real one does: a good file becomes the copy Brave reads, a bad one its cause.
+  // It also locks the profile for the launch, which here is always alone on it.
   await writeFile(helpers.REB_VM_ANALYZER, `#!/bin/sh
+if [ "$1" = --lock-descriptor ]; then exit 0; fi
 if [ "$1" = --prepare ]; then
   printf '%s\\n' "$*" >> ${quote(prepared)}
   if ${quote(systemGrep)} -q broken "$4"; then echo 'is not valid at /sites/0: a broken rule' >&2; exit 1; fi

@@ -72,9 +72,22 @@ identities and omitted counts must be equal in order, bytes, sequence and time.
 A second case ends the skips from another thread while the loop runs; none may
 stay open past the last deadline, and each step is a call or a skip. The others
 check that a timed session's last omitted count is published before its limit,
+that the open window of a capture stopped by hand is counted before the queue
+closes, through the production transport and queue and while the loop runs,
 that no step is skipped before the gap that names it is stored, that skips no
 window can claim join no window's count, and that steps between sessions, and
 those of a worker or worklet once its scope gap is stored, call nothing.
+
+Stream end cases (`stream_end_tests.h`) hold a dispatch count over its budget
+and invocation gaps a full ring refused, and let the page make no later record.
+The test answers the renderer's ask as the browser does and runs the transport's
+IO tasks on a thread of its own, which may ask for no frame. Both must be in the
+queue before it closes: at a stop by hand and before the time limit, in a paced
+session, in one that keeps every Wasm record and in one with the VM category
+alone. A closed queue first refuses both, as before the change. A ring that is
+full at that moment delays the page's word until the gap is stored, and a page
+that never leaves its loop has every step in a sample or in the count and each
+of 1,000 held gaps written once, while it writes some of them itself.
 
 Wasm module backlog cases (`wasm_backlog_tests.h`, issue #561) hold the whole
 256 MiB artifact credit while 100,000 `br_table`, `call_indirect` and trap

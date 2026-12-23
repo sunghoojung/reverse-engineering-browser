@@ -3,6 +3,8 @@ use origin_trace_backend::{App, Options, PublishedEndpoint};
 #[tokio::main]
 async fn run_main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let options = Options::parse().resolve()?;
+    // Beside the start, which does not wait for it.
+    std::thread::spawn(origin_trace_backend::remove_abandoned_indexes);
     let listener = tokio::net::TcpListener::bind(options.address()?).await?;
     let address = listener.local_addr()?;
     // Arm the live console bridge before publishing the endpoint. The capture

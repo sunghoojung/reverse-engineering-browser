@@ -82,15 +82,15 @@
   --flow-js-ink: var(--syntax-keyword);
   --flow-wasm-ink: var(--code-text);
   --flow-eval-ink: var(--amber);
-  --flow-request-ink: var(--green);
-  --flow-navigation-ink: var(--green);
+  --flow-request-ink: var(--rp-rose);
+  --flow-navigation-ink: var(--rp-rose);
   --flow-cookie-ink: var(--red);
   --flow-edge-async: var(--amber);
-  --flow-edge-sink: var(--green);
+  --flow-edge-sink: var(--rp-rose);
   --flow-ink-call: var(--syntax-keyword);
   --flow-ink-async: var(--amber);
   --flow-ink-cross: var(--red);
-  --flow-ink-sink: var(--green);
+  --flow-ink-sink: var(--rp-rose);
   --flow-mark: var(--amber);
   --flow-viewport: var(--accent);
   --flow-tint-head: 0.08;
@@ -112,7 +112,7 @@
 /* The floating heading gets a backdrop that fades into the canvas, ending
  * under whichever of the heading and the tools reaches lower (--flow-band-h,
  * measured by syncToolsWidth in flow_graph.js). */
-.flow-graph-stage::before { content: ""; position: absolute; z-index: 1; inset: 0 0 auto; height: var(--flow-band-h, 58px); background: linear-gradient(var(--graph-canvas) 62%, transparent); pointer-events: none; }
+.flow-graph-stage::before { content: ""; position: absolute; z-index: 1; inset: 0 0 auto; height: var(--flow-band-h, 58px); background: linear-gradient(var(--graph-canvas) calc(100% - 16px), transparent); pointer-events: none; }
 .flow-graph-canvas:active { cursor: grabbing; }
 .flow-graph-canvas:focus { outline: none; }
 .flow-graph-canvas:focus-visible { outline: none; }
@@ -187,7 +187,7 @@
 .flow-graph-menu-item kbd { color: var(--faint); font: 12px var(--sans); }
 .flow-graph-menu-item:hover:not(:disabled), .flow-graph-menu-item:focus-visible { outline: none; background: var(--accent-soft); }
 .flow-graph-menu-item:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
-.flow-graph-menu-item:disabled { cursor: default; color: var(--faint); }
+.flow-graph-menu-item:disabled { cursor: default; color: var(--disabled); }
 .flow-graph-menu-rule { height: 1px; margin: 5px 6px; background: var(--line); }
 
 /* Details: opened from the status bar, the menu or I. */
@@ -307,7 +307,9 @@ ol.flow-inspector-list { padding-left: 18px; list-style: decimal; color: var(--t
   .flow-graph-stats { font-size: 11.5px; }
   .flow-graph[data-tools-below] .flow-graph-tools { top: 38px; }
   .flow-graph-tools { gap: 4px; }
-  .flow-graph-filter input { width: 160px; }
+  /* Find gives up width before a tool wraps to a second row over the graph:
+   * the other tools take 444 px, the margins of the row 24. */
+  .flow-graph-filter input { text-overflow: ellipsis; width: clamp(88px, calc(100cqw - 470px - var(--flow-drawer-w, 0px)), 160px); }
   .flow-graph-tools > .flow-graph-tool { min-height: 28px; padding: 0 10px; }
 }
 @container flow-stage (max-width: 520px) {

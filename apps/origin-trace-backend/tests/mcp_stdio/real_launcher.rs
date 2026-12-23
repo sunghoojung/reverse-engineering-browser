@@ -108,7 +108,6 @@ while os.path.isdir(os.path.dirname(os.path.abspath(sys.argv[0]))):
         .env("REB_BRAVE_BINARY", &brave)
         .env("REB_BROKER_BINARY", path("socket-helper"))
         .env("REB_ARTIFACT_RECEIVER_BINARY", path("socket-helper"))
-        .env("REB_HEAP_SNAPSHOT_BINARY", path("unused-helper"))
         .env("REB_DECODER_BINARY", path("unused-helper"))
         .env(
             "REB_ORIGIN_TRACE_BACKEND",

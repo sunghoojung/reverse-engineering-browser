@@ -23,7 +23,7 @@ extension LocalContentHandler {
     )
   }
 
-  private func normalizeLocalAnalystRun(_ action: [String: Any]) throws -> (Data, Int) {
+  private func normalizeLocalAnalystRun(_ action: [String: Any]) throws -> Data {
     guard try apiCollectionInteger(action["protocol_version"], label: "Analyst protocol version") == 2
     else {
       throw LocalHTTPError(
@@ -147,7 +147,7 @@ extension LocalContentHandler {
     let evidenceLists = ["events", "artifacts", "trace_edges", "signal_profiles"].map {
       ($0, evidence.updateValue([Any](), forKey: $0) as? [Any] ?? [])
     }
-    let runnerInput: [String: Any] = [
+    let header: [String: Any] = [
       "protocol_version": 3,
       "run_id": runID,
       "script_id": scriptID,
@@ -156,14 +156,14 @@ extension LocalContentHandler {
       "variables": variables,
       "evidence": evidence,
     ]
-    var data = try JSONSerialization.data(withJSONObject: runnerInput)
+    var data = try JSONSerialization.data(withJSONObject: header)
     data.append(0x0a)
     for (name, records) in evidenceLists {
       try Self.appendAnalystRecords(records, named: name, to: &data)
     }
     data.append(0x0a)
     data.append(selectedBytes)
-    return (data, runID)
+    return data
   }
 
   /// One evidence list as lines of runner input v3. A line holds at most 16 MiB
@@ -259,18 +259,37 @@ extension LocalContentHandler {
     return data
   }
 
+  /// Takes the one run slot when the request arrives, so Cancel finds the run
+  /// while a large one is still being checked and encoded.
+  private func reserveAnalystRun(_ action: [String: Any], task: ObjectIdentifier) throws {
+    let runID = try apiCollectionInteger(action["run_id"], label: "Analyst run ID", minimum: 1)
+    analystRunnerLock.lock()
+    defer { analystRunnerLock.unlock() }
+    guard activeAnalystTask == nil else {
+      throw LocalHTTPError(status: 409, message: "Another local analyst script is already running")
+    }
+    activeAnalystRunID = runID
+    activeAnalystTask = task
+    analystCancelRequested = false
+  }
+
   /// Runs until the script settles, the researcher cancels it, or the page
-  /// that asked goes away (`task`); there is no deadline.
-  private func runLocalAnalyst(
-    _ action: [String: Any],
-    task: ObjectIdentifier
-  ) throws -> Data {
+  /// that asked goes away; there is no deadline. The slot is held already.
+  private func runLocalAnalyst(_ action: [String: Any]) throws -> Data {
+    defer {
+      analystRunnerLock.lock()
+      activeAnalystProcess = nil
+      activeAnalystRunID = nil
+      activeAnalystTask = nil
+      analystCancelRequested = false
+      analystRunnerLock.unlock()
+    }
     guard FileManager.default.isExecutableFile(atPath: analystRunnerURL.path),
       FileManager.default.isReadableFile(atPath: analystRunnerCoreURL.path)
     else {
       throw LocalHTTPError(status: 409, message: "Packaged local analyst runner is unavailable")
     }
-    let normalized = try normalizeLocalAnalystRun(action)
+    let runnerInput = try normalizeLocalAnalystRun(action)
     let process = Process()
     process.executableURL = analystRunnerURL
     process.arguments = [analystRunnerCoreURL.path]
@@ -284,16 +303,18 @@ extension LocalContentHandler {
     let terminated = DispatchSemaphore(value: 0)
     process.terminationHandler = { _ in terminated.signal() }
     analystRunnerLock.lock()
-    guard activeAnalystProcess == nil else {
+    if analystCancelRequested {
       analystRunnerLock.unlock()
-      throw LocalHTTPError(status: 409, message: "Another local analyst script is already running")
+      return try localAnalystFailure(
+        action: action,
+        outcome: "cancelled",
+        message: "Analyst script cancelled before it started",
+        duration: 0
+      )
     }
     do {
       try process.run()
       activeAnalystProcess = process
-      activeAnalystRunID = normalized.1
-      activeAnalystTask = task
-      analystCancelRequested = false
       analystRunnerLock.unlock()
     } catch {
       analystRunnerLock.unlock()
@@ -327,7 +348,7 @@ extension LocalContentHandler {
     let input = inputPipe.fileHandleForWriting
     _ = fcntl(input.fileDescriptor, F_SETNOSIGPIPE, 1)
     DispatchQueue.global(qos: .userInitiated).async {
-      try? input.write(contentsOf: normalized.0)
+      try? input.write(contentsOf: runnerInput)
       try? input.close()
     }
     terminated.wait()
@@ -336,13 +357,7 @@ extension LocalContentHandler {
     let drained = outputGroup.wait(timeout: .now() + 1) == .success
     let duration = Int(Date().timeIntervalSince(started) * 1_000)
     analystRunnerLock.lock()
-    let cancelled = analystCancelRequested && activeAnalystProcess === process
-    if activeAnalystProcess === process {
-      activeAnalystProcess = nil
-      activeAnalystRunID = nil
-      activeAnalystTask = nil
-      analystCancelRequested = false
-    }
+    let cancelled = analystCancelRequested
     analystRunnerLock.unlock()
     if cancelled {
       return try localAnalystFailure(
@@ -381,12 +396,12 @@ extension LocalContentHandler {
     }
     let runID = try apiCollectionInteger(action["run_id"], label: "Analyst run ID", minimum: 1)
     analystRunnerLock.lock()
-    guard let process = activeAnalystProcess, activeAnalystRunID == runID else {
+    guard activeAnalystRunID == runID else {
       analystRunnerLock.unlock()
       throw LocalHTTPError(status: 409, message: "The selected analyst run is no longer active")
     }
     analystCancelRequested = true
-    process.terminate()
+    activeAnalystProcess?.terminate()
     analystRunnerLock.unlock()
     return try JSONSerialization.data(
       withJSONObject: ["ok": true, "run_id": runID, "cancel_requested": true]
@@ -430,6 +445,7 @@ extension LocalContentHandler {
       guard kind == "run_local_analyst_script" else {
         throw LocalHTTPError(status: 400, message: "Analyst workspace action is invalid")
       }
+      try reserveAnalystRun(value, task: ObjectIdentifier(task))
     } catch let error as LocalHTTPError {
       sendError(error.message, status: error.status, code: error.code, to: task)
       return
@@ -440,7 +456,7 @@ extension LocalContentHandler {
     DispatchQueue.global(qos: .userInitiated).async {
       do {
         self.send(
-          try self.runLocalAnalyst(action, task: ObjectIdentifier(task)),
+          try self.runLocalAnalyst(action),
           contentType: "application/json; charset=utf-8",
           status: 200,
           headers: [:],

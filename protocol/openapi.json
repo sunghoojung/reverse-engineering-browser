@@ -242,6 +242,127 @@
         "get_browser_screenshot",
         "browser_action"
       ]
+    },
+    "list": {
+      "description": "What tools/list shows in place of a longer text of this document, so that a client reads each fact once before its first call. texts holds the description of a tool, fields the description of one of its arguments, and documents names a request document that a client passes on as it got it. A call is still checked against the full schema, and reb-api describe returns the full texts.",
+      "documents": {
+        "#/components/schemas/EvidencePackage": "The whole document that export_evidence_package returned."
+      },
+      "texts": {
+        "get_session_completeness": "The verdict is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (the captures that were switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss, unproven or exclusion), a count, the stream and the evidence it touches. It checks the stop records of the broker and the artifact receiver, the browser's capture_stream_end records, sequence numbers, the capture configuration, the artifact manifest with its blobs, and the verification report of a complete recording. A burned number cannot be told from a lost event, and browsers through v0.6.0 burn one per request body, so it leaves a session unproven. Blob contents are compared only with verify=contents: before that a complete answer carries the qualifier \"stored files present, contents not checked\". A read that runs out of time says how far it got and the next call goes on. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
+        "get_flow_graph": "One graph of every request, navigation, async task and script-cookie stack of a session. Nodes are functions (javascript, eval, wasm) and sinks (request, navigation, cookie_write), one per realm and code; contexts are realms with their frames, tabs and origins. Edges are call, await, task (from the stack that scheduled a timer, message or promise reaction to that task's first frame), omitted (the frames a stack past 1,024 dropped) and the edges to sinks; crosses marks a change of frame or language and a call into eval code. Pages hold the nodes by context, and each edge comes with its later end: read from cursor 0 along next_cursor and pass the generation. 409 means the graph has moved on, so start again. A call folds for at most 10 seconds: while coverage.caught_up is false call again, and complete is false until everything stored is folded. A frame that does not resolve keeps its script ID and a reason, a missing scheduling stack is chain_cut and never bridged, and not_shown lists what the records cannot hold. Next: get_flow_graph_paths for the stacks through a node.",
+        "get_events": "Without filters: the newest events of the last 64 MiB and a separate network window; gap and drop counts then cover the whole store when event_window.scope is store. With any filter or cursor: up to limit matches, newest first unless after is given, with query.next_before and query.next_after to page on. Filters combine with AND. Gap fields of such a page describe only the bytes it scanned, so its sequence_gaps is no loss count, and network_events is empty. Payloads stay hex; Wasm samples also carry wasm_observation, refused samples wasm_overflow, armed calls js_invocation, and debugger observations debugger_observation with their site and stack_read, the arguments of get_request_stack. For the records of one request filter on session_id, process_id and request_id with category=network: request_body gives the body's length, type and digest, request_target the path and query, response_body whether the body was kept and as which artifact. Header blocks are read with get_request_headers. A cursor is a byte offset in this store and is invalid after a clear.",
+        "wait_for_events": "Takes the filters of get_events and answers in the shape of a filtered page, with wait. Without after only events written after the call count, so take a cursor first (timeout_ms 1), then act (session_action open_url or click, browser_action, a Console evaluate) and wait with that cursor. On timeout there are no events, wait.timed_out is true and query.next_after is for the next wait. Waiting for request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation or dom_mutation breaks on one without pausing. Such a wait can time out with nothing lost: rules match only the main thread of the documents they are armed on, and navigation clears them unless they were armed with keep; get_native_debugger watch says what is armed. At most eight waits run at once.",
+        "get_request_stack": "Names one renderer request by process_id and request_id as its request_initiated record carries them, one browser navigation by navigation_sequence, or one debugger observation by observation_sequence; the stack_read of an observation holds these arguments. Frames come innermost first, then await frames, then task_segments, nearest first: the stacks that scheduled each timer, message or promise reaction. JavaScript frames resolve to a retained artifact with line, column, artifact_line, artifact_column and function name, Wasm frames to module_sha256, function index and module byte offset, with analyst_name when the researcher named the function. A frame that does not resolve keeps its raw identity and a reason; nothing is guessed. A stack deeper than 1,024 frames lost its middle after omitted_after_index, and task_chain_cut says an earlier caller was not recorded. status not_recorded means the read covered every place the record could be, outside_scan that it did not.",
+        "get_recording_dispatchers": "Without offset, a ranking of the places that went on in many different ways, the likeliest interpreter dispatcher first, each with its handlers and how often each was chosen: a call that entered many functions (form call), or a br_table, a switch or tests on one value (form branch). It is a ranking and no verdict: a tokenizer's switch and the one that resumes a generator look the same. With the sequence_call of a row (kind, id, function for Wasm, offset), what that place chose each time, in order, with the stack depth; handler is null when the call entered no recorded function. Pass next_cursor back as cursor until exhausted is true; 409 means the place is read another way by now, so start again. format=compact returns columns, with limit up to 10000. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and otherwise the recording does not prove it. source_call holds the arguments of get_recording_function_source. complete and incomplete say whether the answer covers the whole stream; wait_ms waits for the index.",
+        "list_recording_streams": "Each stream with its state and verdict, and recording, the verdict of the recording as a whole: complete only when the manifest is closed and lists no incomplete reason and every stream is whole, as reb-recording-verify says. A verdict has five conditions, each with its state and the first failing word and bit; one is pending while the index still reads the stream. coverage says whether JavaScript, Wasm and outside inputs are recorded: whole needs the first two, and inputs is a verdict of its own for the outside inputs, with its marks counted by reason. A light stream (records inputs_only) holds the outside inputs and no step, so it is inputs_complete at best and never whole. recording.verdict_rests_on names the checks behind the verdict. recorded false means the session has no recording. index says how far the index is; pass wait_ms (30000 is a good value) to wait for it. replays lists the replays of the recording with their verdicts; replay opens one in the recording tools.",
+        "get_recording_steps": "At detail call the calls and returns (kind call, return, unwind, tail_call), at branch those and each decision with its outcome, at instruction every instruction with its outcome and no call items. An outcome is none when a switch had no case for its value. Each item names its function, the Wasm instance, the module or bytecode offset, the JavaScript source position and the stack depth; function_names gives the names the source uses. Start anywhere with from_step or from_word and go on with the step and skip in next, or read what comes before a page by passing its previous step and skip as before_step and before_skip. budget_exhausted means the time budget cut the page short, and next goes on from there.",
+        "get_recording_functions": "Without function, the functions the stream ran, JavaScript first, with how often each was entered and how many steps it ran, filtered by kind and id and paged by next_cursor. With kind wasm, id (the module) and function, or kind js and id, the summary of one function: every branch site with how often each outcome was taken (the count of a loop's back edge is its iterations), and its callers and callees with counts, null for the host. For a JavaScript function text_location and source_range say where its text is stored, never the text itself; missing true means V8 had no source. The counts cover the stream up to index.indexed_words.",
+        "get_recording_site_executions": "The instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, each time it ran, in order, with the stack depth and the decision a branch took. Until exhausted is true, go on with next_after_step as after_step.",
+        "get_recording_function_source": "Captured content: the text of one JavaScript function by its number (id), or with offset of every function the dispatcher at that offset of function id chose, in number order, the dispatcher itself included (role dispatcher) when some handlers are places inside it. A function longer than limit goes on in the next page, and next_cursor is null at the end. While the index grows a dispatcher can gain handlers with a lower number than the cursor, so read again once it is complete. A Wasm function has no source text (400): read it with get_wasm_pseudocode or inspect_wasm.",
+        "locate_recording_event": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 means it holds no copy, or the index has not reached it yet.",
+        "run_wasm_function": "Runs one function of a hash-verified captured core module in an interpreter (wasmi) inside the local backend, by export or function_index, with no file, network, clock, random numbers or page. Every import is a stub: a function import returns the results the request gives it (results, or one sequence entry per call) and otherwise traps as import_trap; imported memories and tables are fresh and empty and imported globals zero. The start function runs only with run_start. memory_writes are applied before the call and memory_reads taken after it, whatever the outcome; get_wasm_run_memory reads their bytes. outcome.status names a trap or the limit that ended the run (fuel, memory_pages, table_elements, call_depth, deadline_ms). observe keeps a row each time the run reaches a module byte offset, with the number the instruction is about to choose by and chosen memory, up to 64 MiB of rows. expect compares results and reads exactly. The first 256 import calls are kept whole. The run is stored as a derived record, never as evidence, and get_wasm_runs lists the newest 64. Needs confirm_offline_execution true. One run at a time.",
+        "export_requests_har": "Captured content: every hop of the selected rows as an entry of a HAR 1.2 archive, one page at a time. Takes the filter and sort parameters of get_requests, or rows with exact row IDs; through, from log._reb.index, keeps the pages on the same requests. A redirect keeps its own entry, and a request that failed, was interrupted or is still open keeps one with status 0. The _reb of an entry names its row, hop and outcome, which header block it wrote, what Brave Shields did, and what the entry lacks and why (missing). log._reb.complete is true only when nothing is missing, no error ended the export and the index had read the whole store. A body is there when its artifact was kept whole; bytes that are not UTF-8 are base64 (content.encoding, postData._reb_base64). startedDateTime is a monotonic clock: exact in order and spacing, and no calendar date. A page ends before 116 KiB, and a row that failed is named by error and passed by next_offset.",
+        "browser_action": "click, type and scroll take a ref from get_browser_snapshot, or x and y; press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. While the page has a dialog open, which every result names under dialog, answer it with answer_dialog first. navigate opens a URL in place of the active tab, without back history, and new_tab beside the others; both say in page_state what loaded, and a dead address answers ok false. switch_tab and close_tab take an index from get_browser_tabs, and the last tab is never closed. tabs_changed means a popup window opened or closed, and the active_ fields say what is in front. wait returns once the page settles. Every action answers within 25 seconds. events_after is the event store position before the action: pass it as after to get_events or wait_for_events. No page JavaScript runs. Refused while capture is stopped.",
+        "get_requests": "One row per request of the whole session, oldest first: method, path (the host when the session kept no request content), status, type, time, tab, domain, sizes, MIME type and the root event that get_origin_trace takes. total and matching are exact for what is indexed. Page with offset and limit; pass the through of an earlier answer to stay on the same requests, and since to count rows added after it. Right after an action the index can be behind: index.complete is then false and incomplete says so. wait_ms (10000 is a good value) waits for it, and index.wait.timed_out says when the wait ran out. For the records of a row call get_events for each of its members: session_id, process_id and request_id with category=network, after=first_offset and limit set to its records. The answer also has the domains and tabs to filter by, the matching sizes, hidden_internal and a start timeline.",
+        "search_artifact_text": "Captured content: finds q, as literal text or with regex true as a Rust regular expression, on one line of every selected artifact, oldest first. Each artifact is searched whole and checked against its digest; ^ and $ match at line breaks, and without match_case letters fold case. The filters select artifacts as in get_artifacts. total_matches is exact, matches is one page of them from offset, and next_offset goes on. A match has its artifact, byte_offset, byte_length, line, column and up to 48 bytes of the line before and after it; files counts the matches of each artifact on the page. coverage names the artifacts that could not be read and those that are not valid UTF-8.",
+        "get_request_headers": "The header blocks of one request, by redirect hop, recorded only in sessions that keep request content. The source of a block is browser (a request's provisional headers, or a response as it reached the browser, without Set-Cookie), network (what was sent or received) or early_hints; a hop is provisional when it has only browser request blocks. Each block has its state, count, length and SHA-256, its status and remote endpoint or referrer policy, and when it was kept its headers in order. Header values are returned only at Full access. coverage says what was read.",
+        "get_request_cookies": "By redirect hop, the cookies sent with one request, excluded ones too, and the Set-Cookie cookies received, recorded only in sessions that keep request content. Each has its name, domain, path, expiry, size, HttpOnly, Secure, SameSite, partition key, priority and source, and its exclusion and warning reasons. Values and their digests are returned only at Full access; below it a cookie has the length of its value. coverage says what was read.",
+        "get_cookie_provenance": "What touched one cookie name anywhere in a session. script has the document.cookie and Cookie Store calls that wrote or read it, with frame, count, source position and stack digest; set_by the responses that set it, with attributes and block reasons; sent_with the requests that sent it. A sent cookie names the script writes whose value has the same SHA-256. Values are returned only at Full access. While coverage.complete or script_coverage.complete is false, what is absent is unknown. A name longer than 24 bytes matches by its length and first 24 bytes, and read_coverage counts the document.cookie reads that may hold the name without naming it.",
+        "get_session_summary": "One call that says whether a capture worked: capture state, event counts by type, the busiest frames, session IDs, gap counts and reasons, artifact counts by kind, and checks that name what looks wrong with a count: a full sampling budget, Wasm compiled without a stored module, artifacts, bodies, headers or cookie lists that were not kept and why, requests with only provisional headers or without a tab. Call it after get_session_context and again after an action. Counts and identifiers only. A summary_indexing check means the store is still being indexed. Next: get_events with type, frame_id or request_id for the records behind a count.",
+        "inspect_wasm": "Decodes a hash-verified module as a window of rows; the module never runs. row_window names the window and total_rows. Go on with row_window.next_offset as row_offset and never with your own count: a window also stops at 98,304 bytes. byte_offset opens the window at the row of a module byte. sections limits the rows to the named ones: element lists every table slot with its function, so handlers that never ran are there too. coverage says what was decoded, left out and opaque; decoded is no claim about types or behavior. search_wasm_inspection finds text in the rows. Researcher names are analyst_name on a function's own rows and target_analyst_name on rows that call or name it, and analyst_comment is a comment on that function or instruction.",
+        "get_origin_trace": "Traces one request back to what caused it, over the whole session. Take request_id, session_id, root_process_id and root_sequence_number from a get_requests row for one exact event; with fewer of them, several matches answer ambiguous and select nothing. A request that is not there is an empty document and no error. gaps lists where the chain ends and why, and counts store lines that could not be read. A step with time_adjacent confidence is a guess by time alone: it is counted only in time_adjacent_links and never as observed or correlated. 503 means the indexes are still catching up, so call again. A duplicate event identity in a store refuses every trace over it.",
+        "get_wasm_module_diff": "Matches the functions of module A (artifact_id) with those of B (compare_artifact_id), such as two builds of one module, without running either. It matches in this order: import names, identical bodies, bodies identical after renumbering, export names, name-section names, the call graph, then structural similarity with a score. A row is identical, renumbered or changed with its method and score, or added or removed; tied candidates are ambiguous rows with their group and never forced into a pair. unclassified means the cap on similarity scores stopped a step, which partial status and omissions name. The function index of a side with a.sha256 or b.sha256 identifies a function. A match is a hypothesis, not proof of equal behavior. Page with row_offset and row_limit, narrow with status.",
+        "get_source_format": "Lays out one JavaScript artifact at 80 columns with 2-space indentation. Only whitespace changes, so every token maps to the original. start_line and line_count together return a window of formatted lines; without them the whole layout comes back. The line_count of the answer is that of the whole layout, and anchors give the original UTF-16 offset of every 1,000th line. Source that does not parse answers unavailable with a reason. Request and response bodies are refused here.",
+        "get_wasm_value_flow": "Follows the values of one operand or local through its function and the functions it calls, complete for that seed, without running anything. Seed it with offset (the module byte offset of an instruction, and operand for one of its operands in text order) or with local. backward lists everything that feeds the seed and forward everything it reaches, each node with the edge toward the seed. The class of a node says how sure it is: value, address (it computed the address of a memory read), memory_may (it may be the value, through memory) or control (it decided which path ran; needs control true). interprocedural false keeps calls opaque. Pages: node_offset and node_limit over the nodes, source_ and sink_ over the lists of sources and sinks, join_ over the entries of each join. text and expression are returned only at Full access.",
+        "session_action": "open_url opens a page in a new tab of this session's capture browser and reports capture_observed. list_inputs, click, type, press and scroll send trusted macOS input to the page, cross-origin frames included; they need Accessibility for the app that started the session, and each says in confirmed whether its effect was seen. reset_wasm_sample_budgets opens a new Wasm sample window at once. end closes the capture browser and stops the session, also after capture expired; stop any Console connection first, so that armed document-start scripts are cleared. Take a wait_for_events cursor before open_url or input, then wait. For refs, screenshots, tabs, navigation and waiting use get_browser_snapshot, get_browser_screenshot, get_browser_tabs and browser_action, and for page JavaScript native_console_action.",
+        "get_backend_map": "Matches the selected Traffic rows against built-in rules to guess hosting and platform, CDN, proxy, web server, framework, language, API layer, auth, storage and third-party services. Nothing is sent or looked up. Each technology has a confidence, whether it was seen directly or only implied, its hosts, and every signal with the first and last row it matched. hosts lists the role, methods, statuses, protocols, addresses, route templates and query names of each host. coverage says how many entries had response headers, URLs and bodies: without request content there is little to go by. Takes the filter and sort parameters of get_requests, or rows.",
+        "get_wasm_identification": "Static identification of one module, in three parts. toolchain: conclusions such as Rust, wasm-bindgen, Emscripten, WASI, Go or AssemblyScript, each with a confidence and the evidence it rests on. functions: suggested labels for imported and defined functions, such as JS glue, a WASI call, an allocator or a std function; they are guesses of the analyzer, never captured or researcher names, and page with row_offset and row_limit. constants: SHA, MD5, AES, ChaCha, CRC-32 and Base64 tables and the magic values of hashes and random number generators, in data segments or const instructions, complete or partial, with the functions that address a table. Nothing is concluded from absence.",
+        "get_wasm_pseudocode": "Lifts one defined function into nested expressions such as l3 = i32.load(l1, offset 8) + 1, with if and else, loops, br_table as a switch and calls by name. Every instruction belongs to exactly one line, and each line has the module byte ranges it covers; what the lift does not model stays as raw instructions and is counted in fallbacks. byte_offset finds the function and line that hold a module byte, and view=text returns the listing without the per-line structure. Go on with window.next_line_offset as line_offset. The text is returned only at Full access; lines, ranges, nesting and callee names at every level. A function that does not validate gets a named 422.",
+        "get_native_debugger": "threads lists the Console documents, the recorded workers and the frames that observation records came from. watch is what the Console watch command has armed and the scope the browser keeps for later documents. observations are the newest decoded records, chosen by type and by session_id, process_id and frame_id together and paged with before; wait_for_events waits for new ones. The pausing fields come from the browser itself: availability unsupported means no debugger answered, with the reason, and is not an empty breakpoint list. Reading never pauses, steps or resumes anything.",
+        "get_browser_snapshot": "Links with their URLs, form controls with their role, name and state, the options of an open select, and frames of the active tab, cross-origin frames included; headings, text and field values only at Full access. Every node has a ref such as e12 that browser_action takes, and an element keeps its ref in later snapshots. Positions are viewport points. The value of a password field is never read. truncated says a limit was reached: 2,000 links, controls and frames, as many texts, 10,000 nodes. Page with snapshot_id and next_offset. An open dialog is named under dialog. No page JavaScript runs.",
+        "get_browser_screenshot": "The web content of the active tab as an image, without browser chrome, desktop or other apps, scaled to max_width. With refs true the refs of the latest snapshot are drawn beside their controls, to match what you see to get_browser_snapshot. An open dialog is not in the image; dialog names it. macOS must grant Screen Recording to the app that started the session, and a refusal names that app.",
+        "get_browser_tabs": "The tabs and popup windows of the capture browser with index, title and which one is active, and the URL and page_state (loaded, loading, network_error, crashed or browser_page) of the active page. A popup window follows the window that opened it and has popup true. The index is what browser_action switch_tab and close_tab take.",
+        "get_native_console": "First Console step: lists the HTTP(S) documents of the capture browser and the binding_id. Each target has an id, valid only with this binding_id, frame (top or child), origin, url and label, and a child also top_relation and out_of_process. There is no parent link, so evaluate location.ancestorOrigins after connecting to confirm the parents. Next: native_console_action connect_live with binding_id, target_id and confirm_live true. While connected, selection stale means the document navigated, reloaded or was removed: stop, then connect_live with a current id. document_start_supported says whether arm_document_start is permitted. live_available false means there is no Console binding: restart the capture.",
+        "get_artifact_text": "Captured content: one page of an artifact's bytes as UTF-8 text, hex or base64, checked against its digest. A page holds at most 65,536 source bytes as utf-8, 49,152 as base64 and 32,768 as hex. Go on with next_offset, which is null at the end. A utf-8 page that starts inside a character begins at the next one, and invalid bytes become U+FFFD and are counted in replacements.",
+        "get_vm_analysis": "Ranks every analyzed artifact by how much it looks like a virtual machine. view=findings lists only candidates, likely machines and failed results and counts the rest; offset and limit give one page. When the analysis outlasts wait_ms, status running holds no result, and store_changed marks an answer without the records stored after analyzed_up_to_ms: the same call again waits on. request_id, session_id, root_process_id and root_sequence_number together narrow it to the response body that request received; with no such link there are no results, never a guess. runtime_context counts frame records as correlation, not as cause.",
+        "capture_action": "stop ends the running capture. One that times out stays stop_requested and may be repeated. clear deletes the stored evidence of a capture that is not running, its complete recording and derived stores included, and can be repeated when it did not finish. Idle and demo backends refuse both. A refusal names what is missing, and then nothing was signaled or removed.",
+        "get_flow_graph_paths": "The stacks of get_flow_graph that walk one node, that started one renderer request (process_id and request_id, as its request_initiated record carries them) or that have one digest. nodes and edges list the ID of every graph node and the index of every edge any of them walks; paths is one page of the stacks in the order they were first recorded, each with its own nodes and edges, its occurrences and the requests it started, and next_cursor goes on. Pass the generation get_flow_graph gave: 409 means the graph has moved on, so read it again.",
+        "get_wasm_function_graph": "The static basic blocks and edges of one defined function, without running anything. Every edge has a kind, and an unresolved target stays as an edge with no destination. complete is always false, because reachable here is not observed execution. Returns every block, edge and row, or a page of each with offset and limit. Exception edges run from each instruction that may throw to the handlers that may catch it. A partial status with omissions names a label that points past the frames. Researcher names are analyst_name and analyst_names, comments analyst_comments.",
+        "compare_evidence_packages": "Compares the metadata of two documents that export_evidence_package returned, after a strict check of both. Rows of equal session and process keys are aligned; the same ID in two sessions stays unmatched or ambiguous. It compares what the packages declare and says nothing about artifact bytes, capture completeness, behavior or timing. Rows page by offset. At most two comparisons run at once.",
+        "validate_evidence_package": "Checks one document that export_evidence_package returned against its own rules and digest. A document that breaks them answers 200 with status invalid or unsupported and the reason. It proves that the document is consistent, not who made it or whether its artifacts exist.",
+        "export_evidence_package": "Metadata of the events and artifacts you select, any number of them, with the bytes of every selected artifact checked against its SHA-256. No payloads, URLs, paths, headers, bodies or artifact bytes. The capture must have ended: its broker and artifact receiver hold a lock while they run, and stores that never had one are unsupported. Next: compare_evidence_packages or validate_evidence_package.",
+        "post_graph_layout": "A drawing of graphs you supply and nothing else: node widths and heights and [from, to] edges in, the top-left corner of each node and the waypoints of each edge out, in request order from 0, 0. A graph that cannot be laid out, or that reaches the memory limit, is failed and the others are still laid out. At most two layouts run at once.",
+        "get_xrefs": "What points at a selection and what it points at, from links the stores already hold: parent events, request initiators and lifecycle, host links of dispatch samples, artifact creators, and Wasm imports, exports and direct calls. A link that was not recorded is listed under gaps, and no caller is inferred. Rows come oldest first and are counted over the whole store; pass the snapshot of the first answer on later pages. A scan that passes 30 seconds answers coverage.status partial. A vm_handler selection needs a VM analysis this backend has already made and otherwise answers analysis-not-ready: call get_vm_analysis first.",
+        "search_wasm_inspection": "Captured content: every case-insensitive occurrence of one line of text in the rows of inspect_wasm, with the same sections. total_matches is exact; match_offset and next_offset page. Each match names its row (a row_offset of inspect_wasm), the byte_offset of that row, and its UTF-16 column and length. Researcher names and raw bytes are not searched.",
+        "get_session_context": "Read this first. live_admission ready means a live capture with its broker connected; it is availability, not authorization. capture_options says what the capture browser was started with, such as request_content, request_stacks, document_start and js_invocation. The 16 newest Wasm artifacts are listed with a count of the rest, which get_artifacts with kind=wasm pages. mcp_admission is what this connection may list and call. Next: get_session_summary.",
+        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again first ends the one this connection started. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console."
+      },
+      "fields": {
+        "list_recording_streams": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_functions": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_steps": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_site_executions": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_dispatchers": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_function_source": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "start_live_session": {
+          "wasm_dispatch": "Sample Wasm br_table dispatch, at most 1,024 full records a second in each renderer. The wasm_samples and filter options pace it.",
+          "wasm_call_indirect": "Sample Wasm call_indirect targets, paced like wasm_dispatch.",
+          "wasm_samples_per_function": "Full samples kept of each function, a second and stream (default 64).",
+          "wasm_samples_per_indirect_site": "call_indirect samples kept of each call site, a second.",
+          "wasm_function_allow": "Sample only these function indexes.",
+          "wasm_function_deny": "Never sample these function indexes, allowed or not.",
+          "wasm_module_allowlist": "Sample only modules with these SHA-256 digests.",
+          "wasm_every_record": "Keep every Wasm record the filters admit, without pacing. Not with a wasm_samples option.",
+          "guest_adapter": "Absolute path of a native Wasm guest adapter recipe. Needs wasm_dispatch.",
+          "js_dispatch_sites": "Absolute path of a JavaScript dispatch-site file of 1 to 256 sites.",
+          "quiet": "Ignore the page's debugger statements.",
+          "category_mask": "What to capture, everything by default: 1 Canvas, 256 Network, 512 VM, 1024 Artifact. A default that needs a missing category is off.",
+          "duration_seconds": "Stop capture after this many seconds. Left out, it runs until the session is ended.",
+          "localhost_only": "Loopback traffic only, for local fixtures.",
+          "canvas_images": "Store Canvas images. On by default.",
+          "request_content": "Keep request paths, queries, bodies, headers with cookies and credentials, and every response body whole. On by default. Off, only the length, type and digest of each body are recorded.",
+          "request_stacks": "Record the call stack that started each renderer request, for get_request_stack.",
+          "promise_stacks": "Also record the stack that registered each promise reaction. Needs request_stacks.",
+          "native_debugger": "Experiment: lets native_debugger_action set breakpoints and pause the page. Pauses nothing by itself, but a paused page can tell.",
+          "complete_recording": "Experiment: record every step the code of the pages runs, for the recording tools. The page runs much slower, can tell, and can write many gigabytes. Turns request_content and request_stacks on and Wasm sampling off, and is refused with either of them false, a Wasm filter or another category_mask. Needs a Brave with the recorder. Only for a target you own or are explicitly authorized to test.",
+          "light_recording": "Experiment: record only what comes in from outside the code of the pages, at close to normal speed. It holds no step, so the step reads refuse it until a replay adds them. Needs request_content; not with complete_recording. Needs a Brave with light recording. Only for a target you own or are explicitly authorized to test.",
+          "document_start": "Permit document-start Console scripts. Arms nothing by itself.",
+          "browser_internal": "Record the browser's own pages too. Off, their requests are only counted.",
+          "extension_traffic": "Record extension workers too. Off, their traffic is only counted.",
+          "fresh_profile": "Start signed out, in a new profile. Off, agent sessions share one profile, so a sign-in carries over.",
+          "shields_lists": "Turn on Shields' filter lists, from the folder of this name that the researcher prepared (a name, never a path). Blocked scripts then do not run. Not with localhost_only.",
+          "js_invocation_sites": "Absolute path of a native-js-invocation-sites-v1 file to arm for the whole session. Not with js_invocation_saved_sites.",
+          "js_invocation_saved_sites": "Arm the agent sessions' saved invocation sites, and follow js_invocation_site_action add and remove while the session runs.",
+          "js_invocation_digests": "Record digests of the strings and bytes that armed calls settle with. On by default with request_content and armed sites.",
+          "confirm_sensitive_capture": "Not needed: allowing this tool confirms it.",
+          "publish_canonical_endpoint": "Make this the session that new MCP connections use.",
+          "brave_binary": "Absolute path of the Brave executable.",
+          "timeout_seconds": "How long to wait until capture is ready."
+        },
+        "wait_for_events": {
+          "type": "Comma-separated event types, at most 16: the names get_events lists.",
+          "category": "Comma-separated event categories, at most 16: the names get_events lists."
+        },
+        "get_vm_analysis": {
+          "request_id": "Only the response body of this request. Needs session_id, root_process_id and root_sequence_number too.",
+          "session_id": "With request_id: its session.",
+          "root_process_id": "With request_id: the process of its root event.",
+          "root_sequence_number": "With request_id: the sequence number of its root event."
+        }
+      }
     }
   },
   "paths": {
@@ -249,7 +370,7 @@
       "get": {
         "operationId": "get_session_context",
         "summary": "Get compact session context and capture options",
-        "description": "First read for a connected agent. Reports live_admission (ready means live capture with its broker connected), capture mode, the health instance id, capture_options (what the launcher passed to Brave: request_content, canvas_images, document_start permitted or not_permitted, and js_invocation state, count and digests), and the 16 newest retained Wasm artifacts of the whole manifest with a count of the rest (list_artifacts with kind=wasm pages them), without fetching bytecode. Next: get_session_summary. Debugger fields are fixed retirement values since CDP was removed. The HTTP API cannot know client effects flags: allow_effects is null; reb-api mcp fills its actual invocation admission. live_admission is availability, not authorization. Cache the context with its own ETag.",
+        "description": "First read for a connected agent. Reports live_admission (ready means live capture with its broker connected), capture mode, the health instance id, capture_options (what the launcher passed to Brave: request_content, canvas_images, document_start permitted or not_permitted, and js_invocation state, count and digests), and the 16 newest retained Wasm artifacts of the whole manifest with a count of the rest (get_artifacts with kind=wasm pages them), without fetching bytecode. Next: get_session_summary. Debugger fields are fixed retirement values since CDP was removed. The HTTP API cannot know client effects flags: allow_effects is null; reb-api mcp fills its actual invocation admission. live_admission is availability, not authorization. Cache the context with its own ETag.",
         "tags": [
           "health"
         ],
@@ -2704,6 +2825,16 @@
               }
             }
           },
+          "503": {
+            "description": "A type or category that this version does not write was asked for while the store is still being indexed. Retry explicitly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "304": {
             "description": "ETag unchanged; no response body.",
             "headers": {
@@ -2748,7 +2879,7 @@
             "name": "type",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, gap. An unknown name matches nothing.",
+            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -2758,7 +2889,7 @@
             "name": "category",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event categories to keep, at most 16 exact names: canvas, webgl, web_audio, navigator, permissions, storage, webrtc, wasm, network, vm, artifact, runtime.",
+            "description": "Comma-separated event categories to keep, at most 16 exact names: canvas, webgl, web_audio, navigator, permissions, storage, webrtc, wasm, network, vm, artifact, runtime. A name that neither this version writes nor the store holds is refused with the names there are.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -2806,7 +2937,9 @@
             "required": false,
             "description": "Keep events from this process ID.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
             }
           },
           {
@@ -2967,7 +3100,9 @@
             "required": false,
             "description": "Position of the first row in the filtered, sorted list.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -3299,7 +3434,7 @@
       "get": {
         "operationId": "get_backend_map",
         "summary": "Guess the site's backend from its captured traffic",
-        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map.",
+        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map. The first map of a long session reads every row's records and every script, which can take a minute: with wait_ms such a read answers 202 with its progress and is repeated until the map is done, and the map first reads the request index on to the end of the store.",
         "tags": [
           "events"
         ],
@@ -3494,8 +3629,21 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Longest wait in milliseconds, at most 60000. A map that takes longer answers 202 with how far it is, goes on, and is kept for the next request with the same selection. Without it the request waits until the map of what the request index has read is done, and stops it by leaving.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            }
           }
         ],
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-mcp-defaults": {"wait_ms": 10000},
         "responses": {
           "200": {
             "description": "The backend map.",
@@ -3516,6 +3664,16 @@
               "ETag": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The map is still being made and goes on without this request. Only a request with wait_ms gets this answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendMapRunning"
                 }
               }
             }
@@ -3610,6 +3768,10 @@
             {
               "path": "apps/origin-trace-backend/src/request_har.rs",
               "symbol": "visit_rows"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/backend_maps.rs",
+              "symbol": "bounded_backend_map"
             }
           ]
         },
@@ -3743,7 +3905,7 @@
       "get": {
         "operationId": "get_recording_functions",
         "summary": "List the functions a recording stream ran, or summarize one",
-        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations, and outcome none is a switch that had no case for its value; a return is no branch), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text, and where the function stands in it, as source_range, with the name the source gives it; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations, and outcome none is a switch that had no case for its value; a return is no branch), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. A function that is not in the stream yet, while the index or the recording still grows, is no 404: its summary has counts of 0 and a top-level incomplete says why. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text, and where the function stands in it, as source_range, with the name the source gives it; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -3784,7 +3946,9 @@
             "required": false,
             "description": "Wasm function index; with kind wasm and id it asks for that function's summary. A JavaScript function has none: 0 is accepted and ignored.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
             }
           },
           {
@@ -3803,9 +3967,10 @@
             "required": false,
             "description": "Items wanted, 1 to 1000 (default 100).",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "100"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
             }
           },
           {
@@ -3815,6 +3980,18 @@
             "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
             }
           }
         ],
@@ -3847,7 +4024,7 @@
             }
           },
           "404": {
-            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "description": "The session has no recording, the stream is not in it, or the finished stream does not show the function.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3887,7 +4064,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3901,6 +4078,7 @@
           "parameters": ["limit"],
           "next": [{"cursor": {"cursor": "/next_cursor"}}]
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -3983,7 +4161,8 @@
             "required": false,
             "description": "Items at from_step an earlier page returned already; copy next.skip.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -4001,7 +4180,8 @@
             "required": false,
             "description": "With before_step: items at that step that come first; copy previous.skip.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -4010,9 +4190,10 @@
             "required": false,
             "description": "Items wanted, 1 to 1000 (default 100).",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "100"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
             }
           },
           {
@@ -4021,8 +4202,10 @@
             "required": false,
             "description": "How long the read may walk, 1 to 10000 milliseconds (default 2000). A page the budget cut short says so and names where it goes on.",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 2000
             }
           },
           {
@@ -4145,7 +4328,7 @@
       "get": {
         "operationId": "get_recording_site_executions",
         "summary": "Find every execution of one instruction in a recording stream",
-        "description": "Every execution of the instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, in order, after after_step, with the stack depth and the decision a branch took. The index says which stretches of the stream the function ran in, so the rest are skipped. exhausted says every such stretch was read; otherwise continue with next_after_step. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "Every execution of the instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, in order, after after_step, with the stack depth and the decision a branch took. The index says which stretches of the stream the function ran in, so the rest are skipped. exhausted says every such stretch was read; otherwise continue with next_after_step. A function that is not in the stream yet, while the index or the recording still grows, is no 404: hits is empty, exhausted is false with next_after_step null, and a top-level incomplete says why. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -4186,7 +4369,9 @@
             "required": false,
             "description": "Wasm function index (required for wasm, not allowed for js).",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
             }
           },
           {
@@ -4195,7 +4380,8 @@
             "required": true,
             "description": "Module offset or bytecode offset of the instruction.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -4213,9 +4399,10 @@
             "required": false,
             "description": "Items wanted, 1 to 1000 (default 100).",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$",
-              "default": "100"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
             }
           },
           {
@@ -4224,8 +4411,10 @@
             "required": false,
             "description": "How long the read may walk, 1 to 10000 milliseconds (default 2000). A page the budget cut short says so and names where it goes on.",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 2000
             }
           },
           {
@@ -4235,6 +4424,18 @@
             "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
             }
           }
         ],
@@ -4260,7 +4461,7 @@
             }
           },
           "404": {
-            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "description": "The session has no recording, the stream is not in it, the finished stream does not show the function, or no instruction starts at that offset.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4300,7 +4501,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4314,6 +4515,7 @@
           "parameters": ["limit"],
           "next": [{"cursor": {"after_step": "/site/next_after_step"}}]
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -4345,7 +4547,7 @@
       "get": {
         "operationId": "get_recording_dispatchers",
         "summary": "Rank the places that chose between many handlers, or read what one chose",
-        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409. Each ranked row carries sequence_call and, for JavaScript, source_call, the arguments of the next calls; a JavaScript function has no function index, and 0 is accepted and ignored. A JavaScript handler has source_range (artifact, byte range, name); get_recording_function_source reads the text. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and for anything else the recording does not prove it. A ranking or a page read from part of a stream says so in incomplete. A sequence says total_choices; format=compact returns it as columns with limit up to 10000.",
+        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. A function that is not in the stream yet, while the index or the recording still grows, is no 404: form is null, choices is empty and a top-level incomplete says why. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409. Each ranked row carries sequence_call and, for JavaScript, source_call, the arguments of the next calls; a JavaScript function has no function index, and 0 is accepted and ignored. A JavaScript handler has source_range (artifact, byte range, name); get_recording_function_source reads the text. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and for anything else the recording does not prove it. A ranking or a page read from part of a stream says so in incomplete. A sequence says total_choices; format=compact returns it as columns with limit up to 10000.",
         "tags": [
           "recording"
         ],
@@ -4386,7 +4588,9 @@
             "required": false,
             "description": "Wasm function index (with offset; required for wasm). Leave it out for js; 0 is accepted and ignored.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
             }
           },
           {
@@ -4395,7 +4599,8 @@
             "required": false,
             "description": "The offset of a listed dispatcher: asks for its sequence. Absent: the ranking.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -4423,8 +4628,9 @@
             "required": false,
             "description": "Ranking: candidates wanted, 1 to 20 (default 5). Sequence: choices wanted, 1 to 1000 (default 100), or with format=compact 1 to 10000 (default 1000).",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
             }
           },
           {
@@ -4433,8 +4639,10 @@
             "required": false,
             "description": "How long the answer may take, 1 to 10000 milliseconds (default 2000). A ranking it cut short says budget_exhausted and holds the busiest functions; a page it cut short names where it goes on.",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 2000
             }
           },
           {
@@ -4590,7 +4798,7 @@
       "get": {
         "operationId": "get_recording_function_source",
         "summary": "Read the source text of recorded JavaScript functions",
-        "description": "Captured content: the source text of one JavaScript function of a recording stream by its number (id), or, with offset, of every function the dispatcher at that offset of function id chose, ordered by number, the dispatcher itself included (role dispatcher) when some handlers are at: places inside it. Text comes in pages of at most limit bytes as JSON writes them; a function longer than a page goes on in the next one, and next_cursor is null at the end. total_functions counts the functions the request names. Each has the same source_range as get_recording_dispatchers, which stays available below this level. While the index grows a dispatcher can gain handlers with a lower number than the cursor: read again once complete. A Wasm function has no source text (400): read it with get_wasm_pseudocode or inspect_wasm. A light recording is refused with 409. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
+        "description": "Captured content: the source text of one JavaScript function of a recording stream by its number (id), or, with offset, of every function the dispatcher at that offset of function id chose, ordered by number, the dispatcher itself included (role dispatcher) when some handlers are at: places inside it. Text comes in pages of at most limit bytes as JSON writes them; a function longer than a page goes on in the next one, and next_cursor is null at the end. total_functions counts the functions the request names. A function that is not in the stream yet, while the index or the recording still grows, is no 404: functions is empty and a top-level incomplete says why. Each has the same source_range as get_recording_dispatchers, which stays available below this level. While the index grows a dispatcher can gain handlers with a lower number than the cursor: read again once complete. A Wasm function has no source text (400): read it with get_wasm_pseudocode or inspect_wasm. A light recording is refused with 409. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
         "tags": [
           "recording"
         ],
@@ -4631,7 +4839,8 @@
             "required": false,
             "description": "The offset of a listed dispatcher of that function: read all its handlers.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -4650,8 +4859,10 @@
             "required": false,
             "description": "Bytes of text, as JSON writes them, 1024 to 98304. Default 65536.",
             "schema": {
-              "type": "string",
-              "pattern": "^[1-9][0-9]*$"
+              "type": "integer",
+              "minimum": 1024,
+              "maximum": 98304,
+              "default": 65536
             }
           },
           {
@@ -4661,6 +4872,18 @@
             "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
             }
           }
         ],
@@ -4740,6 +4963,7 @@
           "parameters": [],
           "next": [{"cursor": {"cursor": "/next_cursor"}}]
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -4771,7 +4995,7 @@
       "get": {
         "operationId": "locate_recording_event",
         "summary": "Find where an event happened in a recording stream's execution",
-        "description": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 when the stream holds no copy, or the index has not reached it yet. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 when the finished stream holds no copy. While the index or the recording still grows, located is null instead and a top-level incomplete says why. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -4791,8 +5015,9 @@
             "required": true,
             "description": "The event's process ID.",
             "schema": {
-              "type": "string",
-              "pattern": "^(0|[1-9][0-9]{0,9})$"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
             }
           },
           {
@@ -4802,6 +5027,18 @@
             "description": "The event's sequence number.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
             }
           }
         ],
@@ -4827,7 +5064,7 @@
             }
           },
           "404": {
-            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "description": "The session has no recording, the stream is not in it, or the finished stream holds no copy of the event.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4867,7 +5104,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4877,6 +5114,7 @@
             }
           }
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -5287,7 +5525,7 @@
             "name": "type",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, gap. An unknown name matches nothing.",
+            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, debugger_attached, debugger_paused, debugger_resumed, debugger_breakpoint, gap. A name that neither this version writes nor the store holds is refused with the names there are.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -5297,7 +5535,7 @@
             "name": "category",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event categories to keep, at most 16 exact names: canvas, webgl, web_audio, navigator, permissions, storage, webrtc, wasm, network, vm, artifact, runtime.",
+            "description": "Comma-separated event categories to keep, at most 16 exact names: canvas, webgl, web_audio, navigator, permissions, storage, webrtc, wasm, network, vm, artifact, runtime. A name that neither this version writes nor the store holds is refused with the names there are.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -5345,7 +5583,9 @@
             "required": false,
             "description": "Keep events from this process ID.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
             }
           },
           {
@@ -5462,7 +5702,7 @@
             }
           },
           "503": {
-            "description": "Eight waits are already running. Retry explicitly.",
+            "description": "Eight waits are already running, or a type or category that this version does not write was asked for while the store is still being indexed. Retry explicitly.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5597,7 +5837,7 @@
             "name": "kind",
             "in": "query",
             "required": false,
-            "description": "Comma-separated artifact kinds: javascript, wasm, source_map, response_body, request_body, request_target, canvas_data_url, bytecode_buffer, wasm_guest_adapter. request_body, request_target and response_body exist only in sessions that retain request content.",
+            "description": "Comma-separated artifact kinds: javascript, wasm, source_map, response_body, request_body, request_target, request_headers, response_headers, cookie_list, canvas_data_url, bytecode_buffer, wasm_guest_adapter, stack, wasm_error. Another name is refused. request_body, request_target and response_body exist only in sessions that retain request content.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -5851,7 +6091,7 @@
             "required": false,
             "description": "Exact native request identifier, not a CDP request identifier. Canonical nonzero uint64 decimal string. Optional only as a complete set with request_id, session_id, root_process_id and root_sequence_number; otherwise omit all four. Invalid, blank, duplicate, zero, or out-of-range values return 400.",
             "schema": {
-              "$ref": "#/components/schemas/VmAnalysis/$defs/nonzeroUint64"
+              "$ref": "#/components/schemas/NonzeroUint64String"
             }
           },
           {
@@ -5860,7 +6100,7 @@
             "required": false,
             "description": "Exact native root event session identifier. Canonical nonzero uint64 decimal string. Optional only as a complete set with request_id, session_id, root_process_id and root_sequence_number; otherwise omit all four. Invalid, blank, duplicate, zero, or out-of-range values return 400.",
             "schema": {
-              "$ref": "#/components/schemas/VmAnalysis/$defs/nonzeroUint64"
+              "$ref": "#/components/schemas/NonzeroUint64String"
             }
           },
           {
@@ -5880,7 +6120,7 @@
             "required": false,
             "description": "Exact native request-start sequence number. Canonical nonzero uint64 decimal string. Optional only as a complete set with request_id, session_id, root_process_id and root_sequence_number; otherwise omit all four. Invalid, blank, duplicate, zero, or out-of-range values return 400.",
             "schema": {
-              "$ref": "#/components/schemas/VmAnalysis/$defs/nonzeroUint64"
+              "$ref": "#/components/schemas/NonzeroUint64String"
             }
           },
           {
@@ -6207,7 +6447,7 @@
             "name": "kind",
             "in": "query",
             "required": false,
-            "description": "Comma separated artifact kinds, such as javascript or response_body.",
+            "description": "Comma-separated artifact kinds: javascript, wasm, source_map, response_body, request_body, request_target, request_headers, response_headers, cookie_list, canvas_data_url, bytecode_buffer, wasm_guest_adapter, stack, wasm_error. Another name is refused.",
             "schema": {
               "type": "string",
               "maxLength": 512
@@ -10792,7 +11032,7 @@
             }
           },
           "503": {
-            "description": "Rebuilt browser or native helper unavailable.",
+            "description": "Brave Browser Development or the Console helper is missing; the error says which one, which release has it and what works without it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12137,7 +12377,8 @@
             "required": false,
             "description": "Optional inclusive start of an original UTF-8 byte range inside the verified source, at a Unicode scalar boundary. Requires region_end_byte. The analysis unit is the innermost callable body containing the range, never the byte slice itself.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -12146,7 +12387,8 @@
             "required": false,
             "description": "Optional exclusive end of the same original UTF-8 byte range, at a Unicode scalar boundary and at or after region_start_byte. Requires region_start_byte. Equal offsets address one cursor position.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           }
         ],
@@ -12339,7 +12581,8 @@
             "required": false,
             "description": "Optional inclusive start of an original UTF-8 byte range inside the verified source, at a Unicode scalar boundary. Requires region_end_byte. The analysis unit is the innermost callable body containing the range, never the byte slice itself.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -12348,7 +12591,8 @@
             "required": false,
             "description": "Optional exclusive end of the same original UTF-8 byte range, at a Unicode scalar boundary and at or after region_start_byte. Requires region_start_byte. Equal offsets address one cursor position.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           },
           {
@@ -12373,7 +12617,9 @@
             "required": false,
             "description": "Rows of the filtered table to skip. Defaults to 0.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
             }
           },
           {
@@ -12382,8 +12628,10 @@
             "required": false,
             "description": "Rows in this page, 1 to 1000. Defaults to 100.",
             "schema": {
-              "type": "string",
-              "pattern": "^[0-9]+$"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
             }
           },
           {
@@ -12401,7 +12649,23 @@
             "required": false,
             "description": "Operations only: one operation kind.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "enum": [
+                "reference",
+                "read",
+                "write",
+                "call",
+                "construct",
+                "literal",
+                "operator",
+                "return",
+                "throw",
+                "control",
+                "function-value",
+                "template",
+                "array",
+                "object"
+              ]
             }
           },
           {
@@ -12519,7 +12783,8 @@
             "required": false,
             "description": "Optional first formatted line, counted from 1. Requires line_count and must not exceed the layout's line_count.",
             "schema": {
-              "$ref": "#/components/schemas/NonzeroUint64String"
+              "type": "integer",
+              "minimum": 1
             }
           },
           {
@@ -12528,7 +12793,9 @@
             "required": false,
             "description": "Optional number of formatted lines from start_line, at most 10000. Requires start_line.",
             "schema": {
-              "$ref": "#/components/schemas/NonzeroUint64String"
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000
             }
           },
           {
@@ -14790,7 +15057,8 @@
             "required": false,
             "description": "UTF-8 offset in the artifact bytes, BOM included, at or inside the function. Give exactly one of name and byte_offset.",
             "schema": {
-              "$ref": "#/components/schemas/Uint64String"
+              "type": "integer",
+              "minimum": 0
             }
           }
         ],
@@ -15140,6 +15408,15 @@
         "properties": {
           "format": {
             "const": "reb-backend-map-v1"
+          },
+          "store_changed": {
+            "const": true,
+            "description": "Present when the event store or the artifact manifest changed after this map read them. Only a request with wait_ms is given such an answer; send it again to start a map of the stores as they are."
+          },
+          "analyzed_up_to_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With store_changed: this map holds every record stored before this Unix time in milliseconds."
           },
           "mode": {
             "const": "offline-passive"
@@ -16109,6 +16386,74 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "BackendMapRunning": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "progress",
+          "next_step"
+        ],
+        "properties": {
+          "status": {
+            "const": "running"
+          },
+          "progress": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "phase",
+              "phases",
+              "unit",
+              "done",
+              "total",
+              "elapsed_ms"
+            ],
+            "properties": {
+              "phase": {
+                "enum": [
+                  "request_index",
+                  "requests",
+                  "scripts"
+                ],
+                "description": "The part that runs now. request_index reads the request index on to the end of the event store, requests the records of each selected row, and scripts the captured JavaScript of the hosts found."
+              },
+              "phases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Every part, in order."
+              },
+              "unit": {
+                "enum": [
+                  "bytes",
+                  "requests",
+                  "scripts"
+                ],
+                "description": "What done and total of this part count."
+              },
+              "done": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Since the map started, whichever request started it."
+              }
+            }
+          },
+          "next_step": {
+            "type": "string",
+            "x-reb-content": false
           }
         }
       },
@@ -18919,6 +19264,15 @@
               "unknown_count": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "empty_reason": {
+                "enum": [
+                  null,
+                  "nothing-recorded",
+                  "not-analyzed",
+                  "no-interpreter-found"
+                ],
+                "description": "Producer 2.25.0 and later: why workspaces is empty, and null when it is not. nothing-recorded: the store holds no script or module. not-analyzed: at least one stored script or module could not be read or analyzed, and get_vm_analysis names it. no-interpreter-found: every one was analyzed and none has a dispatcher a workspace could be made of; get_vm_analysis lists weaker candidates."
               }
             }
           },
@@ -26818,7 +27172,7 @@
           },
           "main_frame": {
             "type": "boolean",
-            "description": "A request_started record names a top-level document, and the request was not a download: neither started as one nor answered with a MIME type the browser saves to disk. A page type sent with Content-Disposition: attachment is not told apart."
+            "description": "A request_started record names a top-level document, and its tab showed it: it was not answered with status 204 or 205, not stopped before any answer, and not a download, so neither started as one nor answered with a MIME type the browser saves to disk. A page type sent with Content-Disposition: attachment is not told apart."
           },
           "browser_internal": {
             "type": "boolean",
@@ -27039,7 +27393,12 @@
                 "type": "string"
               },
               "url": {
-                "type": "string"
+                "type": "string",
+                "description": "Always absolute, as HAR 1.2 asks. It is made of what was recorded, with unknown for a scheme that was not; _reb.missing and comment say what it lacks."
+              },
+              "comment": {
+                "type": "string",
+                "description": "What of the URL is not known. Absent for a whole URL."
               },
               "httpVersion": {
                 "type": "string",
@@ -27338,7 +27697,7 @@
               },
               "url_complete": {
                 "type": "boolean",
-                "description": "false when the URL is a host or a target prefix: the session kept no request content, or no verified full-target artifact."
+                "description": "false when the URL is not the whole one: the session kept no request content, no verified full-target artifact, or no scheme."
               },
               "request_body": {
                 "enum": [
@@ -30916,6 +31275,11 @@
               }
             ]
           },
+          "persist_error": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present when the index is not beside the recording, and why, such as a read-only session folder or a full disk. It is then kept in a private temporary directory or in memory and is lost when the backend stops; the answer is the same."
+          },
           "wait": {
             "$ref": "#/components/schemas/RecordingIndexWait"
           }
@@ -30972,6 +31336,7 @@
           "first_failure",
           "coverage",
           "frames_left",
+          "ended_in_page_code",
           "cut_at",
           "ended_at",
           "unknown_records",
@@ -31163,6 +31528,10 @@
             "type": "integer",
             "minimum": 0
           },
+          "ended_in_page_code": {
+            "type": "boolean",
+            "description": "The process went away while the page's code ran on this thread: the page crashed, was closed in the middle of a task, or the session was stopped there. get_session_completeness names those that went away before the session was stopped (rest_of_crashed_or_closed_page). What the stream holds up to there is judged like any other."
+          },
           "cut_at": {
             "anyOf": [
               {
@@ -31320,11 +31689,12 @@
           "marks_by_reason",
           "first_mark",
           "entities_not_described",
+          "own_properties_not_kept",
           "shared_buffers",
           "crossings_dropped",
           "reasons"
         ],
-        "description": "Whether every outside input of one stream is held, told apart from `whole`, which is the control flow. All inputs are held when stream_begin's coverage has bit 2, the stream has none of the contract's five marks (a `not kept` cell of any reason, an entity with flag bit 6 for content of a kind the contract does not describe, a `host_buffer` record of flag 2, a `host_read` of kind 7 where shared memory became visible to a second agent, a `host_read` of kind 11 for crossings dropped while the recorder was writing), and the stream is read to its end. Control flow can be whole while inputs are not. No value is in here.",
+        "description": "Whether every outside input of one stream is held, told apart from `whole`, which is the control flow. All inputs are held when stream_begin's coverage has bit 2, the stream has none of the contract's six marks (a `not kept` cell of any reason, an entity with flag bit 6 for content of a kind the contract does not describe, an entity with flag bit 5 for own properties the stream does not have, a `host_buffer` record of flag 2, a `host_read` of kind 7 where shared memory became visible to a second agent, a `host_read` of kind 11 for crossings dropped while the recorder was writing), and the stream is read to its end. Control flow can be whole while inputs are not. No value is in here.",
         "properties": {
           "state": {
             "enum": [
@@ -31378,6 +31748,11 @@
           "entities_not_described": {
             "type": "integer",
             "minimum": 0
+          },
+          "own_properties_not_kept": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entities of flag bit 5: an array, a `Map`, a `Set`, a regular expression or a boxed primitive with own properties of which the stream says only that they were there. A browser with V8 patch 0051 records them."
           },
           "shared_buffers": {
             "type": "integer",
@@ -31823,6 +32198,11 @@
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
           },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+          },
           "artifact_lookup_error": {
             "x-reb-content": false,
             "type": "string",
@@ -31994,6 +32374,11 @@
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -32311,6 +32696,11 @@
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
           }
         }
       },
@@ -32604,8 +32994,10 @@
                   "form": {
                     "enum": [
                       "call",
-                      "branch"
-                    ]
+                      "branch",
+                      null
+                    ],
+                    "description": "null when the function is not in the stream yet, and can still come."
                   },
                   "choices": {
                     "type": "array",
@@ -32686,8 +33078,10 @@
                   "form": {
                     "enum": [
                       "call",
-                      "branch"
-                    ]
+                      "branch",
+                      null
+                    ],
+                    "description": "null when the function is not in the stream yet, and can still come."
                   },
                   "choices": {
                     "type": "array",
@@ -32758,7 +33152,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
           },
           "returned": {
             "type": "integer",
@@ -32874,7 +33268,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
           },
           "schema": {
             "const": "recording-function-source-v1"
@@ -32973,7 +33367,7 @@
             "minimum": 0
           },
           "located": {
-            "type": "object",
+            "type": ["object", "null"],
             "additionalProperties": false,
             "required": [
               "event",
@@ -33088,6 +33482,11 @@
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present only with located null: the event is not in the stream yet, and can still come."
           }
         }
       },
@@ -40665,7 +41064,7 @@
                 },
                 {
                   "id": "native-document-start-permitted",
-                  "condition": "The browser must advertise document-start support on its target listing, which requires the rebuilt overlay and the browser-session switch."
+                  "condition": "The browser must advertise document-start support on its target listing, which needs Brave Browser Development v0.5.1 or later and the browser-session switch."
                 }
               ],
               "confirmations": [
@@ -40788,7 +41187,7 @@
                 },
                 {
                   "id": "native-document-start-permitted",
-                  "condition": "The browser must advertise document-start support on its target listing, which requires the rebuilt overlay and the browser-session switch."
+                  "condition": "The browser must advertise document-start support on its target listing, which needs Brave Browser Development v0.5.1 or later and the browser-session switch."
                 }
               ],
               "confirmations": [
@@ -40870,7 +41269,7 @@
                 },
                 {
                   "id": "native-document-start-permitted",
-                  "condition": "The browser must advertise document-start support on its target listing, which requires the rebuilt overlay and the browser-session switch."
+                  "condition": "The browser must advertise document-start support on its target listing, which needs Brave Browser Development v0.5.1 or later and the browser-session switch."
                 }
               ],
               "confirmations": [],
@@ -44371,7 +44770,7 @@
               },
               "items_omitted": {
                 "$ref": "#/components/schemas/SafeInteger",
-                "description": "Wasm artifacts of the indexed manifest that items does not list. list_artifacts with kind=wasm pages every one."
+                "description": "Wasm artifacts of the indexed manifest that items does not list. get_artifacts with kind=wasm pages every one."
               },
               "scope": {
                 "type": "string",
@@ -44542,7 +44941,7 @@
                   "default_list_sha256",
                   "components"
                 ],
-                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled them at this start, by the version and digest named here. not_confirmed: given to Brave, which did not compile them in time, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Off unless the session was started with shields_lists, the app's Shields filter lists option or REB_BRAVE_COMPONENTS for make live. Not required: a backend from before this object omits it.",
+                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled all of them at this start, the default list by the version and digest named here. A folder or a browser profile with which Shields would not block by the default list refuses the start. not_confirmed: given to Brave, which had not compiled every one when the start went on, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Off unless the session was started with shields_lists, the app's Shields filter lists option or REB_BRAVE_COMPONENTS for make live. Not required: a backend from before this object omits it.",
                 "properties": {
                   "state": {
                     "type": "string",
@@ -44573,6 +44972,22 @@
                     "type": "integer",
                     "minimum": 0,
                     "description": "List and resource components copied into the profile."
+                  },
+                  "custom_filters": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Rules the researcher wrote in this browser profile (brave://settings/shields/filters), which Shields applies beside the lists. Only how many: no answer has their text, which can name the sites a person visits. 0 without lists, because Brave then applies none. null: not counted, as in a session from before this field. Not required: a backend from before this field omits it."
+                  },
+                  "subscribed_lists": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Lists this browser profile subscribes to by address and had downloaded before this start, which Shields applies beside the prepared ones. Only how many, never an address. 0, null and absent as in custom_filters."
                   }
                 }
               },
@@ -45589,7 +46004,11 @@
               "script_compiled",
               "memory_cache_reuse",
               "broker_refusal",
-              "capture_stream_end"
+              "capture_stream_end",
+              "debugger_attached",
+              "debugger_paused",
+              "debugger_resumed",
+              "debugger_breakpoint"
             ]
           },
           "status_code": {
@@ -45788,6 +46207,8 @@
               "webassembly_module",
               "webassembly_instantiate",
               "canvas_to_data_url",
+              "runtime_typed_array",
+              "runtime_allocating_script",
               "native_wasm_guest",
               "network_request",
               "request_stack",
@@ -52152,7 +52573,7 @@
           },
           "available": {
             "type": "boolean",
-            "description": "Whether the bundled helper and a rebuilt custom Brave are present."
+            "description": "Whether the bundled helper and Brave Browser Development are present; message says which one is missing."
           },
           "state": {
             "type": "string",
@@ -53143,7 +53564,7 @@
           "certainty",
           "message"
         ],
-        "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end; for recording_files_ causes files (paths in the session folder, at most 16, with files_omitted), for artifact_manifest_damaged and derived_store_ causes file, for named_gap unit (records, sampling_windows, guest_adapter_configurations or evicted_answers: what count counts); for recording_incomplete also events (the browser's recording gap events with their counts), streams_not_whole (the streams the verifier finds not whole, at most 16, with streams_not_whole_omitted) and the report's streams and whole_streams.",
+        "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end; for recording_files_ causes files (paths in the session folder, at most 16, with files_omitted), for artifact_manifest_damaged and derived_store_ causes file, for named_gap and sample_policy_excluded unit (records, sampling_windows, guest_adapter_configurations or evicted_answers: what count counts) and stream_executions_left_out (the executions every window of that br_table or call_indirect stream refused, for any reason, a lower bound; absent when no record holds a number); for recording_incomplete also events (the browser's recording gap events with their counts), streams_not_whole (the streams the verifier finds not whole, at most 16, with streams_not_whole_omitted) and the report's streams and whole_streams.",
         "properties": {
           "code": {
             "x-reb-content": false,
@@ -54272,7 +54693,7 @@
                   "items": {
                     "type": "integer"
                   },
-                  "description": "Those of without_compiled_script whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process."
+                  "description": "Those of without_compiled_script that no compiled_before_arming gap names and whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process, in a browser without V8 patch 0047."
                 },
                 "quiet_contexts": {
                   "$ref": "#/components/schemas/Uint64String"
@@ -54484,6 +54905,7 @@
                     "queue_drops",
                     "sequence_gaps",
                     "named_gap",
+                    "sample_policy_excluded",
                     "broker_refusal",
                     "browser_internal_excluded",
                     "no_tab_traffic_excluded",
@@ -54538,6 +54960,10 @@
                 "lists": {
                   "$ref": "#/components/schemas/Uint64String",
                   "description": "network_headers_unattributed: cookie lists that arrived for a request no longer tracked."
+                },
+                "stream_executions_left_out": {
+                  "$ref": "#/components/schemas/Uint64String",
+                  "description": "named_gap and sample_policy_excluded whose count is sample windows: the executions every window of that br_table or call_indirect stream refused in the whole session, whichever reason they name. A lower bound. Absent when no record holds a number."
                 }
               }
             }
@@ -56687,12 +57113,17 @@
               "beforeunload",
               "browser"
             ],
-            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request or a sign-in, which answer_dialog refuses."
+            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request, a sign-in or the question where to save a download, which answer_dialog refuses."
           },
           "title": {
             "type": "string",
             "maxLength": 480,
-            "description": "The dialog's own heading, which names the page or frame that opened it. Absent for beforeunload."
+            "description": "The dialog's own heading, which names the page or frame that opened it. Absent for beforeunload. The question where to save a download is titled save."
+          },
+          "holds_window": {
+            "const": true,
+            "type": "boolean",
+            "description": "Only on a box of kind browser that lies on the window and takes every click and key until it closes, such as the question where to save a download. click, type and press answer dialog_open meanwhile. press Escape cancels the box, and the download with it."
           },
           "message": {
             "x-reb-content": true,
@@ -57147,7 +57578,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Increments the session's Wasm sample-budget reset file. The capture browser restarts both sample indexes at 0 without closing the profile, changing the session id, or replacing the capture configuration. It does not change the module, function, or per-key policy. A rebuilt Brave with this overlay is required before a live browser honors the file.",
+              "notes": "Increments the session's Wasm sample-budget reset file. The capture browser restarts both sample indexes at 0 without closing the profile, changing the session id, or replacing the capture configuration. It does not change the module, function, or per-key policy. Brave Browser Development reads the file from v0.6.0 on; an older browser ignores it.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -57789,7 +58220,7 @@
             "type": "string",
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Turn on Shields' filter lists for this session, from the prepared folder of this name: ~/.config/origin-trace/shields-lists/<name>, which the researcher makes with tools/check-brave-parity.py components --out. It is a name and never a path, so a start cannot hand Brave lists from anywhere else: the lists decide what is blocked and which of Brave's scripts run in pages. The folder must be a folder, not a link, holding Brave's catalog of lists with the default list enabled and the default list itself, one version of each. Off by default and never inherited from the environment. With lists, blocked scripts do not run and Brave changes pages and runs scripts of its own in them; capture_options.shields_lists says what the session had. Not with localhost_only."
+            "description": "Turn on Shields' filter lists for this session, from the prepared folder of this name: ~/.config/origin-trace/shields-lists/<name>, which the researcher makes with tools/check-brave-parity.py components --out. It is a name and never a path, so a start cannot hand Brave lists from anywhere else: the lists decide what is blocked and which of Brave's scripts run in pages. The folder must be a folder, not a link, holding Brave's catalog of lists with the default list enabled, the default list itself, one version of each, and every other list the browser profile turns on. A start is refused, with the cause, when the folder lacks one of them or when the browser profile turned Shields' blocking off. Off by default and never inherited from the environment. With lists, blocked scripts do not run and Brave changes pages and runs scripts of its own in them; capture_options.shields_lists says what the session had. Not with localhost_only."
           },
           "js_invocation_sites": {
             "type": "string",

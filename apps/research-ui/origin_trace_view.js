@@ -313,8 +313,8 @@
             option.selected = candidate.id === state.selectedRequestId;
             return option;
           });
-          if (!state.selectedRequestId && choices.length) {
-            const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = 'Choose a request to trace'; placeholder.selected = true;
+          if (!state.selectedRequestId) {
+            const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = choices.length ? 'Choose a request to trace' : 'No captured request'; placeholder.selected = true;
             options.unshift(placeholder);
           }
           elements.traceRequest.replaceChildren(...options);
@@ -354,7 +354,7 @@
           no_predecessor: 'Missing predecessor · no recorded link',
           cycle: 'Trace stopped · correlation cycle',
           step_limit: 'Trace stopped · step limit reached',
-          capture_gap: 'Capture incomplete · native queue drops',
+          capture_gap: 'Records were lost · not known to belong to this trace',
           value_flow_ambiguous: 'Value flow not chosen · several returned values match',
           value_flow_unsearched: 'Value flow not searched · bounded search exceeded'
         };

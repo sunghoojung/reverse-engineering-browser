@@ -99,6 +99,7 @@ fn request_index_ui_parity_golden() {
     response_bodies(&mut store);
     stopped::stopped(&mut store);
     stopped::saved(&mut store);
+    stopped::left_in_place(&mut store);
     // A request a watch rule matched: the match is a child of its row.
     let initiated = store.push(
         41,

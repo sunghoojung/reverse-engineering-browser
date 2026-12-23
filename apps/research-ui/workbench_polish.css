@@ -417,7 +417,7 @@ details.decoder-card > header p { margin-top: 0; }
 #notebook-save:disabled { border-color: var(--line-soft); background: var(--panel-2); color: var(--text); }
 @media (max-width: 760px) { .notebook-controls, .notebook-create { align-items: end; } }
 
-/* Link context: an empty notice takes no space; the stop count is meta. */
+/* History: an empty notice takes no space; the stop count is meta. */
 #investigation-notice { margin-left: 4px; }
 #investigation-notice:empty { margin: 0; }
 #investigation-history-count { margin: 0 8px 0 4px; font: 11px var(--mono); }

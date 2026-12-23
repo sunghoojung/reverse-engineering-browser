@@ -59,6 +59,10 @@ function harness() {
   return {state, api, slot, requests, timers, reply, settle, chip, panel, document, chips: context.RebEvidenceChips};
 }
 
+// The certainty headings of a panel, and a row label's tooltip: the raw code and the backend's message.
+const groupsOf = panel => [...panel.querySelectorAll('.ev-panel-group')].map(group => group.textContent);
+const rawOf = (t, label) => t.document.getElementById(label.querySelector('button').getAttribute('aria-describedby')).textContent;
+
 const passed = [];
 const pass = name => passed.push(name);
 
@@ -140,11 +144,12 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   t.chip().click();
   const panel = t.panel();
   const rows = [...panel.querySelectorAll('.ev-panel-row')];
-  assert.deepEqual(rows.map(row => row.querySelector('.ev-panel-label').textContent), ['Left out: captures disabled', 'Left out: capture limits']);
+  assert.deepEqual(rows.map(row => row.querySelector('.ev-panel-label').textContent), ['Captures that were switched off', 'Limits set for this session']);
+  assert.deepEqual(groupsOf(panel), ['Left out on purpose']);
   assert.deepEqual(rows.map(row => row.dataset.tone ?? ''), ['', ''], 'no row is in a warning tone');
   assert.equal(rows[1].querySelector('.ev-panel-count').textContent, new Intl.NumberFormat().format(18446744073709551615n));
   assert(/Nothing is missing/.test(panel.querySelector('.ev-panel-lede').textContent), 'the panel says nothing is missing');
-  assert(!/Lost|Not shown/.test(panel.textContent), 'nothing in the panel reads as a loss or as unproven');
+  assert(!/Missing|Not proven/.test(panel.textContent), 'nothing in the panel reads as a loss or as unproven');
   pass('a session with only named exclusions reads whole, never as a warning, with what was left out one click away');
 }
 
@@ -155,7 +160,7 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   t.api.renderStatusCompleteness();
   const hostile = '<img src=x onerror=alert(1)> <b>bold</b>';
   t.reply(t.requests[0], answer('incomplete', [
-    cause('capture_limit_time', 'exclusion', 'The session stopped at its time limit.'),
+    cause('capture_limits', 'exclusion', 'The session stopped at its time limit.'),
     cause('browser_end_missing', 'unproven', hostile, '3'),
     cause('queue_drops', 'loss', 'The browser dropped events.', '18446744073709551615'),
     cause('broker_refusals', 'loss', 'The broker refused records.', 'many')
@@ -165,8 +170,9 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   const panel = t.panel();
   const rows = [...panel.querySelectorAll('.ev-panel-row')];
   assert.deepEqual(rows.map(row => row.querySelector('.ev-panel-label').textContent), [
-    'Lost: queue drops', 'Lost: broker refusals', 'Not shown: browser end missing', 'Left out: capture limit time'],
+    'Records dropped', 'Records refused', 'A process sent no final counts', 'Limits set for this session'],
   'losses first, then what is not shown, then what was left out on purpose, each in order of the answer');
+  assert.deepEqual(groupsOf(panel), ['Missing', 'Not proven', 'Left out on purpose']);
   assert.deepEqual(rows.map(row => row.dataset.tone ?? ''), ['loss', 'loss', 'limit', '']);
   assert.equal(rows[0].querySelector('.ev-panel-count').textContent, new Intl.NumberFormat().format(18446744073709551615n), 'a uint64 count stays exact');
   assert.equal(rows[1].querySelector('.ev-panel-count'), null, 'a count that is not a number is not shown');
@@ -197,9 +203,12 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   t.chip().click();
   const rows = [...t.panel().querySelectorAll('.ev-panel-row')];
   assert.deepEqual(rows.map(row => row.querySelector('.ev-panel-label').textContent),
-    ['Lost: recording incomplete', 'Not shown: recording report stale', 'Left out: recording renderers excluded']);
+    ['The recording is not whole', 'The recording\'s check is out of date', 'The browser\'s own pages, in the recording']);
+  assert.deepEqual(groupsOf(t.panel()), ['Missing', 'Not proven', 'Left out on purpose']);
   assert.deepEqual(rows.map(row => row.dataset.tone ?? ''), ['loss', 'limit', '']);
-  assert.equal(rows[0].querySelector('.ev-panel-detail').textContent, verifier, 'the verifier\'s reasons and the events are in the one row');
+  assert.equal(rows[0].querySelector('.ev-panel-detail').textContent, verifier.replace('gave_up', 'gave up').replace('recording_rings_unavailable', 'recording rings unavailable'),
+    'the verifier\'s reasons and the events are in the one row, their names as words');
+  assert.equal(rawOf(t, rows[0]), `recording_incomplete: ${verifier} Click to copy recording_incomplete.`, 'the tooltip has the message as it is');
   assert.equal(rows[0].querySelector('.ev-panel-count').textContent, '2');
   const pending = harness();
   pending.state.sessionEnded = true;
@@ -230,7 +239,7 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   pass('the causes of a complete recording read as a loss, as not shown, as left out on purpose or as whole with the decoder\'s limit named, in the page\'s existing rows, and a light recording says its inputs were judged');
 }
 
-// A long list is bounded and says how many are left.
+// Every cause is listed, however many there are: the panel is the one place that names them.
 {
   const t = harness();
   t.state.sessionEnded = true;
@@ -239,9 +248,50 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   t.reply(t.requests[0], answer('unproven', many));
   await t.settle();
   t.chip().click();
-  assert.equal(t.panel().querySelectorAll('.ev-panel-row').length, 12);
-  assert.equal(t.panel().querySelector('.ev-panel-note').textContent, '3 more are not listed here.');
-  pass('twelve causes are listed and the rest are counted');
+  const rows = [...t.panel().querySelectorAll('.ev-panel-row')];
+  assert.equal(rows.length, 15);
+  assert.equal(rows[14].querySelector('.ev-panel-label').textContent, 'Cause 14', 'a code this page does not know reads as its own words');
+  assert.equal(t.panel().querySelector('.ev-panel-note'), null);
+  pass('every cause is listed, a code this page does not know as its own words');
+}
+
+// Every code of the contract's table has plain words here, so a new one is not missed.
+{
+  const contract = await readFile(new URL('../protocol/capture-completeness-v1.md', import.meta.url), 'utf8');
+  const table = contract.slice(contract.indexOf('\n## Cause codes'), contract.indexOf('\n## Numbers two parts both know'));
+  const codes = [...table.matchAll(/^\| (`[a-z0-9_`, ]+`) \| (loss|unproven|exclusion) \|/gm)]
+    .flatMap(([, names, certainty]) => [...names.matchAll(/`([a-z0-9_]+)`/g)].map(([, code]) => [code, certainty]));
+  assert(codes.length > 90, `the contract's cause table was read: ${codes.length}`);
+  const {breakdown} = harness().api.completenessStatusChip({status: 'ready', answer: answer('incomplete',
+    codes.map(([code, certainty]) => cause(code, certainty, `Message of ${code}.`)))});
+  const labels = new Map(Array.from(breakdown.rows, row => [row.raw.copy, row.label]));
+  const own = code => `${code[0].toUpperCase()}${code.slice(1)}`.replaceAll('_', ' ');
+  for (const [code] of codes) {
+    assert(labels.has(code), `${code} is listed and copies its own name`);
+    if (!code === 'broker_refusals') assert.notEqual(labels.get(code), own(code), `${code} has plain words of its own (COMPLETENESS_CAUSES)`);
+    assert.doesNotMatch(labels.get(code), /\bbroker|\breceiver|\bmanifest|\bstream|\bstore\b/i, `${code} names no part of this program`);
+  }
+  pass('every cause code of the contract has plain words of its own, with the code in its tooltip');
+}
+
+// The backend has one cause per named gap reason. They are one row per kind of loss, in the words of
+// the gap chip beside this one, with each reason's name in the tooltip.
+{
+  const t = harness();
+  t.state.sessionEnded = true;
+  t.api.renderStatusCompleteness();
+  const named = (reason, count, code = 'named_gap', certainty = 'loss') => ({...cause(code, certainty, `${reason} in vm.`, count), category: 'vm', reason});
+  t.reply(t.requests[0], answer('incomplete', [named('native_wasm_dispatch_module_unbound', '631'), named('native_wasm_dispatch_document_unavailable', '9'),
+    named('native_wasm_dispatch_function_budget_incomplete', '18'), named('native_wasm_dispatch_filtered', '4', 'sample_policy_excluded', 'exclusion'),
+    cause('artifact_capture_failed', 'loss', 'Artifact captures failed (capture_backpressure).', '2')]));
+  await t.settle();
+  t.chip().click();
+  const rows = [...t.panel().querySelectorAll('.ev-panel-row')].map(row => [row.querySelector('.ev-panel-label').textContent, row.querySelector('.ev-panel-count').textContent]);
+  assert.deepEqual(rows, [['VM records lost', '640'], ['VM steps skipped', '18 times'], ['Scripts, modules or buffers not stored', '2'], ['VM steps filtered out', '4 times']]);
+  const label = t.panel().querySelector('.ev-panel-label');
+  assert.match(rawOf(t, label), /^native_wasm_dispatch_module_unbound ×631, native_wasm_dispatch_document_unavailable ×9/);
+  for (const words of t.panel().querySelectorAll('.ev-panel-label, .ev-panel-detail')) assert.doesNotMatch(words.textContent, /[a-z]_[a-z]/, 'no raw name is in the words themselves');
+  pass('named gaps are one row per kind of loss in plain words, each reason in the tooltip');
 }
 
 // A read that fails says so, keeps the evidence untouched and is tried again.

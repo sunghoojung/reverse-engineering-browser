@@ -120,6 +120,7 @@ fn totals() -> Totals {
         unreadable: Default::default(),
         lines: 101,
         duplicate_identities: 0,
+        refused_executions: Default::default(),
     }
 }
 
@@ -1177,6 +1178,7 @@ fn the_digest_keeps_the_codes_that_decide_the_verdict() {
 }
 
 mod excluded_events;
+mod page_ended;
 mod recording;
 mod second_review;
 mod stored_files;

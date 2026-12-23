@@ -139,26 +139,30 @@ if ! kill -0 "${brave_pid}" 2>/dev/null; then
   fail_live_session 1 "Brave stopped during native startup. See: ${brave_log}"
 fi
 
-# The launcher removed the compiled lists of earlier sessions, so this file
-# appears only when Brave has compiled the ones it was given. A page opened before
-# that is not blocked, so the session is not shown as ready until then.
+# The launcher removed the compiled lists of earlier sessions, so these files
+# appear only when Brave has compiled the ones it was given. It compiles the lists
+# that may block a site's own requests and all others apart, and a profile's custom
+# filters go with the others. A page opened before both is not blocked by both, so
+# the session is not shown as ready until then.
 if [[ "${shields_lists_state:-off}" == loading ]]; then
   shields_lists_state=not_confirmed
   # Brave compiles them within a second (brave-filter-lists.md); the rest is
-  # slack for a loaded Mac. The app gives up on a start after 60 seconds, so
-  # whatever the launch waited for before (SECONDS counts from its start), this
-  # ends by second 50 and the session opens with the lists not confirmed.
-  shields_lists_deadline=$((SECONDS + 30 < 50 ? SECONDS + 30 : 50))
+  # slack for a loaded Mac, as far as the start still has time. The session then
+  # opens with the lists not confirmed.
+  start_took "opening Brave"
+  shields_lists_deadline=$((SECONDS + 30))
   while :; do
-    if [[ -s "${profile_path}/Default/adblock_cache/engine0.dat" ]]; then
+    if [[ -s "${profile_path}/Default/adblock_cache/engine0.dat" &&
+          -s "${profile_path}/Default/adblock_cache/engine1.dat" ]]; then
       shields_lists_state=loaded
       break
     fi
-    if ((SECONDS >= shields_lists_deadline)) || ! kill -0 "${brave_pid}" 2>/dev/null; then
+    if ((SECONDS >= shields_lists_deadline)) || start_is_late || ! kill -0 "${brave_pid}" 2>/dev/null; then
       break
     fi
     sleep 0.1
   done
+  start_took "waiting for Brave to compile the filter lists"
   record_shields_lists_state "${shields_lists_state}"
 fi
 readonly shields_lists_state
@@ -184,6 +188,8 @@ else
     --broker-socket "${socket_path}" \
     --ui-url "${live_ui_url}"
 fi
+# The start is over. The recorder waits this way again if it has to be restarted.
+start_deadline=0
 
 # Brave opens the debugger socket when it launches its first renderer. A
 # Brave that predates the experiment never does, and the summary says so

@@ -49,8 +49,8 @@ browser profiles and session data.
 
 Origin Trace starts capture and a Brave window with its own research
 profile, kept from one session to the next so sign-ins carry over. A session
-runs until you end it, with the implemented capture categories, bounded
-request content, Canvas images, quiet mode, and Wasm dispatch. A page
+runs until you end it, with the implemented capture categories, whole request
+content, Canvas images, quiet mode, and Wasm dispatch. A page
 `debugger;` statement is ignored. **New Live Session…** can start a **Metadata only** session
 instead, which keeps no request content. What that pair includes is on the
 release page.
@@ -69,17 +69,24 @@ a workstation build from pinned sources, not a Brave Software release.
 | In Origin Trace | You get |
 | --- | --- |
 | **Traffic** | Each request by tab, host, and type. The default session keeps the method, full path and query, request body and response body, each kept whole with media and fonts, with Response and Preview tabs. It also keeps request and response headers, including `Cookie`, `Set-Cookie` and `Authorization`, and cookie lists. All of it stays on this machine. |
-| **Fingerprints** | Calls and property reads for Canvas, WebGL, Web Audio, device and layout, Permissions, Storage, WebRTC, and runtime checks. Canvas images are optional. |
+| **Fingerprinting** | Calls and property reads for Canvas, WebGL, Web Audio, device and layout, Permissions, Storage, WebRTC, and runtime checks. Canvas images are optional. |
 | **Sources** | Hashed copies of the JavaScript and Wasm the page loaded or generated, with search and deobfuscation that keeps the original bytes. |
 | **VM** | Where Wasm and JavaScript dispatched, set next to static analysis, including nested VMs. A row is the dispatch the engine performed. |
-| **Notebooks** | Notes attached to that evidence, kept on disk. |
+| **Flow** | Every recorded call stack as one graph, one function's basic blocks, a request's recorded lineage, and a timeline of the calls you track. |
+| **Backend** | What is behind the site: hosting, CDN, frameworks, services and API routes, each guess with the evidence it rests on. |
 
-The native console runs in a document you select, separate from capture.
-A coding agent can use the same loopback API through `reb-api`. Agree on
-scope first ([local coding agents](docs/development/local-coding-agents.md)).
+**Evidence** lists every stored record. **Notebook** keeps your notes, pinned to
+that evidence, on disk. **Collection** keeps requests you copied as templates and
+never sends one. **Analyst** runs your own scripts over a frozen copy of the
+evidence. **Tools** decodes bytes, reads JWTs, and compares Float32 buffers.
 
-Live stepping and request replay are outside this build. The page can tell
-that capture is on.
+The native Console runs JavaScript in a disposable browser or in a page of the
+captured session you select. A coding agent can use the same loopback API
+through `reb-api`, and the app has an agent dock of its own. Agree on scope
+first ([local coding agents](docs/development/local-coding-agents.md)).
+
+Pausing a page, with breakpoints and stepping, is an experiment a session turns
+on. Nothing here replays a request. The page can tell that capture is on.
 
 ```text
 native probe -> bounded renderer transport -> browser-process bridge
@@ -89,7 +96,7 @@ native probe -> bounded renderer transport -> browser-process bridge
 Probes ship as overlays on pinned Brave and Chromium revisions. They stay
 off until a session enables them, and a full queue records a drop. Records
 are versioned in [`protocol/`](protocol/README.md). The
-[technical architecture](docs/architecture/technical-architecture.md) has the
+[system architecture](docs/architecture/system-architecture.md) has the
 component map.
 
 | Path | Contents |

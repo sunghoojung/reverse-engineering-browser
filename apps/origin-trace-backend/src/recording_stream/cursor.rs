@@ -11,6 +11,7 @@ use super::{
     source::WordSource,
     words::{Entry, Header, MAX_RECORD_WORDS, Pos, Word, classify},
 };
+use crate::count_text::plural;
 
 /// Words read from the source at a time (32 KiB).
 const BLOCK_WORDS: usize = 4096;
@@ -319,7 +320,10 @@ impl<'a> Cursor<'a> {
                     return Err(StreamError::at_word(
                         Reason::CutRecord,
                         index,
-                        format!("the record names {count} words and the stream holds {i} of them"),
+                        format!(
+                            "the record names {} and the stream holds {i}",
+                            plural(count, "word", "words")
+                        ),
                     ));
                 }
             }

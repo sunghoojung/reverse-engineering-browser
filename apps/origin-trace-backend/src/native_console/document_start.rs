@@ -24,8 +24,8 @@ pub(super) const DOCUMENT_START_UNAVAILABLE: &str = "Document-start Console scri
      start_live_session, unless document_start is false). Nothing is relaunched automatically.";
 
 pub(super) const DOCUMENT_START_BROWSER_UNSUPPORTED: &str = "This capture was started with the document-start permission, but its browser \
-     does not advertise document-start support: it was built without the Native Console v3 overlay. Use a Brave \
-     built from this checkout's pinned revisions. Nothing is relaunched automatically.";
+     does not offer document-start scripts: Brave Browser Development has them from v0.5.1 on. Use the browser of \
+     the same release as this Origin Trace. The rest of the Console works. Nothing is relaunched automatically.";
 
 // Stated rather than silently skipped. These contexts are never reached by an
 // armed snippet, whatever a rule declares, so a researcher or agent can tell

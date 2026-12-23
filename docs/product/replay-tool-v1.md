@@ -64,6 +64,7 @@ blobs, by digest.
 | --- | --- |
 | `recording/` | The replay's own complete recording, in the format of the original, so the existing reader indexes it |
 | `values.jsonl` | One line for each pause: the word of the stream it stands at, the site, the values |
+| `states.bin` | For the sites a recipe [follows](#following-a-dispatcher): everything the dispatcher reaches, at each pause |
 | `replay.json` | The verdict and what it rests on |
 
 ## What "matched" means
@@ -231,8 +232,9 @@ decision that differs. It is reported as `left`, with the page code that was run
 The seven owned pages each do one thing. `tools/first-real-recording.py --site-shapes`
 has 28 more, each with something that pages of real sites do. They were recorded with
 the v0.6.1 browser, complete and light, and replayed with the `reb-replay` that came
-with it and with one made of the same V8 and the sources of patch `0046`. No page of a
-real site was opened.
+with it and with one made of the same V8 and the sources of patch `0046`. Then a browser
+with patches `0043` to `0046` and `0050` recorded the 28 and the seven, and its
+`reb-replay` matched all 35, complete and light. No page of a real site was opened.
 
 | What the page does | v0.6.1 | With `0046` | How common |
 | --- | --- | --- | --- |
@@ -252,13 +254,23 @@ real site was opened.
 | WebAssembly from a response, or behind a promise | left | matched | common where there is WebAssembly |
 | `document.all` | refused | matched | rare, but a known test for a fake browser |
 | Custom elements, named access, `crypto`, storage and IndexedDB, unhandled rejections, navigator and screen reads, recursion to a full stack, 2.5 MB of obfuscated code | matched | matched | |
-| The pixels of a canvas (`getImageData`) | left | left until a browser records them | common in fingerprinting |
-| Whether an array of the browser is frozen (`navigator.languages`) | left | left until a browser records it | rare |
+| The pixels of a canvas (`getImageData`) | left | matched, when a browser with `0046` recorded them | common in fingerprinting |
+| Whether an array of the browser is frozen (`navigator.languages`) | left | matched, when a browser with `0046` recorded it | rare |
 
 The last column is a judgement of how often sites do it, not a measurement. The last
-two rows are gaps of the recorder: the stream does not hold what the page read. The
-recorder part of `0046` closes both for recordings of a browser that has it, and V8's
-own tests alone have shown that.
+two rows are gaps of the recorder of v0.6.1: its stream does not hold what the page
+read, and no replay can add it.
+
+The real browser found two things that V8's own tests had not, and patch `0050` fixes
+both. A page that reads the window of another site crashed a build with debug checks as
+it was recorded. And a page that paints over the pixels of an `ImageData` between two
+calls left the recording, because the replay made that change too early. With a
+`reb-replay` that has `0050`, recordings made before it match as well.
+
+Three more things that no page above does are recorded from V8 patch `0051` on: the
+`stack` of a `DOMException`, what an array or a collection has besides its content (the
+answer of `RegExp.exec` that a page posted to a worker), and an object with a prototype
+the browser chose. V8's own tests alone have shown that.
 
 ### What is still refused or left
 
@@ -267,7 +279,9 @@ In the order in which a page is likely to meet it:
 1. Two asynchronous WebAssembly compilations at once, in a recording of a browser
    without patch `0044`, and in every complete one: nothing says which ended first.
 2. Memory that a second thread writes (`SharedArrayBuffer`), which only a page that is
-   cross-origin isolated has.
+   cross-origin isolated has. In a recording of a browser without patch `0050` also
+   memory the browser keeps and changed in a call that was not given it, when the page
+   read it before its next call.
 3. A full stack that V8 found in a function of its own, such as `String()` of an object
    whose `toString()` asks for it again. Whether it replays depends on where the
    process had its stack. Plain recursion replays.
@@ -296,6 +310,47 @@ locals and memory to read besides the bookmark and the opcode.
 
 A pause is V8's own breakpoint, set when the script or module is compiled. It
 sits in a copy of the bytecode, so the stream does not change.
+
+### Following a dispatcher
+
+To name `pc`, `sp` and `stack` one has to know them first, and in obfuscated code
+nobody does. A site can ask for everything instead:
+
+```json
+{"schema": "reb-replay-values-v1",
+ "javascript": [{"site": {"source_sha256": "...", "anchor_offset": 812,
+                          "function_offset": 640}, "follow": true}],
+ "wasm": [{"module_sha256": "...", "site": {"dispatch_module_offset": 129},
+           "follow": {"most_steps": 4000}}]}
+```
+
+`source_sha256` is that of the script's UTF-16 units, the lower byte first, and both
+offsets count units: `anchor_offset` is the `source_position` that
+`get_recording_dispatchers` gives for the place, and `function_offset` the
+`source_start` of its function. V8 pauses at the last place at or before the anchor
+where it can. `most_steps` ends the pauses after so many, and the replay goes on.
+
+At each pause the follower reads the variables of the function and of those around
+it, `this`, the globals its code uses, what the functions it reaches keep from around
+them, and everything below these, the nearest first. In WebAssembly it reads the
+locals, the mutable globals, the memories and what the dispatcher picks by. It reads
+V8's own fields and allocates nothing there while it walks, so it runs no getter, no
+proxy and no other code of the page. It writes what changed since the pause before to
+`states.bin`: [the format](../../protocol/vm-states-v1.md) says what that file holds,
+and what it leaves out. `replay.json` has, for each such site, how many pauses were
+`followed` and how often something was `left_out`.
+
+A memory of WebAssembly is not compared whole. Between two pauses its pages are
+read-only; the first write to one faults, and only those pages are compared.
+
+It was checked against pages of our own that log their state themselves. All 1,131
+states of a stack machine were equal, all 636 of a register machine in WebAssembly
+with its memory, and 23,320 of forty generated machines in one page. Three machines
+from two public obfuscators gave the same values as an instrumented copy of them, at
+every step. On an Apple M-series Mac a step takes 20 µs for most of these, 110 µs for
+a machine with hundreds of decoded strings within reach, and 150 µs in Lua and
+QuickJS compiled to WebAssembly with 16 MiB of memory.
+`tools/followed_replay_checks.py` holds the checks that CI runs.
 
 ## Beside the session
 

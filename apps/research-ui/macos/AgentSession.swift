@@ -193,7 +193,7 @@ final class AgentSession {
     } catch {
       client = nil
       clientToken = nil
-      throw AgentFailure(message: "The local tool server could not start. Rebuild the app so OriginTraceAPI is present.")
+      throw AgentFailure(message: "The local tool server (OriginTraceAPI) could not start. Install Origin Trace again if it is missing.")
     }
     // Turning off (or data sharing taken away), a lowered level or the child's
     // own exit can end this child while it starts; an ended one never becomes

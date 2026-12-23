@@ -1688,6 +1688,10 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
   }
   // An execution may have opened them again before the generation turned odd.
   CloseNativeWasmSkips();
+  // A dispatch loss the ending queue did not take, because the browser closed it
+  // first, is not one of the next configuration.
+  dispatch_loss_reported_.store(dispatch_loss_dropped_.load(std::memory_order_relaxed),
+                                std::memory_order_relaxed);
   // If a reader sees any replacement policy field, its acquire fence also
   // observes the preceding odd generation and rejects the mixed snapshot.
   std::atomic_thread_fence(std::memory_order_release);
@@ -1748,11 +1752,17 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
   const auto now = MonotonicTimeNs();
   const auto remaining = expires_at_monotonic_ns > now ? expires_at_monotonic_ns - now : 0;
   const auto sampling_end = native_wasm_sampling_end_.load(std::memory_order_acquire);
+  // Every count this sink holds is of the VM category, also where Wasm is not
+  // paced or not sampled.
   const bool counts_last =
-      samples_wasm && sampling_end && !native_wasm_budget_policy_.every_record && remaining != 0;
+      active && (category_mask & NativeProbeCategoryMask(NativeProbeCategory::kVm)) != 0 &&
+      sampling_end && remaining != 0;
   const auto lead = counts_last ? std::min(kNativeWasmFinalCountLeadNs, remaining / 2) : 0;
-  native_wasm_sampling_ends_ns_.store(active ? expires_at_monotonic_ns - lead : 0,
+  const auto wasm_lead = native_wasm_budget_policy_.every_record ? 0 : lead;
+  native_wasm_sampling_ends_ns_.store(active ? expires_at_monotonic_ns - wasm_lead : 0,
                                       std::memory_order_relaxed);
+  dispatch_sampling_ends_ns_.store(active ? expires_at_monotonic_ns - lead : 0,
+                                   std::memory_order_relaxed);
   const auto generation = config_generation_.fetch_add(1, std::memory_order_release) + 1;
   if (counts_last)
     sampling_end(generation, remaining - lead + std::min(kNativeWasmFinalCountSettleNs, lead / 2));
@@ -3238,14 +3248,13 @@ void NativeProbeSink::RecordVmDispatchSample(const NativeVmDispatchSamplePayload
   }
   const std::uint64_t monotonic_time_ns = MonotonicTimeNs();
   const std::uint64_t category_mask = category_mask_.load(std::memory_order_relaxed);
-  const std::uint64_t expires_at_monotonic_ns =
-      expires_at_monotonic_ns_.load(std::memory_order_relaxed);
+  const std::uint64_t sampling_ends_ns = dispatch_sampling_ends_ns_.load(std::memory_order_relaxed);
   const std::uint64_t session_id = session_id_.load(std::memory_order_relaxed);
   const NativeRendererProbeEmitter emitter = emitter_.load(std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_acquire);
   if (config_generation_.load(std::memory_order_acquire) != config_generation || !emitter ||
       session_id == 0 || (category_mask & NativeProbeCategoryMask(NativeProbeCategory::kVm)) == 0 ||
-      monotonic_time_ns >= expires_at_monotonic_ns) {
+      monotonic_time_ns >= sampling_ends_ns) {
     return;
   }
 
@@ -3508,7 +3517,8 @@ void NativeProbeSink::ObservePageGuest(const bool javascript,
     return;
   }
   VmAdmission admission;
-  if (!SnapshotVmAdmission(admission)) {
+  if (!SnapshotVmAdmission(admission) ||
+      admission.monotonic_time_ns >= dispatch_sampling_ends_ns_.load(std::memory_order_relaxed)) {
     return;
   }
   const PageGuestWalk walk =
@@ -3856,6 +3866,44 @@ void NativeProbeSink::EndNativeWasmSkips(const std::uint64_t budget_epoch) noexc
   }
   // Ending a newer window's skips too costs its instructions one call each.
   CloseNativeWasmSkips();
+}
+
+void NativeProbeSink::EndCountedSampling(const std::uint64_t generation) noexcept {
+  const auto now = MonotonicTimeNs();
+  const auto end = [&](std::atomic<std::uint64_t>& sampling_ends_ns) {
+    auto ends = sampling_ends_ns.load(std::memory_order_acquire);
+    // The exchange fails if another configuration stored its own end since. The
+    // browser asks this only of a session that has none after it.
+    return config_generation_.load(std::memory_order_acquire) == generation && now < ends &&
+           sampling_ends_ns.compare_exchange_strong(ends, now, std::memory_order_acq_rel);
+  };
+  static_cast<void>(end(dispatch_sampling_ends_ns_));
+  // A session that keeps every Wasm record counts none, so it goes on until its
+  // queue closes. Instructions that skip add to the count until they call again.
+  if (!native_wasm_every_record_.load(std::memory_order_acquire) &&
+      end(native_wasm_sampling_ends_ns_))
+    CloseNativeWasmSkips();
+}
+
+NativeProbeSink::HeldCounts NativeProbeSink::WriteHeldCounts(
+    const std::uint64_t generation) noexcept {
+  if (config_generation_.load(std::memory_order_acquire) != generation ||
+      MonotonicTimeNs() >= expires_at_monotonic_ns_.load(std::memory_order_relaxed))
+    return HeldCounts::kEnded;
+  PublishVmDispatchBudgetGap();
+  PublishNativeJsInvocationGaps(generation);
+  // A dispatch count that a full ring refused is in the ring's own drop count
+  // and is not held any more.
+  const bool samples_held =
+      dispatch_loss_generation_.load(std::memory_order_relaxed) == generation &&
+      dispatch_loss_dropped_.load(std::memory_order_relaxed) >
+          dispatch_loss_reported_.load(std::memory_order_relaxed);
+  // Another thread that writes the gaps has taken the whole stack, and puts back
+  // what the ring refused before it is done, so the stack is read again after.
+  const bool gaps_held = native_invocation_held_.load(std::memory_order_acquire) != 0 ||
+                         native_invocation_held_writers_.load(std::memory_order_acquire) != 0 ||
+                         native_invocation_held_.load(std::memory_order_acquire) != 0;
+  return samples_held || gaps_held ? HeldCounts::kHeld : HeldCounts::kWritten;
 }
 
 void NativeProbeSink::FinishNativeWasmSampling(const std::uint64_t generation) noexcept {
@@ -5397,6 +5445,7 @@ void NativeProbeSink::PublishNativeJsInvocationGaps(const std::uint64_t generati
   // Taking the whole stack at once means a node is never read after another
   // writer could push it again: it is pushed only once its wanted is cleared,
   // which happens below after its link is read.
+  native_invocation_held_writers_.fetch_add(1, std::memory_order_relaxed);
   auto top = native_invocation_held_.exchange(0, std::memory_order_acq_rel);
   while (top != 0) {
     const std::size_t gap = static_cast<std::size_t>(top - 1);
@@ -5412,6 +5461,7 @@ void NativeProbeSink::PublishNativeJsInvocationGaps(const std::uint64_t generati
       HoldNativeJsInvocationGap(gap, wanted);
     }
   }
+  native_invocation_held_writers_.fetch_sub(1, std::memory_order_release);
 }
 
 bool NativeProbeSink::RecordNativeJsInvocationStart(

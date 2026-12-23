@@ -9,7 +9,7 @@ use super::{
     Cause, Certainty, Inputs,
     broker::{BrokerView, Ending},
     files::{self, Files, Record},
-    listed, plural, text,
+    listed, page_ended, plural, text,
 };
 use crate::{event_window::NamedGap, recording_stream::source::Manifest};
 use serde_json::{Value, json};
@@ -102,6 +102,8 @@ pub struct Verification {
     pub reasons: Vec<String>,
     pub reasons_total: u64,
     pub not_whole: Vec<NotWhole>,
+    /// The first streams whose process went away inside page code.
+    pub ended_inside: Vec<page_ended::EndedInside>,
     /// The decoder did not run (condition 5 of the recording's contract).
     pub condition_5_checked: bool,
 }
@@ -329,6 +331,7 @@ impl Report {
             reasons: Vec::new(),
             reasons_total: 0,
             not_whole: Vec::new(),
+            ended_inside: Vec::new(),
             condition_5_checked,
         };
         // Reports written before light recording have none of its fields.
@@ -434,6 +437,7 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
             Vec::new()
         };
         let held = !light || not_held.is_empty();
+        page_ended::note(entry, &mut verification.ended_inside, &mut own);
         let state = entry["state"].as_str().map(str::to_owned);
         if state.is_none() {
             own.push("state is not text".to_owned());
@@ -528,7 +532,7 @@ fn not_held(entry: &Value, problems: &mut Vec<String>) -> Vec<String> {
         .collect()
 }
 
-fn thread_kind(kind: u64) -> &'static str {
+pub(super) fn thread_kind(kind: u64) -> &'static str {
     match kind {
         1 => "main thread",
         2 => "dedicated worker",
@@ -926,6 +930,7 @@ pub(super) fn assess(
             .count(renderers),
         );
     }
+    causes.extend(judged.and_then(|report| page_ended::cause(inputs, &report.ended_inside)));
     let mut answer = json!({
         "complete_recording": mode == Mode::Complete,
         "state": state,

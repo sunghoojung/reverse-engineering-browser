@@ -66,6 +66,9 @@ constexpr std::uint32_t kClosedSlotYields = 256;
 // How often a quit that waits for the writer or the artifact channel looks at
 // them again. Short against the quit's bound, and one sleep is the whole cost.
 constexpr base::TimeDelta kQuitPollInterval = base::Milliseconds(2);
+// How long a quit waits for the page processes' last counts. They need about
+// 10 ms; a process that cannot answer in this time loses only its counts.
+constexpr base::TimeDelta kLastCountsTimeout = base::Milliseconds(250);
 // A burst wakes the writer thousands of times a second; the control files
 // change a few times a session.
 constexpr base::TimeDelta kControlFilePollInterval = base::Milliseconds(100);
@@ -818,10 +821,12 @@ void NativeProbeSocketClient::FlushAtQuit(const base::TimeDelta timeout) {
     return;
   }
   const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
-  // First, so every page process's queue is closed and drained, each stream
-  // ends with its record, and in-flight artifact work is failed with a
-  // reason, all before the writer is asked to finish. Their records reach the
-  // ring through Emit.
+  // While the queues are open: a closed one refuses them.
+  NativeProbeSession::Get().CollectLastCounts(std::min(timeout, kLastCountsTimeout));
+  // Then every page process's queue is closed and drained, each stream ends
+  // with its record, and in-flight artifact work is failed with a reason, all
+  // before the writer is asked to finish. Their records reach the ring through
+  // Emit.
   NativeProbeSession::Get().StopSession(NativeStreamEndReason::kBrowserShutdown,
                                         /*write_browser_end=*/false);
   flush_requested_.store(true, std::memory_order_release);

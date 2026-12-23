@@ -14,7 +14,7 @@
     content: 'Retains request paths, queries and bodies, every response body whole with media and fonts, request and response headers, cookies, and Canvas images.',
     metadata: 'Keeps request hosts and each request body’s length, type and SHA-256, without headers, cookies or Canvas images.',
   };
-  const ARTIFACT_NOTE = 'Artifacts keep raw source URLs locally; only an explicitly exported redacted copy is altered.';
+  const ARTIFACT_NOTE = 'Stored scripts and modules keep their full URLs on this Mac. Only a redacted copy you export changes them.';
   // A Content session keeps every body whole, so the only bound on what it
   // stores is the receiver's free-disk reserve
   // (services/artifact-receiver/README.md#disk-reserve). The panel names no
@@ -427,7 +427,7 @@
 
   function chooseContent(state) {
     const body = element('div', 'session-panel-body');
-    body.append(element('p', 'session-panel-lede', 'Choose the evidence boundary for this session. You can start another session later from the Origin Trace menu.'),
+    body.append(element('p', 'session-panel-lede', 'Choose what this session captures. After Continue Offline, Start a session in the sidebar opens these choices again.'),
       modeGroup(), ...(view.mode === 'content' ? [element('p', 'session-panel-text session-panel-note', DISK_NOTE)] : []),
       element('p', 'session-panel-text session-panel-note', ARTIFACT_NOTE), sitesSection(state.sites));
     body.append(profileGroup(state), advancedGroup());
@@ -565,6 +565,23 @@
   }
   sharingLabel?.addEventListener('click', () => { ask('openSettings').catch(() => {}); });
 
+  // While no session is open, Start a session stands where the sidebar names
+  // the capture state and opens the choices, as New Live Session in the menu
+  // does. Native says whether it can (`canStart`): without the bridge, or
+  // while a session runs, the state stays and no button does nothing.
+  const startButton = document.getElementById('session-start');
+  const captureState = document.getElementById('capture-state');
+  let empty = false;
+  function renderStart() {
+    if (!startButton || !captureState) return;
+    const offered = empty && view.state?.canStart === true;
+    startButton.hidden = !offered;
+    captureState.hidden = offered;
+  }
+  globalThis.RebSessionStart = {setEmpty(value) { empty = value === true; renderStart(); }};
+  // A refusal means the state changed; native then sends the one that holds.
+  startButton?.addEventListener('click', () => { ask('new').catch(() => {}); });
+
   // What the session context says the session runs with: a recording, labeled
   // for the whole session as the pausing debugger is (SAFETY.md), and Shields'
   // filter lists, which change what the pages loaded. The context reports only
@@ -582,11 +599,15 @@
   function renderLists(lists) {
     if (!listsLabel) return;
     const version = String(lists?.default_list_version ?? '');
+    // Only how many the profile adds: the context never has their text.
+    const own = [[lists?.custom_filters, 'custom', 'filter'], [lists?.subscribed_lists, 'subscribed', 'list']]
+      .filter(([count]) => Number.isInteger(count) && count > 0);
+    const OWN = own.length ? ` The browser profile adds ${own.map(([count, kind, name]) => `${count} ${kind} ${name}${count === 1 ? '' : 's'}`).join(' and ')} of its own.` : '';
     // A session with no such record is not said to be off.
     const shown = {
       off: ['off', 'off', 'No Shields filter lists, so scripts an ordinary Brave would block ran and are recorded.'],
-      loaded: ['on', version, `Brave compiled the lists, default list ${version}. ${LISTS_ON}`],
-      loading: ['unconfirmed', 'not confirmed', 'Brave was given the lists and did not report compiling them, so whether Shields blocks is not known.'],
+      loaded: ['on', [version, ...own.map(([count, kind]) => `${count} ${kind}`)].join(' + '), `Brave compiled the lists, default list ${version}.${OWN} ${LISTS_ON}`],
+      loading: ['unconfirmed', 'not confirmed', `Brave was given the lists and did not report compiling all of them, so whether Shields blocks is not known.${OWN}`],
     };
     shown.not_confirmed = shown.loading;
     const found = Object.hasOwn(shown, lists?.state) ? shown[lists.state] : null;
@@ -652,6 +673,7 @@
     if (changed) view.notice = {kind: 'info', text: adoptedNotice(changed)};
     view.state = state;
     render();
+    renderStart();
   }
 
   root.tabIndex = -1;

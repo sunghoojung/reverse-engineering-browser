@@ -35,6 +35,11 @@ is the editable diagram source.
    The cold-path VM analyzer reads events and artifacts and writes a separate
    derived analysis document. It never runs inside a probe, browser capture
    path, broker, or artifact receiver, and never overwrites original bytes.
+6. A session started as a complete or a light recording adds a third path: page
+   threads write their branch or input stream to a ring file, and the recorder,
+   a process of its own, drains it to disk. Only this path may make a page wait,
+   for a bounded time, instead of dropping a record. It is off by default and
+   the diagram does not draw it.
 
 The current live transports are Unix sockets. Windows named pipes are part of
 the broader design, not a shipped transport. Capture policy enforces categories
@@ -72,8 +77,8 @@ their continuations; Wasm records and loader requests carry it, and Origin
 Trace relates requests to it by identity or by exact returned bytes. See the
 [native JavaScript invocation contract](../../protocol/native-js-invocation-v1.md).
 
-Decoder Lab uses a separate native transform helper. API Collection and Local
-Analyst Workspace persist user-authored templates and scripts separately from
+The decoder in **Tools** uses a separate native transform helper. **Collection**
+and **Analyst** persist user-authored templates and scripts separately from
 captured evidence. Analyst scripts run explicitly in a restricted helper with
 selected evidence inputs.
 
@@ -98,9 +103,10 @@ behavior and limits.
 The diagram separates existing paths from planned broader Blink, V8, and GPU
 probe coverage, origin-aware capture authorization, a general agent SDK and
 gateway, and exact field-level value provenance. A supported event category or
-UI view does not imply complete native probe coverage. The local MCP adapter is
-only a stdio projection of the OpenAPI document. A general agent SDK or gateway
-remains out of scope.
+UI view does not imply complete native probe coverage. Coding agents and the
+in-app agent read a session through `reb-api mcp`, a local stdio projection of
+the OpenAPI document ([local coding agents](../development/local-coding-agents.md)).
+A general agent SDK or gateway remains out of scope.
 
 Tracked Brave overlays and patches are implemented integration sources, not
 proof that a complete custom browser has been compiled on every host. Native,

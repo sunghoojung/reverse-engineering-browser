@@ -20,6 +20,7 @@
 #include "base/no_destructor.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_capture_stream_end.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
@@ -66,6 +67,12 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
                                   bool capture_canvas_images,
                                   NativeProbeEmitter downstream,
                                   bool capture_request_content = false) noexcept;
+  // Before a capture is stopped by hand: every page process with the VM category
+  // is asked for the counts it still holds, and this waits until each has queued
+  // them, at most `timeout`. It polls, because it runs where the browser's main
+  // thread may not block; the queues fill without it
+  // (protocol/native-stream-end-v1.md, The last counts).
+  void CollectLastCounts(base::TimeDelta timeout) noexcept;
   // Ends the session. `reason` goes into the end record of every page
   // process's stream the hosts close (protocol/native-stream-end-v1.md): a
   // browser that quits says so. The browser's own stream has one end record:

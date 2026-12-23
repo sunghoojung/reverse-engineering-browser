@@ -1670,11 +1670,16 @@ or else the open hop. Its parent is that hop's start record (`request_started`
 or `request_redirected`). A `network` response block joins the hop of the
 request's latest raw request, which arrived before it on the same pipe, with
 that hop's start record as its parent, like the received cookie list. Early
-hints join the open hop. A block for a request the sink no longer tracks,
-including a DevTools-owned ID among the newest 256 finished, increments the
-unattributed count carried by every later header record. A raw response with
-no raw request before it is counted the same way, and also as an unattributed
-cookie list.
+hints join the open hop. For the same reason a request answered at once can end
+before its blocks arrive, so the sink keeps the newest 1,024 ended requests and
+a late block joins its hop as if it were in time; its record then stands after
+`request_completed` or `request_failed`. When DevTools gave one ID to an ended
+and an open request, the ended one gets only a block it still waits for.
+(Browsers through v0.6.1 stopped at the end of the request and counted a later
+block as unattributed.) A block with an ID of the sink's own for a request it
+no longer tracks increments the unattributed count carried by every later
+header record. A raw response with no raw request before it is counted the same
+way, and also as an unattributed cookie list.
 
 ### Records
 
@@ -2039,8 +2044,9 @@ provenance. Values are inserted as text after a size and SHA-256 check.
   length, and hashed once on the UI sequence.
 - At most 4,096 in-flight requests are tracked for hops and `network` blocks.
   The rest keep their provisional block, their response blocks report hop 0
-  with state 8, and each adds one to the unattributed count. Tracking ends at
-  request completion.
+  with state 8, and each adds one to the unattributed count. Ended requests
+  take none of these places: the newest 1,024 stay tracked beside them for
+  blocks that come late.
 
 ### Agent access
 
@@ -2114,8 +2120,8 @@ and the Cookies tab lists each such hop with it.
   and is never counted there.
 
 The Traffic footer shows the same counts for the loaded rows as one item,
-"N header gaps", whose breakdown lists each count with its reason, so the
-footer stays one item however many reasons there are.
+"N header sets missing", whose breakdown lists each count with its reason, so
+the footer stays one item however many reasons there are.
 
 ### Consumers
 

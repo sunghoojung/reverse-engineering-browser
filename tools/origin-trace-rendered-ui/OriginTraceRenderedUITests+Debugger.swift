@@ -240,7 +240,7 @@ extension OriginTraceRenderedUITests {
       }
       _ = try await ui.value("(() => { window.fetch = window.__rebDebuggerFetch; delete window.__rebDebuggerFetch; return true; })()")
       try await ui.waitUntil("""
-        document.querySelector('#debugger-sidebar .debugger-status-state')?.textContent === 'Live' &&
+        document.querySelector('#debugger-sidebar .debugger-sidebar-status')?.dataset.kind === 'ready' &&
           document.querySelector('#debugger-sidebar [data-debugger-section="observations"]').dataset.stale === 'false'
         """, "\(size.name): a good read did not clear the stale state")
 

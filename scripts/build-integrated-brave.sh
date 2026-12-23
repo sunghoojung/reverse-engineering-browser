@@ -8,16 +8,27 @@ repository_root="$(cd "${script_dir}/.." && pwd)"
 readonly repository_root
 
 usage() {
-  echo "Usage: $0 [--init]"
+  echo "Usage: $0 [--init | --carry PREVIOUS_SOURCE_CHECKOUT]"
   echo "Build the integrated macOS arm64 development browser and Origin Trace companion."
   echo "--init downloads/initializes the pinned Brave, Chromium and V8 checkout first."
+  echo "--carry copies the finished workspace of another source checkout to REB_BRAVE_WORKTREE,"
+  echo "a new folder with an equally long path, and builds only what this commit changed."
   echo "Requires full Xcode; first/init builds need 150 GiB free (200–250 GiB recommended)."
+  echo "A carried build measures what it needs and prints it."
   echo "Does not activate dormant native worker or proxy foundations."
 }
 initialize=false
+previous_checkout=""
 case "${1:-}" in
   --help|-h) usage; exit 0 ;;
   --init) initialize=true; shift ;;
+  --carry)
+    if (($# != 2)) || ! previous_checkout="$(cd "$2" 2>/dev/null && pwd)"; then
+      echo "--carry needs the source checkout that built the finished browser." >&2
+      exit 2
+    fi
+    shift 2
+    ;;
 esac
 if (($# != 0)); then
   usage >&2
@@ -74,6 +85,10 @@ PY
   )"
   export SISO_LIMITS
 fi
+if [[ -n "${previous_checkout}" && ( -z "${REB_BRAVE_WORKTREE:-}" || -n "${REB_BRAVE_DIRECTORY:-}" ) ]]; then
+  echo "For --carry, name the new folder in REB_BRAVE_WORKTREE and leave REB_BRAVE_DIRECTORY unset." >&2
+  exit 2
+fi
 readonly worktree="${REB_BRAVE_WORKTREE:-${repository_root}/browser/worktree}"
 readonly brave_directory="${REB_BRAVE_DIRECTORY:-${worktree}/src/brave}"
 if [[ "${initialize}" == true && "${brave_directory}" != "${worktree}/src/brave" ]]; then
@@ -90,6 +105,12 @@ fi
 state_arguments=(--repository "${repository_root}" --brave "${brave_directory}"
   --receipt "${repository_root}/build/integrated-brave-state.json")
 state_helper=(python3 tools/check-integrated-brave-state.py)
+# The copy holds the finished checkout under a new name. Everything below brings
+# it to this commit through the same steps and proofs as any other checkout.
+if [[ -n "${previous_checkout}" ]]; then
+  "${state_helper[@]}" carry "${state_arguments[@]}" --previous-repository "${previous_checkout}" \
+    --previous-receipt "${previous_checkout}/build/integrated-brave-state.json"
+fi
 # One build, sync, bootstrap or patch advancement changes a Brave workspace at a
 # time. Steps that change sources inherit this descriptor; build tools do not,
 # because a daemon they leave behind (such as a compiler cache server) would
@@ -100,6 +121,11 @@ export REB_BRAVE_SOURCE_LOCK_FD=9
 python3 tools/brave_patch_contract.py lock --brave "${brave_directory}" --fd 9
 unlocked() {
   "$@" 9<&-
+}
+# In a carried checkout this watches the disk during a build step and refuses
+# the step when it read the previous workspace; elsewhere it only runs it.
+build_step() {
+  python3 tools/brave_carry.py run --repository "${repository_root}" --brave "${brave_directory}" -- "$@"
 }
 # Check the destination filesystem before bootstrap downloads anything.
 disk_path="${brave_directory}"
@@ -116,6 +142,7 @@ if [[ ! "${available_kib}" =~ ^[0-9]+$ || ! "${required_kib}" =~ ^[0-9]+$ ]] ||
    ((available_kib < required_kib)); then
   echo "Insufficient disk reserve: need ${required_kib} KiB free on the Brave build filesystem." >&2
   echo "First/init builds reserve 150 GiB; verified repeats reserve max(50 GiB, existing output size)." >&2
+  echo "Carried builds reserve the outputs they write again and a margin, printed above." >&2
   exit 1
 fi
 # Each step that changes upstream sources is named in
@@ -138,8 +165,8 @@ unlocked ./build/reb-event-demo
 # Branding and policy generation both copy inputs into Chromium's source tree.
 # Complete those authorized preparations before recording compilation inputs.
 "${state_helper[@]}" begin --phase prepare "${state_arguments[@]}"
-unlocked ./scripts/brave-toolchain.sh build --prepare_only
-unlocked ./scripts/brave-toolchain.sh build --target components/policy:generate_policy_templates
+unlocked build_step ./scripts/brave-toolchain.sh build --prepare_only
+unlocked build_step ./scripts/brave-toolchain.sh build --target components/policy:generate_policy_templates
 "${state_helper[@]}" record "${state_arguments[@]}"
 # Preparation/policy generation created component args. Compile the native
 # integration and run its separate proxy test before the aggregate browser.
@@ -147,12 +174,12 @@ test -f "${brave_directory}/../out/Component_arm64/args.gn"
 python3 tools/check-brave-services.py \
   --args "${brave_directory}/../out/Component_arm64/args.gn"
 # Its sync takes this lock; brave-toolchain.sh releases it before compiling.
-make brave-foundation-check
+build_step make brave-foundation-check
 "${state_helper[@]}" check "${state_arguments[@]}"
 if [[ -n "${REB_BRAVE_JOBS:-}" ]]; then
-  unlocked ./scripts/brave-toolchain.sh build --ninja "j:${REB_BRAVE_JOBS}"
+  unlocked build_step ./scripts/brave-toolchain.sh build --ninja "j:${REB_BRAVE_JOBS}"
 else
-  unlocked ./scripts/brave-toolchain.sh build
+  unlocked build_step ./scripts/brave-toolchain.sh build
 fi
 "${state_helper[@]}" check "${state_arguments[@]}"
 unlocked make app-build native-console-check

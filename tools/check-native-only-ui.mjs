@@ -74,6 +74,12 @@ for (const selector of ['.websocket-inspector', '.websocket-frames', '.runtime-h
   '.exchange-html-preview', '.exchange-tab']) {
   assert(!css.includes(selector), `stylesheet must not keep removed ${selector} rules`);
 }
+// Screens style their selects with the background shorthand, which clears the
+// arrow that tells a select from a text field unless the shared rule holds it.
+const selectRule = css.match(/:root select \{([^}]*)\}/)?.[1] ?? '';
+for (const property of ['padding-right', 'background-image', 'background-position', 'background-repeat', 'background-size']) {
+  assert.match(selectRule, new RegExp(`${property}: [^;]+!important;`), `a screen rule must not clear a select's ${property}`);
+}
 for (const match of html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)) await access(join(ui, match[1]));
 for (const file of ['element_screenshot.js', 'local_override_manager.js', 'captured_vm_lab.js', 'request_value_test.js', 'api_catalog.js', 'passive_security.js',
   'traffic_comparison.js', 'field_provenance.js']) {
@@ -291,8 +297,8 @@ assert.doesNotMatch(cookiesPanel.textContent, /cdp-header-needle/);
     delete context.beforeCookies;
   }
 }
-// The Traffic footer names header blocks and cookie lists not retained, late
-// blocks and requests without final headers, each with its reason.
+// The Traffic footer names header sets and cookie lists that were not kept,
+// late ones and requests without the headers that were sent, each with its reason.
 runInContext(`state.headerCoverage = trafficHeaderCoverage([{headerBlocks: [
   {kind: 'request', source: 'browser', state: 'captured', hop: 0},
   {kind: 'response', source: 'browser', state: 'not_captured_session_budget', hop: 0, unattributedBlocks: 1}],
@@ -301,11 +307,11 @@ runInContext(`state.headerCoverage = trafficHeaderCoverage([{headerBlocks: [
   renderTrafficWindowStatus(1, 1, false);`, context);
 // One footer item, whatever the number of reasons: a button whose breakdown
 // opens below it and closes with Escape, returning focus to the button.
-assert.doesNotMatch(document.getElementById('request-window-status').textContent, /not retained|final headers|header gap/);
+assert.doesNotMatch(document.getElementById('request-window-status').textContent, /not kept|without the headers|header set/);
 const gapsButton = document.getElementById('request-header-gaps');
 const gapsDetail = document.getElementById('request-header-gaps-detail');
 assert.equal(gapsButton.hidden, false);
-assert.equal(gapsButton.textContent, '3 header gaps');
+assert.equal(gapsButton.textContent, '3 header sets missing');
 assert.equal(gapsButton.getAttribute('aria-controls'), 'request-header-gaps-detail');
 assert.equal(gapsButton.getAttribute('aria-expanded'), 'false');
 assert.equal(gapsDetail.hidden, true);
@@ -313,7 +319,10 @@ gapsButton.dispatchEvent(new window.Event('click'));
 assert.equal(gapsButton.getAttribute('aria-expanded'), 'true');
 assert.equal(gapsDetail.hidden, false);
 assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.textContent),
-  ['1 header block not retained (older header budget)', '1 late header record on no row', '1 request without final headers (HTTP cache)']);
+  ['1 header set not kept: past the limit of an older browser', '1 header set arrived too late to belong to a request',
+    '1 request without the headers that were sent: answered by the HTTP cache']);
+assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.title),
+  ['not_captured_session_budget ×1', 'unattributed_header_blocks ×1', 'from_cache ×1'], 'each line keeps its recorded reason names');
 {
   let focused = null;
   const focus = window.HTMLElement.prototype.focus;
@@ -333,18 +342,21 @@ runInContext(`state.captureExclusions = {serviceWorker: 2n};
   renderTrafficWindowStatus(98, 98, true, '', {sizes: {transferred: 98000, resources: 764000}, hiddenInternal: 3});
   state.captureExclusions = null;`, context);
 const footerStatus = document.getElementById('request-window-status');
-assert.deepEqual([...footerStatus.children].map(item => [item.className, item.textContent]), [['request-window-count', '98 / 98 requests · '],
+assert.deepEqual([...footerStatus.children].map(item => [item.className, item.textContent]), [['request-window-count', '98 requests · '],
   ['request-window-count', '98.0\u00a0kB transferred · '], ['request-window-count', '764\u00a0kB resources · '],
   ['request-window-count', '3\u00a0browser-internal hidden · '], ['', '2\u00a0service worker requests not recorded · '],
   ['', 'Selection outside filter']]);
-assert.equal(footerStatus.textContent, '98 / 98 requests · 98.0\u00a0kB transferred · 764\u00a0kB resources · 3\u00a0browser-internal hidden · ' +
+assert.equal(footerStatus.textContent, '98 requests · 98.0\u00a0kB transferred · 764\u00a0kB resources · 3\u00a0browser-internal hidden · ' +
   '2\u00a0service worker requests not recorded · Selection outside filter');
+// The listed part of the requests is named only while a filter leaves some out.
+runInContext('renderTrafficWindowStatus(2, 98, false);', context);
+assert.equal(footerStatus.textContent, '2 / 98 requests');
 // The totals say how many sizes they leave out, after the counts.
 for (const [transferred, resources, text] of [[0, 0, null], [1, 1, '1\u00a0size unknown'], [1200, 1200, '1,200\u00a0sizes unknown'],
   [3, 2, '3\u00a0transfer and 2\u00a0resource sizes unknown'], [0, 1, '1\u00a0resource size unknown']]) {
   runInContext(`renderTrafficWindowStatus(4, 4, false, 'note', {sizes: {transferred: 10, resources: 20,
     transferred_unknown: ${transferred}, resources_unknown: ${resources}}});`, context);
-  assert.equal(footerStatus.textContent, `4 / 4 requests · 10\u00a0B transferred · 20\u00a0B resources · ${text === null ? '' : `${text} · `}note`);
+  assert.equal(footerStatus.textContent, `4 requests · 10\u00a0B transferred · 20\u00a0B resources · ${text === null ? '' : `${text} · `}note`);
   if (text !== null) assert.deepEqual([footerStatus.children[3].className, footerStatus.children[3].title],
     ['', 'Left out of the totals: still open, or ended before the browser recorded a size.']);
 }
@@ -401,6 +413,27 @@ assert.equal(contentLabel.hidden, false);
 assert.equal(contentLabel.textContent, 'Content capture');
 assert.match(contentLabel.getAttribute('title'), /request paths, queries and bodies, every response body whole with media and fonts, request and response headers, cookies and Canvas images/);
 assert.doesNotMatch(contentLabel.getAttribute('title'), /Budget|16 MiB/, 'a content session names no size limit');
+// A session opened from disk is neither "no session" nor an empty "ready".
+{
+  const labels = () => [document.getElementById('session-mode').textContent, document.querySelector('#capture-state span:last-child').textContent];
+  runInContext('globalThis.keptEvents = state.events; state.events = [{}];', context);
+  shell('idle', false, false);
+  assert.deepEqual(labels(), ['Stored session', 'Stored']);
+  assert.match(document.getElementById('session-mode').title, /stored session opened for review/);
+  runInContext('state.events = [];', context);
+  shell('idle', false, false);
+  assert.deepEqual(labels(), ['No session', 'No session'], 'an empty window has one name for itself');
+  runInContext('state.events = keptEvents;', context);
+}
+// The bar's Back names the step it goes to, and is the only way back drawn.
+{
+  runInContext("showScreen('backtrace'); investigationNavigation.clear(); investigationNavigation.record(); showScreen('tools');", context);
+  assert.equal(document.getElementById('investigation-back').textContent, 'Back to Flow');
+  assert.equal(document.getElementById('investigation-navigation').hidden, false);
+  assert.deepEqual([...document.querySelectorAll('.screen-head button')].map(button => button.getAttribute('aria-label') ?? button.textContent)
+    .filter(name => /^(?:←|Back to )/.test(name)), [], 'no screen repeats it in its own head');
+  runInContext('investigationNavigation.clear();', context);
+}
 // The stacked footer's not-kept sentence closes when focus leaves it, on a press
 // anywhere else and when the request detail closes or changes, so it never
 // stays over the ledger's rows unasked.
@@ -485,6 +518,25 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
   assert.equal(dock.hidden, false, 'the toggle opens the dock');
   assert.equal(context.__xrefRequests.length, 0, 'the offline file window has no backend to query');
   assert.match(dock.textContent, /Open Traffic|stored-evidence|no exact retained identity|Select a request/, 'an unavailable selection stays visible text');
+  // The pane is measured as it opens, which must not take that text away.
+  const laterFrame = context.requestAnimationFrame;
+  context.requestAnimationFrame = callback => { callback(); return 0; };
+  rows.dispatchEvent(new window.Event('scroll'));
+  assert.match(dock.textContent, /Open Traffic|stored-evidence|no exact retained identity|Select a request/, 'and stays after a repaint');
+  // Enter on a function in Flow opens it in Sources. Flow's canvas goes away
+  // with its screen, so the code has to take the keyboard, but only then.
+  const code = document.querySelector('#source-code-wrap');
+  let taken = 0;
+  code.focus = () => { taken += 1; };
+  for (const [holder, expected] of [['#screen-backtrace button', 1], ['#xrefs-toggle', 0]]) {
+    taken = 0;
+    runInContext("showScreen('backtrace')", context);
+    Object.defineProperty(document, 'activeElement', {value: document.querySelector(holder), configurable: true});
+    runInContext("showScreen('sources')", context);
+    assert.equal(taken, expected, `${holder} had the keyboard when Sources opened`);
+  }
+  delete document.activeElement; delete code.focus;
+  context.requestAnimationFrame = laterFrame;
   toggle.click();
   await nextTurn();
   assert.equal(dock.hidden, true, 'the toggle closes the dock');

@@ -19,15 +19,15 @@ rewrites. It composes the `deobfuscation-analysis-v1` response and verifies the
 worker schema, assumptions, rewrite boundaries, and reconstructed output before
 returning it. Captured source is never executed.
 
-The server exposes `/api/deobfuscation` with exactly one of `script_id` or
-`artifact_id` and `mode=analysis|derived`. Derived mode also returns the
+The server exposes `/api/deobfuscation` with an `artifact_id` and
+`mode=analysis|derived`. Derived mode also returns the
 representation text and segment map. The packaged application and development
 server use the same Rust backend and analysis worker.
 
 ## Sources presentation
 
 Sources keeps semantic rewriting and display formatting as separate controls.
-**Deob** selects the mapped representation returned by the analysis engine.
+**Static cleanup** selects the mapped representation returned by the analysis engine.
 The DevTools-style **{ }** toggle in the status bar pretty prints whichever
 representation is active. This means a source classified as minified can still
 be expanded when the semantic deobfuscator correctly reports that no safe
@@ -38,10 +38,9 @@ Pretty printing detects JavaScript, JSON, CSS, and HTML from the captured kind,
 MIME type, and filename. It changes only display whitespace, preserves strings,
 comments, regular expressions, and template literals, and maps back to its input
 by walking both texts in step from one sync point per 4 Ki formatted UTF-16
-units. When pretty print is layered over Deob, Sources composes both maps so
+units. When pretty print is layered over the cleaned text, Sources composes both maps so
 every displayed line can return to original evidence. The in-page formatter runs
-in a Web Worker, streams its tokens, accepts the 16 MiB artifact cap and stops
-when its output exceeds three times that. In-page layouts are cached for the
+in a Web Worker and streams its tokens over text of any size. In-page layouts are cached for the
 last eight representations within 64 Mi UTF-16 units, and formatting never
 changes the artifact or live runtime source.
 
@@ -63,7 +62,6 @@ The document is a JSON object with schema identifier
   `segment_count`, `truncated`, and the `transformations` log. The derived text
   and segment map are returned separately in derived mode.
 - `string_tables`: recovered tables, sorted by source offset.
-- `limits`: the named caps that applied to this analysis.
 
 The HTTP contract and UI validators check the returned schema. The adapter
 rejects malformed worker records, overlapping or invalid UTF-8 source ranges,
@@ -138,8 +136,7 @@ Literal recovery recognizes two shapes without evaluating them:
 Escapes are decoded without evaluation. A plain literal is additionally treated
 as base64 only when it is at least eight characters, uses the canonical
 alphabet, has a length divisible by four, and decodes to at least 85 percent
-printable text; even-length hexadecimal literals get the same treatment. Decoded
-values are capped at 4,096 characters.
+printable text; even-length hexadecimal literals get the same treatment.
 
 Both table shapes carry a `decoder_hint` built from the 2,000 characters after
 the table: the kind (`function-definition-near-table` or `none`), the nearby
@@ -151,14 +148,14 @@ them.
 
 ## Limits and failure behavior
 
-Sources are capped at 4 MiB, worker output at 32 MiB, rewrites at 4,096, and
-worker execution at five seconds. Literal recovery returns at most 64 tables,
-2,048 entries, and 4,096 characters per decoded value. The worker preserves
-unchanged remainder and reports truncation when its rewrite budget is reached.
+A source of any size is analyzed whole, with no deadline and no cap on
+rewrites, tables, entries or decoded values. One expression that runs out of its
+own evaluation allowance is left as it was and reported as `truncated`; the
+rest is still rewritten. Analyses queue behind one worker, and a request that
+goes away leaves the queue or stops its worker.
 
-Invalid input returns 400, missing artifacts 404, unavailable live debugging or
-busy analysis 409, parse failures 422, worker failures 502, and timeouts 408.
-A missing packaged worker returns 503. Original evidence survives analysis
+Invalid input returns 400, missing artifacts 404, parse failures 422 and worker
+failures 502. A missing packaged worker returns 503. Original evidence survives analysis
 failure; the UI retains its previous successful representation on retry failure.
 
 ## Contracts and validation

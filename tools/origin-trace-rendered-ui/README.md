@@ -104,7 +104,8 @@ and that a clicked token reports its raw range.
 
 `test45FlowGraphPane` opens the Flow Graph pane at both sizes and checks that
 the heading's title, stack count and state are whole and clear of the tools,
-that an empty timeline keeps only its head, that a card selected from the
+that the tools are one row over the opening view (`flow-graph-start-*`), that an
+empty timeline keeps only its head, that a card selected from the
 keyboard reads its stacks and the footer keeps their count whole, that V
 draws the lineage and V again returns, that Details counts nothing it does not
 list, that the Key opens inside the pane with its first line shown, takes the
@@ -331,7 +332,22 @@ and the actions in either mode), change the mode with an
 arrow key, and start on Return. The failure must name the cause, say Retry uses
 the mode chosen by keyboard (so native received it), and focus Retry; Return
 on Retry must fail afresh, and Continue Offline must close the panel and return
-focus to the workspace.
+focus to the workspace. **Start a session** must then stand whole at the top of
+the sidebar, also in the narrow window's rail, name that no session is open, and
+open the same choices on Return (`start-a-session-*`, both themes).
+
+`test44OpenRecentSession` opens a recorded session from the application menu at
+both sizes. The window must read **Ended session**, the completeness panel must
+fit with its causes in plain words under **Missing** or **Not proven** and each
+cause's name in its tooltip, and the stored window must answer the first
+request's cross-references and its Flow graph (`ended-session-*`).
+
+`test48WorkspaceKeyboard` opens VM, Backend, Analyst and Tools with ⌘ and a digit
+at both sizes: each must put the keyboard, with a visible ring, on the screen's
+main control. Tab from the selected request must enter the open request, Escape
+from outside the Console and Cross-references must close them and leave the
+keyboard where it is, Escape must close History, and Down on a closed VM menu
+must open and enter it (`keyboard-*`).
 
 `test30WorkerInitiatorStack` opens the synthetic request a dedicated worker
 started (two synthetic renderer processes, version 3 stack records,
@@ -410,9 +426,9 @@ must still draw the graph, not only its background.
 `test35MissingFinalHeaders` opens a content-session request the HTTP cache
 answered, which has only a provisional request block that an older browser's
 header budget refused ([missing final blocks](../../protocol/native-network-v3.md#missing-final-blocks)).
-At both sizes the Traffic footer must show one **2 header gaps** item that adds
-no footer line and leaves nothing cut off; Space must open its breakdown with
-the refused block and the request without final headers, each with its reason,
+At both sizes the Traffic footer must show one **2 header sets missing** item that
+adds no footer line and leaves nothing cut off; Space must open its breakdown with
+the refused block and the request without the headers that were sent, each with its reason,
 and Escape must close it and return focus. The Headers tab must say the HTTP
 cache answered without sending a request and that the block was not retained;
 and the Cookies tab must list the hop with the same reason in place of a bare
@@ -438,7 +454,7 @@ size with the request open the footer must show a one-line button instead of
 the line, fully visible, which Return or Space opens to the whole sentence and
 Escape closes with focus kept; focus leaving it, a press elsewhere and closing
 the request close it too, and a request opened again starts with it closed.
-Beside `test35`'s **header gaps** item, the two must not overlap when both are
+Beside `test35`'s **header sets missing** item, the two must not overlap when both are
 open, and each Escape must close only its own and not the request. Both themes,
 nothing clipped.
 

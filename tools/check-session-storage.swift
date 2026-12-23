@@ -31,10 +31,22 @@ enum SessionStorageChecks {
     try files.createDirectory(at: outside, withIntermediateDirectories: true)
     try Data(count: 8 << 20).write(to: outside.appendingPathComponent("large"))
     let hex = { (text: String) in text.utf8.map { String(format: "%02x", $0) }.joined() }
-    let request = { (host: String, type: Int) in
-      "{\"type\":\"request_started\",\"resource_type\":\(type),\"payload\":\"\(hex("GET " + host))\"}\n"
+    let request = { (host: String, type: Int, id: Int, loader: Int) in
+      "{\"process_id\":7,\"request_id\":\"\(id)\",\"type\":\"request_started\",\"resource_type\":\(type),\"loader_kind\":\(loader),"
+        + "\"payload\":\"\(hex("GET " + host))\"}\n"
     }
-    try write("100/events.jsonl", request("newtab", 0) + request("cdn.example.com", 2) + request("example.com", 0))
+    let response = { (id: Int, status: Int, mime: String) in
+      "{\"process_id\":7,\"request_id\":\"\(id)\",\"type\":\"response_started\",\"resource_type\":0,\"status_code\":\(status),"
+        + "\"payload\":\"\(hex(mime))\"}\n"
+    }
+    // A page of the browser, a script, a download, a navigation answered
+    // without a page and one saved to disk come before the first page shown.
+    try write(
+      "100/events.jsonl",
+      request("newtab", 0, 1, 1) + response(1, 200, "text/html") + request("cdn.example.com", 2, 2, 3)
+        + request("files.example.com", 0, 3, 2) + response(3, 200, "text/html") + request("beacon.example.com", 0, 4, 1)
+        + response(4, 204, "") + request("zip.example.com", 0, 5, 1) + response(5, 200, "application/zip")
+        + request("example.com", 0, 6, 1) + response(6, 200, "text/html; protocol=h2"))
     try write("100/events.jsonl.reb-lock-v1")
     try write("100/capture-configuration-v1.json", "{\"captures\":{\"request_content\":true}}")
     try write("100/events.jsonl.broker-stop-v1.json", "{\"clean\":true}   ")
@@ -47,8 +59,22 @@ enum SessionStorageChecks {
       try write("\(name)/events.jsonl")
       try write("\(name)/events.jsonl.reb-lock-v1")
     }
+    // Nothing answered yet: the first navigation that is no download.
+    try write("300/events.jsonl", request("files.example.com", 0, 1, 2) + request("slow.example.com", 0, 2, 1))
     try write("400/events.jsonl.reb-lock-v1")
     try write("400/recording-verification.json", "{\"complete\":false}")
+    // Recordings: a light one, and one with a page that went away in its own
+    // code, by the browser's word before the session stopped or as it did.
+    try write("../recordings/light/recording-verification.json", "{\"complete\":false,\"inputs_only\":true}")
+    let ends = { (reason: Int, process: Int) in
+      let bytes = [1, 0, 64, 0, reason, 0, 0, 0, process & 255, process >> 8, 0, 0] + Array(repeating: 0, count: 52)
+      return "{\"type\":\"capture_stream_end\",\"payload\":\"\(bytes.map { String(format: "%02x", $0) }.joined())\"}\n"
+    }
+    for (name, reason) in [("crashed", 2), ("stopped", 4)] {
+      try write("../recordings/\(name)/recording-verification.json",
+        "{\"complete\":true,\"streams\":[{\"process_id\":901,\"ended_in_page_code\":false},{\"process_id\":902,\"ended_in_page_code\":true}]}")
+      try write("../recordings/\(name)/events.jsonl", request("example.com", 0, 1, 1) + ends(2, 901) + ends(reason, 902) + request("example.org", 0, 2, 1))
+    }
     try write("600/events.jsonl")
     try write("600/recording/recorder.lock")
     try write("700/events.jsonl")
@@ -108,7 +134,12 @@ enum SessionStorageChecks {
 
     precondition(SessionStorage.details(of: url("100")) == .init(mode: "Content", ending: "Stopped cleanly", page: "example.com"),
       "\(SessionStorage.details(of: url("100")))")
+    precondition(SessionStorage.details(of: url("300")).page == "slow.example.com")
     precondition(SessionStorage.details(of: url("400")) == .init(mode: "Not recorded", ending: "Recording incomplete"))
+    for (name, ending) in [("light", "Recording complete"), ("crashed", "Page ended mid-task"), ("stopped", "Recording complete")] {
+      let found = SessionStorage.details(of: url("../recordings/\(name)")).ending
+      precondition(found == ending, "\(name): \(found)")
+    }
     precondition(SessionStorage.details(of: url("200")) == .init(mode: "Not recorded", ending: "No stop record"))
     precondition(SessionStorage.reserveBytes(environment: [:]) == 4 << 30)
     precondition(SessionStorage.reserveBytes(environment: ["REB_ARTIFACT_DISK_RESERVE_MIB": "1"]) == 1 << 20)

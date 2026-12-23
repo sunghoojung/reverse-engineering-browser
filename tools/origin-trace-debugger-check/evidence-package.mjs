@@ -32,9 +32,9 @@ for (const key of [{session_id:7,process_id:42,sequence_number:'1'}, {session_id
   {session_id:'7',process_id:42,sequence_number:'18446744073709551616'}, {session_id:'7',process_id:42,sequence_number:'0'}]) assert.equal(packageUI.evidencePackageKey('event',key),null);
 assert.equal(packageUI.evidencePackageKey('artifact',{session_id:'7',artifact_id:'9',payload:'secret'}).payload,undefined);
 assert.notEqual(packageUI.evidencePackageKeyText('event',{session_id:'7',process_id:42,sequence_number:'1'}),packageUI.evidencePackageKeyText('event',{session_id:'8',process_id:42,sequence_number:'1'}));
-assert.match(packageUI.evidencePackageUnavailable('reb:'),/stored-evidence native mode/);
-assert.match(packageUI.evidencePackageUnavailable('file:'),/browser development UI/);
-assert.equal(packageUI.evidencePackageUnavailable('http:'),'');
+assert.match(packageUI.evidencePackageUnavailable('file:'),/need a backend/);
+// The stored window forwards the three package operations like a live page.
+for (const protocol of ['http:', 'reb:']) assert.equal(packageUI.evidencePackageUnavailable(protocol),'');
 assert.equal(packageUI.evidencePackageView(packageGolden,packageValid).package_id,packageValid.package_id);
 assert.throws(()=>packageUI.evidencePackageView({...packageGolden,package_id:'different'},packageValid));
 await assert.rejects(packageUI.evidencePackageReadBytes(new Response(new Uint8Array(5)),4),/byte limit/);

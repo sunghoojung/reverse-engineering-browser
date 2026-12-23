@@ -26,6 +26,8 @@ import subprocess
 import sys
 import tempfile
 
+import followed_replay_checks
+
 WALKER = Path(__file__).resolve().parent / "global-shape/walk.js"
 BROWSER_GLOBAL = WALKER.with_name("dumps") / "brave-1.99.57-window.json.gz"
 EMPTY_BITS = 1
@@ -771,6 +773,9 @@ def main():
                 replays, folders / "host-inputs-Replay-values-handler-table",
                 javascript_recipe(folders / "host-inputs-Replay-values-handler-table", "handler(code);",
                                   ["pc", "acc", "steps", "regs", "frame"]), lambda values: values)),
+            ("followed", lambda: followed_replay_checks.check_all(
+                replays, folders, lambda folder: module_bytes(words_of(folder)),
+                lambda folder: matched_as(words_of(folder)))),
             ("host zone", lambda: check_host_zone(replays, folders)),
             ("browser global", lambda: check_browser_global(replays, args.program.resolve(), folders, scratch)),
             # The page logs the bookmark once it has moved past the opcode.

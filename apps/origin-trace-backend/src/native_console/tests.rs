@@ -12,6 +12,7 @@ mod late_answers;
 mod live_binding;
 mod live_commands;
 mod live_document_start;
+mod missing_parts;
 mod wire;
 
 // A scripted pipe peer tests backend dispatch, not Blink/V8 behavior.

@@ -36,6 +36,11 @@
     "arguments": ["--confirm-sensitive-capture", "--js-dispatch-sites", "{dispatch_sites}", "--wasm-every-record"]
   },
   {
+    "name": "light",
+    "means": "light recording: the page's outside inputs without its steps; needs a Brave that has the recorder with V8 patch 0038",
+    "arguments": ["--confirm-sensitive-capture", "--light-recording"]
+  },
+  {
     "name": "complete",
     "means": "complete recording; needs a Brave that has the recorder (--reb-recorder-socket)",
     "arguments": ["--confirm-sensitive-capture", "--complete-recording"]

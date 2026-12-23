@@ -1,6 +1,6 @@
 # Protobuf and gRPC-web wire inspection v1
 
-Use **Decoder → Structured data** and choose **Protobuf wire inspection (no
+In **Tools → Decoder chain**, open **Structured data** in the operation menu and choose **Protobuf wire inspection (no
 schema)**, **gRPC-web envelope inspection**, or **gRPC-web text inspection
 (chunked Base64)**. Enter bytes as hex/base64 for binary operations. For a raw
 `application/grpc-web-text` body, select UTF-8 input and the text inspection
@@ -66,15 +66,15 @@ semantics. Binary metadata and percent-encoded grpc-message values stay inert.
 
 ## Bounds and verification
 
-Existing limits: 1 MiB input/output, 16 explicit steps, 4 MiB retained history,
-two seconds of worker CPU time. Additional limits: 4096 fields shared across all
-messages, 256 gRPC-web envelopes and 16 KiB/128 lines of trailer metadata. No
-partial output is returned after any malformed or over-budget record.
+Input, output, fields, envelopes and trailer lines have no fixed size, and an
+operation runs until it ends or is cancelled, like every
+[decoder operation](decoder-tools-v1.md#size-and-failure-behavior). No partial
+output is returned after a malformed record.
 
 `make wire-decoder-check` runs the actual native executable on authored vectors:
 full uint64 range, all supported wire types, repeated fields, exact offsets,
 message/trailer framing, arbitrary padded text flush boundaries, malformed and
-truncated lengths, compressed flags, resource bounds and a deterministic random
+truncated lengths, compressed flags, large inputs and a deterministic random
 corpus. The target is included in `make check` and sanitizer builds. Native app
 and HTTP capability lists and the versioned OpenAPI enum are updated together.
 
@@ -82,7 +82,6 @@ References: [Protocol Buffers encoding](https://protobuf.dev/programming-guides/
 [gRPC-web protocol](https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md).
 
 Sanitizer builds run the same wire corpus against a test-only driver linked to
-the exact decoder implementation. The production CLI's Linux128MiB address-space
-limit is unchanged; it cannot accommodate ASan's virtual shadow map. Normal
+the exact decoder implementation, without the production process setup. Normal
 `make wire-decoder-check` still runs the real production CLI. The test driver is
-not packaged or exposed by the API; parser byte/output budgets remain enforced.
+not packaged or exposed by the API.

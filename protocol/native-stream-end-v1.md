@@ -45,7 +45,7 @@ operation there is none.
 
 A page process numbers its records from one counter that lives in the queue's
 own shared memory (`NativeSequenceCounter`, `NativeProbeQueue`, queue version
-5). The counter and the counts next to it sit in the queue header, and the
+6). The counter and the counts next to it sit in the queue header, and the
 browser reads them after the page process is gone, so a process killed at any
 instruction leaves its last number behind:
 
@@ -56,6 +56,7 @@ instruction leaves its last number behind:
 | `dropped_numbers` | page | numbers whose record a full or closed ring refused |
 | `refused_numbers` | page | numbers whose record the session's admission turned away before the ring |
 | `mojo_numbers` | page | numbers about to leave over the Mojo pipe instead of the ring |
+| `last_counts_written` | page, once | not a number: the page wrote the counts it still held, before a stop by hand ([below](#the-last-counts)) |
 | `closed_takes` | page | records a retired queue refused a number (below) |
 | `start_hint` | browser, before it shares the queue | the number the stream's next span starts at |
 
@@ -257,6 +258,72 @@ some), or turned away at admission. What no record explains is reported as
 `burned_sequences`, truthfully, so a path that ever took a number it did not use
 is visible and not hidden.
 
+## The last counts
+
+Three losses are counted in the page process and named by a later record of the
+same page:
+
+| Count | Held until |
+| --- | --- |
+| executions a paced Wasm window omitted | the window is over and the page runs Wasm again ([the last window](native-wasm-dispatch-v1.md#the-last-window)) |
+| VM dispatch samples over the budget of 16 | the renderer writes any other record ([VM workspace](vm-opcode-workspace-v2.md)) |
+| JavaScript invocation gaps that a full ring refused | the next start or settle record of an armed site ([loss](native-js-invocation-v1.md#renderer-admission-and-loss)) |
+
+A page that is idle, or inside a loop that makes no such record, never writes
+them. Through v0.6.1 they were then lost at the end of the capture, because the
+browser closes the queue before the page process hears of the end. Now they are
+written before that, by the page process's IO thread, so a page that never
+leaves its loop does not delay them. Taking them blocks no thread: the counts
+are atomics and the held gaps a lock-free stack, whichever page thread made
+them.
+
+**A capture stopped by hand.** The browser says so first, while the queues are
+open:
+
+1. A page process whose configuration has the `vm` category asks
+   `NativeProbeHost.AwaitStreamEnd` once per configuration, from its IO thread,
+   which is where the answer comes back to. It asks whether or not it samples
+   or paces Wasm.
+2. At the stop the browser answers with `write_counts` true. The page process
+   ends its dispatch sampling and its paced Wasm sampling at once. A step after
+   that is neither kept nor counted. 10 ms later, when no thread still adds to
+   the counts, it writes all three and sets `last_counts_written` in the queue's
+   header. If a full ring refuses a gap, or another thread is still writing the
+   held gaps, it tries again every 10 ms and sets the word when none is left.
+3. The browser keeps the queue drained until it sees that word, for at most
+   250 ms in all for every page process, and then closes the queues. Until then
+   the page process writes a gap it holds anew every 10 ms, because calls are
+   recorded up to the close.
+
+A configuration that ends in any other way is answered with `write_counts`
+false, which changes nothing in the page process.
+
+**The time limit.** Nothing is admitted after it, so the page process writes the
+counts before, on a timer of its own. Dispatch sampling and paced Wasm sampling
+stop 250 ms before the limit, or halfway through what is left of a shorter
+configuration. The counts are written 10 ms later, and gaps held anew every 10 ms
+until the limit. Calls, and the Wasm records of a session that keeps every one,
+are recorded up to the limit. A configuration without a limit needs no timer.
+
+What is still lost:
+
+- everything a page process holds that does not answer within 250 ms, or that
+  ends by itself: a closed tab, a crash, or a quit from the browser's own menu,
+  which closes the tabs first;
+- what is held when a new configuration replaces the queue, because the old
+  queue is closed first. A dispatch count that its queue no longer took is
+  forgotten and is not added to the next session's count;
+- a gap that a full ring refused in the last 10 ms before the close or the limit;
+- a dispatch count that another thread is writing at the moment of the last look
+  and does not push before the close.
+
+A gap that a full ring refused is in the ring's drop count (`queue_drops`)
+either way: only its reason is lost. A dispatch count that itself meets a full
+ring is in that drop count too, with its full weight, and is not tried again.
+
+A held gap has frame 0 and the id of the thread that wrote it, which here is
+the IO thread.
+
 ## Emission order and time at a quit and at a deadline
 
 At the session's deadline the timer (above) stops the session before the broker
@@ -269,19 +336,24 @@ then 250 ms of silence) is what it has.
 
 At a clean quit (`NativeProbeSocketClient::FlushAtQuit`, patch
 `0025-flush-native-capture-at-quit.patch`, last statement of
-`ChromeBrowserMainParts::PreShutdown`):
+`ChromeBrowserMainParts::PreShutdown`) or at a SIGTERM, which is how a live
+session is stopped by hand (patch
+`0028-flush-native-capture-at-session-end.patch`):
 
-1. every host closes its queue and drains it, and writes its page process's end
+1. every page process of a session with the `vm` category is asked for
+   [the last counts](#the-last-counts), and the main thread waits, polling and
+   draining, until each has queued them, for at most 250 ms;
+2. every host closes its queue and drains it, and writes its page process's end
    record (`browser_shutdown`) into the ring; in-flight artifact work is failed
    with a reason;
-2. the writer sends the ring and the spill, reports the spill's drops, and sends
+3. the writer sends the ring and the spill, reports the spill's drops, and sends
    the browser stream's end record last, then closes its end of the socket so
    the broker reads to the end of the stream;
-3. the main thread waits, polling, for the writer to finish and for the artifact
+4. the main thread waits, polling, for the writer to finish and for the artifact
    writer to drain.
 
 The wait is bounded by one deadline of three seconds, shared by the writer and
-the artifact drain. Step 1 adds up to 256 yields per slot a live page process
+the artifact drain, and step 1 is part of it. Step 2 adds up to 256 yields per slot a live page process
 left claimed and unpublished (a few microseconds each, none for a process that
 has exited) and is otherwise one pass over each queue. If the deadline passes
 the part gives up and the loss is written to stderr

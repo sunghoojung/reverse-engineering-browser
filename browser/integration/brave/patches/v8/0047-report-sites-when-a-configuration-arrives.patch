@@ -1,0 +1,471 @@
+diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
+index 0468c67a..0f0382c0 100644
+--- a/include/v8-callbacks.h
++++ b/include/v8-callbacks.h
+@@ -1006,6 +1006,14 @@ struct JsInvocationCallbacks {
+   JsInvocationRevisionCallback revision = nullptr;
+ };
+ 
++// The embedder's dispatch or invocation sites changed. Every isolate of the
++// process with JsDispatchCallbacks or JsInvocationCallbacks looks at them on
++// its own thread now, whether it runs or is idle, instead of at its next
++// compile. That is when it reports the sites it compiled before. Any thread may
++// call this, with no isolate entered; it does not wait for the isolates. One
++// that gets its callbacks later looks at the sites then.
++V8_EXPORT void JsSitesChanged();
++
+ #if defined(V8_OS_WIN)
+ /**
+  * Callback to selectively enable ETW tracing based on the document URL.
+diff --git a/src/api/api.cc b/src/api/api.cc
+index b9453e6d..e5af06ed 100644
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -11253,6 +11253,8 @@ void Isolate::SetJsInvocationCallbacks(
+   i_isolate->reb_js_invocation().SetCallbacks(i_isolate, callbacks);
+ }
+ 
++void JsSitesChanged() { i::interpreter::RebSitesChanged(); }
++
+ JsInvocationContext Isolate::GetCurrentJsInvocation() {
+   i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(this);
+   return i_isolate->reb_js_invocation().Current(i_isolate);
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 4ce19738..fa774793 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -5400,6 +5400,9 @@ void Isolate::Deinit() {
+   delete reb_host_inputs_;
+   reb_host_inputs_ = nullptr;
+   RebHostInputs::NoteIsolateClosed(this);
++  // A configuration that arrives on another thread from here on passes this
++  // isolate by.
++  interpreter::RebForgetSiteCallbacks(this);
+ 
+ #ifdef V8_ENABLE_REGEXP_DIAGNOSTICS
+   PrintAndClearRegExpSubjectStrings();
+diff --git a/src/interpreter/reb-js-dispatch.cc b/src/interpreter/reb-js-dispatch.cc
+index 5f0ebb0c..5929a415 100644
+--- a/src/interpreter/reb-js-dispatch.cc
++++ b/src/interpreter/reb-js-dispatch.cc
+@@ -7,12 +7,19 @@
+ 
+ #include <cmath>
+ #include <cstring>
++#include <memory>
++#include <unordered_map>
++#include <utility>
+ 
++#include "include/v8-platform.h"
+ #include "src/api/api-inl.h"
++#include "src/base/lazy-instance.h"
++#include "src/base/platform/mutex.h"
+ #include "src/execution/frames-inl.h"
+ #include "src/execution/isolate-inl.h"
+ #include "src/flags/flags.h"
+ #include "src/handles/handles-inl.h"
++#include "src/init/v8.h"
+ #include "src/interpreter/reb-js-invocation.h"
+ #include "src/objects/fixed-array-inl.h"
+ #include "src/objects/js-function-inl.h"
+@@ -20,6 +27,8 @@
+ #include "src/objects/script-inl.h"
+ #include "src/objects/shared-function-info-inl.h"
+ #include "src/objects/string-inl.h"
++#include "src/tasks/cancelable-task.h"
++#include "src/tasks/task-utils.h"
+ #include "src/utils/sha-256.h"
+ 
+ namespace v8::internal::interpreter {
+@@ -96,6 +105,22 @@ void RebClassifySelector(Tagged<Object> selector,
+   }
+ }
+ 
++// The isolates whose embedder may name sites, with the runner of each one's
++// thread. A configuration arrives on one thread and arms them all.
++struct RebSiteIsolates {
++  base::Mutex mutex;
++  std::unordered_map<Isolate*, std::shared_ptr<v8::TaskRunner>> runners;
++};
++
++DEFINE_LAZY_LEAKY_OBJECT_GETTER(RebSiteIsolates, GetRebSiteIsolates)
++
++// Reads the sites on the isolate's thread, which reports the compiled ones.
++void RebSyncSites(Isolate* isolate) {
++  HandleScope scope(isolate);
++  isolate->reb_js_dispatch().Sync(isolate);
++  isolate->reb_js_invocation().Sync(isolate);
++}
++
+ }  // namespace
+ 
+ bool RebJsDispatchAnchors::Contains(JsDispatchShape shape, int position) const {
+@@ -138,6 +163,52 @@ bool RebArmedScript(Isolate* isolate, Tagged<Script> script) {
+          isolate->reb_js_invocation().HoldsArmed(isolate, script);
+ }
+ 
++void RebNoteSiteCallbacks(Isolate* isolate) {
++  RebSiteIsolates* const listening = GetRebSiteIsolates();
++  const bool listens = (v8_flags.reb_js_dispatch_capture ||
++                        v8_flags.reb_js_invocation_capture) &&
++                       (isolate->reb_js_dispatch().Complete() ||
++                        isolate->reb_js_invocation().Complete());
++  std::shared_ptr<v8::TaskRunner> runner;
++  if (listens) {
++    runner = V8::GetCurrentPlatform()->GetForegroundTaskRunner(
++        reinterpret_cast<v8::Isolate*>(isolate));
++  }
++  base::MutexGuard lock(&listening->mutex);
++  if (listens) {
++    listening->runners.insert_or_assign(isolate, std::move(runner));
++  } else {
++    listening->runners.erase(isolate);
++  }
++}
++
++void RebForgetSiteCallbacks(Isolate* isolate) {
++  RebSiteIsolates* const listening = GetRebSiteIsolates();
++  base::MutexGuard lock(&listening->mutex);
++  listening->runners.erase(isolate);
++}
++
++void RebSitesChanged() {
++  RebSiteIsolates* const listening = GetRebSiteIsolates();
++  // An isolate leaves the table before it is torn down, so each one here is
++  // alive while the lock is held.
++  base::MutexGuard lock(&listening->mutex);
++  for (const auto& [isolate, runner] : listening->runners) {
++    // Running code comes here at its next stack check, which every call and
++    // loop makes: before it enters the function of an armed site, or while it
++    // loops inside one.
++    isolate->RequestInterrupt(
++        [](v8::Isolate* running, void*) {
++          RebSyncSites(reinterpret_cast<Isolate*>(running));
++        },
++        nullptr);
++    // An idle isolate may never run again. Whichever of the two comes second
++    // finds the sites already read.
++    runner->PostTask(MakeCancelableTask(
++        isolate, [isolate = isolate] { RebSyncSites(isolate); }));
++  }
++}
++
+ std::unordered_set<int> RebLiveScriptIds(Isolate* isolate) {
+   DisallowGarbageCollection no_gc;
+   std::unordered_set<int> ids;
+@@ -160,6 +231,7 @@ void RebJsDispatch::SetCallbacks(Isolate* isolate,
+   callbacks_ = callbacks;
+   synced_ = false;
+   Reset(0);
++  RebNoteSiteCallbacks(isolate);
+   Sync(isolate);
+ }
+ 
+diff --git a/src/interpreter/reb-js-dispatch.h b/src/interpreter/reb-js-dispatch.h
+index b98f904c..7c86913b 100644
+--- a/src/interpreter/reb-js-dispatch.h
++++ b/src/interpreter/reb-js-dispatch.h
+@@ -53,6 +53,18 @@ bool RebArmsSource(Isolate* isolate, DirectHandle<String> source);
+ // names its source, or some of its bytecode was generated with one.
+ bool RebArmedScript(Isolate* isolate, Tagged<Script> script);
+ 
++// A site whose function already has plain bytecode is reported when the
++// isolate reads the sites (Sync). It does at a compile and at an armed
++// dispatch, which an isolate that has compiled everything it runs never comes
++// to. So every isolate whose embedder may name sites is known to the process,
++// and RebSitesChanged (v8::JsSitesChanged) makes each one read them.
++// Called when an isolate's callbacks changed, before it reads the sites.
++void RebNoteSiteCallbacks(Isolate* isolate);
++// Called on the isolate's thread before it is torn down.
++void RebForgetSiteCallbacks(Isolate* isolate);
++// Called on any thread.
++void RebSitesChanged();
++
+ // Facts about armed bytecode by script ID and a per-script function key, kept
+ // across configurations. Entries of collected scripts are dropped whenever
+ // the table doubles, so it stays proportional to the live armed functions;
+@@ -119,6 +131,8 @@ class RebJsDispatch final {
+   static constexpr int kFrameWalkLimit = 64;
+ 
+   void SetCallbacks(Isolate* isolate, const v8::JsDispatchCallbacks& callbacks);
++  // Whether every callback is set, so that sites can be armed.
++  bool Complete() const;
+ 
+   // Pulls the embedder epoch. When it changed, refreshes the armed sites,
+   // starts a new activation range and reports sites whose function already
+@@ -196,7 +210,6 @@ class RebJsDispatch final {
+     uint8_t flags;
+   };
+ 
+-  bool Complete() const;
+   void Reset(uint64_t epoch);
+   RebSiteSet BindingMask(Tagged<Script> script);
+   void ReportCompiledBeforeArming(Isolate* isolate);
+diff --git a/src/interpreter/reb-js-invocation.cc b/src/interpreter/reb-js-invocation.cc
+index 9e6426e4..18c05786 100644
+--- a/src/interpreter/reb-js-invocation.cc
++++ b/src/interpreter/reb-js-invocation.cc
+@@ -236,6 +236,7 @@ void RebJsInvocation::SetCallbacks(Isolate* isolate,
+   callbacks_ = callbacks;
+   synced_ = false;
+   Reset(0);
++  RebNoteSiteCallbacks(isolate);
+   Sync(isolate);
+ }
+ 
+diff --git a/src/interpreter/reb-js-invocation.h b/src/interpreter/reb-js-invocation.h
+index 9ca75c0f..933bedbd 100644
+--- a/src/interpreter/reb-js-invocation.h
++++ b/src/interpreter/reb-js-invocation.h
+@@ -59,6 +59,8 @@ class RebJsInvocation final {
+ 
+   void SetCallbacks(Isolate* isolate,
+                     const v8::JsInvocationCallbacks& callbacks);
++  // Whether every callback is set, so that sites can be armed.
++  bool Complete() const;
+ 
+   // Pulls the embedder epoch. When it changed, refreshes the armed sites,
+   // starts a new ID range and reports sites whose function already had
+@@ -130,7 +132,6 @@ class RebJsInvocation final {
+   // Presence in armed_functions_ is the fact; there is nothing else to keep.
+   struct ArmedFunction {};
+ 
+-  bool Complete() const;
+   void Reset(uint64_t epoch);
+   // Copies the epoch's sites and reports those already compiled unarmed.
+   // Slots keep their sites across revisions, so per-slot reports stay.
+diff --git a/test/cctest/test-api.cc b/test/cctest/test-api.cc
+index 111ee06b..13495740 100644
+--- a/test/cctest/test-api.cc
++++ b/test/cctest/test-api.cc
+@@ -34082,6 +34082,32 @@ TEST(RebNativeJsInvocationRevisionKeepsCallsInFlight) {
+   CHECK_EQ(1u, embedder.statuses.size());
+ }
+ 
++// A function that was compiled before its site was armed is reported when the
++// embedder says that the sites changed, though the isolate compiles and calls
++// nothing afterwards.
++TEST(RebNativeJsInvocationReportsWhenTheSitesChange) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebJsInvocationScope capture(env);
++  const std::string source =
++      "function rebEarly() { return 0; } function rebNever() { return 1; }";
++  CompileRun(source.c_str());
++  CompileRun("rebEarly()");
++  capture.Arm(1,
++              {RebInvocationSite(source, RebAnchor(source, "rebNever(", 8)),
++               RebInvocationSite(source, RebAnchor(source, "rebEarly(", 8))});
++  const auto& statuses = capture.embedder().statuses;
++  CHECK(statuses.empty());
++  v8::JsSitesChanged();
++  while (v8::platform::PumpMessageLoop(i::V8::GetCurrentPlatform(), isolate)) {
++  }
++  CHECK_EQ(1u, statuses.size());
++  CHECK_EQ(1u, statuses[0].first);
++  CHECK(statuses[0].second ==
++        v8::JsInvocationSiteStatus::kCompiledBeforeArming);
++}
++
+ TEST(RebNativeJsInvocationPreservesEmbedderData) {
+   LocalContext env;
+   v8::Isolate* isolate = env.isolate();
+diff --git a/test/cctest/test-reb-js-dispatch-workers.cc b/test/cctest/test-reb-js-dispatch-workers.cc
+index 7c2742e0..7c53d9c1 100644
+--- a/test/cctest/test-reb-js-dispatch-workers.cc
++++ b/test/cctest/test-reb-js-dispatch-workers.cc
+@@ -19,6 +19,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "include/libplatform/libplatform.h"
+ #include "include/v8-callbacks.h"
+ #include "include/v8-context.h"
+ #include "include/v8-exception.h"
+@@ -30,6 +31,7 @@
+ #include "src/base/platform/time.h"
+ #include "src/execution/isolate-inl.h"
+ #include "src/flags/flags.h"
++#include "src/init/v8.h"
+ #include "src/interpreter/bytecode-array-iterator.h"
+ #include "src/objects/js-function-inl.h"
+ #include "src/objects/objects-inl.h"
+@@ -56,6 +58,7 @@ struct ThreadState {
+   std::vector<uint32_t> late;
+   // Read by other threads while this one runs.
+   std::atomic<uint64_t> last_epoch{0};
++  std::atomic<size_t> late_count{0};
+   // Ends the isolate's execution from inside this record's callback.
+   size_t terminate_at = 0;
+ };
+@@ -92,6 +95,7 @@ void Observe(v8::Local<v8::Context> context, uint64_t epoch,
+ void Status(uint64_t, uint32_t slot, v8::JsDispatchSiteStatus status, int) {
+   CHECK(status == v8::JsDispatchSiteStatus::kCompiledBeforeArming);
+   thread_state->late.push_back(slot);
++  thread_state->late_count.fetch_add(1);
+ }
+ 
+ v8::JsDispatchCallbacks Callbacks() {
+@@ -408,9 +412,9 @@ TEST(RebJsDispatchWorkersTerminatedInsideADispatch) {
+ }
+ 
+ // A worker that compiled its interpreter before the configuration arrived is
+-// not observed, and says so only when its isolate next compiles something: V8
+-// asks for the epoch at a compile and at an armed dispatch, and plain bytecode
+-// has none.
++// not observed. On its own it says so only when its isolate next compiles
++// something: V8 asks for the epoch at a compile and at an armed dispatch, and
++// plain bytecode has none. The next test has an embedder that tells V8.
+ TEST(RebJsDispatchWorkersArmedLateReportAtTheNextCompile) {
+   i::FlagScope<bool> flag(&i::v8_flags.reb_js_dispatch_capture, true);
+   process_epoch.store(0);
+@@ -437,6 +441,148 @@ TEST(RebJsDispatchWorkersArmedLateReportAtTheNextCompile) {
+   process_epoch.store(0);
+ }
+ 
++// The same workers, with an embedder that says a configuration arrived. Each
++// one reports the site it compiled before, once, and compiles nothing for it:
++// one that is idle and never runs again, one that calls its interpreter again,
++// and one that is inside its loop and never leaves it.
++TEST(RebJsDispatchWorkersReportWhenTheConfigurationArrives) {
++  i::FlagScope<bool> flag(&i::v8_flags.reb_js_dispatch_capture, true);
++  process_epoch.store(0);
++  std::atomic<int> ready{0};
++  std::atomic<bool> armed{false};
++  std::atomic<bool> finish{false};
++  const auto run_tasks = [](v8::Isolate* isolate) {
++    while (
++        v8::platform::PumpMessageLoop(i::V8::GetCurrentPlatform(), isolate)) {
++    }
++  };
++  Worker idle([&](v8::Local<v8::Context> context) {
++    v8::Isolate* isolate = v8::Isolate::GetCurrent();
++    Execute(context, kFirst).ToLocalChecked();
++    Execute(context, "run(0, 10)").ToLocalChecked();
++    ready.fetch_add(1);
++    WaitFor([&] {
++      run_tasks(isolate);
++      return finish.load();
++    });
++  });
++  Worker called([&](v8::Local<v8::Context> context) {
++    v8::Isolate* isolate = v8::Isolate::GetCurrent();
++    Execute(context, kFirst).ToLocalChecked();
++    Execute(context, "run(0, 10)").ToLocalChecked();
++    v8::Local<v8::Function> run =
++        Execute(context, "run").ToLocalChecked().As<v8::Function>();
++    ready.fetch_add(1);
++    WaitFor([&] { return armed.load(); });
++    CHECK(thread_state->late.empty());
++    v8::Local<v8::Value> arguments[] = {v8::Integer::New(isolate, 0),
++                                        v8::Integer::New(isolate, 10)};
++    run->Call(context, context->Global(), 2, arguments).ToLocalChecked();
++    CHECK_EQ(1u, thread_state->late.size());
++    // The task that was posted beside the interrupt finds nothing new.
++    run_tasks(isolate);
++  });
++  Worker looping([&](v8::Local<v8::Context> context) {
++    v8::TryCatch try_catch(v8::Isolate::GetCurrent());
++    Execute(context, kFirst).ToLocalChecked();
++    ready.fetch_add(1);
++    CHECK(Execute(context, "run(0, -1)").IsEmpty());
++    CHECK(try_catch.HasTerminated());
++  });
++  Worker* const workers[] = {&idle, &called, &looping};
++  for (Worker* worker : workers) {
++    worker->state.sites = {SwitchSite(kSecond), SwitchSite(kFirst)};
++    CHECK(worker->Start());
++  }
++  WaitFor([&] { return ready.load() == 3; });
++  process_epoch.store(1);
++  v8::JsSitesChanged();
++  armed.store(true);
++  for (Worker* worker : workers) {
++    WaitFor([&] { return worker->state.late_count.load() == 1; });
++  }
++  // Told again of the same configuration, they have nothing to add.
++  v8::JsSitesChanged();
++  // One that starts afterwards arms before it compiles.
++  Worker later([](v8::Local<v8::Context> context) {
++    Execute(context, kFirst).ToLocalChecked();
++    Execute(context, "run(0, 10)").ToLocalChecked();
++  });
++  later.state.sites = {SwitchSite(kFirst)};
++  CHECK(later.Start());
++  later.Join();
++  CHECK(later.state.late.empty());
++  CheckCounts(later.state.records, 0, 10, 0);
++  finish.store(true);
++  looping.isolate.load()->TerminateExecution();
++  for (Worker* worker : workers) {
++    worker->Join();
++    CHECK(worker->state.records.empty());
++    CHECK_EQ(1u, worker->state.late.size());
++    CHECK_EQ(1u, worker->state.late[0]);
++  }
++  process_epoch.store(0);
++}
++
++// Isolates start and end on their own threads while configurations arrive on
++// another. None that lives is left out, and none is told after it ended, though
++// its embedder never took the callbacks back, as Blink does not.
++TEST(RebJsDispatchWorkersEndWhileConfigurationsArrive) {
++  i::FlagScope<bool> flag(&i::v8_flags.reb_js_dispatch_capture, true);
++  process_epoch.store(0);
++  class ManyIsolates final : public v8::base::Thread {
++   public:
++    ManyIsolates() : Thread(Options("RebDispatchWorker")) {}
++    void Run() override {
++      for (int round = 0; round < 25; ++round) {
++        ThreadState state;
++        state.sites = {SwitchSite(kFirst)};
++        thread_state = &state;
++        v8::Isolate::CreateParams params;
++        params.array_buffer_allocator = CcTest::array_buffer_allocator();
++        v8::Isolate* isolate = v8::Isolate::New(params);
++        {
++          v8::Isolate::Scope isolate_scope(isolate);
++          v8::HandleScope scope(isolate);
++          isolate->SetJsDispatchCallbacks(Callbacks());
++          v8::Local<v8::Context> context = v8::Context::New(isolate);
++          v8::Context::Scope context_scope(context);
++          Execute(context, kFirst).ToLocalChecked();
++          Execute(context, "run(0, 10)").ToLocalChecked();
++          // Until a configuration that arrived after the compile is read.
++          v8::Local<v8::Function> run =
++              Execute(context, "run").ToLocalChecked().As<v8::Function>();
++          const size_t before = state.late.size();
++          v8::Local<v8::Value> arguments[] = {v8::Integer::New(isolate, 0),
++                                              v8::Integer::New(isolate, 1)};
++          while (state.late.size() == before && state.records.empty()) {
++            run->Call(context, context->Global(), 2, arguments)
++                .ToLocalChecked();
++          }
++        }
++        isolate->Dispose();
++        thread_state = nullptr;
++      }
++      done.store(true);
++    }
++    std::atomic<bool> done{false};
++  };
++  std::vector<std::unique_ptr<ManyIsolates>> threads;
++  for (int at = 0; at < 3; ++at) {
++    threads.push_back(std::make_unique<ManyIsolates>());
++    CHECK(threads.back()->Start());
++  }
++  uint64_t epoch = 0;
++  WaitFor([&] {
++    process_epoch.store(++epoch);
++    v8::JsSitesChanged();
++    return std::all_of(threads.begin(), threads.end(),
++                       [](const auto& thread) { return thread->done.load(); });
++  });
++  for (const auto& thread : threads) thread->Join();
++  process_epoch.store(0);
++}
++
+ // A code cache is the one compiled form that moves between isolates. One that
+ // an unarmed isolate made is refused by a worker that arms the script, which
+ // compiles it and records; a worker that arms nothing uses it.

@@ -59,6 +59,7 @@ for patch in "${v8_patches[@]}"; do
     "$patch")
 done
 printf '#include "v8_isolate_stub.h"\n' >"$build/v8/src/execution/isolate.h"
+printf '#include "v8_callbacks_stub.h"\n' >"$build/v8/include/v8-callbacks.h"
 for header in src/base/macros.h src/base/logging.h src/common/globals.h include/v8config.h; do
   mkdir -p "$build/v8/$(dirname "$header")"
   printf '#include "v8_stubs.h"\n' >"$build/v8/$header"

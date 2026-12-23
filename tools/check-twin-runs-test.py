@@ -11,14 +11,16 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import unittest
 
 from live_acceptance.evidence import Api
-from twin_runs import fixture
+from twin_runs import dom, fixture
 from twin_runs.judge import DIFFER, SAME, UNPROVEN, judge
+from twin_runs.live import Outcome
 from twin_runs.observation import losses, without_port
 
 TOOLS = Path(__file__).resolve().parent
@@ -262,11 +264,41 @@ class Page(unittest.TestCase):
         self.assertTrue(fixture.VM_SOURCE[site["anchor_offset"]:].startswith("switch ("))
 
 
+class Dom(unittest.TestCase):
+    """The pages of measure-dom-cost.py need a browser; what surrounds them does not."""
+
+    def test_the_table_has_medians_and_ratios_in_the_order_of_the_page(self):
+        def outcome(state: str, index: int, small: float, large: float) -> Outcome:
+            report = {"calls": {"100": {"no call": small}, "2000": {"no call": large}}, "token": "calls"}
+            return Outcome(state, dom.DOM, index, report)
+
+        outcomes = [outcome("none", index, 0.5 * index, 1) for index in range(3)]
+        outcomes += [outcome("light", 0, 1, 40), Outcome("light", dom.DOM, 1, error="no report")]
+        self.assertEqual(dom.table(outcomes, dom.DOM)[1:], [
+            "| What | Elements | none (n=3) | light (n=1) |",
+            "| --- | --- | ---: | ---: |",
+            "| `no call` | 100 | 0.5 | 1 (x2.00) |",
+            "| `no call` | 2,000 | 1 | 40 (x40.00) |"])
+        self.assertEqual(dom.table(outcomes, dom.WHOLE), [f"{dom.WHOLE}: no run"])
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
+    def test_the_scripts_of_both_pages_are_javascript(self):
+        for html in (dom.dom_page(60), dom.whole_page()):
+            scripts = re.findall(r"<script>\n(.*?)</script>", html, re.S)
+            self.assertTrue(scripts)
+            done = subprocess.run(["node", "--check", "-"], input="\n".join(scripts), capture_output=True, text=True,
+                                  timeout=60, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+
 class Entry(unittest.TestCase):
     def test_no_browser_and_no_backend_are_said(self):
         live = subprocess.run([sys.executable, str(TOOLS / "check-twin-runs.py"), "--brave", "/nonexistent",
                                "--output", "/nonexistent/out"], capture_output=True, text=True, check=False)
         self.assertEqual((live.returncode, live.stderr[:12]), (2, "UNAVAILABLE:"))
+        cost = subprocess.run([sys.executable, str(TOOLS / "measure-dom-cost.py"), "--brave", "/nonexistent",
+                               "--output", "/nonexistent/out"], capture_output=True, text=True, check=False)
+        self.assertEqual((cost.returncode, cost.stderr[:12]), (2, "UNAVAILABLE:"))
         tool = subprocess.run([sys.executable, str(TOOLS / "twin-runs.py"), "a", "b", "--backend", "/nonexistent"],
                               capture_output=True, text=True, check=False)
         self.assertEqual((tool.returncode, tool.stderr[:12]), (2, "UNAVAILABLE:"))

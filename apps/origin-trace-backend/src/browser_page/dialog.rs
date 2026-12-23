@@ -51,6 +51,9 @@ pub struct Dialog<N> {
     pub dismiss: Option<N>,
     /// A prompt's text field.
     pub field: Option<N>,
+    /// A macOS sheet on the browser's window, such as the question where to
+    /// save a download. The window takes no click and no key until it closes.
+    pub holds_window: bool,
 }
 
 impl<N> Dialog<N> {
@@ -60,6 +63,9 @@ impl<N> Dialog<N> {
         let mut document = json!({"kind": self.kind.name()});
         if !self.title.is_empty() {
             document["title"] = json!(self.title);
+        }
+        if self.holds_window {
+            document["holds_window"] = json!(true);
         }
         if page_text {
             document["message"] = json!(self.message);
@@ -167,11 +173,14 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
     if subrole.as_deref() == Some("AXDialog") && window.modal() {
         return Some(app_alert(window));
     }
-    if children
+    if let Some(sheet) = children
         .iter()
-        .any(|child| child.role().as_deref() == Some("AXSheet"))
+        .find(|child| child.role().as_deref() == Some("AXSheet"))
     {
-        return Some(browser_dialog(window.name()));
+        return Some(Dialog {
+            holds_window: true,
+            ..browser_dialog(sheet.name())
+        });
     }
     if subrole.as_deref() == Some("AXStandardWindow") {
         return None;
@@ -217,6 +226,7 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
         accept,
         dismiss: parts.buttons.pop(),
         field,
+        holds_window: false,
     })
 }
 
@@ -240,6 +250,7 @@ fn app_alert<N: Node>(window: &N) -> Dialog<N> {
                 accept: Some(accept),
                 dismiss: Some(dismiss),
                 field: None,
+                holds_window: false,
             }
         }
         _ => browser_dialog(window.name()),
@@ -256,5 +267,6 @@ fn browser_dialog<N>(title: String) -> Dialog<N> {
         accept: None,
         dismiss: None,
         field: None,
+        holds_window: false,
     }
 }

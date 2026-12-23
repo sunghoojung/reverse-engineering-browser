@@ -98,6 +98,102 @@
       });
     }
 
+      // What the keyboard is for on each of these screens: the first of these
+      // that is shown takes it when a link or a shortcut opens the screen.
+      const screenMainControls = {
+        vm: ['#vm-list .vm-row[tabindex="0"]', '.vm-workspace-switch button[aria-pressed="true"]'],
+        backend: ['.backend-map-tabs [aria-selected="true"]'],
+        analyst: ['#analyst-tree .analyst-tree-row[tabindex="0"]', '#analyst-new-script'],
+        tools: ['#decoder-input', '#jwt-token', '.tools-tab[aria-selected="true"]'],
+        evidence: ['#evidence-search']
+      };
+      const usableControl = node => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length > 0;
+
+      // Puts the keyboard in a screen that a link or a shortcut opened: on
+      // Traffic's selected row or its filter, elsewhere on the screen's main
+      // control. Sources names none: the code takes the keyboard there when the
+      // control that had it went away with its screen, unless the debugger was
+      // asked for a record, whose row takes it.
+      function focusScreen(screenName, otherwise = () => null) {
+        const revision = investigationRevision;
+        requestAnimationFrame(() => {
+          if (revision !== investigationRevision || investigationScreen() !== screenName) return;
+          if (screenName === 'traffic') {
+            // A citation already put the keyboard on the list.
+            if (elements.requestRows.contains(document.activeElement)) return;
+            const id = state.selectedRequestId;
+            if (id !== null && state.trafficRenderedView?.positionOf(id) !== null) holdRequestRowFocus(id);
+            else elements.requestFilter.focus({ preventScroll: true, focusVisible: true });
+            return;
+          }
+          const code = () => {
+            if (screenName !== 'sources' || globalThis.RebDebuggerSidebar?.revealing?.()) return null;
+            const held = document.activeElement;
+            return !held || held === document.body || held.closest('.screen[hidden]') ? elements.sourceCodeWrap : null;
+          };
+          const main = () => (screenMainControls[screenName] ?? [])
+            .map(selector => document.querySelector(`#screen-${screenName} ${selector}`)).find(node => node && usableControl(node));
+          (main() ?? otherwise() ?? code())?.focus({ preventScroll: true, focusVisible: true });
+        });
+      }
+
+      // A workspace chosen by its shortcut or in the command palette: what a
+      // click on its sidebar entry does, with the keyboard in the screen. A
+      // screen without a main control starts at its first one, and the screen
+      // that is already open keeps the focus it has.
+      function openWorkspaceByKeyboard(entry) {
+        const name = entry.dataset.screen, screen = document.querySelector(`#screen-${name}`), before = document.activeElement;
+        entry.click();
+        if (screen.contains(before) && before === document.activeElement) return;
+        focusScreen(name, () => [...screen.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')].find(usableControl));
+      }
+
+      // A menu made of <details>. Down and Up open it from its button and enter
+      // it, then move through what can be used now; Home and End go to its ends.
+      function enableMenuKeyboardNavigation(menu, itemSelector) {
+        menu.addEventListener('keydown', event => {
+          if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+          if (!menu.open) {
+            if (!event.key.startsWith('Arrow')) return;
+            menu.open = true;
+          }
+          event.preventDefault();
+          const items = [...menu.querySelectorAll(itemSelector)].filter(usableControl);
+          if (!items.length) return;
+          const at = items.indexOf(document.activeElement), last = items.length - 1;
+          const next = event.key === 'Home' ? 0 : event.key === 'End' ? last
+            : event.key === 'ArrowDown' ? (at + 1) % items.length : at <= 0 ? last : at - 1;
+          items[next].focus({ focusVisible: true });
+        });
+      }
+
+      // Escape that nothing closer used closes what is open around the screen:
+      // the pane that has the keyboard, else the one it was in last, else the
+      // first open one. So it still works after Tab has left the pane. A field
+      // outside the pane keeps the key, and keeps the keyboard when a pane it is
+      // not in closes. On the window, so every handler on the page comes first.
+      function bindPaneEscape() {
+        const history = document.querySelector('#investigation-navigation details');
+        const panes = [
+          {root: history, shown: () => history.open && history.getClientRects().length > 0, close() { history.open = false; history.querySelector('summary').focus(); }},
+          ...[['#agent-dock', '#agent-close'], ['#xrefs-dock', '#xrefs-close'], ['#native-console-panel', '#native-console-close']].map(([root, close]) =>
+            ({root: document.querySelector(root), shown() { return !this.root.hidden; }, close: () => document.querySelector(close).click()}))
+        ];
+        let last = null;
+        document.addEventListener('focusin', event => { last = panes.find(pane => pane.root.contains(event.target)) ?? last; });
+        window.addEventListener('keydown', event => {
+          if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat || document.querySelector('dialog:modal')) return;
+          const held = document.activeElement, open = panes.filter(pane => pane.shown());
+          const inside = open.find(pane => pane.root.contains(held));
+          if (!inside && held?.matches?.('input, textarea, select, [contenteditable="true"]')) return;
+          const pane = inside ?? (open.includes(last) ? last : open[0]);
+          if (!pane) return;
+          event.preventDefault();
+          pane.close();
+          if (!inside && held && held !== document.body) held.focus({ preventScroll: true, focusVisible: true });
+        });
+      }
+
     function bindWorkspaceShortcuts() {
       // Cmd/Ctrl + 1-9 opens the sidebar workspace at that position and moves
       // the keyboard into it. Digits follow the visible order, so the hints
@@ -113,6 +209,7 @@
         event.preventDefault();
         openWorkspaceByKeyboard(button);
       });
+      bindPaneEscape();
     }
 
       function closeRequestDetails() {
@@ -208,6 +305,14 @@
       // The list holds focus while a keyboard target loads; rows handle their own keys.
       elements.requestRows.addEventListener('keydown', event => {
         if (event.target === elements.requestRows) moveRequestSelection(event);
+        // Tab goes on to the open request. The list's footer comes between the
+        // two on the page, and Shift+Tab from the request goes through it.
+        // Option+Tab is WebKit's Tab while macOS keeps Tab to text fields.
+        if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.metaKey || !state.trafficDetailOpen) return;
+        const tab = document.querySelector('.inspector-tab[aria-selected="true"]');
+        if (!tab || !usableControl(tab)) return;
+        event.preventDefault();
+        tab.focus({ focusVisible: true });
       });
       elements.requestRows.addEventListener('scroll', () => {
         if (state.trafficScrollFrame) return;
@@ -381,6 +486,7 @@
         elements.sourceMore.open = false;
         if (document.activeElement === action || document.activeElement === document.body) elements.sourceMore.querySelector('summary').focus();
       });
+      enableMenuKeyboardNavigation(elements.sourceMore, '.source-more-menu button');
       document.addEventListener('pointerdown', event => {
         if (elements.sourceMore.open && !elements.sourceMore.contains(event.target)) elements.sourceMore.open = false;
         if (!elements.sourceWindow.hidden && !elements.sourceWindow.contains(event.target) && !elements.sourceMore.contains(event.target)) closeSourceGoto(false);

@@ -148,6 +148,8 @@
         const live = state.sessionMode === 'live';
         const preview = state.sessionMode === 'preview';
         const idle = state.sessionMode === 'idle';
+        // A session opened from disk has evidence and no live capture.
+        const stored = idle && state.events.length > 0;
         const brokerOffline = live && state.broker === 'unavailable';
         const artifactOffline = live && state.artifactReceiverConfigured &&
           (!state.artifactReceiverConnected || state.artifactReceiverError);
@@ -156,20 +158,22 @@
         const ended = live && state.sessionEnded;
         const modeLabel = ended ? 'Ended session' : live ? (offline ? 'Live offline'
           : artifactOffline ? 'Live degraded' : 'Live session')
-          : idle ? 'Ready' : preview ? 'Preview' : 'Demo evidence';
+          : stored ? 'Stored session' : idle ? 'No session' : preview ? 'Preview' : 'Demo evidence';
         const captureLabel = ended ? 'Ended' : connecting ? 'Connecting' : offline ? 'Offline' : artifactOffline ? 'Artifacts offline'
-          : live && state.captureStopped ? 'Stopped' : live ? 'Capturing' : idle ? 'No session' : preview ? 'Preview' : 'Demo';
+          : live && state.captureStopped ? 'Stopped' : live ? 'Capturing' : stored ? 'Stored' : idle ? 'No session' : preview ? 'Preview' : 'Demo';
         elements.sessionMode.textContent = modeLabel;
         elements.sessionMode.dataset.kind = ended ? 'ended' : state.sessionMode;
         elements.sessionMode.title = ended
           ? 'An ended live session opened for review. Its evidence stays in its session folder; it captures nothing more.'
           : live
             ? 'Only native broker evidence is shown; sample rows are hidden.'
-            : idle
-              ? 'No evidence is bundled. Start a live capture to populate the workspace.'
-              : preview
-                ? 'No evidence is bundled. Start a live capture to populate the workspace.'
-                : 'Deterministic developer evidence is loaded.';
+            : stored
+              ? 'A stored session opened for review. Nothing is being captured.'
+              : idle
+                ? 'No session is open and nothing is being captured.'
+                : preview
+                  ? 'This page has no backend, so it shows no evidence.'
+                  : 'Deterministic developer evidence is loaded.';
         // Sensitive capture is labeled for the whole session, not only in the
         // rows it fills, because the packaged app turns it on without a dialog.
         const retained = [state.requestContentCaptureEnabled && 'request paths, queries and bodies, every response body whole with media and fonts, request and response headers, cookies',
@@ -186,7 +190,10 @@
         // live broker.
         elements.capture.classList.toggle('idle', (idle || ended) && !offline && !artifactOffline);
         elements.capture.querySelector('span:last-child').textContent = captureLabel;
-        elements.capture.setAttribute('aria-label', `${modeLabel}: ${captureLabel}`);
+        elements.capture.setAttribute('aria-label', modeLabel === captureLabel ? modeLabel : `${modeLabel}: ${captureLabel}`);
+        // With no session the state's place holds the way to start one
+        // (session_panel.js), where the app can.
+        globalThis.RebSessionStart?.setEmpty(idle && !stored);
         renderStatusBar({live, idle, preview, connecting, ended, brokerOffline, artifactOffline});
         document.title = live ? 'Origin Trace - Live Session'
           : idle ? 'Origin Trace' : preview ? 'Origin Trace - Preview' : 'Origin Trace - Demo Evidence';
@@ -206,7 +213,7 @@
             : ended ? ['Ended', 'neutral']
               : live ? brokerOffline ? ['Offline', 'loss'] : artifactOffline ? ['Degraded', 'limit']
                 : state.captureStopped ? ['Stopped', 'neutral'] : ['Live', 'ok']
-                : idle ? [state.events.length ? 'Stored' : 'Idle', 'neutral']
+                : idle ? [state.events.length ? 'Stored' : 'No session', 'neutral']
                   : [preview ? 'Preview' : 'Demo', 'neutral'];
         const backend = state.connection === 'malformed' ? 'returned malformed event data'
           : state.connection === 'unresponsive' ? 'did not answer within 10 seconds'
@@ -369,36 +376,6 @@
         if (!trigger?.classList.contains('nav-button')) focusScreen(screenName);
       }
 
-      // Puts the keyboard in a screen that a link or a shortcut opened: on
-      // Traffic's selected row or its filter, elsewhere on the way back.
-      function focusScreen(screenName, otherwise = () => null) {
-        const revision = investigationRevision;
-        requestAnimationFrame(() => {
-          if (revision !== investigationRevision || investigationScreen() !== screenName) return;
-          if (screenName === 'traffic') {
-            // A citation already put the keyboard on the list.
-            if (elements.requestRows.contains(document.activeElement)) return;
-            const id = state.selectedRequestId;
-            if (id !== null && state.trafficRenderedView?.positionOf(id) !== null) holdRequestRowFocus(id);
-            else elements.requestFilter.focus({ preventScroll: true, focusVisible: true });
-            return;
-          }
-          (document.querySelector(`#screen-${screenName} .back-button`) ?? otherwise())?.focus({ preventScroll: true, focusVisible: true });
-        });
-      }
-
-      // A workspace chosen by its shortcut or in the command palette: what a
-      // click on its sidebar entry does, with the keyboard in the screen. A
-      // screen without a way back starts at its first control, and the screen
-      // that is already open keeps the focus it has.
-      function openWorkspaceByKeyboard(entry) {
-        const name = entry.dataset.screen, screen = document.querySelector(`#screen-${name}`), before = document.activeElement;
-        entry.click();
-        if (screen.contains(before) && before === document.activeElement) return;
-        focusScreen(name, () => [...screen.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
-          .find(node => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length));
-      }
-
       function enableTabKeyboardNavigation(selector) {
         document.querySelectorAll(selector).forEach(tab => tab.addEventListener('keydown', event => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
@@ -532,8 +509,8 @@ const flowWorkspace = createFlowWorkspace({
   openFrame: node => {
     if (node.artifact_id) openResolvedFrame({artifact_id: node.artifact_id, artifact_line: node.artifact_line ?? null, artifact_column: node.artifact_column ?? 0});
   },
-  // The stored-evidence window has no flow graph route.
-  graphAvailable: () => location.protocol === 'http:' || location.protocol === 'https:',
+  // Only a page opened from a file has no backend to ask.
+  graphAvailable: () => location.protocol !== 'file:',
   storage: (() => { try { return localStorage; } catch { return null; } })(),
   getRequest: () => flowWorkspaceRequest(),
   selectRequest: id => flowWorkspaceSelectRequest(id),
@@ -700,7 +677,6 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
         setVmAnalysisExpanded(event.currentTarget.getAttribute('aria-expanded') !== 'true');
       });
       document.querySelectorAll('[data-screen]').forEach(button => button.addEventListener('click', async () => {
-        if (button.classList.contains('back-button') && investigationNavigation?.back()) return;
         showScreen(button.dataset.screen, button);
         if (button.dataset.screen === 'backtrace' && originTraceSelection()) await refreshOriginTrace();
         if (button.dataset.screen === 'signals') await refreshRequestSignalProfile();
@@ -840,7 +816,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           // The host and full captured path, without the scheme.
           title: `${request.method} ${String(request.path ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')}${request.urlTruncated ? '…' : ''}`,
           detail: [request.status, trafficTypeLabel(request.type), request.hostOnly ? 'host only' : '',
-            identity ? `request ${identity.request} · session ${identity.session} · process ${identity.process} · sequence ${identity.sequence}` : 'no exact retained identity'].filter(Boolean).join(' · '),
+            identity ? `request ${identity.request} · process ${identity.process} · sequence ${identity.sequence} · session ${identity.session}` : 'no exact retained identity'].filter(Boolean).join(' · '),
           run});
         let requestItems = {requests: null, items: []};
         // The requests of the newest records, matched here by text and identifiers.

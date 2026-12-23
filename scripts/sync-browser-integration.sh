@@ -251,7 +251,7 @@ if [[ "${guarded_sync}" == true ]]; then
 fi
 
 if [[ -d "${overlay_directory}" ]]; then
-  cp -Rp "${overlay_directory}/." "${brave_directory}/"
+  python3 "${patch_contract}" overlay --overlay "${overlay_directory}" --checkout "${brave_directory}"
 fi
 
 if ((${#brave_patch_files[@]} > 0)); then

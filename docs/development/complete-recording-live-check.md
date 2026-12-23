@@ -55,7 +55,7 @@ checked with made-up answers (`tools/check-first-real-recording.py`, in
 `make check`).
 
 ```sh
-make broker artifact-receiver recorder recording-verify heap-snapshot decoder origin-trace-backend
+make broker artifact-receiver recorder recording-verify decoder origin-trace-backend
 python3 tools/first-real-recording.py --brave-binary "$REB_BRAVE_BINARY"
 ```
 
@@ -85,7 +85,7 @@ and the seven do not: frames of the same and of another site, an empty frame tha
 functions, timers, observers, custom elements, handlers in attributes, modules with
 `import()`, streams, storage, canvas and WebGL reads, 2.5 MB of obfuscated code, and
 more. Run them after the seven, with `--replay-program` and both dumps, once complete
-and once with `--light`. The program must have V8 patch `0046`. Make the dumps with
+and once with `--light`. The program must have V8 patch `0050`. Make the dumps with
 this checkout, or `unnamed`, `canvas` and `worker-global` do not match:
 
 ```sh
@@ -94,8 +94,9 @@ node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/r
 # --replay-global "$HOME/reb-shape/bare.json" --replay-worker-global "$HOME/reb-shape-full/worker.json"
 ```
 
-The browser must have V8 patches `0044` and `0046` for all of them to pass. With
-v0.6.1 these fail, by what its recorder leaves out:
+The browser must have V8 patches `0044`, `0046` and `0050` for all of them to pass.
+Without `0050` a build with V8's debug checks crashes on `other-site` as it records.
+With v0.6.1 these fail, by what its recorder leaves out:
 
 | Page | With v0.6.1 |
 | --- | --- |
@@ -396,7 +397,7 @@ above, then record and replay the one page:
 
 ```sh
 cd "$REPO"
-make broker artifact-receiver recorder recording-verify heap-snapshot decoder origin-trace-backend
+make broker artifact-receiver recorder recording-verify decoder origin-trace-backend
 python3 tools/first-real-recording.py --brave-binary "$REB_BRAVE_BINARY" --case wasm-vm \
   --replay-program "$SIDE/src/out/Replay/reb-replay" \
   --replay-global "$HOME/reb-shape/bare.json"
@@ -407,7 +408,7 @@ send the `replay.json`.
 
 ## Clearing a session
 
-`capture clear` (the Fingerprinting screen's Clear, `capture_action` with
+`capture clear` (**Clear events** on the Fingerprinting screen, `capture_action` with
 `clear`) removes the recording with the other session files. The answer says how
 much went: `recording_removed: {"files": N, "bytes": M}`. It is refused, with
 nothing removed and nothing else cleared, while a recorder still holds

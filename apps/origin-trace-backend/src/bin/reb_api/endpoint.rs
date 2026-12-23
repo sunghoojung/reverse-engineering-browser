@@ -249,7 +249,7 @@ pub(super) async fn confirm_mcp_health(
             return Err(refusal.message.into());
         }
         if health.instance_id.is_none() {
-            return Err(format!("Live endpoint {base} has no supported instance_id. Rebuild the backend before connecting with --require-live. No tool request was sent.").into());
+            return Err(format!("Live endpoint {base} has no supported instance_id. Update Origin Trace before connecting with --require-live. No tool request was sent.").into());
         }
     }
     Ok(health.instance_id)

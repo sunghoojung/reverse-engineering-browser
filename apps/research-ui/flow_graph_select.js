@@ -6,7 +6,7 @@
 function createFlowGraphSelection(panel) {
   const {host, open, onSelect, onFollow, filter, matchLabel, find, lineageButton, setSelectionText, requestAgain, pipeline, as, expect, stackAnswers,
     history, noHover, requestDraw, flash, setDetails, load, rebuild, renderEngine, nodeBox, firstRow, showRow, invalidateGeometry, card, freeArea,
-    start, centerOn, ensureVisible, showCards} = panel;
+    start, centerOn, ensureVisible, reveal: revealCards, showCards} = panel;
   // Made by a later part, so looked up when called.
   const renderInspector = (...args) => panel.renderInspector(...args);
 
@@ -242,7 +242,7 @@ function createFlowGraphSelection(panel) {
     const index = indexOfKey(key);
     if (index < 0) return null;
     selectCard(index, {reveal: false});
-    if (reveal) centerOn(index);
+    if (reveal) revealCards([], index);
     return currentInfo();
   }
   /** The card (and row) a timeline sample's {artifact_id, function_index,
@@ -347,7 +347,7 @@ function createFlowGraphSelection(panel) {
     // A new request draws its own lineage while Lineage is on; else the
     // whole stack is shown when it fits legibly, or its top.
     if (panel.lineageOn) requestLineage();
-    else if (reveal && !showCards([...panel.highlight.nodes]) && target) centerOn(target.index);
+    else if (reveal) revealCards([...panel.highlight.nodes], target?.index ?? -1);
     const caller = target ? panel.display.nodes[target.index] : null, sink = target && target.row >= 0 ? card(target.index).rows[target.row] : null;
     setSelectionText([`Selected request${sink ? ` ${sink.target}` : ''}`, caller ? `← ${flowGraphNodeName(caller)} ${card(target.index).location}` : '', caller ? panel.model.contexts[caller.context]?.label.title : ''].filter(Boolean).join(' · '),
       `${stackCount(panel.highlight.paths)} · ${panel.highlight.nodes.size.toLocaleString()} ${panel.highlight.nodes.size === 1 ? 'card' : 'cards'}`);

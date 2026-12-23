@@ -797,10 +797,22 @@ of 372,884 executions in the acceptance run of `0037`). A paced session now stop
 sampling 250 ms before its limit, or halfway through what is left of a shorter
 one, and publishes the last counts 10 ms later. An execution in those last 250 ms
 is neither recorded nor counted, like one after the limit. A session that keeps
-every record has no such count and samples to its limit. When a researcher stops
-the capture early, the browser stops admitting before the renderer hears of it,
-and the omitted count of the window that was open is still lost; its named gap
-and its identities are stored.
+every record has no such count and samples to its limit.
+
+Through v0.6.1 a capture that was stopped by hand lost the omitted count of the
+window that was open: the browser closed the queue before the renderer heard of
+the stop. Now the browser says so first, while the queues are open, and waits up
+to 250 ms: a paced renderer ends its sampling at once and publishes the omitted
+counts 10 ms later, also while the page never leaves its loop. The exchange and
+the other counts it carries are in
+[the last counts](native-stream-end-v1.md#the-last-counts).
+
+An execution after the renderer heard of the stop is neither recorded nor
+counted. A session that keeps every record takes part in the exchange for those
+other counts only, and records until its queue closes. A renderer that does not
+answer in time loses its count as before. So does one that ends by itself while
+its window is open: a closed tab, a crash, or a quit from the browser's own
+menu, which closes the tabs first. Its named gap and its identities are stored.
 
 ### What the steps cost
 
@@ -949,7 +961,9 @@ replace it. Each identity is written when the execution is seen. The omitted
 record is one cumulative snapshot of one window, written when that window
 closes: its second passes, `reset_wasm_sample_budgets`, or the configuration
 retires (the renderer emitter is replaced or cleared). If several omitted
-records exist for one window, the count is the maximum, not the sum. The count
+records exist for one window, the count is the maximum, not the sum: all of them
+carry the time of the admission that opened the window's count, and no other
+window's do, so a reader can add the windows of a session up. The count
 saturates at 2^32−1 and does not wrap; at that point the hook stops until the
 window's second has passed, and the next execution opens a new window. The
 portable tests do not reach saturation, which needs 2^32−1 refused executions

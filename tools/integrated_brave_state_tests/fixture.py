@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 
 HELPER = Path(__file__).resolve().parent.with_name("check-integrated-brave-state.py")
+# The state helper and what it imports, for tests that stage them in a fixture repository.
+HELPER_FILES = (HELPER.name, "brave_carry.py", "brave_patch_advance.py", "brave_patch_contract.py")
 
 
 def git(path, *arguments):

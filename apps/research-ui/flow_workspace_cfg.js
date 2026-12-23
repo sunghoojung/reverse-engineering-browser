@@ -203,7 +203,7 @@ function createFlowCfgPane(workspace) {
   function sampleLine(chosen) {
     const {sample} = chosen, parts = flowSampleParts(chosen);
     if (sample.kind !== 'call_indirect' || sample.resolution !== 'resolved' || sample.callee === null) return flowElement('span', '', parts.join(' · '));
-    const line = flowElement('span', '', `${parts[0]} · callee `), callee = flowButton('flow-cfg-callee', `func ${sample.callee}`, `Open func ${sample.callee}, which this call entered`);
+    const line = flowElement('span', '', `${parts[0]} · ${flowSampleSlot(sample)}, callee `), callee = flowButton('flow-cfg-callee', `func ${sample.callee}`, `Open func ${sample.callee}, which this call entered`);
     callee.title = `Open func ${sample.callee} here`;
     callee.addEventListener('click', () => openCallee(sample));
     line.append(callee, ` · ${parts[2]}`);

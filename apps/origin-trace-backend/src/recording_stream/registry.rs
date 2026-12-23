@@ -14,6 +14,7 @@ use super::{
     words::{self, MAX_BLOB_BYTES_PER_RECORD, Pos, VERSION_INPUTS_WASM, VERSION_STEPS, blob, kind},
     wtf8::Utf16Count,
 };
+use crate::count_text::plural;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
@@ -268,8 +269,8 @@ impl Registry {
                 Reason::Limit,
                 record,
                 format!(
-                    "the definitions of this stream take {} bytes and this reader holds at most {limit}",
-                    self.heap_bytes()
+                    "the definitions of this stream take {} and this reader holds at most {limit}",
+                    plural(self.heap_bytes(), "byte", "bytes")
                 ),
             ));
         }
@@ -353,7 +354,10 @@ impl Registry {
                     return Err(bad(
                         Reason::BadBlob,
                         record,
-                        format!("blob {number} follows {} blobs", self.blobs.len()),
+                        format!(
+                            "blob {number} follows {}",
+                            plural(self.blobs.len(), "blob", "blobs")
+                        ),
                     ));
                 }
                 if self.blobs.len() >= MAX_DEFINITIONS {
@@ -388,7 +392,11 @@ impl Registry {
                     return Err(bad(
                         Reason::BadBlob,
                         record,
-                        format!("blob_data of {bytes} bytes names {} words", w.len()),
+                        format!(
+                            "blob_data of {} names {}",
+                            plural(bytes, "byte", "bytes"),
+                            plural(w.len(), "word", "words")
+                        ),
                     ));
                 }
                 let mut buffer = [0u8; MAX_BLOB_BYTES_PER_RECORD];
@@ -432,7 +440,11 @@ impl Registry {
                     return Err(bad(
                         Reason::BadBlob,
                         record,
-                        format!("a blob names {} bytes and holds {}", open.len, open.seen),
+                        format!(
+                            "a blob names {} and holds {}",
+                            plural(open.len, "byte", "bytes"),
+                            open.seen
+                        ),
                     ));
                 }
                 let open = *open;
@@ -471,7 +483,10 @@ impl Registry {
                     return Err(bad(
                         Reason::Inconsistent,
                         record,
-                        format!("module {number} follows {} modules", self.modules.len()),
+                        format!(
+                            "module {number} follows {}",
+                            plural(self.modules.len(), "module", "modules")
+                        ),
                     ));
                 }
                 if self.modules.len() >= MAX_DEFINITIONS {
@@ -509,8 +524,9 @@ impl Registry {
                         Reason::Inconsistent,
                         record,
                         format!(
-                            "module {number} is {} bytes and its blob {}",
-                            w[4], stored.len
+                            "module {number} is {} and its blob {}",
+                            plural(w[4], "byte", "bytes"),
+                            stored.len
                         ),
                     ));
                 }
@@ -595,8 +611,8 @@ impl Registry {
                                 Reason::Inconsistent,
                                 record,
                                 format!(
-                                    "instance {number} follows {} instances",
-                                    self.instances.len()
+                                    "instance {number} follows {}",
+                                    plural(self.instances.len(), "instance", "instances")
                                 ),
                             ));
                         }
@@ -763,7 +779,8 @@ impl Registry {
                     Reason::Inconsistent,
                     record,
                     format!(
-                        "script {id} says {units} UTF-16 units and blob {blob_number} holds {held}"
+                        "script {id} says {} and blob {blob_number} holds {held}",
+                        plural(units, "UTF-16 unit", "UTF-16 units")
                     ),
                 ));
             }

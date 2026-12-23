@@ -26,10 +26,7 @@ fn schemas_of_no_operation_are_sound_and_a_broken_one_sends_nothing() {
         json!({"type": "object", "required": 1}),
         json!({"type": "object", "properties": {"id": {"$ref": "#/components/schemas/No"}}}),
     ] {
-        assert!(
-            schema_violation(&broken, &json!({"id": "1"})).is_err(),
-            "{broken}"
-        );
+        assert!(refusal(&broken, &json!({"id": "1"})).is_err(), "{broken}");
     }
 }
 
@@ -145,10 +142,8 @@ fn tool_descriptions_name_action_inputs_and_parameter_meaning() {
         .as_str()
         .unwrap();
     assert!(after.starts_with("Byte cursor"), "{after}");
-    assert!(after.contains("Canonical decimal"), "{after}");
     for tool in &all {
         let description = tool["description"].as_str().unwrap();
-        assert!(description.len() <= 2048, "{}", tool["name"]);
         assert!(!description.contains("Existing local research UI operation"));
     }
     let read_only = tools(&spec, &ops, false).unwrap();
@@ -213,4 +208,87 @@ fn hidden_parameters_never_reach_input_schemas() {
             );
         }
     }
+}
+
+/// Every client reads the whole list before its first call, so what a level
+/// lists stays small. The list was 306, 399 and 464 KB when every description
+/// repeated the rules the workflow guide states.
+#[test]
+fn the_list_of_each_level_stays_small() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    for (level, budget) in [
+        ("read-only", 95_000),
+        ("ask", 165_000),
+        ("auto", 165_000),
+        ("full", 210_000),
+    ] {
+        let admission = Admission::for_level(&spec, level).unwrap();
+        let tools = crate::mcp::listing::listed_tools(&spec, &ops, admission).unwrap();
+        let bytes = serde_json::to_vec(&tools).unwrap().len();
+        assert!(bytes <= budget, "{level} lists {bytes} bytes");
+    }
+}
+
+/// A shorter text stands in for one the contract has. An entry of a tool or
+/// an argument that was renamed would silently bring the long one back.
+#[test]
+fn every_shorter_text_replaces_one_the_contract_has() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let start = session_start_tool(&spec).unwrap();
+    let list = &spec["x-reb-mcp"]["list"];
+    for name in list["texts"].as_object().unwrap().keys() {
+        assert!(name == START_TOOL || ops.contains_key(name), "{name}");
+    }
+    for (name, fields) in list["fields"].as_object().unwrap() {
+        let schema = match ops.get(name) {
+            Some((_, _, definition)) => {
+                crate::mcp::schema::input_schema(&spec, definition).unwrap()
+            }
+            None => start["inputSchema"].clone(),
+        };
+        for field in fields.as_object().unwrap().keys() {
+            assert!(schema["properties"][field].is_object(), "{name} {field}");
+        }
+    }
+    for reference in list["documents"].as_object().unwrap().keys() {
+        let pointer = reference.strip_prefix('#').unwrap();
+        assert!(spec.pointer(pointer).is_some(), "{reference}");
+    }
+}
+
+/// A description that names a tool sends the agent to it, so every such name
+/// is a tool: `list_artifacts` was not.
+#[test]
+fn descriptions_name_only_real_tools() {
+    fn texts<'a>(value: &'a serde_json::Value, found: &mut Vec<&'a str>) {
+        match value {
+            serde_json::Value::String(text) => found.push(text),
+            serde_json::Value::Array(items) => items.iter().for_each(|item| texts(item, found)),
+            serde_json::Value::Object(fields) => {
+                fields.values().for_each(|field| texts(field, found));
+            }
+            _ => {}
+        }
+    }
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    // Actions and Console commands that read like tools.
+    let others = ["list_inputs", "get_properties"];
+    let mut found = Vec::new();
+    texts(&spec, &mut found);
+    let mut named = 0;
+    for text in found.into_iter().filter(|text| text.contains(' ')) {
+        for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            let like_a_tool = ["get_", "list_", "search_"]
+                .iter()
+                .any(|verb| word.strip_prefix(verb).is_some_and(|rest| !rest.is_empty()));
+            if like_a_tool && !others.contains(&word) {
+                assert!(ops.contains_key(word), "{word} is not a tool: {text}");
+                named += 1;
+            }
+        }
+    }
+    assert!(named > 100, "{named}");
 }

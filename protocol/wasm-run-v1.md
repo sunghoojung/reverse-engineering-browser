@@ -280,7 +280,7 @@ nothing about the inputs: 96 bits from the operating system, or, if
 `/dev/urandom` cannot be read, two randomly keyed hashes of the time and a
 counter. `provenance.run_id_source` says which (`os_random` or
 `hashed_fallback`), and the backend logs the fallback. No error message quotes a value. The native stored-evidence window
-(`reb://`) does not host the interpreter and answers 503.
+(`reb://`) forwards all three to the backend it runs over the same stores.
 
 ## Validation
 

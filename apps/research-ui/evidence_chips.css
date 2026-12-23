@@ -67,11 +67,16 @@
 .ev-panel-scope { flex: none; color: var(--faint); font-size: 10px; }
 .ev-panel-lede { margin: 0 0 6px; color: var(--muted); }
 .ev-panel-rows { margin: 0; padding: 0; list-style: none; }
+.ev-panel-group { margin: 8px 0 4px; color: var(--muted); font-weight: 600; }
+.ev-panel-lede + .ev-panel-group { margin-top: 2px; }
 .ev-panel-row { --tone: var(--muted); padding: 6px 0; border-top: 1px solid var(--line-soft); }
 .ev-panel-row[data-tone="loss"] { --tone: var(--state-danger); }
 .ev-panel-row[data-tone="limit"] { --tone: var(--state-warn); }
 .ev-panel-line { display: flex; align-items: baseline; gap: 8px; }
 .ev-panel-label { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: baseline; gap: 6px; }
+.ev-panel-name { min-width: 0; padding: 0; border: 0; border-radius: 3px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: copy; }
+.ev-panel-name:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+.ev-panel-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ev-panel-label::before { content: ""; width: 6px; height: 6px; flex: none; align-self: center; border-radius: 50%; background: var(--tone); }
 .ev-panel-count { flex: none; color: var(--text); font-variant-numeric: tabular-nums; }
 .ev-panel-detail { margin: 2px 0 0 12px; color: var(--muted); }
@@ -84,7 +89,11 @@
 .ev-panel-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; }
 .ev-panel-facts dt { color: var(--muted); }
 .ev-panel-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.ev-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+/* A panel taller than its room (data-more) fades where it goes on, and its
+   actions stay in view at the bottom. */
+.ev-panel-actions { position: sticky; bottom: -10px; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; margin: 8px -10px -10px; padding: 0 10px 10px; background: var(--panel-2); }
+.ev-panel[data-more] .ev-panel-actions { padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.ev-panel[data-more]:not(:has(.ev-panel-actions))::after { content: ""; position: sticky; bottom: -10px; display: block; height: 28px; margin: -28px -10px 0; background: linear-gradient(transparent, var(--panel-2)); pointer-events: none; }
 .ev-panel-action { height: 24px; padding: 0 10px; font-size: 11px; }
 
 .ev-reason {

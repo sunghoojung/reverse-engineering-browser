@@ -194,6 +194,9 @@ const route = root.querySelector('.backend-map-routes tbody tr');
 assert.equal(route.dataset.style, 'json');
 assert.match(route.textContent, /\/api\/users\/\{int\}/);
 assert.match(route.textContent, /\/api\/users\/\[id\]/);
+const columns = () => [...root.querySelectorAll('.backend-map-routes th')].map(node => node.textContent);
+assert.deepEqual(columns(), ['Method', 'Route', 'Server route', 'Style', 'Count', 'Statuses', 'Query names', 'Evidence']);
+assert.equal(route.children.length, 8);
 // One session's rows leave its number to the tooltip, so the citation is short.
 const cited = route.querySelector('.backend-map-evidence');
 assert.equal(cited.textContent, 'row B4');
@@ -208,6 +211,15 @@ assert.deepEqual([...root.querySelectorAll('.backend-map-host-list .backend-map-
 root.querySelector('[data-backend-party="third_party"]').click();
 assert.deepEqual([...root.querySelectorAll('.backend-map-host-list .backend-map-item')].map(node => node.dataset.host),
   ['js.stripe.test', 'ws.pusher.test']);
+
+// A column no route fills is left out, so the statuses stay in a narrow pane.
+answer = () => { const plain = map(); for (const host of plain.hosts) for (const each of host.routes) { each.matched_paths = []; each.query_keys = []; } return json(200, plain, {etag: '"plain"'}); };
+root.querySelector('.backend-map-refresh').click();
+await settle();
+root.querySelector('[data-backend-party="all"]').click();
+root.querySelector('.backend-map-item[data-host="app.test"]').click();
+assert.deepEqual(columns(), ['Method', 'Route', 'Style', 'Count', 'Statuses', 'Evidence']);
+assert.equal(root.querySelector('.backend-map-routes tbody tr').children.length, 6);
 
 // A successful read clears the failure.
 answer = () => json(200, map(), {etag: '"ready-again"'});

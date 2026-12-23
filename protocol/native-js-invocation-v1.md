@@ -145,9 +145,12 @@ armed flag, an omitted slot is disarmed, new slots are appended, and a
 revision counter advances. A table that renumbers a slot or is malformed is
 refused with the configuration's `native_js_invocation_input_unavailable` gap.
 
-V8 reads the counter through `JsInvocationCallbacks::revision` at its next
-sync and copies the sites again without ending the epoch, so a call that
-started before a revision settles after it and keeps its invocation ID. A
+V8 reads the counter through `JsInvocationCallbacks::revision` when the
+renderer calls `v8::JsSitesChanged`
+([dispatch contract](native-js-dispatch-v1.md#v8-embedder-interface)) and
+copies the sites again without ending the epoch, so a call that
+started before a revision settles after it and keeps its invocation ID.
+A browser without V8 patch `0047` reads it at the next compile or armed call. A
 function compiled while its slot was armed records again when the slot is
 re-armed, without recompiling. A function compiled while its slot was
 disarmed or did not exist reports `compiled_before_arming`; it gains tracking
@@ -203,7 +206,9 @@ ordinal beside the ring's drop count; a start refused as input takes none.
 A start that is refused or dropped is not recorded, so V8 neither carries nor
 settles that call and it never counts as open.
 A gap the ring could not take is held and written before the next start or
-settle record once the ring has room, or when the configuration ends; the
+settle record once the ring has room. A page that makes no such record again has
+it written before a capture that is stopped by hand closes the queue, and before
+the time limit ([the last counts](native-stream-end-v1.md#the-last-counts)). The
 ring's drop counter covers it until then.
 The renderer counts recorded starts that have not settled, so a loader start
 outside script is reported as unknown only while one may be open. A settle

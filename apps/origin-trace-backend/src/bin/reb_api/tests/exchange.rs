@@ -75,7 +75,7 @@ fn json_errors_are_bounded_structured_and_do_not_classify_legacy_prose() {
     assert_eq!(value["details"], json!({}));
     assert_eq!(value["error_truncated"], true);
     let message = value["error"].as_str().unwrap();
-    assert!(message.len() <= 512 && long.starts_with(message));
+    assert!(message.len() <= 2048 && long.starts_with(message));
     assert_eq!(value.as_object().unwrap().len(), 5);
     for bytes in [
         &b"<html>private raw body</html>"[..],

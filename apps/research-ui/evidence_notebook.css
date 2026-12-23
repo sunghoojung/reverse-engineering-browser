@@ -45,8 +45,8 @@
   #collection-grid .collection-editor-pane { min-height: 400px; max-height: 560px; }
 }
 @media (max-width: 760px) {
-  #collection-grid, #collection-grid[data-state="empty"] { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow: auto; padding-inline-end: 8px; align-content: start; }
-  #collection-grid .collection-pane { min-height: 0; max-height: none; overflow: visible; }
+  #collection-grid, #collection-grid[data-state="empty"] { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; overflow: auto; align-content: start; }
+  #collection-grid .collection-pane { border-right: 0; min-height: 0; max-height: none; overflow: visible; }
   #collection-grid .collection-library .collection-tree { flex: none; min-height: 70px; max-height: 150px; overflow: auto; }
   #collection-grid .collection-library .collection-scope-card { max-height: none; }
   /* The outer workspace scrolls here; shrinking a flex form would paint its
@@ -64,11 +64,11 @@
 .investigation-navigation { flex: 0 0 auto; max-height: 35vh; overflow: auto; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--chrome); font: 11px/1.5 var(--sans); }
 /* Async evidence expiry must not move disposable mutation controls under a
    pointer. Keep the warning readable in its own bounded scroll owner while
-   the Sources hook workbench is open, including closed/expanded Link context. */
+   the Sources hook workbench is open, including closed/expanded History. */
 .investigation-controls { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 4px; }
 .investigation-controls > button { min-height: 28px; white-space: normal; }
 .investigation-controls details { flex: 1 1 150px; min-width: 0; }
-.investigation-controls summary { min-height: 28px; padding: 4px; cursor: pointer; color: var(--muted); }
+.investigation-controls summary { width: max-content; min-height: 28px; padding: 4px; cursor: pointer; color: var(--muted); }
 #investigation-notice { margin: 4px 0; overflow-wrap: anywhere; color: var(--text); }
 #investigation-history-count { margin-right: 8px; color: var(--faint); }
 .investigation-navigation[data-status="stale"], .investigation-navigation[data-status="unavailable"], .investigation-navigation[data-status="ambiguous"] { border-left: 3px solid var(--amber); }
@@ -308,7 +308,8 @@
 .notebook-notice[data-kind="warning"], .notebook-assurance[data-status]:not([data-status="ready"]) { color: var(--amber); }
 .notebook-controls, .notebook-create, .notebook-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
 .notebook-create { margin-top: 10px; }
-.notebook-field { display: flex; flex-direction: column; min-width: 0; gap: 4px; font-size: 12px; }
+/* The gap leaves the focus ring of a field clear of its name. */
+.notebook-field { display: flex; flex-direction: column; min-width: 0; gap: 6px; font-size: 12px; }
 .notebook-controls .notebook-field, .notebook-create .notebook-field { flex: 1 1 220px; }
 .investigation-notebook input, .investigation-notebook textarea, .investigation-notebook select { width: 100%; min-width: 0; box-sizing: border-box; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 8px; font: inherit; }
 .investigation-notebook textarea { resize: vertical; min-height: 110px; max-height: 260px; }

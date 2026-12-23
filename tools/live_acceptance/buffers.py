@@ -11,10 +11,11 @@ made it, `repeat` makes the same content five times, and `label` runs under a
 
 from __future__ import annotations
 
+from collections import Counter
 import json
 from pathlib import Path
 
-from live_acceptance.evidence import summary_checks
+from live_acceptance.backlog import reason
 from live_acceptance.fixture import Fixture
 from live_acceptance.pages import document
 from live_acceptance.run import Options, Run
@@ -117,9 +118,14 @@ def snapshots(run: Run, digest: str) -> list[dict]:
 
 
 def omissions(run: Run) -> dict[str, int]:
-    """Named artifact omissions of the session, by reason."""
-    return {str(check.get("reason")): int(check.get("count") or 0)
-            for check in summary_checks(run.api.summary(), "artifact_capture_failed")}
+    """Named artifact omissions of this page's tab, by reason.
+
+    Another page of the session passes the byte bound on waiting buffers on
+    purpose (backlog.py), so the session's totals say nothing about this one.
+    """
+    tab = run.tab_of("/buffers/index.html")
+    return dict(Counter(reason(event) for event in run.api.events("artifact_capture_failed")
+                        if tab and str(event.get("tab_id")) == tab))
 
 
 def verify(run: Run) -> None:

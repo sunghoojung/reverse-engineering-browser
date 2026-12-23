@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <functional>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -455,12 +454,11 @@ void NativeNetworkCaptureSink::SetEmitter(const NativeProbeEmitter emitter,
   {
     base::AutoLock lock(header_lock_);
     tracked_headers_.clear();
+    ended_headers_.clear();
     shared_header_blocks_.clear();
     in_flight_header_blocks_.clear();
     unattributed_header_blocks_ = 0;
     unattributed_cookie_lists_ = 0;
-    finished_devtools_ids_ = {};
-    finished_devtools_next_ = 0;
   }
   // Header records are Network records, so without that category nothing
   // observes them; the expiry also closes the early-hints factory gate.
@@ -615,6 +613,43 @@ void NativeNetworkCaptureSink::EndHeaderHop(TrackedHeaders& tracked,
   if (emitted_extra_info && !tracked.open_received && tracked.awaiting.size() < 21) {
     tracked.awaiting.push_back(tracked.open);
   }
+}
+
+NativeNetworkCaptureSink::TrackedHeaders* NativeNetworkCaptureSink::HeadersOf(
+    const std::string_view devtools_request_id,
+    const NativeNetworkHeadersKind kind) {
+  if (const std::uint64_t own = RequestIdOfHeaderId(devtools_request_id); own != 0) {
+    const auto tracked = tracked_headers_.find(own);
+    return tracked == tracked_headers_.end() ? nullptr : &tracked->second;
+  }
+  if (devtools_request_id.empty()) {
+    return nullptr;
+  }
+  // DevTools gives a request that is sent again, such as a navigation that
+  // falls back from HTTPS, the ID of the one that ended. A block belongs to the
+  // ended one only while that still waits for it, else to the open one.
+  const auto rank = [kind](const TrackedHeaders& entry) {
+    if (!entry.ended) {
+      return 1;
+    }
+    const bool due = kind == NativeNetworkHeadersKind::kRawResponse ? entry.raw_response_due
+                                                                    : !entry.awaiting.empty();
+    return due && kind != NativeNetworkHeadersKind::kEarlyHints ? 2 : 0;
+  };
+  TrackedHeaders* found = nullptr;
+  std::uint64_t found_id = 0;
+  for (auto& [request_id, entry] : tracked_headers_) {
+    if (entry.devtools_id != devtools_request_id) {
+      continue;
+    }
+    // Of two ended ones, the newer.
+    if (!found || rank(entry) > rank(*found) ||
+        (rank(entry) == rank(*found) && request_id > found_id)) {
+      found = &entry;
+      found_id = request_id;
+    }
+  }
+  return found;
 }
 
 void NativeNetworkCaptureSink::RetainRendererTarget(NativeProbeEvent& event,
@@ -952,8 +987,9 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
   NativeHeaderBlockSummary summary;
   summary.referrer_policy = ReferrerPolicyCode(request.referrer_policy);
   base::AutoLock lock(header_lock_);
-  const bool tracked_request = tracked_headers_.size() < kNativeHeaderTrackedRequests ||
-                               tracked_headers_.contains(request_id);
+  const bool tracked_request =
+      tracked_headers_.size() - ended_headers_.size() < kNativeHeaderTrackedRequests ||
+      tracked_headers_.contains(request_id);
   // No DevTools ID is assigned past the limit, so the network service sends no
   // block for this request; it is counted as a block that has no home.
   if (!tracked_request &&
@@ -971,6 +1007,9 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
                   });
   if (tracked_request) {
     TrackedHeaders& tracked = tracked_headers_[request_id];
+    if (tracked.ended) {
+      std::erase(ended_headers_, request_id);
+    }
     tracked = TrackedHeaders();
     tracked.open = HeaderHop{event.header, 0, std::move(url)};
   }
@@ -1279,12 +1318,16 @@ void NativeNetworkCaptureSink::RecordRequestCompleted(
   }
   if (capture_content_.load(std::memory_order_relaxed)) {
     base::AutoLock lock(header_lock_);
-    if (const auto tracked = tracked_headers_.find(request_id); tracked != tracked_headers_.end()) {
-      if (!tracked->second.devtools_id.empty()) {
-        finished_devtools_ids_[finished_devtools_next_++ % finished_devtools_ids_.size()] =
-            std::hash<std::string_view>{}(tracked->second.devtools_id);
+    // The blocks of a request answered at once can come after its end, so it
+    // stays tracked until enough others ended.
+    if (const auto tracked = tracked_headers_.find(request_id);
+        tracked != tracked_headers_.end() && !tracked->second.ended) {
+      tracked->second.ended = true;
+      ended_headers_.push_back(request_id);
+      if (ended_headers_.size() > kNativeHeaderEndedRequests) {
+        tracked_headers_.erase(ended_headers_.front());
+        ended_headers_.pop_front();
       }
-      tracked_headers_.erase(tracked);
     }
   }
   const std::uint64_t monotonic_time_ns =
@@ -1333,16 +1376,7 @@ void NativeNetworkCaptureSink::RecordNetworkHeaders(
     return;
   }
   base::AutoLock lock(header_lock_);
-  // A DevTools-owned ID is matched by value; an unknown one that never finished
-  // here, such as a CORS preflight's, is not this sink's request.
-  const std::uint64_t own = RequestIdOfHeaderId(devtools_request_id);
-  const auto tracked = own != 0
-                           ? tracked_headers_.find(own)
-                           : std::find_if(tracked_headers_.begin(), tracked_headers_.end(),
-                                          [devtools_request_id](const auto& item) {
-                                            return !item.second.devtools_id.empty() &&
-                                                   item.second.devtools_id == devtools_request_id;
-                                          });
+  TrackedHeaders* const tracked = HeadersOf(devtools_request_id, kind);
   const auto count = [](std::uint32_t& unattributed) {
     if (unattributed != std::numeric_limits<std::uint32_t>::max()) {
       ++unattributed;
@@ -1355,16 +1389,15 @@ void NativeNetworkCaptureSink::RecordNetworkHeaders(
       count(unattributed_cookie_lists_);
     }
   };
-  if (tracked == tracked_headers_.end()) {
-    const std::size_t hash = std::hash<std::string_view>{}(devtools_request_id);
-    if (own != 0 ||
-        (!devtools_request_id.empty() &&
-         std::ranges::find(finished_devtools_ids_, hash) != finished_devtools_ids_.end())) {
+  if (!tracked) {
+    // An unknown DevTools-owned ID, such as a CORS preflight's, is not this
+    // sink's request.
+    if (RequestIdOfHeaderId(devtools_request_id) != 0) {
       lost();
     }
     return;
   }
-  TrackedHeaders& entry = tracked->second;
+  TrackedHeaders& entry = *tracked;
   const auto lines = [&headers](const auto& visit) {
     for (const auto& header : headers) {
       if (header) {
@@ -1378,6 +1411,7 @@ void NativeNetworkCaptureSink::RecordNetworkHeaders(
       lost();
       return;
     }
+    entry.raw_response_due = false;
     // The headers the network stack received, before the response head crosses
     // Mojo: URLResponseHead's copy has no Set-Cookie, Set-Cookie2 or
     // Clear-Site-Data at the pin (HttpResponseHeaders::SerializeForMojoIpc).
@@ -1421,6 +1455,7 @@ void NativeNetworkCaptureSink::RecordNetworkHeaders(
     EmitCookieList(emitter, hop.parent, sent, hop.url, SentCookies(*cookies.sent));
   }
   entry.raw_hop = std::move(hop);
+  entry.raw_response_due = true;
 }
 
 }  // namespace reb

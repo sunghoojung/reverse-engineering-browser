@@ -219,7 +219,11 @@ enum SessionStorage {
     // open session computes, so a clean stop is never called complete.
     if let report = object(folder.appendingPathComponent("recording-verification.json"), limit: 16 << 20),
       let complete = report["complete"] as? Bool {
-      details.ending = complete ? "Recording complete" : "Recording incomplete"
+      // A light recording is never `complete`: it holds the inputs alone.
+      let whole = complete || report["inputs_only"] as? Bool == true
+      details.ending = !whole ? "Recording incomplete"
+        : endedMidTask(report, events: folder.appendingPathComponent("events.jsonl")) ? "Page ended mid-task"
+        : "Recording complete"
     } else if let broker = object(folder.appendingPathComponent("events.jsonl.broker-stop-v1.json")) {
       let receiver = object(folder.appendingPathComponent("artifacts/receiver-stop-v1.json"))
       let clean = broker["clean"] as? Bool == true && receiver.map { $0["clean"] as? Bool == true } ?? true
@@ -227,6 +231,31 @@ enum SessionStorage {
     }
     details.page = firstPage(folder.appendingPathComponent("events.jsonl"))
     return details
+  }
+
+  // Whether a page of the recording crashed, or was closed while its code ran:
+  // its stream ends inside page code, and the browser's end record says that the
+  // process exited, not that the session stopped. The event store is searched
+  // only when a stream ends so, which is rare.
+  private static func endedMidTask(_ report: [String: Any], events: URL) -> Bool {
+    let streams = report["streams"] as? [[String: Any]] ?? []
+    let inside = Set(streams.filter { $0["ended_in_page_code"] as? Bool == true }.compactMap { $0["process_id"] as? Int })
+    guard !inside.isEmpty, let store = try? Data(contentsOf: events, options: .alwaysMapped) else { return false }
+    let ended = Data("\"type\":\"capture_stream_end\"".utf8)
+    var from = store.startIndex
+    while let found = store.range(of: ended, in: from..<store.endIndex) {
+      let start = store[..<found.lowerBound].lastIndex(of: 10).map { $0 + 1 } ?? store.startIndex
+      let end = store[found.upperBound...].firstIndex(of: 10) ?? store.endIndex
+      from = end
+      // protocol/capture-completeness-v1.md: the reason at byte 4, 2 for a
+      // process that exited, and the process at byte 8, both little endian.
+      guard let event = try? JSONSerialization.jsonObject(with: store[start..<end]) as? [String: Any],
+        let payload = event["payload"] as? String, let bytes = decodeBytes(payload), bytes.count == 64,
+        bytes[4] == 2, bytes[5] == 0
+      else { continue }
+      if inside.contains(bytes[8..<12].reversed().reduce(0) { $0 << 8 | Int($1) }) { return true }
+    }
+    return false
   }
 
   // Reads a regular file of at most `limit` bytes without following a link.
@@ -246,25 +275,48 @@ enum SessionStorage {
   }
 
   // Looks near the start of the event store only, where a session's first page
-  // is; a page first visited later is left unnamed.
+  // is; a page first visited later is left unnamed. The first navigation that
+  // was answered with HTML names it: a download, or an answer without a page,
+  // showed nothing. Without one, the first that is not a download does.
   private static func firstPage(_ events: URL) -> String? {
     guard let data = read(events, limit: 2 << 20, prefix: true) else { return nil }
-    let started = Data("\"type\":\"request_started\"".utf8), mainFrame = Data("\"resource_type\":0,".utf8)
+    let mainFrame = Data("\"resource_type\":0,".utf8), started = Data("\"type\":\"request_started\"".utf8)
+    // "text/html" in hex, at the start of a response's payload.
+    let answered = Data("\"type\":\"response_started\"".utf8), html = Data("\"payload\":\"746578742f68746d6c".utf8)
+    var first: String?
+    var hosts: [[String]: String] = [:]
     for line in data.split(separator: 10) {
-      guard line.range(of: mainFrame) != nil, line.range(of: started) != nil,
-        let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-        let payload = event["payload"] as? String, let text = decodeHex(payload)
+      let starts = line.range(of: started) != nil
+      guard line.range(of: mainFrame) != nil,
+        starts || line.range(of: answered) != nil && line.range(of: html) != nil,
+        let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+      else { continue }
+      let request = ["process_id", "browser_context_id_high", "browser_context_id_low", "request_id"]
+        .map { "\(event[$0] ?? "")" }
+      if !starts {
+        if let host = hosts[request] { return host }
+        continue
+      }
+      // Loader kind 2 is a download, which carries the main frame's type.
+      guard event["loader_kind"] as? Int != 2, let payload = event["payload"] as? String,
+        let text = decodeHex(payload)
       else { continue }
       // "METHOD host"; browser pages such as newtab have no dot.
       let parts = text.split(separator: " ")
       guard parts.count == 2 else { continue }
       let host = String(parts[1])
-      if host.contains(".") || host.hasPrefix("localhost") || host.hasPrefix("[") { return host }
+      guard host.contains(".") || host.hasPrefix("localhost") || host.hasPrefix("[") else { continue }
+      hosts[request] = host
+      first = first ?? host
     }
-    return nil
+    return first
   }
 
   private static func decodeHex(_ hex: String) -> String? {
+    decodeBytes(hex).flatMap { String(bytes: $0, encoding: .utf8) }
+  }
+
+  private static func decodeBytes(_ hex: String) -> [UInt8]? {
     let digits = Array(hex.utf8)
     guard digits.count % 2 == 0 else { return nil }
     var bytes: [UInt8] = []
@@ -272,7 +324,7 @@ enum SessionStorage {
       guard let byte = UInt8(String(decoding: digits[index...index + 1], as: UTF8.self), radix: 16) else { return nil }
       bytes.append(byte)
     }
-    return String(bytes: bytes, encoding: .utf8)
+    return bytes
   }
 
   // MARK: Disk

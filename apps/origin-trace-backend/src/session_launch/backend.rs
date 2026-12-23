@@ -54,7 +54,13 @@ pub(super) async fn open_url(
             .json(&json!({"action": "open_url", "url": url}))
             .send()
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| {
+                if error.is_timeout() {
+                    "the capture browser gave no answer within 30 seconds. The page may still open, and the session is running: get_browser_tabs shows what is open".to_owned()
+                } else {
+                    error.to_string()
+                }
+            })?;
         let status = response.status().as_u16();
         let body: Value = response.json().await.unwrap_or(Value::Null);
         if (200..300).contains(&status) {

@@ -28,7 +28,7 @@ mod evidence;
 pub mod evidence_comparison;
 pub mod evidence_package;
 mod file_stamp;
-pub mod filter_catalog;
+pub mod filter_lists;
 pub mod float32;
 mod flow_graph;
 mod gap_tally;
@@ -47,6 +47,7 @@ mod native_guest_binding;
 pub mod native_probe_file;
 mod origin_trace;
 mod owned_vm_debugger;
+mod progress;
 mod recording_clear;
 mod recording_stream;
 mod request_cookies;
@@ -105,6 +106,7 @@ pub use app::App;
 pub use artifact_lookup::close as close_artifact_indexes;
 pub use config::Options;
 pub use endpoint::{PublishedEndpoint, has_live_publisher};
+pub use index_db::remove_abandoned as remove_abandoned_indexes;
 
 pub use durable::{NoclobberFile, write_private_noclobber};
 

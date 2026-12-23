@@ -15,7 +15,7 @@
     child_artifact: 'child', wasm_import: 'import', wasm_export: 'export', wasm_call: 'call', direct_caller: 'caller', indirect_call: 'indirect',
     dispatch_sample: 'sample', artifact_use: 'use'};
 
-  dock.innerHTML = `<header class="xrefs-head"><div class="xrefs-title"><span>to</span><strong id="xrefs-target">Nothing selected</strong></div>
+  dock.innerHTML = `<header class="xrefs-head"><div class="xrefs-title"><span id="xrefs-to" hidden>to</span><strong id="xrefs-target">Cross-references</strong></div>
     <span id="xrefs-counts" class="xrefs-counts"></span><button id="xrefs-close" class="xrefs-close" type="button" aria-label="Close cross-references" title="Close (X)">×</button></header>
     <div class="xrefs-controls"><label class="xrefs-filter"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zm3.3 7.8 3.2 3.2"/></svg>
     <input id="xrefs-filter" type="text" maxlength="256" placeholder="Filter references" aria-label="Filter references" autocomplete="off" spellcheck="false" /><kbd aria-hidden="true">/</kbd></label>
@@ -24,7 +24,7 @@
     <div id="xrefs-rows" class="xrefs-rows" role="listbox" aria-label="Cross-references" tabindex="0"><div id="xrefs-space" class="xrefs-space"></div></div>
     <div id="xrefs-detail" class="xrefs-detail-pane" hidden></div>`;
   const $ = id => dock.querySelector(`#${id}`);
-  const elements = {target: $('xrefs-target'), counts: $('xrefs-counts'), close: $('xrefs-close'), filter: $('xrefs-filter'), inPill: $('xrefs-in'),
+  const elements = {to: $('xrefs-to'), target: $('xrefs-target'), counts: $('xrefs-counts'), close: $('xrefs-close'), filter: $('xrefs-filter'), inPill: $('xrefs-in'),
     outPill: $('xrefs-out'), status: $('xrefs-status'), rows: $('xrefs-rows'), space: $('xrefs-space'), detail: $('xrefs-detail')};
 
   const directions = ['in', 'out'];
@@ -39,7 +39,8 @@
   let opening = null, openNotice = '';
 
   const node = (tag, className, text) => {const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = String(text); return element;};
-  const dockAvailable = () => location.protocol === 'http:' || location.protocol === 'https:';
+  // Only a page opened from a file has no backend to ask.
+  const dockAvailable = () => location.protocol !== 'file:';
   const pretty = text => String(text).replaceAll('_', ' ');
 
   // Selection comes from the view the researcher is looking at. It is only
@@ -135,7 +136,7 @@
       view.pageError = '';
     } else resetView(selection);
     if (selection.empty) { view.status = 'empty'; view.error = selection.empty; render(); return; }
-    if (!dockAvailable()) { view.status = 'unavailable'; view.error = 'Cross-references read the local backend, which this stored-evidence window does not run. Open a live workspace or the browser development UI.'; render(); return; }
+    if (!dockAvailable()) { view.status = 'unavailable'; view.error = 'Cross-references need a backend, and this page was opened from a file. Open the session in the app or with make ui.'; render(); return; }
     const generation = view.generation;
     const controller = new AbortController();
     view.controller = controller;
@@ -329,8 +330,11 @@
     return view.wasmSha && Number.isInteger(index) ? globalThis.RebWasmFunctionNames?.nameOf(view.wasmSha, index) ?? null : null;
   }
   globalThis.RebWasmFunctionNames?.subscribe(() => { if (open) { render(); paint(); } });
+  // Without rows the space holds the reason, which a scroll or a new size of
+  // the pane must leave there.
+  const listed = () => view.status === 'ready' && navCount() > 0;
   function paint() {
-    if (!open) return;
+    if (!open || !listed()) return;
     const visibleGroups = groups();
     const height = layoutHeight();
     elements.space.style.height = `${height}px`;
@@ -402,9 +406,15 @@
     elements.detail.replaceChildren(head, facts, node('p', '', row.detail), node('code', '', ids));
   }
 
+  // With nothing selected the head names the dock itself.
+  function renderTarget(name) {
+    elements.to.hidden = !name;
+    elements.target.textContent = name || 'Cross-references';
+  }
+
   function render() {
     const selection = view.selection;
-    elements.target.textContent = view.label || (selection?.params ? 'selection' : 'Nothing selected');
+    renderTarget(view.label || (selection?.params ? 'selection' : ''));
     elements.target.title = elements.target.textContent;
     const selected = analystName(view.wasmFunction);
     if (selected) elements.target.append(' ', globalThis.RebWasmFunctionNames.nameNode(selected));
@@ -416,8 +426,7 @@
     elements.inPill.setAttribute('aria-pressed', String(view.active.in));
     elements.outPill.setAttribute('aria-pressed', String(view.active.out));
     renderStatus();
-    const showList = (view.status === 'ready' && navCount() > 0);
-    if (!showList) {
+    if (!listed()) {
       elements.rows.scrollTop = 0;
       elements.space.style.height = '0px';
       elements.space.replaceChildren();
@@ -574,7 +583,7 @@
       elements.detail.hidden = true;
       elements.detail.replaceChildren();
       elements.status.hidden = true;
-      elements.target.textContent = 'Nothing selected';
+      renderTarget('');
       elements.counts.textContent = '';
     }
   }

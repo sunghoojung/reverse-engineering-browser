@@ -63,6 +63,18 @@ await check('one watch form per Console document, stale arming refused', async (
   ui.close();
 });
 
+// "Live" is only for a session that captures.
+await check('the state says when nothing is captured', async () => {
+  for (const [state, text] of [[{sessionMode: 'live'}, 'Live'], [{sessionMode: 'idle'}, 'Not capturing'],
+    [{sessionMode: 'live', sessionEnded: true}, 'Not capturing'], [{sessionMode: 'live', captureStopped: true}, 'Not capturing']]) {
+    const ui = mount({store: createStore(1), globals: {state}});
+    ui.open();
+    await until(() => ui.text('.debugger-status-state') === text, `${JSON.stringify(state)} reads ${text}`);
+    assert.equal(ui.sidebar.querySelector('.debugger-sidebar-status').dataset.capturing, String(text === 'Live'));
+    ui.close();
+  }
+});
+
 // 2. The stored-evidence window reads once and says so; a window without a
 // backend reads nothing.
 await check('stored window reads once, no-backend window never reads', async () => {

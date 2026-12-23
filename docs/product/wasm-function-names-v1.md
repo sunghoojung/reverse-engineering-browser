@@ -21,11 +21,12 @@ captured WebAssembly.
   and comments in one `wasm_annotation_action`.
 - **Comments** on a function or one instruction are written by agents the same
   way. The **Readable** view shows a function's comment below its title and an
-  instruction's after the line that folds it. Editing comments in the UI is not
-  in this version.
+  instruction's after the line that folds it. In the UI, `;` on a row of
+  Inspect, Graph or Readable, or **Comment**, opens the editor.
 - **Another build**: `carry_wasm_annotations` copies names and comments over the
   functions a [module diff](wasm-module-diff-v1.md) matched, never over an
-  existing one, and reports what it left behind. The UI does not offer it yet.
+  existing one, and reports what it left behind. In the UI it is **Carry
+  annotations…** in the module comparison.
 
 A name is keyed by the module's SHA-256 and the function index (imports
 included), so it follows identical bytes across sessions; other bytes at the
@@ -37,5 +38,4 @@ level, so they must never hold a captured value. The versioned contracts own
 and [the store, comments and carrying](../../protocol/wasm-annotations-v1.md).
 
 Not in this version: names in the command palette, and local variable or global
-names. Comment editing and a carry control in the UI are
-[issue #653](https://github.com/sunghoojung/reverse-engineering-browser/issues/653).
+names.

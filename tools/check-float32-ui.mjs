@@ -14,7 +14,7 @@ export async function checkFloat32Model(root) {
     {TextEncoder,TextDecoder,Uint8Array,DataView,crypto,atob,btoa,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,fetch});
   const fixture=JSON.parse(await readFile(join(root,'tools/fixtures/float32-v1.json'),'utf8')),request=fixture.request,report=fixture.result;
   const identities=await Promise.all([ui.float32ExpectedIdentity(request.input),ui.float32ExpectedIdentity(request.reference)]);
-  assert(ui.isFloat32Report(report,request,identities));assert(ui.float32Unavailable('reb:'));assert.equal(ui.float32Unavailable('http:'),'');
+  assert(ui.isFloat32Report(report,request,identities));for(const protocol of ['http:','reb:'])assert.equal(ui.float32Unavailable(protocol),'');assert.match(ui.float32Unavailable('file:'),/need a backend/);
   for(const key of Object.keys(report)){const bad=structuredClone(report);bad[key]=null;assert.equal(ui.isFloat32Report(bad,request,identities),false,key);}
   for(const side of ['input','reference'])for(const key of Object.keys(report[side])){const bad=structuredClone(report);bad[side][key]='different';assert.equal(ui.isFloat32Report(bad,request,identities),false,side+'.'+key);}
   for(const [path,value] of [[['detail','start'],1],[['detail','rows',0,'byte_offset'],4],[['detail','rows',0,'input','bits'],'<svg onload=alert(1)>'],[['detail','rows',3,'input','value'],null],[['detail','rows',4,'input','value'],5],[['comparison','all_bits_equal'],true],[['comparison','finite_pairs'],5],[['comparison','status'],'equal'],[['comparison','maximum_relative_delta'],Infinity]]) {
@@ -278,13 +278,13 @@ async function checkFloat32NativeBridge(root, backendURL=null) {
   const prefix=countTextSource+(await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'));
   for(const mode of ['offline','demo','fallback','live']) {
     const live=mode==='live';let calls=0;
-    const env={TextEncoder,TextDecoder,Uint8Array,DataView,crypto,atob,btoa,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,window:{},location:{protocol:live?'http:':'reb:'},document:{querySelector:()=>({disabled:!live})},
+    const env={TextEncoder,TextDecoder,Uint8Array,DataView,crypto,atob,btoa,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,window:{},location:{protocol:live?'http:':'reb:'},document:{querySelector:()=>({disabled:false})},
       fetch:async(path,options)=>{calls++;assert.equal(path,'/api/float32/compare');assert.deepEqual(JSON.parse(options.body),request);return fetch(backendURL+path,options);},
       fakeController:{run:async supplied=>{calls++;assert.deepEqual(JSON.parse(JSON.stringify(supplied)),request);},snapshot:()=>({pending:false,status:'ready',stale:false,report})}};
     const controller=backendURL?'createFloat32Controller()':'fakeController';
     const receipt=await runInNewContext(prefix+';const float32Panel={controller:'+controller+'};(async()=>{'+block+';return window.__rebSmokeFloat32;})()',env);
-    const serialized=JSON.parse(JSON.stringify(receipt));assertFloat32Smoke(mode,serialized);assert.equal(calls,live?1:0);
-    for(const bad of [{...serialized,module_ready:false},{...serialized,mode:live?'stored_native':'live_http'},{...serialized,run_disabled:live},{...serialized,output:live?{...serialized.output,input_bits:'00000000'}:{}}])assert.throws(()=>assertFloat32Smoke(mode,bad));
+    const serialized=JSON.parse(JSON.stringify(receipt));assertFloat32Smoke(mode,serialized);assert.equal(calls,1);
+    for(const bad of [{...serialized,module_ready:false},{...serialized,mode:live?'stored_native':'live_http'},{...serialized,run_disabled:true},{...serialized,output:{...serialized.output,input_bits:'00000000'}}])assert.throws(()=>assertFloat32Smoke(mode,bad));
   }
   if(!backendURL) {
     for(const state of [{pending:true,status:'ready',stale:false,report},{pending:false,status:'error',stale:false,report},{pending:false,status:'ready',stale:true,report}]) {
@@ -292,5 +292,5 @@ async function checkFloat32NativeBridge(root, backendURL=null) {
       await assert.rejects(runInNewContext(prefix+';const float32Panel={controller:fakeController};(async()=>{'+block+'})()',env),/did not complete/);
     }
   }
-  console.log(backendURL?'PASS native-smoke JS projection through real controller/Rust API, exact signed-zero output; stored modes remain disabled (not WebKit)':'PASS native-smoke JS/receipt mode, module, completion, stale and wrong-output controls (not native runtime)');
+  console.log(backendURL?'PASS native-smoke JS projection through real controller/Rust API, exact signed-zero output in the live and the stored window (not WebKit)':'PASS native-smoke JS/receipt mode, module, completion, stale and wrong-output controls (not native runtime)');
 }

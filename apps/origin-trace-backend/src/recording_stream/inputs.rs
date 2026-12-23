@@ -42,6 +42,7 @@ use super::{
 };
 
 mod tail;
+mod wasm;
 use tail::{Item, Prop, Then};
 pub use tail::{More, Tail};
 
@@ -100,6 +101,10 @@ pub struct Inputs {
     pub places: u64,
     /// The place of the calls that follow, 0 for no code of the page.
     pub place: u64,
+    /// The page's asynchronous Wasm call V8 last went on with (`host_read` of
+    /// kind 12), and the highest number of a module some object named.
+    pub wasm_call: u64,
+    pub wasm_named: u64,
     /// Crossings opened and not closed yet, the innermost last.
     pub open: Vec<Open>,
 }
@@ -370,6 +375,8 @@ struct Reader<'a> {
     shared: u64,
     dropped: u64,
     first_dropped: Option<u64>,
+    /// The call a `host_read` of kind 12 named.
+    wasm_call: Option<u64>,
 }
 
 impl<'a> Reader<'a> {
@@ -389,6 +396,7 @@ impl<'a> Reader<'a> {
             shared: 0,
             dropped: 0,
             first_dropped: None,
+            wasm_call: None,
         }
     }
 
@@ -683,6 +691,7 @@ impl Inputs {
         if let Some(first) = r.first_dropped {
             self.first_dropped.get_or_insert(first);
         }
+        self.wasm_call = r.wasm_call.unwrap_or(self.wasm_call);
         match &mut self.group {
             Some(group) => group.reach = group.reach.max(r.reach),
             None if r.reach > self.entities => {
@@ -745,27 +754,11 @@ impl Inputs {
             ENTITY_OTHER if flags & NO_CONTENT == 0 && flags & UNDESCRIBED == 0 => {
                 r.expect("a double", |c| c == Cell::Double)?;
             }
-            // A Wasm module or instance has no content: the two cells say
-            // which (1 a module, 2 an instance) and the number of the record
-            // of the stream that holds it.
+            // A Wasm module or instance has no content: the cells say which.
             ENTITY_OTHER
                 if flags & NO_CONTENT != 0 && flags & UNDESCRIBED == 0 && r.at < rec.count =>
             {
-                // An `int` cell holds its value in the low 56 bits.
-                let mut int = || -> Result<u64> {
-                    r.int()?;
-                    Ok(r.rec.words[r.at - 1] & ((1 << 56) - 1))
-                };
-                let (which, number) = (int()?, int()?);
-                let number = u32::try_from(number).unwrap_or(0);
-                let held = match which {
-                    1 => reg.module(number).is_some(),
-                    2 => reg.instance(number).is_some(),
-                    _ => false,
-                };
-                if !held {
-                    return Err(r.bad("a Wasm object names no record of the stream"));
-                }
+                self.wasm_object(r, reg)?;
             }
             // A regular expression: its source, its flags and `lastIndex`.
             ENTITY_REGEXP if flags & NO_CONTENT == 0 => {
@@ -1150,7 +1143,7 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
             r.raw()?;
             r.raw()?;
             // A light stream says how many functions were on the stack.
-            if r.reg.begin.is_some_and(|b| b.light) {
+            if r.reg.begin.is_some_and(|b| b.light()) {
                 r.raw()?;
             }
         }
@@ -1208,6 +1201,7 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
             r.dropped = r.dropped.saturating_add(count);
             r.first_dropped.get_or_insert(word);
         }
+        12 if r.reg.begin.is_some_and(|b| b.names_wasm()) => wasm::call_went_on(r, flags)?,
         other => return Ok(Some(other)),
     }
     Ok(None)

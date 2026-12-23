@@ -25,8 +25,8 @@ struct StreamVerdict final {
   std::uint64_t records = 0;
   // Index 1 to 4 say whether that condition holds; index 0 is unused.
   bool condition[5] = {false, true, true, true, true};
-  // The stream says it is a light one (stream_begin of version 2): it holds the
-  // outside inputs and no step.
+  // The stream says it is a light one (stream_begin of version 2 or 3): it
+  // holds the outside inputs and no step.
   bool light = false;
   // At most a few per stream, each starting with the condition it breaks.
   std::vector<std::string> failures;

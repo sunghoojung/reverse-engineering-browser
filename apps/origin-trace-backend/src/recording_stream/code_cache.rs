@@ -119,7 +119,13 @@ impl CodeCache {
         if let Some(module) = self.inner.lock().unwrap().modules.get(&info.sha256) {
             return Ok(module.clone());
         }
-        let blob = reg.blob(info.blob).unwrap();
+        // A light stream leaves out the bytes the page itself had.
+        let blob = reg.blob(info.blob).ok_or_else(|| {
+            StreamError::new(
+                Reason::Undefined,
+                format!("the bytes of module {number} are not in the stream"),
+            )
+        })?;
         let bytes = blob_bytes(src, blob, super::registry::MAX_BLOB_BYTES)?;
         let weight = bytes.len() + 64;
         let module = Arc::new(WasmModule::parse(bytes).map_err(|mut error| {

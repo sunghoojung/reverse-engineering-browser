@@ -343,9 +343,11 @@ enum LiveSessionFailureChecks {
     precondition(!optionDefaults.freshProfile && !optionDefaults.shieldsLists && optionDefaults.requestStacks && !optionDefaults.promiseStacks
       && optionDefaults.wasmDispatch && !optionDefaults.wasmEveryRecord && optionDefaults.ignoreDebuggerStatements && optionDefaults.canvasImages
       && optionDefaults.invocationDigests && optionDefaults.documentStart && !optionDefaults.browserInternal
-      && !optionDefaults.extensionTraffic && !optionDefaults.nativeDebugger && !optionDefaults.completeRecording,
+      && !optionDefaults.extensionTraffic && !optionDefaults.nativeDebugger && !optionDefaults.completeRecording
+      && !optionDefaults.lightRecording,
       "session option defaults")
-    let every = Dictionary(uniqueKeysWithValues: LiveSessionOptions.keys.map { ($0, yes as Any) })
+    // Every option but light recording, which no complete one has beside it.
+    let every = Dictionary(uniqueKeysWithValues: LiveSessionOptions.keys.map { ($0, ($0 == "light_recording" ? no : yes) as Any) })
     guard case .success(let everyOn) = LiveSessionOptions.parse(every) else { preconditionFailure("every option on") }
     precondition(everyOn.freshProfile && everyOn.promiseStacks && everyOn.browserInternal && everyOn.extensionTraffic
       && everyOn.nativeDebugger && everyOn.completeRecording, "options parse")
@@ -360,6 +362,8 @@ enum LiveSessionFailureChecks {
       ("text", every.merging(["wasm_dispatch": "true"]) { _, b in b }),
       // Complete recording keeps these, so a start that turns one off is refused.
       ("complete recording without request stacks", every.merging(["request_stacks": no]) { _, b in b }),
+      ("both recordings", every.merging(["light_recording": yes, "wasm_dispatch": no, "wasm_every_record": no]) { _, b in b }),
+      ("light recording with Wasm samples", every.merging(["light_recording": yes, "complete_recording": no]) { _, b in b }),
     ]
     for (name, value) in optionRefusals {
       guard case .failure = LiveSessionOptions.parse(value) else { preconditionFailure("options refused: \(name)") }
@@ -373,12 +377,13 @@ enum LiveSessionFailureChecks {
     allOnSaved.shieldsLists = false
     allOnSaved.nativeDebugger = false
     precondition(everyOn.stored["fresh_profile"] == nil && everyOn.stored["native_debugger"] == nil
-      && everyOn.stored["complete_recording"] == nil
+      && everyOn.stored["complete_recording"] == nil && everyOn.stored["light_recording"] == nil
       && LiveSessionOptions(stored: everyOn.stored) == allOnSaved
       && LiveSessionOptions(stored: ["fresh_profile": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["shields_lists": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["native_debugger": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["complete_recording": yes]) == optionDefaults
+      && LiveSessionOptions(stored: ["light_recording": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["wasm_dispatch": NSNumber(value: 0), "later": yes]) == optionDefaults,
       "a saved record keeps known booleans other than Fresh profile and the pausing debugger, and defaults the rest")
     let state = optionDefaults.panelState["request_stacks"] as? [String: Any]
@@ -387,10 +392,10 @@ enum LiveSessionFailureChecks {
     // Settings holds every option but the per-session ones, which an open panel
     // keeps when Settings sends new defaults, and which Settings never lists.
     let perSession = optionDefaults.panelState.filter { ($0.value as? [String: Any])?["saved"] as? Bool == false }.keys
-    let perSessionKeys = ["fresh_profile", "shields_lists", "native_debugger", "complete_recording"]
+    let perSessionKeys = ["fresh_profile", "shields_lists", "native_debugger", "light_recording", "complete_recording"]
     precondition(Set(perSession) == Set(perSessionKeys)
       && !LiveSessionOptions.savedDescriptors.contains { perSessionKeys.contains($0.key) }
-      && LiveSessionOptions.savedDescriptors.count == LiveSessionOptions.keys.count - 4, "per-session options")
+      && LiveSessionOptions.savedDescriptors.count == LiveSessionOptions.keys.count - perSessionKeys.count, "per-session options")
     // Each environment switch seeds its option, and outranks a saved choice.
     var seeded = optionDefaults
     seeded.freshProfile = true
@@ -429,6 +434,19 @@ enum LiveSessionFailureChecks {
     everyRecordStart.wasmEveryRecord = true
     precondition(everyRecordStart.afterStart(previous: optionDefaults) == everyRecordStart
       && completeStart.afterStart(previous: everyRecordStart).wasmEveryRecord, "a choice of its own is kept")
+    // A light recording start turns the samplers off and saves none of that.
+    guard case .success(let lightStart) = LiveSessionOptions.parse(every.merging(
+      ["light_recording": yes, "complete_recording": no, "wasm_dispatch": no, "wasm_every_record": no]) { _, b in b })
+    else { preconditionFailure("a light recording start") }
+    var lightLeftBehind = lightStart
+    lightLeftBehind.lightRecording = false
+    lightLeftBehind.nativeDebugger = false
+    precondition(lightStart.retried(afterStartup: false) == lightStart && lightStart.retried(afterStartup: true) == lightLeftBehind,
+      "Start Again after a session that ran drops light recording")
+    lightLeftBehind.wasmDispatch = true
+    precondition(lightStart.afterStart(previous: optionDefaults) == lightLeftBehind
+      && LiveSessionOptions.configured(["REB_LIGHT_RECORDING": "1"]) == optionDefaults,
+      "a light recording start saves no sampler it left off, and an inherited REB_LIGHT_RECORDING seeds nothing")
     // Complete recording is held the same way: an inherited REB_COMPLETE_RECORDING
     // would slow every automatic session and keep all of it with no panel on screen.
     precondition(LiveSessionOptions.configured(["REB_COMPLETE_RECORDING": "1"]) == optionDefaults
@@ -467,6 +485,12 @@ enum LiveSessionFailureChecks {
       (4095, completeOnly, ["REB_COMPLETE_RECORDING": "1", "REB_NATIVE_WASM_DISPATCH": "0",
         "REB_NATIVE_WASM_CALL_INDIRECT": "0", "REB_NATIVE_WASM_EVERY_RECORD": "0"]),
       (4095, optionDefaults, ["REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "1"]),
+      // A light one takes no samples and no inherited choice of them, which the
+      // launcher refuses beside it.
+      (4095, lightStart, ["REB_LIGHT_RECORDING": "1", "REB_COMPLETE_RECORDING": "0", "REB_NATIVE_WASM_DISPATCH": "0",
+        "REB_NATIVE_WASM_CALL_INDIRECT": "0", "REB_NATIVE_WASM_EVERY_RECORD": "0", "REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "",
+        "REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE": "", "REB_NATIVE_WASM_FUNCTION_ALLOW": "", "REB_NATIVE_WASM_FUNCTION_DENY": "",
+        "REB_NATIVE_WASM_MODULE_ALLOWLIST": "", "REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "1"]),
       // Every Wasm record needs Wasm dispatch.
       (4095, LiveSessionOptions(stored: ["wasm_every_record": yes, "wasm_dispatch": no]),
         ["REB_NATIVE_WASM_DISPATCH": "0", "REB_NATIVE_WASM_EVERY_RECORD": "0"]),

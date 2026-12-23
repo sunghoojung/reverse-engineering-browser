@@ -341,10 +341,11 @@ it.
   the browser to take a script's text, for the same bounded times. A script can
   notice slower calls into the browser, and that no `WeakRef` target is released
   and no finalization callback runs while the recording runs. It is turned on
-  for one session by `REB_LIGHT_RECORDING=1` for `make live`, or
+  for one session by **Light recording (experiment)** in the start panel's
+  Advanced options, by `REB_LIGHT_RECORDING=1` for `make live`, or by
   `light_recording` for an agent's `start_live_session` or
-  `reb-api session start`, and is never inherited there.
-  The start panel does not offer it. The title bar says **Light recording**, and
+  `reb-api session start`. The app and an agent's start never inherit it, and
+  the panel never saves it. The title bar says **Light recording**, and
   `get_session_context` reports it. A browser without the recorder or the V8
   flag refuses the start.
 - Enable sensitive capture only when the authorization for that session

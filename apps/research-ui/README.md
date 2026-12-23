@@ -1692,9 +1692,9 @@ environment variables. Each starts from its default, or from a saved choice.
 An environment variable set to `0` or `1` holds it for that app run: the panel
 shows it held (still reachable by Tab, with a note that names no variable),
 Start keeps the held value, it is never saved, and Settings names the
-variable. The pausing debugger and complete recording have no such variable:
-an inherited `REB_NATIVE_DEBUGGER` or `REB_COMPLETE_RECORDING` never turns
-either on in the app, only in `make live`.
+variable. The pausing debugger and the two recordings have no such variable:
+an inherited `REB_NATIVE_DEBUGGER`, `REB_LIGHT_RECORDING` or
+`REB_COMPLETE_RECORDING` never turns one on in the app, only in `make live`.
 
 | Option | Default | Environment variable |
 | --- | --- | --- |
@@ -1711,6 +1711,7 @@ either on in the app, only in `make live`.
 | **Browser-internal traffic** | Off | `REB_CAPTURE_BROWSER_INTERNAL` |
 | **Extension traffic** | Off | `REB_CAPTURE_EXTENSION_TRAFFIC` |
 | **Pausing debugger (experiment)** | Off | None (never read from the app's environment) |
+| **Light recording (experiment)** (Content only; arms no Wasm sampling, never beside a complete recording) | Off | None (never read from the app's environment) |
 | **Complete recording (experiment)** (Content only; turns on request stacks, and arms no Wasm sampling) | Off | None (never read from the app's environment) |
 
 A switch whose capture categories the session's mask lacks stays off, as the
@@ -1747,9 +1748,17 @@ refuses the start and the failed panel says a newer build is needed. While the
 session runs the title bar shows **Complete recording**, read from
 `/api/session/context` (`capture_options.complete_recording`, asked again up
 to four times at 2 second intervals if the read fails, and nothing shown
-before or when the session does not have it). A light recording has no row here:
-only `make live` and `reb-api` start one, an inherited `REB_LIGHT_RECORDING` never
-reaches an app session, and its title bar shows **Light recording**.
+before or when the session does not have it).
+
+**Light recording (experiment)** keeps request content and what comes into the
+page's code from outside, and none of the steps the code takes, so the page stays
+close to its own speed. A [replay](../../docs/product/replay-tool-v1.md) adds the
+steps later, and [States](#states) in the VM workspace starts one. The same rules
+hold as for complete recording: only a page the researcher owns or may test, for
+one session, Content capture only, never saved. Choosing one of the two turns the
+other off. Samples would slow the page, so **Wasm dispatch sampling** and **Every
+Wasm record** read off beside it and say why; turning it off brings their choices
+back. The title bar shows **Light recording** while the session runs.
 
 By default every app session also enables quiet mode and native Wasm
 `br_table` and `call_indirect` dispatch capture; Wasm dispatch forces

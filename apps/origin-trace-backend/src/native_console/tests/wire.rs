@@ -1,7 +1,9 @@
 //! The Console record format: answer deadlines, reply headers, and the
 //! reasons a reply status carries without copying page content.
 use super::*;
-use crate::native_console::wire::{MAGIC, ResponseHeader, VERSION, answer_deadline};
+use crate::native_console::wire::{
+    MAGIC, NEVER_BEGAN, ResponseHeader, VERSION, answer_deadline, never_began,
+};
 
 #[test]
 fn browser_work_deadline_grows_with_the_command() {
@@ -60,6 +62,41 @@ fn wire_status_reasons_preserve_native_application_text() {
     let result = header.value(b"success", "1").unwrap();
     assert!(result.get("code").is_none());
     assert!(result.get("details").is_none());
+}
+
+/// The browser and this backend must mean the same words, since they are what
+/// tells a command that never began from one that was stopped.
+#[test]
+fn a_command_that_never_began_is_known_by_the_browsers_own_words() {
+    let overlay = "browser/integration/brave/overlay/components/reverse_engineering_browser";
+    let header = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(overlay)
+        .join("common/native_console_protocol.h");
+    let header = std::fs::read_to_string(header).unwrap();
+    assert!(header.contains(&format!("kNativeConsoleNeverBegan[] = \"{NEVER_BEGAN}\";")));
+    let answer = |status: u16, text: &str| {
+        ResponseHeader {
+            status,
+            kind: 0,
+            truncated: false,
+            document_start: false,
+            stop_answered: false,
+            count: 0,
+            bytes: text.len(),
+        }
+        .value(text.as_bytes(), "1")
+        .unwrap()
+    };
+    let never = answer(7, NEVER_BEGAN);
+    assert!(never_began(&never));
+    assert_eq!(never["code"], "cancelled");
+    assert!(!never_began(&answer(
+        7,
+        "Stopped; changes are not rolled back"
+    )));
+    // A page's own value may read like it.
+    assert!(!never_began(&answer(0, NEVER_BEGAN)));
 }
 
 #[test]

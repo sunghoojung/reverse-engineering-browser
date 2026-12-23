@@ -38,8 +38,14 @@ pub(super) fn already_open(open: &Session) -> String {
 
 pub(super) fn stale_message(target: u64) -> String {
     format!(
-        "Selected document changed: document {target} was replaced or closed (navigation, reload or frame removal), which ended its authorization. Read get_native_console for current ids, then send stop and connect_live with the new document's id. Nothing was run."
+        "Selected document changed: document {target} was replaced or closed (navigation, reload or frame removal), which ended its authorization. Read get_native_console for current ids, then send stop and connect_live with the new document's id."
     )
+}
+
+/// The same for a command that was sent. Only the browser knows whether it had
+/// begun when its document went, so its own words follow.
+pub(super) fn stale_answer(target: u64, said: &str) -> String {
+    format!("{} The browser's answer: {said}.", stale_message(target))
 }
 
 pub(super) fn stale_document(session: &str, target: u64) -> Value {
@@ -49,7 +55,7 @@ pub(super) fn stale_document(session: &str, target: u64) -> Value {
         "state": "ready",
         "status": "stale_target",
         "type": "undefined",
-        "text": stale_message(target),
+        "text": format!("{} Nothing was run.", stale_message(target)),
     });
     Reason::new(Code::TargetUnavailable).annotate(&mut result);
     result

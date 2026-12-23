@@ -3716,8 +3716,9 @@ focus stays on the item it was on.
   grouped from the Wasm records' `js_invocation_id` alone, with no start,
   settle or request marks, and a note says so.
 - `br_table` samples are ticks with the selector under each; `call_indirect`
-  samples are dots. Samples outside any tracked call (no call, unknown, not
-  observed) have their own lane.
+  samples are dots with the table slot under each. A number that would reach its
+  neighbor is cut (`42…`); its tooltip and the detail line have it whole. Samples
+  outside any tracked call (no call, unknown, not observed) have their own lane.
 - The Requests lane holds requests started inside a call and, dashed, those
   started while some call was open; a chip selects that request.
 - Bounds: 64 tracks, 512 samples and 128 requests per renderer, and three rows
@@ -3756,9 +3757,10 @@ focus stays on the item it was on.
   and counts of undecoded, malformed and repeated records.
 
 Picking a sample selects its call, marks its block in the CFG and its card in
-the graph, and shows its selector histogram in Lineage. Under the CFG, the
-function a resolved `call_indirect` sample entered opens from its name; the
-call it ran in stays on the trail, and Back returns to the sample.
+the graph, and shows its selector histogram in Lineage. A `call_indirect` sample
+names its table, slot and callee in all three. Under the CFG, the function a
+resolved one entered opens from its name; the call it ran in stays on the trail,
+and Back returns to the sample.
 
 ### Graph selection
 

@@ -36,6 +36,7 @@ mod vm_analysis;
 #[cfg(all(test, unix))]
 mod vm_analysis_tests;
 mod wasm_modules;
+mod websockets;
 mod work;
 
 use crate::{
@@ -74,7 +75,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 182] = [
+const UI_ASSETS: [&str; 186] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -188,7 +189,11 @@ const UI_ASSETS: [&str; 182] = [
     "traffic_view_coverage.js",
     "network_scope.js",
     "request_tabs.js",
+    "traffic_body_view.js",
     "traffic_response.js",
+    "traffic_messages.js",
+    "traffic_message_list.js",
+    "traffic_messages.css",
     "traffic_headers.js",
     "traffic_cookies.js",
     "traffic_payload_model.js",
@@ -341,6 +346,8 @@ pub struct App {
     analyst_etag: Arc<std::sync::Mutex<Option<(crate::wasm_names::Fingerprint, String)>>>,
     events: Arc<Mutex<event_window::EventWindowCache>>,
     requests: Arc<SharedIndex>,
+    /// Searches over the messages of a WebSocket, for the next page of each.
+    socket_scans: Arc<crate::websocket::scan::Scans>,
     initiator_frames: Arc<Mutex<crate::request_stack::InitiatorFrames>>,
     observation_sites: Arc<std::sync::Mutex<crate::request_stack::ObservationSites>>,
     /// Serializes artifact lookups before they take a shared reader slot, so
@@ -445,6 +452,7 @@ impl App {
                 &options.trace_store,
                 &options.signal_store,
             ))),
+            socket_scans: Arc::default(),
             initiator_frames: Arc::default(),
             observation_sites: Arc::default(),
             invocation_sites,
@@ -655,6 +663,14 @@ impl App {
             "/api/origin-trace" => return self.origin_trace_route(q, headers).await,
             "/api/request-headers" => return self.request_headers_route(q, headers).await,
             "/api/request-cookies" => return self.request_cookies_route(q, headers).await,
+            "/api/websocket" => return self.websocket_route(q, raw_query, headers).await,
+            "/api/websocket/messages" => {
+                return self.websocket_messages_route(q, raw_query, headers).await;
+            }
+            "/api/websocket/message" => self.websocket_message_route(q).await?,
+            "/api/websocket/message/content" => {
+                return self.websocket_message_content_route(q).await;
+            }
             "/api/cookie-provenance" => return self.cookie_provenance_route(q, headers).await,
             "/api/request-signal-profile" => return self.signal_profile_route(q, headers).await,
             "/api/analysis/vm" => return self.vm_analysis_route(q, headers).await,

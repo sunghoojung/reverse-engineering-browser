@@ -311,6 +311,9 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
             "a service worker ended it, but its start slot was reused, so its outcome was not recorded"
         }
         "pending" => "no response or end yet",
+        "websocket" => {
+            "a WebSocket, which has no response body: get_websocket_messages has what it carried"
+        }
         "renderer_answered" => {
             "answered in the renderer without a URL loader (data:, blob: and other local schemes)"
         }

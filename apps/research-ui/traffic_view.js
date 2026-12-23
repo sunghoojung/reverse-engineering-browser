@@ -286,6 +286,12 @@ function trafficSizeCell(request) {
   const exact = value => `${value.toLocaleString('en-US')} ${value === 1 ? 'byte' : 'bytes'}`;
   const transfer = Number.isSafeInteger(request?.transferSize) ? request.transferSize : null;
   const resource = Number.isSafeInteger(request?.resourceSize) ? request.resourceSize : null;
+  if (request?.socket) {
+    const {sent, received} = request.socket, lost = sent.lost + received.lost;
+    const line = (name, side) => `${name}: ${countText(side.messages, 'message')}, ${exact(side.bytes)}.`;
+    return {transfer: trafficBytesLabel(received.bytes), served: false, resource: '',
+      title: [line('Received', received), line('Sent', sent), lost ? `${countText(lost, 'message')} not stored whole.` : ''].filter(Boolean).join('\n')};
+  }
   const stopped = transfer === null && Boolean(request?.failed || request?.interrupted);
   const served = request?.memoryCache ? '(memory cache)' : request?.fromServiceWorker ? '(service worker)'
     : request?.fromCache ? '(disk cache)' : null;
@@ -419,6 +425,12 @@ function trafficFailureText(request) {
 // Pending, Failed and a renderer-only row read differently; 3xx, 4xx and 5xx have their own colors.
 function trafficStatusCell(request) {
   const code = Number(request.status);
+  if (request.socket && request.shields !== 'blocked') {
+    const title = trafficSocketState(request.socket, request.shields);
+    if (request.socket.state === 'refused') return {text: 'Blocked', className: 'status-error', title};
+    if (!request.failed) return {text: String(request.status === 'pending' ? 'Pending' : request.status), className: 'status-neutral', title};
+    return {text: 'Failed', className: 'status-error', title};
+  }
   if (request.shields === 'blocked') {
     return {text: 'Blocked', className: 'status-error', title: 'Blocked by Shields. The request never reached the server.'};
   }
@@ -564,6 +576,9 @@ function renderTrafficDetails(container, request, notice = '', targetView = null
       ? 'Blink decoded this data: URL or MHTML archive resource in the renderer and made no request, so no headers, request body or response body exist for it.'
       : 'Blink answered this load from a resource it already held (the memory cache) and made no request, so no headers, request body or response body exist for it.'}${
         request.hostOnly ? ' Its URL path and query are recorded only in content capture sessions.' : ''}`
+      : request.socket ? request.hostOnly
+      ? 'Native capture recorded method, host, status and timing, and the size and time of each message (Messages tab). URL path, query, headers and what the messages said are recorded only in content capture sessions.'
+      : 'Native capture recorded method, URL, status and timing. The Headers tab shows the handshake, the Messages tab what was sent and received.'
       : `${request.hostOnly
       ? 'Native capture recorded method, host, status and lifecycle timing. URL path, query, headers and body bytes are recorded only in content capture sessions.'
       : 'Native capture recorded method, URL path and query, status and lifecycle timing; the Headers tab shows retained headers.'} The request body is on the Payload tab. Response bodies are on the Response tab.`}${request.targetMalformed ? ' The URL target record is malformed and was not interpreted.' : ''}${request.urlTruncated && !fullTarget ? ' Request URL truncated.' : ''}${request.documentUrlTruncated ? ' Document URL truncated.' : ''}${request.methodTruncated ? ' Method truncated.' : ''}`];

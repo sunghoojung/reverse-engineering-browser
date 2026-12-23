@@ -29,11 +29,12 @@
       // request stopped after its response began ends with both lengths zero
       // whatever had arrived: nothing then says what the network carried, and
       // only the response's body record how much was decoded. An answer Shields
-      // made itself is no such response. The request index's `sizes` is the
-      // same rule (tools/check-request-index.mjs).
+      // made itself is no such response, and a WebSocket's end names what it
+      // received however it ended. The request index's `sizes` is the same
+      // rule (tools/check-request-index.mjs).
       function requestSizes(row) {
         const {transferSize, resourceSize, responseBody: body} = row;
-        if (!(row.failed || row.interrupted) || !row.responseStarted || row.shields || transferSize !== 0 || resourceSize !== 0) {
+        if (!(row.failed || row.interrupted) || !row.responseStarted || row.shields || row.type === 'socket' || transferSize !== 0 || resourceSize !== 0) {
           return {transferSize, resourceSize};
         }
         // A refused body of no length may not have been counted. A cache or a
@@ -229,10 +230,21 @@
         return {1: 'img', 2: 'css', 3: 'js', 4: 'font', 10: 'media', 11: 'media'}[resourceType] ?? 'other';
       }
 
+      // A WebSocket (protocol/native-websocket-v1.md): the browser's start names
+      // its loader kind, and one the page's own security refused has only the
+      // renderer's records, whose scheme says it. The request index's fold.rs
+      // is the same rule.
+      function webSocketRow(event, previous) {
+        if (event.type === 'request_started') return event.loader_kind === 12;
+        return ['request_initiated', 'request_failed'].includes(event.type) && event.initiator_process_id === 0 &&
+          [3, 4].includes(event.scheme_class) && !previous?.events.some(item => item.type === 'request_started');
+      }
+
       function resourceTypeFilter(event, previous, payload, response) {
         if (event.type === 'memory_cache_reuse') {
           return memoryCacheTypeFilter(decodeMemoryCacheReuse(event)?.resourceType);
         }
+        if (previous?.type === 'socket' || webSocketRow(event, previous)) return 'socket';
         if (/^application\/wasm(?:;|$)/i.test(payload)) return 'wasm';
         if (event.protocol_version >= 2 && event.type === 'request_started') {
           return resourceTypeFilters.get(event.resource_type) ?? 'other';

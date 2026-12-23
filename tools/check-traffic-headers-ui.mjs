@@ -125,6 +125,21 @@ await settle();
 assert.equal(renders, before, 'an unchanged view does not reread or rerender');
 assert.equal(panel.querySelector('pre')?.textContent, 'Location: /final\r\nSet-Cookie: a=b\r\n', 'Raw survives a refresh');
 
+// A request sent twice, as for a sign-in or a WebSocket on a connection that was
+// closed meanwhile, shows both: the last as the request, the one before as earlier.
+{
+  const twice = {id: 'twice', origin: 'live', type: 'socket', method: 'GET', path: 'wss://echo.test/', status: 101, hostOnly: false, headerBlocks: [
+    block('request', 'browser', 'Upgrade: websocket\r\n', {hop: 4}),
+    block('request', 'network', 'x-try: 1\r\n', {hop: 4}), block('response', 'network', 'x-ask: 1\r\n', {hop: 4, statusCode: 401}),
+    block('request', 'network', 'x-try: 2\r\n', {hop: 4}), block('response', 'network', 'x-done: 1\r\n', {hop: 4, statusCode: 101})]};
+  const both = document.createElement('div'), draw = () => api.renderTrafficHeaders(both, twice, draw);
+  draw();
+  await settle();
+  assert.deepEqual([...both.querySelectorAll('details')].slice(1).map(section => [section.querySelector('summary').firstChild.textContent,
+    section.querySelector('.traffic-header-row').textContent]), [['Response headers (101)', 'x-done1Copy'], ['Earlier response headers (401)', 'x-ask1Copy'],
+    ['Request headers', 'x-try2Copy'], ['Earlier request headers', 'x-try1Copy']]);
+}
+
 // A hop without the headers the network sent says why, from the row's
 // browser records ("Missing final blocks"); renderer records do not count.
 {

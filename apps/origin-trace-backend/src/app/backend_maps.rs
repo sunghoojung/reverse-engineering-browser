@@ -200,6 +200,7 @@ impl Job {
                 credentials: request_headers::Credentials::Returned,
                 page: None,
                 source_bodies: false,
+                messages: false,
             },
             |row, entries| {
                 map.add_row(row, entries);

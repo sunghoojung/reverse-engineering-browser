@@ -36,10 +36,10 @@ call the level does not list is refused with the level that does.
 
 | Level | Recipes |
 | --- | --- |
-| Read only | 1 to 12, 23, 28 to 31, 36, and reading names in 26 |
+| Read only | 1 to 12, 23, 28 to 31, 36, 38, and reading names in 26 |
 | Ask for actions, or Auto-approve (the same tools) | 13, 18 to 20, 25, saving names in 26 |
 | Full access, or `--allow-effects --allow-session-start` | 14 to 17 and 32 to 35, which act on a session the agent started |
-| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, and the handler source in 36; 27 needs `--allow-effects` too |
+| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, the handler source in 36, and the text of messages and scripts in 38; 27 needs `--allow-effects` too |
 
 24 is about Full access itself, and 37 gives each agent its own level.
 
@@ -1374,6 +1374,40 @@ python3 tools/vmre.py handlers --endpoint-file FILE --permission full
 python3 tools/vmre.py program  --endpoint-file FILE --permission full
 ```
 
+## 38. Read what a page said over a WebSocket
+
+From the connection to the script line that opened it, the messages, and the
+code that reads them:
+
+```text
+get_requests {"type": "socket", "wait_ms": 10000}
+get_websocket {"session_id": "<requests[0].root.session_id>", "request_id": "<requests[0].root.request_id>"}
+get_request_stack {"process_id": "<requests[0].root.process_id>", "request_id": "<requests[0].root.request_id>"}
+get_websocket_messages {"session_id": "<requests[0].root.session_id>", "request_id": "<requests[0].root.request_id>", "limit": 50}
+get_websocket_messages {"session_id": "<requests[0].root.session_id>", "request_id": "<requests[0].root.request_id>", "direction": "received", "min_size": 1}
+get_websocket_message {"session_id": "<requests[0].root.session_id>", "request_id": "<requests[0].root.request_id>", "direction": "received", "number": 0}
+search_artifact_text {"q": "onmessage|[\"']message[\"']", "regex": true, "kind": "javascript"}
+```
+
+Good: `request.socket` says how the connection stands: `state`, `closer`, `code`,
+and for `sent` and `received` the number of messages, their bytes and how many
+were `lost`. `messages` are both directions in the order they passed the
+browser. A message is named by its `direction` and `number`, both stay the same
+in every read. An item with `not_stored` stands for messages whose part of the
+log is missing and says why.
+
+`connections.recorded` false means the browser of this session did not look for
+WebSockets, so no row says nothing about the page. A connection that is still
+open is read while the page runs, a few seconds behind; call again with the last
+`next_offset`, or the same `offset`, for what came since.
+
+Sizes, times and directions read at every level. What a message held, its text
+search (`q`) and close reasons need Full access; `get_websocket_message` and
+`search_artifact_text` are listed only there. To find the code that parses a
+message, search the scripts for a field name you saw in one, then lay the script
+out with `get_source_format` around that line. The frame of `get_request_stack`
+is where the connection was opened, and the handler is usually set beside it.
+
 ## Response shapes at a glance
 
 | Tool | Look at |
@@ -1381,6 +1415,8 @@ python3 tools/vmre.py program  --endpoint-file FILE --permission full
 | `get_session_summary` | `checks`, `events.by_type`, `events.frames`, `artifacts.items` |
 | `get_events` | `events`, `named_gaps`, `query` |
 | `get_requests` | `incomplete`, `index.complete`, `index.wait`, `matching`, `requests` |
+| `get_websocket` | `request.socket` (`state`, `closer`, `code`, `sent`, `received`), `connection.ending`, `connection.log.missing`, `recorder` |
+| `get_websocket_messages` | `messages` (`direction`, `number`, `opcode`, `length`, `preview`, `not_stored`), `total`, `matching`, `search.complete`, `next_offset` |
 | `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`, `checked`), `dialog`, `next_offset`, `truncated`, `text_nodes_withheld` |
 | `browser_action` | `ok`, `confirmed`, `unconfirmed`, `dialog`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |

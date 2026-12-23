@@ -15,12 +15,14 @@
 /// what says whether an armed JavaScript dispatch site stayed quiet, and the
 /// seventeenth the byte range of every line it leaves out, as the second
 /// layouts of the other two do. The eighteenth keeps the Wasm executions the
-/// sample windows refused.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/18";
+/// sample windows refused, the nineteenth the WebSocket connections and the
+/// segments of their logs.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/20";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
 
-pub(crate) const EVENT_SCHEMA: &str = "
+pub(crate) const EVENT_SCHEMA: &str = concat!(
+    "
     CREATE TABLE IF NOT EXISTS events(start INTEGER PRIMARY KEY, end INTEGER NOT NULL,
         session INTEGER NOT NULL, process INTEGER NOT NULL, sequence INTEGER NOT NULL,
         request INTEGER NOT NULL, kind INTEGER NOT NULL);
@@ -163,7 +165,10 @@ pub(crate) const EVENT_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS workers(process INTEGER NOT NULL, context INTEGER NOT NULL,
         session INTEGER NOT NULL, kind INTEGER NOT NULL, requests INTEGER NOT NULL,
         last_sequence INTEGER NOT NULL, last_start INTEGER NOT NULL,
-        PRIMARY KEY(process, context)) WITHOUT ROWID;";
+        PRIMARY KEY(process, context)) WITHOUT ROWID;
+",
+    include_str!("../websocket/schema.sql")
+);
 pub(super) const EDGE_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS edges(start INTEGER PRIMARY KEY, end INTEGER NOT NULL,
         session INTEGER NOT NULL, process INTEGER NOT NULL, sequence INTEGER NOT NULL);

@@ -56,6 +56,7 @@ extension LocalContentHandler {
         "javascript", "wasm", "source_map", "response_body", "canvas_data_url", "request_body",
         "request_target",
         "request_headers", "response_headers", "cookie_list", "stack", "wasm_error",
+        "websocket_messages",
       ]).contains(kind),
       let url = artifact["url"] as? String,
       !url.isEmpty,
@@ -68,11 +69,13 @@ extension LocalContentHandler {
       let sha256 = artifact["sha256"] as? String,
       sha256.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil,
       let sensitive = artifact["sensitive"] as? Bool,
-      sensitive
-        == [
-          "response_body", "canvas_data_url", "request_body", "request_target", "request_headers",
-          "response_headers", "cookie_list",
-        ].contains(kind),
+      // A WebSocket log is sensitive only when it holds what the messages said.
+      kind == "websocket_messages"
+        || sensitive
+          == [
+            "response_body", "canvas_data_url", "request_body", "request_target", "request_headers",
+            "response_headers", "cookie_list",
+          ].contains(kind),
       artifact["content_path"] as? String == "blobs/\(sha256).bin"
     else {
       return false
@@ -97,7 +100,9 @@ extension LocalContentHandler {
     let networkRequest = [
       "request_body", "request_target", "request_headers", "response_headers", "cookie_list",
     ].contains(kind)
-    guard hasExecutionContext == hasCaptureOrigin, hasCaptureOrigin || !networkRequest else {
+    guard hasExecutionContext == hasCaptureOrigin,
+      hasCaptureOrigin || !(networkRequest || kind == "websocket_messages")
+    else {
       return false
     }
     if hasExecutionContext {
@@ -112,9 +117,13 @@ extension LocalContentHandler {
           "canvas_to_data_url", "network_request", "request_stack", "stack_script",
           "compiled_script", "webassembly_streaming", "webassembly_embedder_compile",
           "webassembly_imported", "webassembly_deserialized", "webassembly_validate",
+          "websocket",
         ]).contains(captureOrigin),
         networkRequest == (captureOrigin == "network_request"),
         (kind == "stack") == (captureOrigin == "request_stack"),
+        (kind == "websocket_messages") == (captureOrigin == "websocket"),
+        captureOrigin != "websocket"
+          || (executionContextID == "0" && artifact["creator_event_id"] as? String != "0"),
         captureOrigin != "stack_script" || (kind == "javascript" && executionContextID != "0"),
         captureOrigin != "network_request"
           || (executionContextID == "0" && artifact["creator_event_id"] as? String != "0"),

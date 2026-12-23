@@ -128,6 +128,27 @@ def _armable(session: Session) -> list[tuple[str, int]]:
             if (one.get("js_dispatch_arming") or {}).get("sites")]
 
 
+def _sockets(session: Session, options: Options) -> None:
+    """What the page said over WebSockets, which no request body has."""
+    rows, looked = session.sockets()
+    if not rows:
+        print("no WebSocket" if looked else "WebSockets: not read" if looked is None else "WebSockets: this browser did not record them")
+        return
+    print(f"{len(rows)} WebSockets")
+    for row in _shown(rows, options, "WebSockets"):
+        one, request = row["socket"], row["root"]["request_id"]
+        counts = f"{one['sent']['messages']} sent, {one['received']['messages']} received" if one else "messages not known"
+        print(f"  {row['path'] or '(path not recorded)'}  {one['state'].replace('_', ' ') if one else 'not recorded'}: "
+              f"{counts}; request {request}\n    from: {_stack(session, row)[0]}")
+        for message in session.messages(row, 4)[0]:
+            if message.get("not_stored"):
+                print(f"    messages that are not stored: {message['missing']}")
+                continue
+            text = (message.get("preview") or {}).get("text")
+            text = text[:120] if isinstance(text, str) else "(not kept, or not shown at this level)"
+            print(f"    {message['direction']} {message['number']}, {message['length']} bytes: {text}")
+
+
 def _built_with(session: Session, artifact: str) -> None:
     """What made a module, and what its own names begin with, which often says which interpreter it is."""
     about = session.read("what built the module", "get_wasm_identification", artifact_id=artifact, row_limit=1)
@@ -163,6 +184,7 @@ def scan(session: Session, options: Options) -> None:
         if text is None:
             break
         print("  body:", text + (f" ... ({body['byte_size']} bytes)" if body["byte_size"] > 240 else ""))
+    _sockets(session, options)
     found = machine.sites(session)
     if found:
         print("interpreters, likeliest first\n  a count covers every program that ran through the function, not one program")

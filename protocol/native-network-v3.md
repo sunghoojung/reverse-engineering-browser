@@ -1269,6 +1269,7 @@ this order:
 
 | Case | The request |
 | --- | --- |
+| `websocket` | Is a [WebSocket](native-websocket-v1.md), which has no response body whatever its state: its messages are in its log |
 | `source_artifact` | A script or Wasm response: kinds 1 and 2 are its body |
 | `no_record` | Has a response but no body record: a metadata session, a body still arriving, or a record outside what was read |
 | `memory_cache` | Is a `memory_cache_reuse`: Blink answered from a resource it held and made no request |

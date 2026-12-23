@@ -16,6 +16,7 @@
 //! for that reason alone.
 use crate::count_text::plural;
 use crate::event_index::{Ends, ReportedStream, Totals};
+use crate::websocket::{records::Recorder, store::Loss};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -179,6 +180,15 @@ pub struct Unattributed {
     pub lists: u64,
 }
 
+/// What the browser said of the WebSocket connections it records, and what
+/// their stored messages miss (protocol/native-websocket-v1.md).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Connections {
+    /// None when no `websocket_recorder` record is stored: nothing looked.
+    pub(crate) recorder: Option<Recorder>,
+    pub(crate) loss: Loss,
+}
+
 /// Everything the verdict reads. The index parts come from the event index at
 /// one position, the files from the session folder.
 pub struct Inputs<'a> {
@@ -197,6 +207,7 @@ pub struct Inputs<'a> {
     /// could not be compared (the index is behind, or the manifest was not read
     /// to its end or is damaged).
     pub names: Option<&'a ArtifactNames>,
+    pub connections: Connections,
     /// `artifact_capture_failed` reasons the capture leaves out on purpose,
     /// and those that are failures.
     pub left_out: &'a [(String, u64)],
@@ -225,6 +236,57 @@ fn listed(items: Vec<Value>) -> (Value, u64) {
 /// A count that may exceed 64 bits, as the contract writes one.
 fn wide(count: u128) -> String {
     count.to_string()
+}
+
+/// A session that holds no WebSocket says whether anything looked for one, and
+/// a connection whose messages are not all stored how many are not.
+fn connections(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
+    if !inputs.index.present || inputs.index.behind() {
+        return;
+    }
+    let Connections { recorder, loss } = inputs.connections;
+    let not_recorded = match recorder {
+        None => Some((
+            "This browser did not record or count WebSocket, WebTransport and WebRTC connections, so the session cannot say whether there were any. This is a named exclusion, not a loss.",
+            "WebSocket, WebTransport and WebRTC connections",
+        )),
+        Some(recorder) if !recorder.others => Some((
+            "This browser recorded WebSocket connections but did not count WebTransport and WebRTC connections, so the session cannot say whether there were any. This is a named exclusion, not a loss.",
+            "WebTransport and WebRTC connections",
+        )),
+        Some(_) => None,
+    };
+    if let Some((message, kind)) = not_recorded {
+        causes.push(
+            Cause::new("connections_not_recorded", Certainty::Exclusion, message)
+                .with("kind", json!(kind)),
+        );
+    }
+    if loss.total() > 0 {
+        causes.push(
+            Cause::new(
+                "websocket_messages_lost",
+                Certainty::Loss,
+                format!(
+                    "{} not stored whole ({} sent, {} received). {} The reads of a connection name each place where messages are missing.",
+                    plural(loss.total(), "WebSocket message is", "WebSocket messages are"),
+                    loss.messages[0],
+                    loss.messages[1],
+                    match loss.segments {
+                        0 => "The segments of the logs are all there.".to_owned(),
+                        segments => format!(
+                            "{} not there.",
+                            plural(segments, "segment of the logs is", "segments of the logs are")
+                        ),
+                    }
+                ),
+            )
+            .count(loss.total())
+            .with("sent", json!(text(loss.messages[0])))
+            .with("received", json!(text(loss.messages[1])))
+            .with("segments", json!(text(loss.segments))),
+        );
+    }
 }
 
 fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
@@ -493,6 +555,7 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
     };
     derived_stores::assess(inputs, broker.ending, &mut causes);
     exclusions(inputs, &mut causes);
+    connections(inputs, &mut causes);
     broker::configuration(inputs, &mut causes);
     if !inputs.index.present && !causes.iter().any(|cause| cause.code == "store_missing") {
         causes.push(no_event_store());

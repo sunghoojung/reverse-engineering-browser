@@ -533,6 +533,7 @@ impl App {
                         credentials,
                         page,
                         source_bodies: true,
+                        messages: true,
                     },
                 );
             },

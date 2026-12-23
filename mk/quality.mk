@@ -209,6 +209,7 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-wasm-diff-ui.mjs
 	node tools/check-traffic-payload-ui.mjs
 	node tools/check-traffic-response-ui.mjs
+	node tools/check-traffic-messages-ui.mjs
 	node tools/check-wasm-readable-ui.mjs
 	node tools/check-traffic-headers-ui.mjs
 	node tools/check-traffic-cookies-ui.mjs

@@ -59,6 +59,15 @@
         return !['image', 'audio', 'video', 'multipart', 'message'].includes(kind);
       }
 
+      // Whether a navigation put a page in its tab, as `main_frame` of the
+      // request index's view.rs. An answer without a page (204, 205) and a
+      // navigation stopped (net::ERR_ABORTED) before any answer leave the tab on
+      // the page it was on, as a download does.
+      function shownPage(row) {
+        const code = row.workerAnswer?.code > 0 ? row.workerAnswer.code : row.code;
+        return code !== 204 && code !== 205 && (code !== 0 || row.errorCode !== -3) && !savedType(row.mimeType);
+      }
+
       function attachRequestDetails(requests, events, browserRequestKeys) {
         const byId = new Map(requests.map(request => [request.id, request]));
         for (const event of events) {
@@ -432,7 +441,7 @@
         for (const row of rows) {
           row.watch = requestWatchMatch(row.details);
           Object.assign(row, requestSizes(row));
-          row.mainFrame = row.mainFrame && !savedType(row.mimeType);
+          row.mainFrame = row.mainFrame && shownPage(row);
         }
         // A walked initiator stack tells script starts from parser starts (protocol/native-network-v3.md).
         for (const row of rows) {

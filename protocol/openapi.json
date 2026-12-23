@@ -26662,7 +26662,7 @@
           },
           "main_frame": {
             "type": "boolean",
-            "description": "A request_started record names a top-level document, and the request was not a download: neither started as one nor answered with a MIME type the browser saves to disk. A page type sent with Content-Disposition: attachment is not told apart."
+            "description": "A request_started record names a top-level document, and its tab showed it: it was not answered with status 204 or 205, not stopped before any answer, and not a download, so neither started as one nor answered with a MIME type the browser saves to disk. A page type sent with Content-Disposition: attachment is not told apart."
           },
           "browser_internal": {
             "type": "boolean",

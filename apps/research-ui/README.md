@@ -3096,10 +3096,11 @@ valid workspace and never remove detection findings.
 Traffic is grouped by browser tab with an All tabs scope and a domain
 selector. Each chip is named by its tab's newest main-frame page (the index's
 `page` for each tab): its host, or, where tabs share a host, the page's last
-path segment, then its whole path, then the tab ID beside it. A download leaves
-its tab on the page it was on, so it does not name the tab; a page type saved
-only for its `Content-Disposition` still does, because the index does not read
-header artifacts. A worker
+path segment, then its whole path, then the tab ID beside it. A navigation that
+leaves its tab on the page it was on does not name the tab: a download, an
+answer without a page (204 or 205), or one stopped before any answer. A page
+type saved only for its `Content-Disposition` still names it, because the index
+does not read header artifacts. A worker
 request linked to several tabs (`request_tabs.js`, from `tab_set` and
 `request_tab_link`) appears in each with a marker such as "Service worker · 2
 tabs", or "Service worker · installed from 1 tab" for a version that has had

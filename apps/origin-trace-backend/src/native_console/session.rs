@@ -302,17 +302,26 @@ impl Session {
             let parsed = ResponseHeader::parse(&response, id, operation)?;
             let payload = read_moving(&mut self.output, parsed.bytes).await?;
             let mut value = parsed.value(&payload, &self.id)?;
-            if parsed.kind == 11 { value["request_id"] = json!(id.to_string()); }
+            if parsed.kind == 11 {
+                value["request_id"] = json!(id.to_string());
+            }
             Ok(Some(value))
-        }.await
-          .map_err(|mut e: Error| {
-              if e.status == 500 { e.message = BROWSER_LOST.to_owned(); }
-              if e.reason.code != Code::CommandOutcomeUnknown {
-                  let cause = if e.reason.code == Code::ProtocolError { Cause::InvalidReply } else { Cause::TransportFailure };
-                  e = e.with_reason(Reason::uncertain(cause));
-              }
-              e
-          })?;
+        }
+        .await
+        .map_err(|mut e: Error| {
+            if e.status == 500 {
+                e.message = BROWSER_LOST.to_owned();
+            }
+            if e.reason.code != Code::CommandOutcomeUnknown {
+                let cause = if e.reason.code == Code::ProtocolError {
+                    Cause::InvalidReply
+                } else {
+                    Cause::TransportFailure
+                };
+                e = e.with_reason(Reason::uncertain(cause));
+            }
+            e
+        })?;
         self.poisoned = false;
         let Some(result) = result else {
             self.late = Some(Late {

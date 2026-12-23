@@ -1038,6 +1038,12 @@ what the browser put on it before is recorded, such as the `data` of an `ImageDa
 and so is that an array was frozen, such as `navigator.languages`.
 `test-reb-host-inputs` holds both. The patch needs no Chromium change and applies on top of `0045`.
 
+V8 patch `0048` lets `reb-replay`
+[follow a dispatcher](../../../docs/product/replay-tool-v1.md#following-a-dispatcher):
+it reads everything the dispatcher reaches at every pause and writes what changed to
+`states.bin`. It changes `src/reb-replay/` and its test file alone, so the V8 of a
+browser stays the same. It applies on top of `0047`.
+
 V8 patch `0050` corrects the recorder where a real browser found it wrong. V8 asks the
 browser whether an object may be accessed (`host_callback` kind 16) also in places
 where nothing may be allocated on its heap: it looks for the name of an object's

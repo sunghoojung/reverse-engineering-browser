@@ -602,7 +602,7 @@ exec /bin/sleep "$@"
   const recorder = role => `#!/bin/sh\nprintf '%s\\n' ${quote(role)} >> ${quote(receipts)}\nexit 3\n`;
   const helpers = {};
   for (const [variable, role] of [['REB_BROKER_BINARY','broker'], ['REB_ARTIFACT_RECEIVER_BINARY','receiver'],
-    ['REB_HEAP_SNAPSHOT_BINARY','heap-snapshot'], ['REB_DECODER_BINARY','decoder'],
+    ['REB_DECODER_BINARY','decoder'],
     ['REB_RECORDER_BINARY','recorder'], ['REB_RECORDING_VERIFY_BINARY','recording-verify'],
     ['REB_ORIGIN_TRACE_BACKEND','backend'], ['REB_VM_ANALYZER','analyzer']]) {
     helpers[variable] = join(bin, role);

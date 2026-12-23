@@ -55,7 +55,7 @@ checked with made-up answers (`tools/check-first-real-recording.py`, in
 `make check`).
 
 ```sh
-make broker artifact-receiver recorder recording-verify heap-snapshot decoder origin-trace-backend
+make broker artifact-receiver recorder recording-verify decoder origin-trace-backend
 python3 tools/first-real-recording.py --brave-binary "$REB_BRAVE_BINARY"
 ```
 
@@ -362,7 +362,7 @@ above, then record and replay the one page:
 
 ```sh
 cd "$REPO"
-make broker artifact-receiver recorder recording-verify heap-snapshot decoder origin-trace-backend
+make broker artifact-receiver recorder recording-verify decoder origin-trace-backend
 python3 tools/first-real-recording.py --brave-binary "$REB_BRAVE_BINARY" --case wasm-vm \
   --replay-program "$SIDE/src/out/Replay/reb-replay" \
   --replay-global "$HOME/reb-shape/bare.json"

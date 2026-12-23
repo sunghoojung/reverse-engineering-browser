@@ -489,7 +489,6 @@ final class LiveSessionCoordinator {
       macOSURL.appendingPathComponent("OriginTraceArtifactReceiver"),
       macOSURL.appendingPathComponent("OriginTraceRecorder"),
       macOSURL.appendingPathComponent("OriginTraceRecordingVerify"),
-      macOSURL.appendingPathComponent("OriginTraceHeapSnapshot"),
       macOSURL.appendingPathComponent("OriginTraceDecoder"),
       macOSURL.appendingPathComponent("OriginTraceDeobfuscator"),
     ]
@@ -604,10 +603,6 @@ final class LiveSessionCoordinator {
     environment["REB_RECORDING_VERIFY_BINARY"] =
       macOSURL.appendingPathComponent(
         "OriginTraceRecordingVerify"
-      ).path
-    environment["REB_HEAP_SNAPSHOT_BINARY"] =
-      macOSURL.appendingPathComponent(
-        "OriginTraceHeapSnapshot"
       ).path
     environment["REB_DECODER_BINARY"] =
       macOSURL.appendingPathComponent(

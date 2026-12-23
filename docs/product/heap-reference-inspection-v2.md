@@ -1,7 +1,9 @@
 # Heap Reference Inspection v2
 
 > **Retired.** The Memory screen and its heap snapshots were removed with
-> authored CDP execution in `2a52287`. Origin Trace takes no heap snapshot.
+> authored CDP execution in `2a52287`. Origin Trace takes no heap snapshot, and
+> the helper that searched them, `reb-heap-snapshot`, is no longer built or
+> shipped.
 > This page is kept as a historical record.
 
 ## Purpose

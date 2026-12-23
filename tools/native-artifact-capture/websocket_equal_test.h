@@ -435,7 +435,7 @@ void EqualAtRandom(const std::uint32_t seeds) {
 // Who closed is whose close went out first, and the log has both in the order
 // the browser saw them.
 void RelayWhoClosed() {
-  struct Case {
+  struct Ended {
     std::string name;
     std::vector<SocketPlay::Act> acts;
     std::uint8_t closer;
@@ -450,7 +450,7 @@ void RelayWhoClosed() {
     return ServerSaysAll(std::vector<std::size_t>(count, 20'000));
   };
   constexpr std::uint8_t kPageClose = 3, kServerClose = 4, kDropped = 5;
-  const std::vector<Case> cases{
+  const std::vector<Ended> cases{
       {"the page closes", {{0, Reads(0)}, {0, says(6)}, {400, closes}}, 1, {kPageClose, kDropped}},
       {"the server closes, then the page",
        {{0, Reads(0)}, {0, says(6)}, {100, server}, {400, closes}},
@@ -470,7 +470,7 @@ void RelayWhoClosed() {
        2,
        {kPageClose, kServerClose, kDropped}},
   };
-  for (const Case& one : cases) {
+  for (const Ended& one : cases) {
     const SocketPlayed recorded = PlaysTheSame({.name = one.name, .acts = one.acts});
     StopRelay();
     const auto read = ReadSocket(recorded.socket->record);

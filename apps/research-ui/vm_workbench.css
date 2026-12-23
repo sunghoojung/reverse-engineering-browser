@@ -399,11 +399,10 @@
 #screen-vm .vm-list { min-height: 0; overflow: auto; align-content: start; grid-auto-rows: max-content; }
 .vm-list-rows { min-width: 0; display: grid; align-content: start; grid-auto-rows: max-content; }
 /* While the weak findings are folded, their line stays in view under the strong
-   ones, however long those run. Open, it heads its rows in the one scroller. */
+   ones, however long those run: fitVmFindings gives these the height of the whole
+   rows that fit above it. Open, the line heads its rows in the one scroller. */
 @media (min-width: 900.02px) and (min-height: 650.02px) {
-  #screen-vm .vm-list[data-weak="folded"] { display: flex; flex-direction: column; overflow: hidden; }
-  #screen-vm .vm-list[data-weak="folded"] > .vm-list-rows { min-height: 0; overflow: auto; }
-  #screen-vm .vm-list[data-weak="folded"] > .vm-weak-toggle { flex: none; }
+  #screen-vm .vm-list[data-weak="folded"] > .vm-list-rows { overflow: auto; }
 }
 #screen-vm .vm-weak-toggle { position: relative; display: grid; gap: 2px; align-content: center; width: 100%; min-width: 0; padding: 6px 8px 6px 28px; border: 0; border-top: 1px solid var(--line-soft); border-radius: 0; background: var(--panel); text-align: left; cursor: pointer; }
 #screen-vm .vm-weak-toggle:hover { background: var(--panel-3); }

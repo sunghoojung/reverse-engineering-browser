@@ -310,7 +310,8 @@ async function checkPaletteProviders(root) {
     sourceHexArtifact: source => source.kind === 'wasm',
     openSourceSearch: query => calls.push(['openSourceSearch', query]),
     vmRuntimeSamples: () => ({text: ''}), vmOpcodeWorkspaceForFinding: () => null,
-    renderVmLab: () => calls.push(['renderVmLab', context.state.selectedVmFindingId])
+    renderVmLab: () => calls.push(['renderVmLab', context.state.selectedVmFindingId]),
+    revealVmFindingRow: row => calls.push(['row revealed', row?.dataset.findingId ?? null])
   };
   runInNewContext(`${countTextSource}\n${vmFindingText}\n${traffic}\n${requestRoot}\n${navigation}\n${block}\n;investigationNavigation = {record: () => calls.push(['record'])};`, context);
   context.calls = calls;
@@ -401,7 +402,7 @@ async function checkPaletteProviders(root) {
   assert.equal(found[1].detail, 'Weak · score 55 · artifact 302 · finding analysis:abc:artifact:302 · investigation 4 · javascript · vm-candidate');
   vmRows.push({dataset: {findingId: '7'}, focus() { calls.push(['row focus', '7']); }});
   calls.length = 0; found[0].run();
-  assert.deepEqual(plain(calls.slice(0, 3)), [['showScreen', 'vm'], ['click', 'vm-show-findings'], ['renderVmLab', '7']]);
+  assert.deepEqual(plain(calls.slice(0, 5)), [['showScreen', 'vm'], ['click', 'vm-show-findings'], ['renderVmLab', '7'], ['row focus', '7'], ['row revealed', '7']]);
   calls.find(call => call[0] === 'frame')[1]();
   assert.deepEqual(calls.at(-1), ['row focus', '7'], 'The chosen finding keeps focus');
   calls.length = 0; found[1].run();

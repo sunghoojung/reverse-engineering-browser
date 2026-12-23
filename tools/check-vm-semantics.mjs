@@ -274,9 +274,10 @@ const vmFindingDocument={activeElement:null};
 class FindingElement {
  constructor(tag){this.tagName=tag;this.children=[];this.events={};this.attributes={};this.dataset={};this.style={};this.text='';this.scrollTop=0;this.hidden=false;this.replacements=0;this.className='';this.classList={contains:name=>this.className.split(' ').includes(name)};}
  set textContent(value){this.text=String(value);this.children=[];}get textContent(){return this.text+this.children.map(child=>child.textContent).join('');}
- append(...nodes){this.children.push(...nodes);}
+ append(...nodes){for(const node of nodes)node.parentElement=this;this.children.push(...nodes);}
  contains(node){return this===node||this.children.some(child=>child.contains(node));}
- replaceChildren(...nodes){if(this.contains(vmFindingDocument.activeElement))vmFindingDocument.activeElement=null;this.children=nodes;this.text='';this.replacements++;}
+ replaceChildren(...nodes){if(this.contains(vmFindingDocument.activeElement))vmFindingDocument.activeElement=null;for(const node of nodes)node.parentElement=this;this.children=nodes;this.text='';this.replacements++;}
+ getBoundingClientRect(){return {top:0,bottom:0};}
  setAttribute(name,value){this.attributes[name]=String(value);}
  addEventListener(name,handler){this.events[name]=handler;}
  querySelectorAll(selector){return this.children.flatMap(child=>[...(selector==='.'+child.className?[child]:[]),...child.querySelectorAll(selector)]);}

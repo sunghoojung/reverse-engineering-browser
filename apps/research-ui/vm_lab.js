@@ -186,7 +186,9 @@
         state.selectedVmFindingId = findingId;
         state.vmDefaultFindingId = null;
         renderVmLab();
-        vmFindingRow(findingId)?.focus();
+        const row = vmFindingRow(findingId);
+        row?.focus();
+        revealVmFindingRow(row);
       }
 
       function vmFindingRow(findingId) {
@@ -220,6 +222,52 @@
         // focus a clicked button, so the click says where the keyboard goes on.
         toggle.addEventListener('click', () => { toggle.focus(); setVmWeakShown(!shown); });
         return toggle;
+      }
+
+      // The strong rows scroll above the weak findings' line and end on a whole
+      // row. With a row cut anywhere, a strip of it a pixel or two high can stay
+      // over the line, where WebKit gives its click to the line. In a pane too low
+      // for one row and the line, both scroll in the pane, as in compact windows.
+      let vmFindingsFit = null;
+      function fitVmFindings() {
+        const list = elements.vmList, rows = list.querySelectorAll('.vm-list-rows')[0], line = list.querySelectorAll('.vm-weak-toggle')[0];
+        if (!vmFindingsFit && typeof ResizeObserver === 'function') {
+          vmFindingsFit = new ResizeObserver(fitVmFindings);
+          vmFindingsFit.observe(list);
+        }
+        if (!rows || list.dataset.weak !== 'folded') return;
+        const scrolled = rows.scrollTop;
+        rows.style.maxHeight = '';
+        if (getComputedStyle(rows).overflowY !== 'auto') return;
+        const top = rows.getBoundingClientRect().top, room = list.clientHeight - line.offsetHeight;
+        const ends = [...rows.children].map(row => row.getBoundingClientRect().bottom - top);
+        if (ends.at(-1) > room) rows.style.maxHeight = `${ends.findLast(end => end <= room) ?? ends[0]}px`;
+        rows.scrollTop = scrolled;
+      }
+
+      // Scrolls the finding lists, and nothing around them, until a row is whole.
+      function revealVmFindingRow(row) {
+        for (const list of row ? [row.parentElement, elements.vmList] : []) {
+          const edge = list.getBoundingClientRect(), box = row.getBoundingClientRect();
+          if (box.top < edge.top) list.scrollTop += box.top - edge.top;
+          else if (box.bottom > edge.bottom) list.scrollTop += box.bottom - edge.bottom;
+        }
+      }
+
+      // After the weak findings were opened or folded. Open, their line heads
+      // them, or the selected row above it does where a weak row still fits below.
+      // Folded, the selected row is back in view. The line keeps the keyboard,
+      // except in a compact pane that has scrolled past it: the row takes it there.
+      function showVmFold(opened, line) {
+        const list = elements.vmList, row = vmFindingRow(state.selectedVmFindingId);
+        const top = node => node.getBoundingClientRect().top - list.getBoundingClientRect().top;
+        if (!opened) revealVmFindingRow(row);
+        else {
+          const weak = line.nextElementSibling?.children[0], above = row && top(row) < top(line);
+          list.scrollTop += top(above && weak && top(weak) + weak.offsetHeight - top(row) <= list.clientHeight ? row : line);
+        }
+        const hidden = top(line) + line.offsetHeight > list.clientHeight + 1 || top(line) < -1;
+        (hidden && row ? row : line).focus({ preventScroll: true });
       }
 
       // The detail pane when only weak findings exist and none is chosen.
@@ -389,11 +437,11 @@
           ...(weak.length ? [vmWeakToggle(weak, weakShown)] : []),
           ...(weakRows.length ? [listbox('Weak VM findings', weakRows)] : [])
         );
+        fitVmFindings();
         const strongList = elements.vmList.querySelectorAll('.vm-list-rows')[0], toggle = elements.vmList.querySelectorAll('.vm-weak-toggle')[0];
         if (strongList) strongList.scrollTop = scrolled;
-        // Opening the fold brings its rows into view, headed by their line.
-        if (focusedToggle && folded && weakShown) elements.vmList.scrollTop += toggle.getBoundingClientRect().top - elements.vmList.getBoundingClientRect().top;
-        if (focusedToggle) toggle?.focus({ preventScroll: true });
+        if (focusedToggle && toggle && folded === weakShown) showVmFold(weakShown, toggle);
+        else if (focusedToggle) toggle?.focus({ preventScroll: true });
         if (focusedFindingId) vmFindingRow(focusedFindingId)?.focus({ preventScroll: true });
         renderVmDetail();
         } else {

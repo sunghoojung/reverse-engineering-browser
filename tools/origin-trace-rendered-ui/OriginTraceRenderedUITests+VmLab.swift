@@ -191,6 +191,7 @@ extension OriginTraceRenderedUITests {
       let line = try await ui.value("document.querySelector('.vm-weak-toggle').innerText") as? String ?? ""
       XCTAssertTrue(line.contains("\(weak) weak findings") && line.contains("Score under 60, no runtime samples"),
         "\(size.name): the fold says how many and why: \(line)")
+      try await assertLayout(ui, "#screen-vm", "\(size.name) closed fold")
 
       try await ui.click(".vm-weak-toggle")
       try await ui.waitUntil("\(rows) === \(strong + weak)", "\(size.name): the fold did not list every finding")
@@ -211,6 +212,7 @@ extension OriginTraceRenderedUITests {
       try await ui.click(".vm-weak-toggle")
       try await ui.waitUntil("\(rows) === \(strong)", "\(size.name): the fold did not close")
       try await assertFullyVisible(ui, "#vm-list .vm-row[aria-selected='true']", "\(size.name) strong finding after folding")
+      try await assertLayout(ui, "#screen-vm", "\(size.name) folded again")
       try await ui.screenshot("vm-weak-folded-\(size.name)")
     }
   }

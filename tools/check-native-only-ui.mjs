@@ -372,18 +372,21 @@ runInContext(`state.captureExclusions = {serviceWorker: 2n};
   renderTrafficWindowStatus(98, 98, true, '', {sizes: {transferred: 98000, resources: 764000}, hiddenInternal: 3});
   state.captureExclusions = null;`, context);
 const footerStatus = document.getElementById('request-window-status');
-assert.deepEqual([...footerStatus.children].map(item => [item.className, item.textContent]), [['request-window-count', '98 / 98 requests · '],
+assert.deepEqual([...footerStatus.children].map(item => [item.className, item.textContent]), [['request-window-count', '98 requests · '],
   ['request-window-count', '98.0\u00a0kB transferred · '], ['request-window-count', '764\u00a0kB resources · '],
   ['request-window-count', '3\u00a0browser-internal hidden · '], ['', '2\u00a0service worker requests not recorded · '],
   ['', 'Selection outside filter']]);
-assert.equal(footerStatus.textContent, '98 / 98 requests · 98.0\u00a0kB transferred · 764\u00a0kB resources · 3\u00a0browser-internal hidden · ' +
+assert.equal(footerStatus.textContent, '98 requests · 98.0\u00a0kB transferred · 764\u00a0kB resources · 3\u00a0browser-internal hidden · ' +
   '2\u00a0service worker requests not recorded · Selection outside filter');
+// The listed part of the requests is named only while a filter leaves some out.
+runInContext('renderTrafficWindowStatus(2, 98, false);', context);
+assert.equal(footerStatus.textContent, '2 / 98 requests');
 // The totals say how many sizes they leave out, after the counts.
 for (const [transferred, resources, text] of [[0, 0, null], [1, 1, '1\u00a0size unknown'], [1200, 1200, '1,200\u00a0sizes unknown'],
   [3, 2, '3\u00a0transfer and 2\u00a0resource sizes unknown'], [0, 1, '1\u00a0resource size unknown']]) {
   runInContext(`renderTrafficWindowStatus(4, 4, false, 'note', {sizes: {transferred: 10, resources: 20,
     transferred_unknown: ${transferred}, resources_unknown: ${resources}}});`, context);
-  assert.equal(footerStatus.textContent, `4 / 4 requests · 10\u00a0B transferred · 20\u00a0B resources · ${text === null ? '' : `${text} · `}note`);
+  assert.equal(footerStatus.textContent, `4 requests · 10\u00a0B transferred · 20\u00a0B resources · ${text === null ? '' : `${text} · `}note`);
   if (text !== null) assert.deepEqual([footerStatus.children[3].className, footerStatus.children[3].title],
     ['', 'Left out of the totals: still open, or ended before the browser recorded a size.']);
 }

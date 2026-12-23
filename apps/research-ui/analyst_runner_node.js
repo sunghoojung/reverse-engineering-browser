@@ -33,18 +33,9 @@ process.once("beforeExit", () => {
   if (!answered) writeFailure("The analyst script awaited a promise that nothing can settle");
 });
 
-const main = async () => {
-  const corePath = process.argv[2];
-  if (!corePath) throw new Error("Analyst runner core path is required");
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  const input = Buffer.concat(chunks);
-  chunks.length = 0;
-  // Runner input v2: one JSON line, then the selected artifact's bytes.
-  const end = input.indexOf(10);
-  if (end < 0) throw new Error("Analyst runner input has no header line");
-  const header = JSON.parse(input.toString("utf8", 0, end));
-  if (!header || typeof header !== "object" || Array.isArray(header) || header.protocol_version !== 2 ||
+const readHeader = (line, context) => {
+  const header = JSON.parse(line);
+  if (!header || typeof header !== "object" || Array.isArray(header) || header.protocol_version !== 3 ||
       typeof header.source !== "string") {
     throw new Error("Analyst runner input is malformed");
   }
@@ -53,22 +44,50 @@ const main = async () => {
     script_id: Number.isSafeInteger(header.script_id) ? header.script_id : 0,
     library_generation: Number.isSafeInteger(header.library_generation) ? header.library_generation : 0
   };
-  const bytes = input.subarray(end + 1);
-  const selected = header.evidence && header.evidence.selected_artifact;
-  if (selected ? bytes.length !== selected.byte_size : bytes.length !== 0) {
-    throw new Error("Analyst runner input does not match the selected artifact's byte size");
-  }
-  const source = header.source;
-  delete header.source;
-  const core = fs.readFileSync(corePath, "utf8");
-  const program = `${core}\nREBExecuteAnalyst(...REBTakeInput(), async function(WB, Utils, console) {\n"use strict";\n${source}\n});\n//# sourceURL=reb-local-analyst.js`;
+  const {source, ...input} = header;
+  context.REBAddInput(JSON.stringify(input));
+  return header;
+};
+
+// Only primitives, and a byte array made in the script's realm, cross into
+// it, so nothing the script can reach leads back to this realm.
+const main = async () => {
+  const corePath = process.argv[2];
+  if (!corePath) throw new Error("Analyst runner core path is required");
+  // Runner input v3: JSON lines (the run, then records of its evidence lists),
+  // an empty line, then the selected artifact's bytes. Each line enters the
+  // script's realm as it arrives, so no string holds the whole evidence.
   const context = vm.createContext(Object.create(null), {
     name: "reb-local-analyst",
     codeGeneration: {strings: false, wasm: false}
   });
-  // Only primitives, and a byte array made in the script's realm, cross into
-  // it, so nothing the script can reach leads back to this realm.
-  context.REBInput = JSON.stringify(header);
+  vm.runInContext(fs.readFileSync(corePath, "utf8"), context, {filename: "reb-local-analyst-core.js"});
+  let header = null;
+  let pending = [];
+  let artifact = null;
+  for await (const chunk of process.stdin) {
+    let start = 0;
+    while (artifact === null) {
+      const end = chunk.indexOf(10, start);
+      if (end < 0) break;
+      pending.push(chunk.subarray(start, end));
+      const line = Buffer.concat(pending).toString("utf8");
+      pending = [];
+      start = end + 1;
+      if (header === null) header = readHeader(line, context);
+      else if (line === "") artifact = [];
+      else context.REBAddInput(line);
+    }
+    (artifact ?? pending).push(chunk.subarray(start));
+  }
+  if (artifact === null) throw new Error("Analyst runner input ended before its evidence did");
+  const bytes = Buffer.concat(artifact);
+  artifact.length = 0;
+  const selected = header.evidence && header.evidence.selected_artifact;
+  if (selected ? bytes.length !== selected.byte_size : bytes.length !== 0) {
+    throw new Error("Analyst runner input does not match the selected artifact's byte size");
+  }
+  const program = `REBExecuteAnalyst(...REBTakeInput(), async function(WB, Utils, console) {\n"use strict";\n${header.source}\n});\n//# sourceURL=reb-local-analyst.js`;
   if (selected) {
     let text = null;
     try { text = new TextDecoder("utf-8", {fatal: true}).decode(bytes); } catch { text = null; }

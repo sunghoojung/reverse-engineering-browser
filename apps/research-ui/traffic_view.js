@@ -227,7 +227,7 @@ function trafficRequestUrl(request, view) {
   if (request.hostOnly) return `${request.path} (${request.schemeOnly ? 'path' : 'host only; path and query'} not captured)`;
   if (!request.urlTruncated) return request.path;
   if (view?.status === 'ready' && view.complete) return `${view.url}${view.text}`;
-  const prefix = `${request.path}… (truncated; the original path and query are ${request.targetLength} bytes`;
+  const prefix = `${request.path}… (truncated; the original path and query are ${countText(request.targetLength, 'byte')}`;
   const retention = request.fullTarget?.retention;
   if (retention === 'retained') {
     return `${prefix}; ${!view || view.status === 'loading' ? 'loading the retained full target'

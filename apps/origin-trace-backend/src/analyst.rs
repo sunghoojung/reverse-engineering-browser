@@ -102,6 +102,51 @@ const SELECTED_FIELDS: [&str; 16] = [
     "sha256",
     "sensitive",
 ];
+/// The evidence lists of a run, which reach the runner apart from its header.
+const EVIDENCE_LISTS: [&str; 4] = ["events", "artifacts", "trace_edges", "signal_profiles"];
+/// The most record text one line of runner input holds, unless one record is
+/// longer. The runner reads each line as one string, and a JavaScript string
+/// holds about 512 MiB at most.
+const LINE_BYTES: usize = 16 << 20;
+/// Writes runner input v3 up to the selected artifact's bytes: a JSON line
+/// with the run and empty evidence lists, then lines `["events",[...]]` that
+/// add records to one list, then an empty line. Each record is freed once it
+/// is encoded.
+fn write_input(
+    mut request: Value,
+    writer: &mut impl std::io::Write,
+    line_bytes: usize,
+) -> std::io::Result<()> {
+    let lists = EVIDENCE_LISTS
+        .map(|name| std::mem::replace(&mut request["evidence"][name], Value::Array(Vec::new())));
+    serde_json::to_writer(&mut *writer, &request)?;
+    writer.write_all(b"\n")?;
+    for (name, records) in EVIDENCE_LISTS.into_iter().zip(lists) {
+        let Value::Array(records) = records else {
+            continue;
+        };
+        let mut held = 0;
+        for record in records {
+            let text = serde_json::to_vec(&record)?;
+            if held > 0 && held + text.len() > line_bytes {
+                writer.write_all(b"]]\n")?;
+                held = 0;
+            }
+            if held == 0 {
+                write!(writer, "[\"{name}\",[")?;
+            } else {
+                writer.write_all(b",")?;
+            }
+            writer.write_all(&text)?;
+            held += text.len();
+        }
+        if held > 0 {
+            writer.write_all(b"]]\n")?;
+        }
+    }
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
 struct Active<'a>(&'a Analyst);
 impl Drop for Active<'_> {
     fn drop(&mut self) {
@@ -240,6 +285,9 @@ impl Analyst {
                     &format!("--allow-fs-read={}", self.directory.display()),
                     "--disable-proto=throw",
                     "--no-addons",
+                    // Node otherwise ends a run whose evidence passes about
+                    // 4 GiB of heap. This names more than a Mac has, in MiB.
+                    "--max-old-space-size=1048576",
                 ])
                 .arg(self.directory.join("analyst_runner_node.js"));
         }
@@ -275,22 +323,19 @@ impl Analyst {
             }
         }
         let started = Instant::now();
-        // Runner input v2: one JSON line, then the selected artifact's bytes.
-        // The line is encoded while the runner reads it and the request is
-        // freed once it is, and the bytes are freed once written, so neither
-        // the evidence snapshot nor the artifact is held while the script
-        // runs, and the snapshot is never held both parsed and encoded.
+        // Runner input v3: JSON lines, an empty line, then the selected
+        // artifact's bytes. The lines are encoded while the runner reads them
+        // and each record is freed once it is, and the bytes are freed once
+        // written, so neither the evidence snapshot nor the artifact is held
+        // while the script runs, and the snapshot is never held both parsed
+        // and encoded.
         let identity = json!({"run_id":request["run_id"],"script_id":request["script_id"],"library_generation":request["library_generation"]});
-        let (mut writer, line) = worker::ChunkWriter::new();
-        let encoder = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-            use std::io::Write;
-            serde_json::to_writer(&mut writer, &request)?;
-            writer.write_all(b"\n")?;
-            writer.flush()
-        });
+        let (mut writer, lines) = worker::ChunkWriter::new();
+        let encoder =
+            tokio::task::spawn_blocking(move || write_input(request, &mut writer, LINE_BYTES));
         let result = worker::run_cancel(
             &mut command,
-            vec![line, worker::Input::Owned(bytes)],
+            vec![lines, worker::Input::Owned(bytes)],
             None,
             None,
             Some(&mut receiver),
@@ -393,7 +438,7 @@ fn normalize(mut value: Value, workspace: &Value) -> Result<(Value, Option<(Stri
         ],
         "Analyst evidence",
     )?;
-    for key in ["events", "artifacts", "trace_edges", "signal_profiles"] {
+    for key in EVIDENCE_LISTS {
         if !evidence[key].is_array() {
             return Err(Error::bad(format!("Analyst {key} must be a list")));
         }
@@ -456,10 +501,10 @@ fn normalize(mut value: Value, workspace: &Value) -> Result<(Value, Option<(Stri
             "Only the current saved JavaScript analyst script can execute",
         ));
     }
-    // Built by moving the source and snapshot in: `json!` would serialize
+    // The header of runner input v3. Built by moving the source and snapshot in: `json!` would serialize
     // them, a deep copy of the whole snapshot.
     let mut request = serde_json::Map::new();
-    request.insert("protocol_version".into(), json!(2));
+    request.insert("protocol_version".into(), json!(3));
     request.insert("run_id".into(), json!(run));
     request.insert("script_id".into(), json!(script));
     request.insert("library_generation".into(), json!(generation));
@@ -544,4 +589,51 @@ fn annotate_failure(value: &mut Value) {
         _ => return,
     };
     Reason::at(code, Phase::Worker).annotate(value);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No line of runner input holds more than its limit unless one record
+    /// does, and together the lines hold every record in order.
+    #[test]
+    fn runner_input_splits_evidence_lists_into_lines() {
+        let events: Vec<Value> = (0..50)
+            .map(|id| json!({"id":id,"text":"e\n\u{e9}"}))
+            .collect();
+        let mut long = events.clone();
+        long.insert(20, json!({"id":"long","text":"x".repeat(900)}));
+        let request = json!({"protocol_version":3,"source":"return 1;","evidence":{
+            "events":long,"artifacts":[],"trace_edges":[7,null],"signal_profiles":[{}],
+            "vm_analysis":null,"selected_artifact":null,"summary":{"captured_at_ms":1}}});
+        let mut written = Vec::new();
+        write_input(request.clone(), &mut written, 200).unwrap();
+        let text = String::from_utf8(written).unwrap();
+        let mut lines = text.split('\n');
+        let mut run: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(run["evidence"]["events"], json!([]));
+        let mut counted = 0;
+        for line in lines.by_ref().take_while(|line| !line.is_empty()) {
+            let value: Value = serde_json::from_str(line).unwrap();
+            let records = value[1].as_array().unwrap();
+            assert!(
+                line.len() <= 260 || records.len() == 1,
+                "{} bytes",
+                line.len()
+            );
+            run["evidence"][value[0].as_str().unwrap()]
+                .as_array_mut()
+                .unwrap()
+                .extend(records.iter().cloned());
+            counted += 1;
+        }
+        assert!(counted > 5, "{counted} lines");
+        assert_eq!(run, request, "every record, in order");
+        assert_eq!(
+            lines.collect::<Vec<_>>(),
+            [""],
+            "nothing follows the empty line"
+        );
+    }
 }

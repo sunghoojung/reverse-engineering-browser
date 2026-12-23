@@ -813,4 +813,20 @@ fn an_armed_workspace_names_the_contexts_that_stayed_quiet() {
         detail.ends_with(" document 43 site 1, worker or worklet 77 sites 0 1"),
         "{detail}"
     );
+    // Without one sample, the armed text is not told to arm its sites again.
+    let workspace = analyze(root.path(), std::slice::from_ref(&source), &events[1..]);
+    let missing = workspace["coverage"]["omissions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|omission| omission["reason"] == "sampler-unavailable")
+        .unwrap()["detail"]
+        .clone();
+    assert!(
+        missing
+            .as_str()
+            .unwrap()
+            .contains("were armed in this session"),
+        "{missing}"
+    );
 }

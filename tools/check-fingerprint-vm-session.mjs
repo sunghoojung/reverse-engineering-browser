@@ -298,7 +298,7 @@ assert.equal($('.vm-sibling-samples'), null);
 // Without a sampled sibling the notice says what is missing, and no more.
 vmRows()[2].click();
 assert.equal($('.vm-sibling-samples'), null);
-assert.match(text('#vm-detail'), /Static only \(sampler-unavailable\)\. No runtime samples were retained for this artifact/);
+assert.match(text('#vm-detail'), /Static only\. No dispatch sample names this interpreter\. No host call has a guest position\./, 'The notice says what the backend says');
 assert.doesNotMatch(text('#vm-detail'), /reb-native-vm-fixture|missing sampler/);
 console.log('PASS VM entries with runtime samples come first and are the default; the others name them; every entry shows its artifact');
 

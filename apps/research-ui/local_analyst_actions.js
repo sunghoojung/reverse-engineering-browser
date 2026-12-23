@@ -144,7 +144,7 @@
             action: 'run_local_analyst_script', protocol_version: 2,
             run_id: state.analystNextRunId++, script_id: file.id,
             library_generation: state.localAnalyst.generation, source: file.content,
-            variables: analystVariables(), evidence: null, confirmed: true,
+            variables: analystVariables(), confirmed: true,
             confirmed_sensitive: Boolean(selectedAnalystArtifact()?.sensitive && analystElements.includeSelected.checked &&
               analystElements.confirmSensitive.checked)
           };
@@ -168,8 +168,10 @@
           state.analystRunStartedAt = performance.now();
           analystRunTick(run.run_id);
           renderLocalAnalyst();
+          let evidence, content;
           try {
-            run.evidence = await reading;
+            evidence = await reading;
+            content = await analystRunBody(run, evidence);
             reader.signal.throwIfAborted();
           } catch (error) {
             if (reader.signal.aborted) throw error;
@@ -177,11 +179,11 @@
           }
           state.analystReader = null;
           state.analystReading = null;
-          pending.evidence_summary = run.evidence.summary;
+          pending.evidence_summary = evidence.summary;
           showAnalystRunProgress(run.run_id);
           renderLocalAnalyst();
           const response = await fetch('/api/local-analyst/actions', {
-            method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(run)
+            method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: content
           });
           const body = await response.json();
           if (!response.ok) throw new Error(body.error || `Analyst runner returned ${response.status}`);

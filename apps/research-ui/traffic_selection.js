@@ -386,6 +386,12 @@
         return id && id !== '0' ? {process: initiated.process_id, request: id} : null;
       }
 
+      /** The renderer process that made a captured row. The browser's records
+       * name it too, for a row whose request_initiated record was lost. */
+      function rendererProcessOf(request) {
+        return rendererRequestOf(request)?.process ?? request?.events?.find(event => event.initiator_process_id > 0)?.initiator_process_id ?? null;
+      }
+
       function requestSignalProfileSelection() {
         const candidates = state.requests.filter(candidate => candidate.id === state.selectedRequestId);
         const request = candidates.length === 1 ? candidates[0] : null;

@@ -48,8 +48,8 @@ successful change is written as one atomic file replacement with user-only
 permissions. Existing request creation timestamps are preserved, and update
 timestamps change only when request content changes.
 
-A save has three ways to fail, and the notice keeps them apart. A rejected
-document reads **Not saved**, with the reason: the stored collection is
+A save has three ways to fail, and the notice keeps them apart. A save that the
+store refused reads **Not saved**, with the reason: the stored collection is
 unchanged. A conflict says that the collection changed in another window. An
 answer that never arrived or could not be read says that the save could not be
 confirmed, and **Retry load** shows what is stored. The edits stay in the editor

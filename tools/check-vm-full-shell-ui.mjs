@@ -64,13 +64,12 @@ const workspace = fixture.workspaces[0];
 // Source-backed diagnostic copy, not runtime evidence. The Rust producer test
 // separately validates the actual emitted no-samples workspace.
 const opcodeSource = await readFile(join(root, 'apps/origin-trace-backend/src/vm_opcode/workspace.rs'), 'utf8');
-const samplerDetail = opcodeSource.match(/"reason":"sampler-unavailable", "detail":\s*("[^"\n]+")/);
+const samplerDetail = opcodeSource.match(/"(No dispatch samples of this script were kept[^"\n]*REB_NATIVE_JS_DISPATCH_SITES[^"\n]*)"/);
 assert(samplerDetail, 'The no-samples producer diagnostic must be available to the UI regression');
-const samplerOmission = {reason: 'sampler-unavailable', detail: JSON.parse(samplerDetail[1])};
-assert(samplerOmission.detail.startsWith('No native dispatch samples were retained. Rebuild with native guest capture, enable an exact matching adapter, and inspect capture omissions.'), 'Observed missing samples must lead immediately into the native rebuild/adapter requirements, before secondary caveats');
-assert(samplerOmission.detail.endsWith('Static dispatch, Canvas calls and snapshots alone do not prove a guest PC.'), 'Native adapter availability must not turn static evidence or snapshots alone into guest-PC proof');
-assert(!samplerOmission.detail.includes('sampling is not implemented'), 'The no-samples state must not deny the implemented native adapter capture path');
-assert(!samplerOmission.detail.includes('no guest dispatch emitter'), 'Missing samples must not deny caller-fed writer capability');
+const samplerOmission = {reason: 'sampler-unavailable', detail: samplerDetail[1]};
+assert(samplerOmission.detail.includes('its handlers come from the code alone'), 'Missing samples must say what the handlers rest on');
+assert(samplerOmission.detail.includes('Native probe sites'), 'Missing samples must lead to the site file this screen shows');
+assert(!/rebuil/i.test(samplerOmission.detail), 'Missing samples must not ask a person with the released browser to build one');
 const analysis = {
   contract_version: 1, document_kind: 'vm-analysis', document_digest: fixture.analysis_digest,
   profile_digest: fixture.profile_digest, profile: {profile_id: 'anti-bot-vm-detection-v1'},

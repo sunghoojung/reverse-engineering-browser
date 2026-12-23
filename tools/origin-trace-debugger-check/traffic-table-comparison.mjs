@@ -8,8 +8,9 @@ import {runInNewContext} from 'node:vm';
 import {fakeClock, root, trafficDocument, TrafficFixtureNode, uiRequest} from './harness.mjs';
 import {packageGolden, packageGoldenBytes} from './evidence-package.mjs';
 import {packageSource} from './package-panel.mjs';
+import {countTextSource} from '../count-text-source.mjs';
 
-const trafficSource = (await Promise.all(["traffic_view.js", "traffic_view_rows.js", "traffic_view_coverage.js"]
+const trafficSource = countTextSource + (await Promise.all(["traffic_view.js", "traffic_view_rows.js", "traffic_view_coverage.js"]
   .map(name => readFile(join(root, "apps/research-ui", name), "utf8")))).join("");
 const trafficUI = runInNewContext(trafficSource + ";({trafficSortedRequests,trafficWindow,renderTrafficRows,renderTrafficDetails,trafficSearchRequests,trafficTableTypeLabel,trafficTargetParts,trafficTimeLabel,trafficNetError,TRAFFIC_ROW_LIMIT})", {
   document: trafficDocument, URL, TextEncoder, TextDecoder, Uint8Array, queueMicrotask,

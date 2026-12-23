@@ -247,7 +247,7 @@
         const request = flowSelectedRequest();
         if (!request) return null;
         const renderer = rendererRequestOf(request);
-        return {id: request.id, status: request.status ?? null, renderer, browserRequest: renderer ? null : requestTraceRoot(request)?.request_id ?? null, label: `${flowRequestLabel(request)}${renderer ? ` #${renderer.request}` : ''}`};
+        return {id: request.id, status: request.status ?? null, renderer, process: rendererProcessOf(request), browserRequest: renderer ? null : requestTraceRoot(request)?.request_id ?? null, label: `${flowRequestLabel(request)}${renderer ? ` #${renderer.request}` : ''}`};
       }
       function flowWorkspaceSelectRequest(id) {
         if (state.selectedRequestId === id || !state.requests.some(candidate => candidate.id === id)) return;

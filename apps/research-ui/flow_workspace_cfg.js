@@ -21,7 +21,7 @@ function flowRowAt(graph, starts, block, offset) {
 
 function createFlowCfgPane(workspace) {
   const {openSource, doc, graph, cfgHost, cfgEmpty, cfgSamples, cfgMeta, cfgHead, timeline, setSelection, renderTrail, applyLayout, renderTabs,
-    paneVisible, focusButton, savePrefs, openCallee} = workspace;
+    paneVisible, focusButton, openCallee} = workspace;
 
   // CFG pane: one Wasm function's basic blocks, read and drawn as Sources
   // does. Each function's read is idle (not in `reads`), loading, ready or
@@ -107,11 +107,12 @@ function createFlowCfgPane(workspace) {
   }
   /** Shows a function in the CFG pane, marking the block that holds
    * `offset`. In the split the pane opens beside the graph when `open`,
-   * unless the researcher hid it; `wait` delays the read for a graph pick. */
+   * unless the researcher hid it, and is not remembered: only the researcher's
+   * own toggle is. `wait` delays the read for a graph pick. */
   function showCfg(fn, offset = null, {open = false, wait = false} = {}) {
     if (!isWasmFn(fn)) return;
     const opened = open && !workspace.cfgUserHidden && !workspace.split.cfg;
-    if (opened) { workspace.split.cfg = true; savePrefs(); }
+    if (opened) workspace.split.cfg = true;
     // Only the shown function's read runs: another one in flight stops.
     if (!cfg.fn || cfgKey(cfg.fn) !== cfgKey(fn)) cancelCfgRead();
     cfg.fn = fn; cfg.mark = Number.isFinite(offset) ? offset : null;

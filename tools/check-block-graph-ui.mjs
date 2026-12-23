@@ -7,6 +7,7 @@ import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {performance} from 'node:perf_hooks';
 import {runInNewContext, runInThisContext} from 'node:vm';
+import {countTextSource} from './count-text-source.mjs';
 const require = createRequire(import.meta.url);
 const {parseHTML} = createRequire(new URL('ui-startup-deps/', import.meta.url))('linkedom');
 // The layout worker loads the Triskel client and the graph model with importScripts; here they are globals first.
@@ -400,7 +401,8 @@ assert.throws(() => layoutModule.wasmGraph({schema: 'other'}), /invalid document
   let frames = [];
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}),
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console};
-  runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+  runInNewContext(`${countTextSource}
+${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
@@ -492,7 +494,8 @@ globalThis.create = createBlockGraphView;`, context);
   let frames = [];
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}), Path2D: class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
-  runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+  runInNewContext(`${countTextSource}
+${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
@@ -548,7 +551,8 @@ globalThis.create = createBlockGraphView;`, context);
   let frames = [];
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}), Path2D: class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
-  runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+  runInNewContext(`${countTextSource}
+${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
@@ -600,7 +604,8 @@ globalThis.create = createBlockGraphView;`, context);
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}),
     Path2D: class { constructor() { this.ops = []; } rect() {} moveTo(...a) { this.ops.push(['M', ...a]); } lineTo(...a) { this.ops.push(['L', ...a]); } arcTo(...a) { this.ops.push(['A', ...a]); } closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
-  runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+  runInNewContext(`${countTextSource}
+${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
@@ -670,7 +675,8 @@ globalThis.create = createBlockGraphView;`, context);
   let frames = [];
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}), Path2D: class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
-  runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+  runInNewContext(`${countTextSource}
+${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
@@ -711,7 +717,8 @@ globalThis.create = createBlockGraphView;`, context);
   const frames = [];
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}), Path2D: class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
-  runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+  runInNewContext(`${countTextSource}
+${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
@@ -778,7 +785,7 @@ globalThis.create = createBlockGraphView;`, context);
     getComputedStyle: () => ({getPropertyValue: () => ''}), innerHeight: 800, innerWidth: 1180, devicePixelRatio: 1, dispatchEvent: () => true,
     URLSearchParams, AbortController, AbortSignal, DOMException, MessageChannel};
   // No Worker here, so the Graph pane's pipeline runs on this thread.
-  const scripts = ['graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
+  const scripts = ['count_text.js', 'graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
   runInNewContext(`${(await Promise.all(scripts.map(name => readFile(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8')))).join('\n')}
 globalThis.create = createFlowGraphPanel;`, context);
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -847,7 +854,7 @@ globalThis.create = createFlowGraphPanel;`, context);
     getComputedStyle: () => ({getPropertyValue: () => ''}), innerHeight: 800, innerWidth: 1180, devicePixelRatio: 1, dispatchEvent: () => true,
     URLSearchParams, AbortController, AbortSignal, DOMException, MessageChannel};
   // No Worker here, so the Graph pane's pipeline runs on this thread.
-  const scripts = ['graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
+  const scripts = ['count_text.js', 'graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
   // The layouts the pipeline draws, for the drawing's size.
   runInNewContext(`${(await Promise.all(scripts.map(name => readFile(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8')))).join('\n')}
 globalThis.laidOut = [];

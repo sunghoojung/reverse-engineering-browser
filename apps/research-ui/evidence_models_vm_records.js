@@ -49,7 +49,7 @@
         if (kind === 2) {
           const identityEnd = indirect ? 28 : 24;
           if (ring !== 0 || omitted < 1 || bytes.slice(8, identityEnd).some(byte => byte !== 0)) return null;
-          return `Wasm ${label} overflow omitted ${omitted} identities past the ring. Not a full observation.`;
+          return `Wasm ${label} overflow omitted ${countText(omitted, 'identity', 'identities')} past the ring. Not a full observation.`;
         }
         if (kind !== 1 || omitted !== 0 || ring >= 32) return null;
         const functionIndex = view.getUint32(8, true);

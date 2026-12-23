@@ -1,5 +1,9 @@
 # Request Field Hypothesis Test v1
 
+> **Retired.** This test ran inside [Runtime Hooks](./runtime-hooks-v1.md) and
+> was removed with it and authored CDP execution in `2a52287`.
+> This page is kept as a historical record.
+
 This is a guided, ephemeral comparison inside Runtime Hooks, not general value
 provenance. It answers a bounded question: when an isolated worker function's
 synchronous return is changed, does one selected JSON request field change?

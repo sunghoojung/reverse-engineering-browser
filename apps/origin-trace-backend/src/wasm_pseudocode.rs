@@ -27,6 +27,7 @@ mod text;
 mod window;
 
 use crate::{
+    count_text::plural,
     error::{Error, Result},
     result_cache::{Cache, kept},
     wasm_graph,
@@ -576,13 +577,19 @@ pub fn pseudocode_named(
         omissions.insert(
             0,
             format!(
-                "{unowned} instructions are owned by no line and {repeated} by more than one; this lift is not a complete reading."
+                "{} owned by no line and {repeated} by more than one; this lift is not a complete reading.",
+                plural(unowned, "instruction is", "instructions are")
             ),
         );
     }
     if fallback_count > 0 {
         omissions.push(format!(
-            "{fallback_count} instructions are raw fallback lines; fallbacks names why."
+            "{}; fallbacks names why.",
+            plural(
+                fallback_count,
+                "instruction is a raw fallback line",
+                "instructions are raw fallback lines"
+            )
         ));
     }
     let limits = json!({

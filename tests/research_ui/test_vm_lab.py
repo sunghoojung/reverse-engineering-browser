@@ -331,7 +331,7 @@ process.stdout.write(JSON.stringify({{
             self.assertFalse(result["oldAccepted"])
             self.assertEqual(result["percent"], percent)
             self.assertEqual(result["complete"], complete)
-            self.assertIn(f"{uncharacterized} uncharacterized bytes", result["copy"])
+            self.assertIn(f"{uncharacterized} uncharacterized byte{'' if uncharacterized == 1 else 's'}", result["copy"])
             self.assertIn("2 handler candidates", result["copy"])
             if not complete:
                 self.assertIn("uncharacterized-bytecode", result["copy"])
@@ -651,8 +651,8 @@ process.stdout.write(JSON.stringify({
         self.assertIn("guest-position-unproven", result["correlatedLine"])
         self.assertIn("guest_position null", result["correlatedLine"])
         self.assertIn("guest_position PC 2 (instruction-index)", result["observedLine"])
-        self.assertIn("sampler-unavailable", result["notice"])
-        self.assertIn("No runtime samples were retained for this artifact", result["notice"])
+        self.assertIn("No dispatch samples were kept, so the handlers come from the code alone", result["notice"])
+        self.assertIn("No host call has a guest position", result["notice"])
         # The notice names what the session lacks, never an internal fixture tool.
         self.assertNotIn("reb-native-vm-fixture", result["notice"])
         self.assertIsNone(result["quiet"])

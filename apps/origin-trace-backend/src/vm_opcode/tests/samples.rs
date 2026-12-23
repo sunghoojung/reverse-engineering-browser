@@ -198,14 +198,15 @@ fn canvas_burst_and_snapshot_do_not_create_guest_dispatch_evidence() {
         .iter()
         .find(|omission| omission["reason"] == "sampler-unavailable")
         .unwrap();
-    assert!(
-        omission["detail"]
-            .as_str()
-            .unwrap()
-            .starts_with("No native dispatch samples were retained. Rebuild with native guest capture, enable an exact matching adapter,")
-    );
     let detail = omission["detail"].as_str().unwrap();
-    assert!(detail.contains("inspect capture omissions"));
+    assert!(detail.starts_with("No dispatch samples of this script were kept, so its handlers come from the code alone."), "{detail}");
+    // This script has a site file, so the reader is led to it. Nobody with the
+    // released browser is told to build one.
+    assert!(workspace["js_dispatch_arming"]["file"].is_string());
+    assert!(
+        detail.contains("Native probe sites") && detail.contains("REB_NATIVE_JS_DISPATCH_SITES")
+    );
+    assert!(!detail.to_ascii_lowercase().contains("rebuil"), "{detail}");
     assert!(!detail.contains("no guest dispatch emitter"));
     assert!(detail.len() <= 240);
     assert_schema(&document);

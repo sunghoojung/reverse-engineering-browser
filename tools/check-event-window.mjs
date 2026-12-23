@@ -485,7 +485,7 @@ console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, p
     `native_guest_module_backlog (${credit}; the count is guest adapter configurations, not records)`);
   assert.equal(flow.flowGapMarkText({kind: 'br_table', function_index: 9, offset: 16777216}),
     'br_table execution its sample window refused at func 9 +0x1000000');
-  assert.equal(flow.flowGapMarkText({kind: 'call_indirect', omitted: 3}), 'at least 3 call_indirect executions their sample window omitted');
+  assert.equal(flow.flowGapMarkText({kind: 'call_indirect', omitted: 3}), 'at least 3 call_indirect executions the sample window omitted');
   const tally = () => ({identities: 0, omitted: 0, undecoded: 0});
   assert.deepEqual(Array.from(flow.flowGapNotes({records: 3, dropped: 0n,
     named: [{reason: 'native_wasm_dispatch_module_backlog', count: 2}],

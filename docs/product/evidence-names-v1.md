@@ -112,7 +112,7 @@ and ambiguous items show no name; nothing is substituted.
   first, at roughly 240 request names or 180 artifact names. Handler names share
   their program's identity and reach the count bound at about 480 to 500. Mixed
   documents fall in between. Parsing is bounded to 16 levels and 25,000 values.
-- The shared library keeps its 64-file and 512-KiB content limits.
+- The shared library has no file count or size limit, and names set none for it.
 
 Every refusal is explicit and happens before a write; nothing is truncated or
 dropped. A malformed or unsupported names file, or more than one candidate (a
@@ -129,9 +129,10 @@ changed in the meantime, nothing is written: the editor shows the newer name and
 the researcher confirms again or cancels. Other names and other Analyst files in
 the newer generation are preserved.
 
-A refused, cancelled, timed-out or malformed write is never retried
-automatically. Its outcome stays unconfirmed until the next save rereads the
-library; if that read shows the name already committed, nothing is written again.
+No write is retried automatically. One that the store refused says "Not saved" and
+why. The outcome of one that was cancelled, timed out or got no readable answer
+stays unconfirmed until the next save rereads the library; if that read shows the
+name already committed, nothing is written again.
 Save receipts must match the submitted generation, files and folder metadata, as
 for the notebook. The names reader owns its own loaded generation and does not
 change Analyst editor drafts. When the Analyst editor admits a newer library

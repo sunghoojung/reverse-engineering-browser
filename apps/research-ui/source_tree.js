@@ -443,7 +443,7 @@ function createSourceTree(options) {
     const id = file ? String(node.source.artifact_id) : '';
     detail.textContent = file ? label.endsWith(id) ? '' : id : String(count);
     const url = file ? node.source.url || '(anonymous)' : node.title ?? label, shown = sourceTreeCut(url, SOURCE_TREE_LIMITS.title);
-    const where = `${shown}${shown === url ? '' : ` (${url.length.toLocaleString()} characters)`}${file ? ` · artifact ${id}` : ''}`;
+    const where = `${shown}${shown === url ? '' : ` (${countText(url.length, 'character')})`}${file ? ` · artifact ${id}` : ''}`;
     row.title = name ? `${name} (researcher name) · ${where}` : where;
     const described = file ? `${kind?.[1] ?? node.source.kind}, artifact ${id}` : `${count} ${count === 1 ? 'file' : 'files'}`;
     row.setAttribute('aria-label', `${name ? `${name} (researcher name), ` : ''}${label}${node.suffix ? ` ${node.suffix}` : ''}, ${described}`);

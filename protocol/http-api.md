@@ -1419,8 +1419,8 @@ The action routes are multiplexed, not invented REST resources:
   [cooperative writer lease](workspace-writer-lease-v1.md), use optimistic
   `expected_generation` and full documents. Stale generations return 409. Tree integrity, uniqueness,
   forbidden headers and aggregate UTF-8 limits remain runtime validations.
-  Replacement responses do not include an ETag; read the workspace to obtain
-  its current conditional-GET validator.
+  A replacement answers with the stored state and the ETag that the next read of
+  it sends, so a conditional read after a save is a 304.
 - Analyst execution requires the current saved JavaScript script and explicit
   confirmation. Protocol 2 names the selected artifact by `artifact_id` and
   `sha256`; the host reads the whole stored artifact, verifies it, and refuses

@@ -1,5 +1,12 @@
 # Automation Recipes v1
 
+> **Retired.** Automation Recipes was removed with authored CDP execution in
+> `2a52287`. The native Console runs an explicit command on one selected
+> document, and its
+> [document-start scripts](../development/console-document-start-scripts.md) run
+> a snippet before a new page's own code.
+> This page is kept as a historical record.
+
 Automation Recipes provides bounded browser-context scripts for the disposable
 Experiment BrowserContext. It matches the browser-script workflow pinned from
 WireBrowser commit `77e1e48ceb4acaef0356877ee2d09391763613cc`: async page-context

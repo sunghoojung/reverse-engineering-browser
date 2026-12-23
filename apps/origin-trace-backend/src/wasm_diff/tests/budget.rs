@@ -349,7 +349,7 @@ fn the_budget_is_checked_inside_one_long_body() {
         report
             .omissions
             .iter()
-            .any(|o| o.contains("Module A: 0 of its 1 functions")),
+            .any(|o| o.contains("Module A: 0 of its 1 function was")),
         "{:?}",
         report.omissions
     );

@@ -446,7 +446,7 @@ extension OriginTraceRenderedUITests {
       try await show(ui, "vm")
       try await ui.waitUntil("document.querySelector('#vm-notice').textContent.includes('analysis-worker-failed: spawn')", "Worker failure detail did not render")
       let notice = try await ui.value("document.querySelector('#vm-notice').textContent") as? String ?? ""
-      XCTAssertTrue(notice.contains("1 omitted artifacts"), notice)
+      XCTAssertTrue(notice.contains("1 omitted artifact)"), notice)
       XCTAssertTrue(notice.contains("retry the request"), notice)
       try await assertInert(ui, "\(size.name) worker failure")
       try await assertLayout(ui, "#screen-vm", "\(size.name) worker failure")

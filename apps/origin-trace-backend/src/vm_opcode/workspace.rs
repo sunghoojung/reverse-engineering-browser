@@ -12,7 +12,7 @@ use super::{
     wasm,
 };
 use crate::{
-    error::Result, js_dispatch_quiet, lone_surrogates,
+    count_text::plural, error::Result, js_dispatch_quiet, lone_surrogates,
     session_completeness::files::SAMPLES_LEFT_TO_RECORDING, vm,
 };
 use serde_json::{Value, json};
@@ -20,14 +20,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
-
-fn count_label(count: u32, singular: &str) -> String {
-    if count == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{count} {singular}s")
-    }
-}
 
 /// What the store and the manifest hold that a workspace joins.
 #[derive(Clone, Copy)]
@@ -40,6 +32,30 @@ pub(crate) struct Evidence<'a> {
     pub quiet: Option<&'a (js_dispatch_quiet::Armed, js_dispatch_quiet::Report)>,
     /// The session is a complete recording that armed no Wasm sampler.
     pub samples_recorded: bool,
+}
+
+/// What a workspace without one dispatch sample says: what is missing, and what
+/// a person can do about it with the browser they have. `arming` is the site
+/// file of a script's workspace; `armed` says that this session had armed it.
+/// An omission's detail holds at most 240 bytes.
+pub(super) fn samples_missing(runtime: &str, arming: Option<&Value>, armed: bool) -> &'static str {
+    if runtime == "webassembly" {
+        return "No dispatch samples of this module were kept, so its handlers come from the code alone. To record them, start a session with Wasm dispatch sampling on and use the page until the module runs.";
+    }
+    if armed {
+        return "No dispatch samples of this script were kept, so its handlers come from the code alone. Its sites were armed in this session and recorded nothing, so it may not have run; see the other omissions.";
+    }
+    match arming.map(|arming| arming["file"].is_string()) {
+        Some(true) => {
+            "No dispatch samples of this script were kept, so its handlers come from the code alone. To record them, save the file under Native probe sites and start a session with REB_NATIVE_JS_DISPATCH_SITES set to its path."
+        }
+        Some(false) => {
+            "No dispatch samples of this script were kept, so its handlers come from the code alone. The browser cannot sample any of its dispatch sites; Native probe sites gives the reasons."
+        }
+        None => {
+            "No dispatch samples of this script were kept, so its handlers come from the code alone. It has no dispatch site that the browser can sample."
+        }
+    }
 }
 
 /// Whether an analysis result has an opcode workspace. A ranked Wasm table
@@ -128,7 +144,7 @@ pub(crate) fn recover(
                     if gated.withheld > 0 {
                         omissions.push(json!({"reason":"handler-withheld","detail":format!(
                                 "Static recovery found {} that no switch or table tied to a cursor-loop interpreter-candidate site supports, so they are not claimed as guest opcodes. The tier is unchanged.",
-                                count_label(gated.withheld as u32, "opcode candidate")
+                                plural(gated.withheld, "opcode candidate", "opcode candidates")
                             )}));
                     }
                     gated.handlers
@@ -231,14 +247,16 @@ pub(crate) fn workspace(
     let undecodable = physical_undecodable + guest_samples.undecodable;
     if undecodable > 0 {
         omissions.push(json!({"reason":"native-wasm-module-undecodable","detail":format!(
-            "The captured module's sections did not decode, so {} native Wasm observations and {} native guest samples could not be checked against an exact site.",
-            physical_undecodable, guest_samples.undecodable
+            "The captured module's sections did not decode, so {} and {} could not be checked against an exact site.",
+            plural(physical_undecodable, "native Wasm observation", "native Wasm observations"),
+            plural(guest_samples.undecodable, "native guest sample", "native guest samples")
         )}));
     }
     if javascript_rows.invalid > 0 {
         omissions.push(json!({"reason":"native-js-observation-invalid","detail":format!(
-            "Rejected {} malformed native JavaScript dispatch records of this script text, or records whose positions are not UTF-16 boundaries of it.",
-            javascript_rows.invalid
+            "Rejected {} of this script text that {} malformed or whose positions are not UTF-16 boundaries of it.",
+            plural(javascript_rows.invalid, "native JavaScript dispatch record", "native JavaScript dispatch records"),
+            if javascript_rows.invalid == 1 { "is" } else { "are" }
         )}));
     }
     omissions.extend(javascript_rows.limit_omission());
@@ -253,6 +271,9 @@ pub(crate) fn workspace(
     {
         omissions.push(omission);
     }
+    let arming = roles
+        .filter(|_| runtime == "javascript")
+        .and_then(|roles| native_js::arming(artifact, bytes, roles));
     if samples.native.is_empty()
         && observations.count == 0
         && indirect.count == 0
@@ -261,18 +282,22 @@ pub(crate) fn workspace(
         && budget_dropped == 0
         && undecodable == 0
     {
-        omissions.push(json!({"reason":"sampler-unavailable", "detail":
-            "No native dispatch samples were retained. Rebuild with native guest capture, enable an exact matching adapter, and inspect capture omissions. Static dispatch, Canvas calls and snapshots alone do not prove a guest PC."}));
-        if samples_recorded && artifact["kind"] == "wasm" {
-            omissions.last_mut().expect("just pushed")["detail"] = json!(SAMPLES_LEFT_TO_RECORDING);
-        }
+        let detail = if samples_recorded && artifact["kind"] == "wasm" {
+            SAMPLES_LEFT_TO_RECORDING
+        } else {
+            let armed =
+                runtime == "javascript" && quiet.is_some_and(|(armed, _)| armed.names(bytes));
+            samples_missing(runtime, arming.as_ref(), armed)
+        };
+        omissions.push(json!({"reason":"sampler-unavailable", "detail": detail}));
     }
     if samples.count > samples.rows.len() as u64 {
         omissions.push(json!({"reason":"sample-limit", "detail":"Only the first 4096 accepted sample records are retained; counts include all accepted samples."}));
     }
     if budget_dropped > 0 {
         omissions.push(json!({"reason":"dispatch-sample-budget", "detail": format!(
-            "The 16-sample dispatch budget omitted {budget_dropped} observations for this interpreter. Retained samples are a capped trace, not a complete guest dispatch."
+            "The 16-sample dispatch budget omitted {} for this interpreter. Retained samples are a capped trace, not a complete guest dispatch.",
+            plural(budget_dropped, "observation", "observations")
         )}));
     }
     let mut opcode_sites = BTreeMap::<u32, usize>::new();
@@ -360,7 +385,7 @@ pub(crate) fn workspace(
         if routed > 0 {
             unknowns.push(format!(
                 "{} {} not a cursor-loop interpreter. Those arms are Wasm branch selectors, not guest opcodes.",
-                count_label(routed as u32, "retained dispatch site"),
+                plural(routed, "retained dispatch site", "retained dispatch sites"),
                 if routed == 1 { "is" } else { "are" }
             ));
         }
@@ -439,8 +464,8 @@ pub(crate) fn workspace(
                 "reason": "static-module-dispatch",
                 "detail": format!(
                     "Static module walk kept {} across {}. Guest-byte traversal has no runtime snapshot and does not infer a guest PC.",
-                    count_label(dispatch.sites, "dispatch site"),
-                    count_label(dispatch.functions, "function")
+                    plural(dispatch.sites, "dispatch site", "dispatch sites"),
+                    plural(dispatch.functions, "function", "functions")
                 ),
             }));
         } else {
@@ -496,7 +521,7 @@ pub(crate) fn workspace(
         workspace["native_js_observation_count"] = json!(javascript_rows.count);
         workspace["native_js_contexts"] = javascript_rows.contexts_json();
         workspace["native_js_observations"] = Value::Array(javascript_rows.rows);
-        if let Some(arming) = roles.and_then(|roles| native_js::arming(artifact, bytes, roles)) {
+        if let Some(arming) = arming {
             workspace["js_dispatch_arming"] = arming;
         }
     }
@@ -533,4 +558,34 @@ pub(crate) fn workspace(
         workspace["bytecode_artifact_id"] = snapshot["artifact_id"].clone();
     }
     Ok(workspace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every answer fits an omission, and none sends a person with the
+    /// released browser away to build one.
+    #[test]
+    fn missing_samples_say_what_the_released_browser_can_do() {
+        let file = json!({"file": "{}"});
+        let refused = json!({"file": null});
+        for (runtime, arming, armed, expected) in [
+            ("webassembly", None, false, "Wasm dispatch sampling on"),
+            ("javascript", Some(&file), false, "Native probe sites"),
+            ("javascript", Some(&refused), false, "gives the reasons"),
+            ("javascript", None, false, "no dispatch site"),
+            (
+                "javascript",
+                Some(&file),
+                true,
+                "were armed in this session",
+            ),
+        ] {
+            let detail = samples_missing(runtime, arming, armed);
+            assert!(detail.contains(expected), "{detail}");
+            assert!(detail.len() <= 240, "{}: {detail}", detail.len());
+            assert!(!detail.to_ascii_lowercase().contains("rebuil"), "{detail}");
+        }
+    }
 }

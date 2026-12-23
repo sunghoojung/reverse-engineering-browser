@@ -213,8 +213,10 @@ final class LocalContentHandler: NSObject, WKURLSchemeHandler {
     return FileManager.default.fileExists(atPath: eventStoreURL.path) ? "live" : "idle"
   }
 
-  func sendError(_ message: String, status: Int, to task: WKURLSchemeTask) {
-    let body = (try? JSONSerialization.data(withJSONObject: ["error": message], options: []))
+  func sendError(_ message: String, status: Int, code: String? = nil, to task: WKURLSchemeTask) {
+    var answer = ["error": message]
+    answer["code"] = code
+    let body = (try? JSONSerialization.data(withJSONObject: answer, options: []))
       ?? Data("{\"error\":\"Application error\"}".utf8)
     send(body, contentType: "application/json; charset=utf-8", status: status, headers: [:], to: task)
   }

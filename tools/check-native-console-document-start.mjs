@@ -7,6 +7,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
+import {countTextSource} from './count-text-source.mjs';
 
 export async function checkNativeConsoleDocumentStart(root) {
   class Node {
@@ -219,7 +220,7 @@ export async function checkNativeConsoleDocumentStart(root) {
     codeViewColor: (node, text) => { node.append(document.createTextNode(text)); return node; },
     sourcePrettyTokens: () => [], fetch,
   };
-  runInNewContext(`${transcriptPart}\n${resultsPart}\n${documentStartPart}\n` + source.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, documentStart};})();'), context);
+  runInNewContext(`${countTextSource}\n${transcriptPart}\n${resultsPart}\n${documentStartPart}\n` + source.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, documentStart};})();'), context);
   const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
   const rows = () => get('output').children.filter(row => row.className.includes('native-console-ds-record'));
 
@@ -317,7 +318,7 @@ export async function checkNativeConsoleDocumentStart(root) {
   // and no renderer is ever named as over a process limit.
   pendingProcesses = 1;
   await context.testConsole.documentStart.refresh(true); await settle();
-  assert.match(ds('counters').textContent, /1 renderer processes not ready yet/);
+  assert.match(ds('counters').textContent, /1 renderer process not ready yet/);
   assert.doesNotMatch(ds('counters').textContent, /every renderer holds this set|limit/);
   pendingProcesses = 0;
   await context.testConsole.documentStart.refresh(true); await settle();

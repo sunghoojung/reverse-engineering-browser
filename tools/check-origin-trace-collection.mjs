@@ -69,8 +69,13 @@ export async function checkCollectionController(root, fixtureOnly = false) {
   assert.equal(document.activeElement.dataset.requestId,'1');assert.equal(elements.collectionTree.scrollTop,40);
   ui.moveCollectionTreeSelection({key:'ArrowDown',currentTarget:document.activeElement,preventDefault(){}});assert.equal(state.collectionSelectedRequestId,2);assert.equal(document.activeElement.dataset.requestId,'2');
   ui.selectCollectionRequest(1);elements.collectionRequestBody.value='draft survives';state.collectionDraftDirty=true;
-  const failed=ui.saveCollectionRequest();assert.equal(pending.length,1);pending.shift().resolve(Response.json({error:'Synthetic disk failure'},{status:503}));assert.equal(await failed,false);assert(state.collectionDraftDirty);assert.equal(elements.collectionRequestBody.value,'draft survives');assert.match(state.apiCollectionMessage,/Save could not be confirmed/);
-  assert.equal(elements.collectionRetry.hidden,false,'An unconfirmed save offers the reload it asks for');
+  const failed=ui.saveCollectionRequest();assert.equal(pending.length,1);pending.shift().resolve(Response.json({error:'Synthetic disk failure'},{status:503}));assert.equal(await failed,false);assert(state.collectionDraftDirty);assert.equal(elements.collectionRequestBody.value,'draft survives');
+  assert.equal(state.apiCollectionMessage,'Not saved: Synthetic disk failure. The saved collection is unchanged and your edits are kept.','The store answered that it did not save');
+  // Only an answer that never came, or one that says so itself, is unconfirmed.
+  for(const answer of [Promise.reject(new TypeError('Connection lost')),Response.json({error:'Published, but not synchronized',code:'command_outcome_unknown'},{status:500})]){
+    const unknown=ui.saveCollectionRequest();pending.shift().resolve(answer);assert.equal(await unknown,false);assert.match(state.apiCollectionMessage,/^Save could not be confirmed: .+ Your edits are kept\./);
+    assert.equal(elements.collectionRetry.hidden,false,'An unconfirmed save offers the reload it asks for');assert.equal(elements.collectionRequestBody.value,'draft survives');
+  }
   // A refusal is decided before anything is written, so it says so and asks
   // for no reload. The loaded collection stays the saved one.
   state.apiCollectionEtag='"api-collection-3"';
@@ -104,6 +109,10 @@ export async function checkCollectionController(root, fixtureOnly = false) {
   // An older load may not replace a newer explicit save or clear its status.
   state.collectionDraftDirty=false;ui.renderApiCollection();const load=ui.refreshApiCollection(true);const stale=pending.shift();
   elements.collectionRequestName.value='Saved after load';state.collectionDraftDirty=true;const save=ui.saveCollectionRequest();const replacement=pending.shift();const savedDoc=structuredClone(state.apiCollection);savedDoc.generation=5;savedDoc.requests[0].name='Saved after load';replacement.resolve(Response.json(savedDoc));assert.equal(await save,true);stale.resolve(Response.json(latest));assert.equal(await load,false);assert.equal(state.apiCollection.generation,5);assert.equal(elements.collectionRequestName.value,'Saved after load');
+  // After a save the page asks with the tag the store sent, not one it made up.
+  const tag='"api-collection-6-0123456789abcdef"';elements.collectionRequestName.value='Tagged';state.collectionDraftDirty=true;const tagged=ui.saveCollectionRequest();
+  pending.shift().resolve(Response.json({...structuredClone(savedDoc),generation:6},{headers:{ETag:tag}}));assert.equal(await tagged,true);
+  const unchanged=ui.refreshApiCollection(),conditional=pending.shift();assert.equal(conditional.options.headers['If-None-Match'],tag);conditional.resolve(new Response(null,{status:304}));assert.equal(await unchanged,true);
   // A collection has no count, size or depth limit, and one written under the
   // old limits still reads. Credential headers are kept as written.
   const legacy=collectionFixtureDocument();legacy.limits={folders:32,requests:128,folder_depth:4,variables_per_scope:32,variable_bytes_per_scope:32768,request_body_bytes:65536,document_bytes:2097152};

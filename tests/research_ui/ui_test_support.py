@@ -55,9 +55,9 @@ def read_ui_sources() -> str:
 
 
 def read_evidence_models() -> str:
-    """evidence_models.js and its evidence_models_*.js parts, in their
-    index.html order: classic scripts that share one page scope."""
+    """count_text.js, evidence_models.js and its evidence_models_*.js parts, in
+    their index.html order: classic scripts that share one page scope."""
     names = _shipped_files().evidence_models
     if names[:1] != ["evidence_models.js"]:
         raise ValueError("index.html must load evidence_models.js before its parts")
-    return "\n".join((UI_DIRECTORY / name).read_text(encoding="utf-8") for name in names)
+    return "\n".join((UI_DIRECTORY / name).read_text(encoding="utf-8") for name in ["count_text.js", *names])

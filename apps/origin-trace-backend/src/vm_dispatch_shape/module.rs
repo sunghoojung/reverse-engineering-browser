@@ -4,6 +4,7 @@ use super::{
     Classified, Kind, MIN_COMPARE_ARMS, Memory, Meter, Repeats, Site, SiteTable, Source,
     facts::{DispatchOp, Facts, Node, NodeId, Query},
 };
+use crate::count_text::plural;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use wasmparser::{
     ExternalKind, FuncValidatorAllocations, Parser, Payload, TypeRef, ValidPayload, Validator,
@@ -121,7 +122,7 @@ pub(crate) fn wasm(bytes: &[u8], meter: &Meter) -> Option<Classified> {
         return Some(Classified {
             javascript: None,
             sites: Vec::new(),
-            omissions: meter.omissions("functions"),
+            omissions: meter.omissions("function", "functions"),
         });
     }
     let tables = crate::vm::wasm_tables::Tables::parse_under(bytes, meter);
@@ -367,7 +368,7 @@ pub(crate) fn wasm(bytes: &[u8], meter: &Meter) -> Option<Classified> {
     Some(Classified {
         javascript: None,
         sites,
-        omissions: meter.omissions("functions"),
+        omissions: meter.omissions("function", "functions"),
     })
 }
 
@@ -556,8 +557,8 @@ fn classify_candidate(
                 line: None,
                 column: None,
                 selector_expression: format!(
-                    "{subject} == constant ({} comparisons)",
-                    compares.len()
+                    "{subject} == constant ({})",
+                    plural(compares.len(), "comparison", "comparisons")
                 ),
                 selector_offset: trace.anchor,
                 through_lookup: trace.through_lookup,

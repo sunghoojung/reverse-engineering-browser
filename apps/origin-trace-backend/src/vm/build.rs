@@ -13,6 +13,7 @@ use super::{
     vm_store::Store,
 };
 use crate::{
+    count_text::plural,
     error::Result,
     js_dispatch_quiet,
     vm_opcode::{self, SnapshotArtifacts},
@@ -169,7 +170,10 @@ pub(super) fn build_documents(
                 "analysis-worker-failed: {}. Analysis was not saved; retry the request.",
                 worker_failures
                     .iter()
-                    .map(|(detail, count)| format!("{detail} ({count} omitted artifacts)"))
+                    .map(|(detail, count)| format!(
+                        "{detail} ({})",
+                        plural(*count, "omitted artifact", "omitted artifacts")
+                    ))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),

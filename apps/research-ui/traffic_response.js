@@ -763,7 +763,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     }
     if (fetches.status === 'loading') return 'Looking for requests the service worker made for this URL…';
     if (fetches.rows.length) {
-      return `The service worker requested this URL while this request was open (${fetches.rows.length === 1 ? 'one request' : `${fetches.rows.length} requests`}). The records do not say whether it answered with those bytes.`;
+      return `The service worker requested this URL while this request was open (${fetches.rows.length === 1 ? 'one request' : countText(fetches.rows.length, 'request')}). The records do not say whether it answered with those bytes.`;
     }
     const scope = fetches.searched === 'index'
       ? `the request index's rows of this request's time range${fetches.capped ? ', cut at its first 500 rows, so later ones were not searched' : ''}`

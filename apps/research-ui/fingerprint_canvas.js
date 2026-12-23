@@ -518,7 +518,7 @@
         const detail = document.createElement('details');
         detail.className = 'signal-capture-disclosure';
         detail.dataset.captureKey = `${signalEventKey(capture.evidenceEvent)}:evidence`;
-        detail.append(textElement('summary', '', `Drawing calls & evidence · ${capture.calls.length} calls`), body);
+        detail.append(textElement('summary', '', `Drawing calls & evidence · ${countText(capture.calls.length, 'call')}`), body);
         card.append(header, comparison, replay, detail);
         return card;
       }

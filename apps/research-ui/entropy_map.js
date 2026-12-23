@@ -461,18 +461,18 @@ function createEntropyMap({button, root, codeWrap, viewKind, toolbar, getSource,
     const doc = map.doc;
     const {facts, ranges, notes, rangesHead} = built;
     const rows = [
-      ['Length', `${doc.byte_length.toLocaleString()} bytes`],
+      ['Length', countText(doc.byte_length, 'byte')],
       ['Integrity', 'SHA-256 verified'],
       ['Mean', `${doc.entropy.mean_bits.toFixed(2)} bits/byte`],
       ['Max', `${doc.entropy.max_bits.toFixed(2)} bits/byte`],
-      ['High', `${doc.high_entropy.windows.toLocaleString()} windows at ≥ ${doc.high_entropy.threshold_bits.toFixed(1)} bits/byte`],
+      ['High', `${countText(doc.high_entropy.windows, 'window')} at ≥ ${doc.high_entropy.threshold_bits.toFixed(1)} bits/byte`],
     ];
     if (doc.facts.source === 'wasm_section_frames') {
       rows.push(['Sections', String(doc.facts.sections)], ['Segments', String(doc.facts.data_segments)]);
     } else if (doc.facts.source === 'javascript_lexer') {
       rows.push(['Strings', `${doc.facts.string_literals.toLocaleString()} · ${entropyMapBytes(doc.facts.string_bytes)}`]);
     } else if (doc.facts.source === 'vm_byte_coverage') {
-      rows.push(['Coverage', `${doc.facts.characterized_bytes.toLocaleString()} of ${doc.facts.analyzed_bytes.toLocaleString()} analyzed bytes`]);
+      rows.push(['Coverage', `${doc.facts.characterized_bytes.toLocaleString()} of ${countText(doc.facts.analyzed_bytes, 'analyzed byte')}`]);
     }
     facts.replaceChildren(...rows.flatMap(([key, value]) => [element('dt', '', key), element('dd', '', value)]));
     rangesHead.hidden = doc.highest_ranges.length === 0;

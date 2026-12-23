@@ -657,7 +657,7 @@ function createBlockGraphView(root, options = {}) {
   }
   function describe() {
     const block = selectedBlock, flags = graph.flags[block];
-    if (flags & 16) { selection.textContent = `Gap: ${rowText(graph.firstRow[block]).split(' ')[0]} steps not retained. No edge crosses it.`; return; }
+    if (flags & 16) { selection.textContent = `Gap: ${countText(rowText(graph.firstRow[block]).split(' ')[0], 'step')} not retained. No edge crosses it.`; return; }
     const successors = outs.start[block + 1] - outs.start[block];
     let unresolved = false; for (let i = outs.start[block]; i < outs.start[block + 1]; i += 1) if (graph.to[outs.list[i]] < 0) unresolved = true;
     const count = graph.instructionCount[block];

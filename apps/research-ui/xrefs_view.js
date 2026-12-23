@@ -468,7 +468,7 @@
     if (!coverage || view.status !== 'ready') return;
     const notes = openNotice ? [openNotice] : [];
     if (coverage.status === 'partial') notes.push(`Scan stopped after ${counted(Math.round(Number(coverage.scanned_bytes) / 1048576))} MiB of ${counted(Math.round(Number(coverage.snapshot_bytes) / 1048576))} MiB. Later evidence is not listed.`);
-    if (coverage.malformed_records > 0) notes.push(`${counted(coverage.malformed_records)} malformed records skipped.`);
+    if (coverage.malformed_records > 0) notes.push(`${countText(coverage.malformed_records, 'malformed record')} skipped.`);
     if (notes.length) { status.hidden = false; status.dataset.kind = coverage.status === 'partial' || openNotice && !opening ? 'cut' : ''; status.textContent = notes.join(' '); }
   }
 

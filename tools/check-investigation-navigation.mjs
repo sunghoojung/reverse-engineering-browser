@@ -114,10 +114,14 @@ export async function checkNativeRequestBacktrace(root) {
     section('      function requestTraceRoot(', '      function requestSignalProfileSelection(')+
     section('      function originTraceSelection(', '      function traceStepDetails(')+
     section('      function renderBacktrace(', '      function collectionFolder(')+
-    ';({isBrokerEvent,isOriginTraceResponse,requestsFromEvents,requestTraceRoot,rendererRequestOf,originTraceSelection,refreshOriginTrace,renderBacktrace,traceLinkClass})',context);
+    ';({isBrokerEvent,isOriginTraceResponse,requestsFromEvents,requestTraceRoot,rendererRequestOf,rendererProcessOf,originTraceSelection,refreshOriginTrace,renderBacktrace,traceLinkClass})',context);
   assert(api.isBrokerEvent(initiated));assert(api.isBrokerEvent(started));assert(api.isOriginTraceResponse(trace));
   const native=api.requestsFromEvents([initiated,started]);
   assert.equal(native.length,1,'Explicit initiator identifiers group the native observations');
+  assert.equal(api.rendererProcessOf(native[0]),initiated.process_id);
+  const [lost]=api.requestsFromEvents([started]);
+  assert.equal(api.rendererRequestOf(lost),null);
+  assert.equal(api.rendererProcessOf(lost),initiated.process_id,'Without its own record, the browser names the renderer that made a request');
   state.requests=native;
   api.renderBacktrace();
   assert.deepEqual(Array.from(elements.traceRequest.children,option=>option.value),['',native[0].id],
@@ -254,7 +258,7 @@ export async function checkSidebarNavigation(root) {
     elements:{requestRows:{contains:node=>node?.id==='row in the list'},requestFilter:destination}};
   for(const name of ['renderRequests','updateSelectionSummary','renderInspector','renderFingerprintActivity','renderBacktrace','renderApiCollection','refreshApiCollection','renderLocalAnalyst','refreshLocalAnalyst','renderTools','refreshDecoderEngine','renderSources','renderVmLab'])context[name]=noop;
   const analyses=[];context.followVmAnalysis=now=>{analyses.push([current,now]);};
-  const showScreen=runInNewContext(source+';showScreen',context);
+  const {showScreen,openWorkspaceByKeyboard}=runInNewContext(source+';({showScreen,openWorkspaceByKeyboard})',context);
   const flush=()=>{for(const callback of frames.splice(0))callback();};
   for(const name of ['traffic','backtraces','sources','tools','sources','backtrace','traffic','evidence','vm','analyst','api-collection','signals']) {
     showScreen(name);flush();
@@ -286,31 +290,50 @@ export async function checkSidebarNavigation(root) {
   assert.deepEqual(linkToTraffic('a',null),['destination'],'One the filter hides cannot');
   assert.deepEqual(linkToTraffic(null,null,{id:'row in the list'}),[],'A citation keeps the keyboard on the list');
 
+  // A workspace opened by its shortcut or in the palette takes the keyboard:
+  // Traffic as above, a screen with a way back there, and any other at its
+  // first control that can be used. The screen already open keeps its focus.
+  const control=(name,usable={})=>({name,tabIndex:0,disabled:false,getClientRects:()=>[{}],...usable,focus(){document.activeElement=this;focused.push(name);}});
+  const controls=[control('roving tab',{tabIndex:-1}),control('disabled',{disabled:true}),control('hidden',{getClientRects:()=>[]}),control('first control'),control('second control')];
+  for(const screen of screens)Object.assign(screen,{contains:node=>node?.screen===screen.id,querySelectorAll:()=>controls});
+  for(const button of buttons)button.click=()=>showScreen(button.dataset.screen,button);
+  const withoutBack=new Set(['api-collection']);
+  document.querySelector=selector=>selector.endsWith('.back-button')?withoutBack.has(selector.slice('#screen-'.length,selector.indexOf(' ')))?null:destination:screens.find(screen=>`#${screen.id}`===selector)??null;
+  const byKeyboard=(name,selected=null,active=buttons[0])=>{
+    Object.assign(context.state,{selectedRequestId:selected,trafficRenderedView:{positionOf:()=>0}});document.activeElement=active;focused.length=0;
+    openWorkspaceByKeyboard(buttons.find(button=>button.dataset.screen===name));flush();
+    assert.equal(current,name);return [...focused];
+  };
+  for(const name of order)assert.deepEqual(byKeyboard(name),[withoutBack.has(name)?'first control':'destination'],`${name} takes the keyboard`);
+  assert.deepEqual(byKeyboard('traffic','a'),['row a'],'Traffic continues on the selected request');
+  const inside={screen:'screen-traffic'};
+  assert.deepEqual(byKeyboard('traffic','a',inside),[],'The screen that is open keeps the focus it has');assert.equal(document.activeElement,inside);
+  assert.deepEqual(byKeyboard('tools',null,inside),['destination'],'Focus in the screen that is left does not count');
+
   // The production shortcut listener, with only the event target faked.
   const start=app.indexOf('      // Cmd/Ctrl + 1-9 opens the sidebar workspace');
   const shortcut=app.slice(start,app.indexOf('\n      });\n',start)+'\n      });\n'.length);
   assert(start>=0,'Missing workspace shortcut listener');
-  let listener=null,modal=false,focusedEntry=null;const clicks=[];
-  const shortcutButtons=order.map(name=>({dataset:{screen:name},disabled:false,click(){clicks.push(name);},focus(){focusedEntry=name;}}));
-  runInNewContext(shortcut,{document:{addEventListener:(type,callback)=>{assert.equal(type,'keydown');listener=callback;},
+  let listener=null,modal=false;const clicks=[];
+  const shortcutButtons=order.map(name=>({dataset:{screen:name},disabled:false}));
+  runInNewContext(shortcut,{openWorkspaceByKeyboard:entry=>clicks.push(entry.dataset.screen),document:{addEventListener:(type,callback)=>{assert.equal(type,'keydown');listener=callback;},
     querySelector:selector=>selector==='dialog:modal'&&modal?{}:null,
     querySelectorAll:selector=>{assert.equal(selector,'.primary-nav .nav-button[data-screen]');return shortcutButtons;}}});
   const press=init=>{const event={metaKey:false,ctrlKey:false,altKey:false,shiftKey:false,repeat:false,prevented:false,
     preventDefault(){this.prevented=true;},...init};listener(event);return event.prevented;};
   order.forEach((name,index)=>{
-    clicks.length=0;focusedEntry=null;
+    clicks.length=0;
     assert.equal(press({metaKey:true,code:`Digit${index+1}`}),true);assert.deepEqual(clicks,[name]);
-    assert.equal(focusedEntry,name,'The shortcut leaves focus on the chosen entry, not on a hidden screen');
     clicks.length=0;
     assert.equal(press({ctrlKey:true,code:`Digit${index+1}`}),true);assert.deepEqual(clicks,[name]);
   });
-  clicks.length=0;focusedEntry=null;
+  clicks.length=0;
   for(const init of [{metaKey:true,code:'Digit0'},{code:'Digit1'},{metaKey:true,shiftKey:true,code:'Digit1'},
     {metaKey:true,altKey:true,code:'Digit1'},{metaKey:true,repeat:true,code:'Digit1'},{metaKey:true,code:'KeyJ'}])
     assert.equal(press(init),false,`Ignored: ${JSON.stringify(init)}`);
   modal=true;assert.equal(press({metaKey:true,code:'Digit2'}),false,'A modal dialog keeps the keyboard');modal=false;
   shortcutButtons[1].disabled=true;assert.equal(press({metaKey:true,code:'Digit2'}),false);
-  assert.deepEqual(clicks,[]);assert.equal(focusedEntry,null,'Ignored shortcuts never move focus');
+  assert.deepEqual(clicks,[],'Ignored shortcuts never open a screen or move focus');
   // The production sidebar controller: a remembered collapse on wide windows,
   // a forced rail with a temporary slide-out on narrow ones.
   const modeStart=app.indexOf('      // Sidebar mode.');
@@ -351,7 +374,7 @@ export async function checkSidebarNavigation(root) {
   shell.click();shell.resize(false);assert.equal(shell.app.dataset.sidebar,'expanded','Widening drops the slide-out and restores the saved mode');
   shell.resize(true);assert.equal(shell.app.dataset.sidebar,'rail');
   assert.equal(shell.fire('keydown',{key:'Escape'}),false,'Escape is left alone without a slide-out');
-  console.log('PASS sidebar lists every workspace directly in shortcut order, one current entry, focus kept on sidebar choices and moved for linked navigation, Cmd/Ctrl + digit guards, remembered collapse and narrow slide-out (production functions, not rendered QA)');
+  console.log('PASS sidebar lists every workspace directly in shortcut order, one current entry, focus kept on sidebar choices and moved for links, shortcuts and the palette, Cmd/Ctrl + digit guards, remembered collapse and narrow slide-out (production functions, not rendered QA)');
 }
 
 export function investigationFixture(base) {
@@ -605,7 +628,7 @@ async function checkCollectionNavigation(root, navigation) {
     const saved=structuredClone(t.state.apiCollection);saved.generation++;
     saved.requests=submitted.requests.map(value=>({...value,created_at_ms:value.created_at_ms??2000,updated_at_ms:2000}));
     if(outcome==='newer')t.run('retireInvestigationReturn()');
-    action.resolve({ok:outcome!=='refused',status:outcome==='refused'?500:200,json:async()=>outcome==='refused'?{error:'save refused'}:saved});
+    action.resolve({ok:outcome!=='refused',status:outcome==='refused'?500:200,headers:{get:()=>null},json:async()=>outcome==='refused'?{error:'save refused'}:saved});
     const id=await first;t.flush();
     assert.equal(t.focus(),outcome==='success'?1:0,'Late copy cannot focus another workspace');
     assert.equal(t.screen(),outcome==='success'?'api-collection':'traffic');

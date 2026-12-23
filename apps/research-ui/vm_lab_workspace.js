@@ -168,7 +168,7 @@
         if (!rows.length) panel.append(textElement('p', 'vm-selection-empty', recorded ?? 'No native Wasm dispatch observations retained.'));
         const physicalCount = vmNativeAcceptedCount(workspace.native_wasm_observation_count, rows.length);
         if (physicalCount > rows.length) panel.append(textElement('p', 'vm-workspace-notice',
-          `${physicalCount - rows.length} accepted observations are outside the retained window.`));
+          `${countText(physicalCount - rows.length, 'accepted observation is', 'accepted observations are')} outside the retained window.`));
         const indirectRows = Array.isArray(workspace.native_wasm_indirect_observations) ? workspace.native_wasm_indirect_observations : [];
         panel.append(textElement('h4', '', 'Native call_indirect observations'),
           textElement('p', 'vm-workspace-notice', 'A slot is the dynamic table index of one indirect call and the callee is the table entry it was about to use. Neither is a guest opcode or guest PC.'));
@@ -184,7 +184,7 @@
         if (!guestRows.length) panel.append(textElement('p','vm-selection-empty','No native guest samples retained.'));
         const guestCount = vmNativeAcceptedCount(workspace.native_guest_sample_count, guestRows.length);
         if (guestCount > guestRows.length) panel.append(textElement('p', 'vm-workspace-notice',
-          `${guestCount - guestRows.length} accepted guest samples are outside the retained window.`));
+          `${countText(guestCount - guestRows.length, 'accepted guest sample is', 'accepted guest samples are')} outside the retained window.`));
         return panel;
       }
 
@@ -235,7 +235,7 @@
       }
       function vmObservedEventsText(events, total) {
         const listed = events.map(event => `process ${event.process_id} seq ${event.sequence_number}`).join(', ');
-        return `Events ${listed}${total > events.length ? `, and ${total - events.length} more retained rows` : ''}`;
+        return `Events ${listed}${total > events.length ? `, and ${countText(total - events.length, 'more retained row')}` : ''}`;
       }
       // Where the native JavaScript records ran, or null when only documents
       // did: a claim counts the retained rows of every realm together.
@@ -249,10 +249,10 @@
           entry.owner_context_id ? ` created by ${entry.owner_context_id}` : ''}`);
         return `Of ${vmCountText(workspace.native_js_observation_count, 'dispatch record')}, ${
           documents.length ? documents.map(count).join(' and ') : 0} ran in documents, ${named.join(', ')}${
-          workers.length > 8 ? ` and more in ${workers.length - 8} other workers` : ''}. Claims count the kept ones together.`;
+          workers.length > 8 ? ` and more in ${countText(workers.length - 8, 'other worker')}` : ''}. Claims count the kept ones together.`;
       }
       function vmGuestBufferText(side) {
-        return `memory ${side.memory_index} at ${side.memory_base}, ${side.memory_length} bytes, snapshot ${side.bytecode_artifact_id}`;
+        return `memory ${side.memory_index} at ${side.memory_base}, ${countText(side.memory_length, 'byte')}, snapshot ${side.bytecode_artifact_id}`;
       }
 
       function renderVmRuntimeClaims(workspace) {
@@ -299,7 +299,7 @@
           summary.append(textElement('span', 'vm-native-row-identity', `Inner f${inner.function_index} · byte ${inner.module_byte_offset} · invocation ${inner.invocation_id}`), document.createElement('br'),
             textElement('span', 'vm-native-row-position', `Driven by outer f${outer.function_index} · byte ${outer.module_byte_offset} · opcode ${outer.opcode}, selector ${outer.selector} to ${arm}`));
           const opcodes = inner.observed_opcodes.map(entry => `${entry.opcode} (${vmCountText(entry.sample_count, 'sample')})`).join(', ');
-          const omitted = inner.omitted_opcode_count ? `, and ${inner.omitted_opcode_count} more opcodes` : '';
+          const omitted = inner.omitted_opcode_count ? `, and ${countText(inner.omitted_opcode_count, 'more opcode')}` : '';
           const basis = outer.basis === 'exact-parent-dispatch'
             ? 'The inner invocation names this outer dispatch: it was the outer activation\'s current dispatch on the native stack when the inner one began.'
             : outer.basis === 'contiguous-sequence'
@@ -321,7 +321,7 @@
       // and pass with REB_NATIVE_JS_DISPATCH_SITES; nothing here arms a probe.
       function renderVmJsDispatchArming(arming, panel) {
         panel.append(textElement('h4', '', 'Native probe sites'),
-          textElement('p', 'vm-workspace-notice', `${vmCountText(arming.sites.length, 'interpreter-candidate anchor')} can be armed for the native JavaScript dispatch probe (at most 256). A self call takes one for every read that can supply its next handler. A rebuilt browser reads the file below only from an explicit launch setting.`));
+          textElement('p', 'vm-workspace-notice', `${vmCountText(arming.sites.length, 'interpreter-candidate anchor')} can be armed for the native JavaScript dispatch probe (at most 256). A self call takes one for every read that can supply its next handler.${arming.file === null ? '' : ' To arm them, save the text below as a file and start a session with REB_NATIVE_JS_DISPATCH_SITES set to its path. Showing it here arms nothing.'}`));
         for (const site of arming.sites) {
           panel.append(textElement('p', 'vm-effect-detail', `${site.shape} · byte ${site.byte_offset} · UTF-16 anchor ${site.anchor_offset}`));
         }
@@ -334,7 +334,7 @@
               textElement('pre', 'vm-effect-detail vm-evidence-audit', vmCanonicalJson({sites: [row.site], version: 1})));
           }
         }
-        if (arming.omitted_refused_count) panel.append(textElement('p', 'vm-workspace-notice', `${arming.omitted_refused_count} more refused sites were not listed by the earlier detector that produced this document.`));
+        if (arming.omitted_refused_count) panel.append(textElement('p', 'vm-workspace-notice', `${countText(arming.omitted_refused_count, 'more refused site was', 'more refused sites were')} not listed by the earlier detector that produced this document.`));
       }
 
       function renderVmJavaScriptNestedGuests(workspace, panel) {
@@ -349,7 +349,7 @@
           summary.append(textElement('span', 'vm-native-row-identity', `Inner line ${inner.site.line}:${inner.site.column} · activation ${inner.activation_id}`), document.createElement('br'),
             textElement('span', 'vm-native-row-position', `Driven by outer line ${outer.site.line}:${outer.site.column} · activation ${outer.activation_id}, ${selector}`));
           const opcodes = inner.observed_opcodes.map(entry => `${entry.opcode} (${vmCountText(entry.sample_count, 'sample')})`).join(', ');
-          const omitted = inner.omitted_opcode_count ? `, and ${inner.omitted_opcode_count} more opcodes` : '';
+          const omitted = inner.omitted_opcode_count ? `, and ${countText(inner.omitted_opcode_count, 'more opcode')}` : '';
           const basis = outer.basis === 'contiguous-sequence'
             ? 'Every renderer event between the outer dispatch and the inner activation is retained, so no other outer dispatch ran in between.'
             : 'Events between the outer dispatch and the inner activation are missing or include a gap, so this is the nearest retained outer dispatch, not proof of the exact one.';
@@ -419,7 +419,7 @@
         const machine = workspace.machine_state;
         const machineText = !machine ? '' : [
           machine.stack_observed === true ? 'stack observed in effects' : '',
-          machine.register_count === null ? '' : `${machine.register_count} registers named by effects`
+          machine.register_count === null ? '' : `${countText(machine.register_count, 'register')} named by effects`
         ].filter(Boolean).join(' · ');
         const body = document.createElement('div'); body.className = 'vm-workbench-body';
         body.id = 'vm-analysis-handlers';
@@ -442,7 +442,7 @@
           if (researcherName) title.append(textElement('span', 'researcher-name', researcherName), document.createTextNode(' '));
           title.append(textElement('span', 'vm-selection-raw', row.label));
           const fields = document.createElement('div'); fields.className = 'vm-selection-fields';
-          for (const [label, value] of [['Opcode', row.opcode], ['Source byte range', row.source], ['Evidence', row.state], ['Samples', String(row.samples)], ['Operand width', row.operandWidth ? `${row.operandWidth} bytes (characterized)` : 'unknown']]) {
+          for (const [label, value] of [['Opcode', row.opcode], ['Source byte range', row.source], ['Evidence', row.state], ['Samples', String(row.samples)], ['Operand width', row.operandWidth ? `${countText(row.operandWidth, 'byte')} (characterized)` : 'unknown']]) {
             fields.append(textElement('span', '', label), textElement('strong', '', value));
           }
           const observations = document.createElement('div'); observations.className = 'vm-selection-observations';
@@ -454,7 +454,7 @@
             return item;
           });
           if (!row.retainedSamples.length) observations.append(textElement('p', 'vm-selection-empty', 'No retained PC or guest-byte position.'));
-          if (row.samples > row.retainedSamples.length) observations.append(textElement('p', 'vm-workspace-notice', `${row.samples - row.retainedSamples.length} accepted samples are not retained. Missing positions remain unknown.`));
+          if (row.samples > row.retainedSamples.length) observations.append(textElement('p', 'vm-workspace-notice', `${countText(row.samples - row.retainedSamples.length, 'accepted sample is', 'accepted samples are')} not retained. Missing positions remain unknown.`));
           const notes = document.createElement('div'); notes.className = 'vm-selection-notes';
           notes.append(textElement('h4', '', 'Evidence notes'), textElement('p', '', row.notes));
           selectedInspector.replaceChildren(heading, editorHost, title, fields, observations, notes);
@@ -708,7 +708,7 @@
           vmField('flags', selected.flags.join(', ') || 'none'),
           vmField('event link', `sequence ${selected.sequenceNumber} · parent ${selected.parentEventId}`),
           vmField('source artifact', selected.sourceArtifactId === '0' ? 'not captured' : selected.sourceArtifactId),
-          vmField('source range', selected.flags.includes('source range') ? `${selected.sourceOffset} + ${selected.sourceSize} bytes` : 'not captured')
+          vmField('source range', selected.flags.includes('source range') ? `${selected.sourceOffset} + ${countText(selected.sourceSize, 'byte')}` : 'not captured')
         );
         const sourceArtifact = vmSourceArtifactForFinding(state.artifacts, selected, state.vmAnalysisSelection);
         if (sourceArtifact) {

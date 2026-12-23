@@ -99,8 +99,9 @@
     }
 
     function bindWorkspaceShortcuts() {
-      // Cmd/Ctrl + 1-9 opens the sidebar workspace at that position, exactly as
-      // a click does. Digits follow the visible order, so the hints stay true.
+      // Cmd/Ctrl + 1-9 opens the sidebar workspace at that position and moves
+      // the keyboard into it. Digits follow the visible order, so the hints
+      // stay true.
       // Physical digit keys keep the shortcut stable across keyboard layouts;
       // a modal dialog keeps the keyboard.
       document.addEventListener('keydown', event => {
@@ -110,8 +111,7 @@
         const button = document.querySelectorAll('.primary-nav .nav-button[data-screen]')[Number(digit) - 1];
         if (!button || button.disabled) return;
         event.preventDefault();
-        button.click();
-        button.focus({ preventScroll: true });
+        openWorkspaceByKeyboard(button);
       });
     }
 
@@ -689,7 +689,7 @@
       };
       toolsElements.operation.addEventListener('change', () => { clearToolsError(); renderTools(); });
       for (const field of [toolsElements.jwtToken, toolsElements.jwtSecret, toolsElements.jwtPayload,
-        toolsElements.jwtExpiry, toolsElements.jwtCreateSecret]) field.addEventListener('input', clearToolsError);
+        toolsElements.jwtExpiry, toolsElements.jwtCreateSecret]) field.addEventListener('input', () => jwtInputChanged(field === toolsElements.jwtToken));
       toolsElements.useField.addEventListener('click', useSelectedFieldInDecoder);
       toolsElements.removeAfter.addEventListener('click', () => {
         const index = state.decoderSteps.findIndex(step => step.id === state.decoderSelectedStepId);
@@ -732,7 +732,7 @@
       toolsElements.jwtClear.addEventListener('click', () => {
         toolsElements.jwtToken.value = '';
         toolsElements.jwtSecret.value = '';
-        state.jwtResult = null;
+        state.jwtRevision += 1; state.jwtResult = null; state.jwtDropped = false;
         setToolsNotice(state.decoderEngine.available ? 'ready' : 'error', 'JWT input and ephemeral result cleared.');
         renderTools();
       });
@@ -743,6 +743,6 @@
       toolsElements.jwtAlgorithm.addEventListener('change', () => {
         toolsElements.jwtConfirmUnsigned.checked = false;
         toolsElements.jwtCreateSecret.value = '';
-        renderTools();
+        jwtInputChanged(false);
       });
     }

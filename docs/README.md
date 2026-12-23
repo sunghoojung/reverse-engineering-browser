@@ -86,7 +86,8 @@ skills under `.agents/skills/`.
 The roadmap describes the intended product surface. Versioned feature documents
 below capture bounded designs and implementation contracts. A design document
 can include follow-up work, so confirm present behavior in source and the
-current product path.
+current product path. A **Retired** document is kept as a record of a feature
+that Origin Trace no longer has.
 
 ## Versioned feature designs
 
@@ -95,7 +96,7 @@ current product path.
 - [Reading values from a replay v1](./product/value-replay-v1.md)
 - [The replay tool v1](./product/replay-tool-v1.md)
 
-- [Action Scope Policy v1](./product/action-scope-policy-v1.md)
+- Retired: [Action Scope Policy v1](./product/action-scope-policy-v1.md)
 - [Analysis catalog v1](./product/analysis-catalog-v1.md)
 - [Anti-bot VM detection v1](./product/anti-bot-vm-detection-v1.md)
 - [VM Dynamic Debug v1](./product/vm-dynamic-debug-v1.md)
@@ -103,26 +104,26 @@ current product path.
 - [Native JavaScript invocation identity v1](./product/native-js-invocation-v1.md)
 - [Native debugger v1](./product/native-debugger-v1.md)
 - [API Collection v1](./product/api-collection-v1.md)
-- [Automation Recipes v1](./product/automation-recipes-v1.md)
+- Retired: [Automation Recipes v1](./product/automation-recipes-v1.md)
 - [Decoder Tools v1](./product/decoder-tools-v1.md)
-- [Heap Reference Inspection v2](./product/heap-reference-inspection-v2.md)
+- Retired: [Heap Reference Inspection v2](./product/heap-reference-inspection-v2.md)
 - Retired: [HTML Response Preview v1](./product/html-response-preview-v1.md)
 - Retired: [Traffic Content Search v1](./product/traffic-content-search-v1.md)
-- [Live Object Experiment v1](./product/live-object-experiment-v1.md)
+- Retired: [Live Object Experiment v1](./product/live-object-experiment-v1.md)
 - [Local Analyst Workspace v1](./product/local-analyst-workspace-v1.md)
 - [Evidence names v1](./product/evidence-names-v1.md)
-- [Memory Origin Trace v1](./product/memory-origin-trace-v1.md)
+- Retired: [Memory Origin Trace v1](./product/memory-origin-trace-v1.md)
 - Retired: [Repeater v1](./product/repeater-v1.md)
-- [Request Interception v1](./product/request-interception-v1.md)
+- Retired: [Request Interception v1](./product/request-interception-v1.md)
 - [Request Origin Trace v1](./product/request-origin-trace-v1.md)
 - Draft: [Flow graph v3: request lineage and VM evidence](./product/flow-graph-v3.md),
   extending the implemented [flow graph v2](../protocol/flow-graph-v2.md)
   contract
-- [Request Field Hypothesis Test v1](./product/request-field-hypothesis-test-v1.md)
+- Retired: [Request Field Hypothesis Test v1](./product/request-field-hypothesis-test-v1.md)
 - Retired: [Request Field Provenance v1](./product/request-field-provenance-v1.md)
-- [Request Value Test v2](./product/request-value-test-v2.md)
+- Retired: [Request Value Test v2](./product/request-value-test-v2.md)
 - [Request Signal Profile v1](./product/request-signal-profile-v1.md)
-- [Runtime Hooks v1](./product/runtime-hooks-v1.md)
+- Retired: [Runtime Hooks v1](./product/runtime-hooks-v1.md)
 - [Web Audio function-call capture v1](./product/web-audio-call-capture-v1.md)
 
 ## Subsystem guides

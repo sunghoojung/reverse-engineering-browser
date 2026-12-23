@@ -74,7 +74,7 @@ function createNativeConsoleDocumentStart(ctx) {
         const item = document.createElement('li');
         const prefix = script.rule.path_prefix ? ` path ${script.rule.path_prefix}*` : ' any path';
         const label = document.createElement('span');
-        label.textContent = `#${script.script_id} ${script.rule.origin} · ${script.rule.frame} frame ·${prefix} · ${script.source_bytes} bytes · ${script.digest} · ${script.injected_documents} documents · ${script.records} records · ${script.refused} refused`;
+        label.textContent = `#${script.script_id} ${script.rule.origin} · ${script.rule.frame} frame ·${prefix} · ${countText(script.source_bytes, 'byte')} · ${script.digest} · ${countText(script.injected_documents, 'document')} · ${countText(script.records, 'record')} · ${script.refused} refused`;
         const remove = button('Remove', () => removeScript(script.script_id)); remove.className = 'native-console-button';
         remove.setAttribute('aria-label', `Remove document-start script ${script.script_id}`);
         item.append(label, remove); list.append(item);
@@ -90,7 +90,7 @@ function createNativeConsoleDocumentStart(ctx) {
     const output = view?.document_start?.output;
     const pendingProcesses = view?.document_start?.pending_renderer_processes;
     ds('counters').textContent = !output ? '' :
-      `${output.retained} retained · ${output.dropped} dropped · ${output.unattributed} unattributed · ${output.stale} stale · ${pendingProcesses ? `${pendingProcesses} renderer processes not ready yet` : 'every renderer holds this set'}`;
+      `${output.retained} retained · ${output.dropped} dropped · ${output.unattributed} unattributed · ${output.stale} stale · ${pendingProcesses ? `${countText(pendingProcesses, 'renderer process', 'renderer processes')} not ready yet` : 'every renderer holds this set'}`;
   }
   function reset() {
     view = null; cursor = '0'; failed = false;
@@ -114,7 +114,7 @@ function createNativeConsoleDocumentStart(ctx) {
     // Clearing the transcript invalidates delayed replies without touching
     // the armed set or the browser's retained records.
     if (epoch !== ctx.outputGeneration) return;
-    if (dropped) boundary(`${dropped} document-start records were dropped before delivery.`);
+    if (dropped) boundary(`${countText(dropped, 'document-start record was', 'document-start records were')} dropped before delivery.`);
     for (const record of records) {
       const level = record.record === 'script_error' ? 'error' : record.record === 'refused' ? 'warning' : 'info';
       const provenance = `page JavaScript · console-document-start-script · ${record.record} · script ${record.script_id} · document ${record.document_id} · ${record.top_frame ? 'top' : 'child'} frame`;

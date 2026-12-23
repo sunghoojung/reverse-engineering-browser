@@ -287,6 +287,9 @@ pub struct RequestIndex {
     empty_epoch: String,
     /// Where the index stood at the last refresh; None before the first.
     position: Option<Position>,
+    /// [`READ_FOLD`]. None at all keeps the index behind its store, for a test
+    /// of what is answered meanwhile however fast the machine is.
+    pub(crate) read_fold: Duration,
     /// The store did not exist at the last refresh.
     missing: bool,
     /// Changes whenever the indexed rows may have changed.
@@ -364,6 +367,7 @@ impl RequestIndex {
                 ))[..8],
             ),
             position: None,
+            read_fold: READ_FOLD,
             missing: false,
             generation: 0,
             total: 0,
@@ -472,7 +476,7 @@ impl RequestIndex {
     }
 
     pub fn read(&mut self) -> Result<()> {
-        self.refresh(READ_FOLD)
+        self.refresh(self.read_fold)
     }
 
     /// Whether the index has folded every complete record in the store, as of

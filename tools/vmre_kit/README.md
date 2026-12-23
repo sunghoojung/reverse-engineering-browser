@@ -13,6 +13,9 @@ python3 tools/vmre.py program  --endpoint-file "$FILE" --permission full   # wha
 python3 tools/vmre.py trace    --endpoint-file "$FILE" --permission full   # every step in order
 ```
 
+The session may be running or finished. A finished one has no endpoint file until
+`python3 tools/open-session.py <session folder>` puts it back; leave that running.
+
 Do them in this order. All but `scan` take the first interpreter that `scan`
 lists, or the one you name: `--function js:57 --at 222` for JavaScript,
 `--function 575 --at 179936` for Wasm. The best session to start from is one with
@@ -28,7 +31,7 @@ it holds every choice of every interpreter, whatever the source looks like.
 | `trace` | The number and handler of every choice, one a line, in a file | the same, or samples from `get_events` |
 | `rerun` | The program of a Wasm machine that decrypts it as it runs. Runs the captured module offline, so it needs `full` and `--confirm-offline-execution` | `run_wasm_function` with `observe` |
 | `recipe` | The `guest_adapter` file with which the next session saves the program's bytes, for one shape of Wasm machine | `get_wasm_pseudocode` |
-| `inputs` | Browser properties the page reads. Reloads the page and runs code in it, so it needs `full` | `native_console_action` |
+| `inputs` | Browser properties the page reads, from before its first script, with how often and what they gave. Reloads the page and runs code in it, so it needs `full`, `--confirm-page-code` and a session that is still running | `native_console_action`, `get_native_console_document_start`, `get_events` |
 | `builds` | Which modules are builds of one another, and which names would move. `--carry` copies them | `get_wasm_module_diff`, `wasm_annotation_action` |
 
 ## Exit status

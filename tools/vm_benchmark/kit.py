@@ -23,15 +23,15 @@ def kit(cases: list[str], captures: Path, to: Path, binaries: Path = TARGET) -> 
         raise RuntimeError("missing: " + ", ".join(missing))
     for name in cases:
         shutil.copytree(captures / "solver" / name, to / name)
-    # vmre finds reb-api at this place under its own root.
+    # The tools find both at this place under their own root.
     target = to / "apps/origin-trace-backend/target/debug"
     target.mkdir(parents=True)
     for name in BINARIES:
         shutil.copy2(binaries / name, target / name)
     (to / "tools").mkdir()
-    shutil.copy(ROOT / "tools/vmre.py", to / "tools")
+    for name in ("vmre.py", "open-session.py"):
+        shutil.copy(ROOT / "tools" / name, to / "tools")
     shutil.copytree(ROOT / "tools/vmre_kit", to / "tools/vmre_kit", ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copy(HERE / "open_session.py", to)
     shutil.copy(ROOT / "docs/development/agent-swarm-playbook.md", to)
     shutil.copy(ROOT / "tools/vmre_kit/README.md", to / "vmre.md")
     brief = (HERE / "SOLVER.md").read_text().replace("{KIT}", str(to)).replace("{CASES}", ", ".join(cases))

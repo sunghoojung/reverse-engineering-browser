@@ -565,8 +565,8 @@ every level. To switch frames, `stop` with the `session_id`, then
 
 ## 19. Run a snippet before a child frame's own scripts
 
-Needs a session started with `"document_start": true` and
-`document_start_supported: true` in `get_native_console`. While connected
+Needs `document_start_supported: true` in `get_native_console`. A session permits
+these scripts unless it was started with `"document_start": false`. While connected
 (recipe 18; any document will do), arm one rule per exact origin:
 
 ```text
@@ -1363,8 +1363,11 @@ format and the permission of each role. The
 [vmre kit](../../tools/vmre_kit/README.md) runs recipes 14, 21, 27, 29, 30 and 36
 for one page as a few commands. Start there: for an interpreter in JavaScript or
 in Wasm it lists the handlers with their code and writes out the guest program.
+`FILE` is `research-ui.endpoint` in the session's folder. A finished session has
+none until `open-session.py` puts it back, so leave that running:
 
 ```sh
+python3 tools/open-session.py SESSION_FOLDER    # only for a finished session
 python3 tools/vmre.py scan     --endpoint-file FILE --permission full
 python3 tools/vmre.py handlers --endpoint-file FILE --permission full
 python3 tools/vmre.py program  --endpoint-file FILE --permission full

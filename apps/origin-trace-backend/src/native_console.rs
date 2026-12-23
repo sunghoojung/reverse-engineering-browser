@@ -297,7 +297,7 @@ impl Inner {
                 return result;
             }
             // Its browser is stopped with it, so no late answer is waited for.
-            let late = session.late.is_some();
+            let late = session.waits();
             self.retire(session).await;
             return if late { Err(timed_out()) } else { result };
         }
@@ -337,7 +337,7 @@ impl Inner {
                 let ended = session.ended();
                 if session.live && ended.is_none() {
                     if let Err(error) = session.release_live_values().await {
-                        if session.late.is_some() {
+                        if session.waits() {
                             *guard = Some(session);
                             return Err(error.with_note(STOP_AGAIN));
                         }
@@ -350,7 +350,7 @@ impl Inner {
                     if session.document_start_armed
                         && let Err(error) = session.clear_document_start().await
                     {
-                        if session.late.is_some() {
+                        if session.waits() {
                             *guard = Some(session);
                             return Err(error.with_note(STOP_AGAIN));
                         }
@@ -411,7 +411,7 @@ impl Inner {
         }
         if action == "targets" && session.live {
             let result = session.list_live().await;
-            if result.is_err() && session.late.is_none() {
+            if result.is_err() && !session.waits() {
                 self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
             }
             return result;
@@ -498,7 +498,7 @@ impl Inner {
                 return Ok(stale_document(&session.id, target));
             }
             if let Err(error) = session.list_live().await {
-                if session.late.is_none() {
+                if !session.waits() {
                     self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
                 }
                 return Err(error);
@@ -546,7 +546,7 @@ impl Inner {
         } else if session.watch.as_ref().map(|(armed, _)| *armed) == session.stale_target {
             session.watch = None;
         }
-        if result.is_err() && session.late.is_none() {
+        if result.is_err() && !session.waits() {
             self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
         }
         result
@@ -574,7 +574,7 @@ impl Inner {
         }
         match session.list_live().await {
             Ok(_) => {}
-            Err(error) if session.late.is_some() => return Err(error),
+            Err(error) if session.waits() => return Err(error),
             Err(error) => {
                 self.lose(&mut live, None, LOST_EXCHANGE).await;
                 return Err(error);

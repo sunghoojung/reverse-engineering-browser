@@ -134,6 +134,7 @@ impl BridgeProcess {
             next_request: 1,
             poisoned: false,
             late: None,
+            busy: false,
             live,
             live_target: None,
             stale_target: None,

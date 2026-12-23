@@ -261,21 +261,14 @@
       // reasons. Filter reasons are policy exclusions, and module backlog
       // reasons have their own class. Every other reason, known or not, is
       // reported as lost.
-      const samplingBudgetGapLabels = new Map([
-        ['native_wasm_dispatch_budget_incomplete', 'Wasm br_table dispatch'],
-        ['native_wasm_dispatch_browser_budget_incomplete', 'Wasm br_table dispatch (browser)'],
-        ['native_wasm_indirect_budget_incomplete', 'Wasm call_indirect dispatch'],
-        ['native_wasm_indirect_browser_budget_incomplete', 'Wasm call_indirect dispatch (browser)'],
-        ['native_wasm_dispatch_function_budget_incomplete', 'Wasm br_table per function'],
-        ['native_wasm_dispatch_browser_function_budget_incomplete', 'Wasm br_table per function (browser)'],
-        ['native_wasm_indirect_function_budget_incomplete', 'Wasm call_indirect per function'],
-        ['native_wasm_indirect_browser_function_budget_incomplete', 'Wasm call_indirect per function (browser)'],
-        ['native_wasm_indirect_site_budget_incomplete', 'Wasm call_indirect per call site'],
-        ['native_wasm_indirect_browser_site_budget_incomplete', 'Wasm call_indirect per call site (browser)'],
-        ['native_js_dispatch_budget_incomplete', 'JavaScript dispatch'],
-        ['native_js_dispatch_site_budget_incomplete', 'JavaScript dispatch per site'],
-        ['native_guest_sample_limit', 'Wasm guest samples'],
-        ['native_guest_browser_sample_budget', 'Wasm guest samples (browser)']
+      const samplingBudgetReasons = new Set([
+        'native_wasm_dispatch_budget_incomplete', 'native_wasm_dispatch_browser_budget_incomplete',
+        'native_wasm_indirect_budget_incomplete', 'native_wasm_indirect_browser_budget_incomplete',
+        'native_wasm_dispatch_function_budget_incomplete', 'native_wasm_dispatch_browser_function_budget_incomplete',
+        'native_wasm_indirect_function_budget_incomplete', 'native_wasm_indirect_browser_function_budget_incomplete',
+        'native_wasm_indirect_site_budget_incomplete', 'native_wasm_indirect_browser_site_budget_incomplete',
+        'native_js_dispatch_budget_incomplete', 'native_js_dispatch_site_budget_incomplete',
+        'native_guest_sample_limit', 'native_guest_browser_sample_budget'
       ]);
       // Renderer window limits whose later executions keep overflow identities.
       const wasmWindowBudgetReasons = new Set([
@@ -291,15 +284,10 @@
         'native_wasm_indirect_browser_site_budget_incomplete', 'native_guest_browser_sample_budget'
       ]);
       // Allow and deny decisions. They are not capacity losses and they do not
-      // spend a sample slot. The reason string stays in the sentence.
-      const samplePolicyFilterGapLabels = new Map([
-        ['native_wasm_dispatch_filtered', 'Wasm br_table'],
-        ['native_wasm_indirect_filtered', 'Wasm call_indirect'],
-        ['native_wasm_dispatch_browser_filtered', 'Wasm br_table (browser)'],
-        ['native_wasm_indirect_browser_filtered', 'Wasm call_indirect (browser)']
-      ]);
-      // The rule the backend uses (excluded_by_filter in session_summary/meanings.rs),
-      // so a filter reason without a label here is no loss either.
+      // spend a sample slot. The rule the backend uses (excluded_by_filter in
+      // session_summary/meanings.rs), so every filter reason is no loss.
+      const samplePolicyReasons = ['native_wasm_dispatch_filtered', 'native_wasm_indirect_filtered',
+        'native_wasm_dispatch_browser_filtered', 'native_wasm_indirect_browser_filtered'];
       const isSamplePolicyReason = reason => reason.endsWith('_filtered');
       // Wasm records whose module copy the renderer's artifact credit had too
       // little room for (#561). From the next paired Brave build each stream
@@ -307,19 +295,74 @@
       // configuration, so the count is windows or configurations, not records.
       // native_wasm_module_backlog, from builds through v0.6.0, named each
       // refused record and stays a reported loss.
-      const moduleBacklogGapLabels = new Map([
-        ['native_wasm_dispatch_module_backlog', 'Wasm br_table'],
-        ['native_wasm_indirect_module_backlog', 'Wasm call_indirect'],
-        ['native_wasm_execution_module_backlog', 'Wasm execution outcome'],
-        ['native_guest_module_backlog', 'Wasm guest']
-      ]);
-      const moduleBacklogShortage = 'The renderer\'s artifact credit had too little room left for these records\' module copies, so they were not sent.';
-      const moduleBacklogUnits = new Map([
-        ['native_wasm_dispatch_module_backlog', 'The count is sample windows, not records; the refused executions keep a compact overflow identity (past its ring, a count).'],
-        ['native_wasm_indirect_module_backlog', 'The count is sample windows, not records; the refused executions keep a compact overflow identity (past its ring, a count).'],
-        ['native_wasm_execution_module_backlog', 'The count is sample windows, not records; this stream keeps no overflow identities, so its refused outcomes are not counted.'],
-        ['native_guest_module_backlog', 'The count is guest adapter configurations, not records.']
-      ]);
+      const moduleBacklogReasons = new Set(['native_wasm_dispatch_module_backlog', 'native_wasm_indirect_module_backlog',
+        'native_wasm_execution_module_backlog', 'native_guest_module_backlog']);
+
+      // What a native reason is about, by the stream its name starts with.
+      const gapSubjects = [['native_wasm_dispatch_', 'Wasm br_table steps'], ['native_wasm_indirect_', 'Wasm call_indirect steps'],
+        ['native_wasm_execution_', 'Wasm run results'], ['native_wasm_', 'Wasm records'], ['native_guest_', 'Wasm guest steps'],
+        ['native_js_dispatch_', 'JavaScript dispatch steps'], ['native_js_invocation_request_', 'Requests of tracked calls'],
+        ['native_js_invocation_', 'Tracked calls']];
+      const keptIdentities = 'After it, only where they ran is kept, up to a limit, then how many. The next second samples again.';
+      // One named gap in plain words: `label` says what happened to what,
+      // `meaning` what that leaves the reader with. Read from the reason's shape,
+      // in the order the backend's session summary reads it (gap_meaning in
+      // session_summary/meanings.rs), so a reason no list here holds still reads
+      // as a sentence. The reason itself always stays beside its words.
+      function namedGapWords(reason) {
+        const subject = gapSubjects.find(([start]) => reason.startsWith(start))?.[1];
+        // `times` marks a count of how often it happened, not of records.
+        const words = (what, meaning, kind = 'loss', times = kind !== 'loss') => ({label: subject ? `${subject} ${what}` : null, meaning, kind, times});
+        const slot = /^native_js_invocation_site_(\d+)_(compiled_before_arming|unsupported_function)$/.exec(reason);
+        if (slot) {
+          return slot[2] === 'compiled_before_arming'
+            ? words(`not recorded: site ${slot[1]} compiled too early`, `Call site ${slot[1]} was compiled before it was tracked, so its calls were not recorded.`)
+            : words(`not recorded: site ${slot[1]} not trackable`, `Call site ${slot[1]} is a generator, a constructor or an initializer, which is not tracked.`);
+        }
+        if (reason === 'service_worker_end_lost') return words('', 'A service worker request\'s end record was lost, so its row reads End lost instead of Pending.');
+        if (reason === 'native_js_invocation_ids_exhausted') return words('not recorded: no numbers left', 'This renderer process used every call number V8 has, so its later calls were not recorded.');
+        if (reason === 'native_js_dispatch_ids_exhausted') return words('not recorded: no numbers left', 'One V8 isolate, the documents\' or one worker\'s, used every number it has for these, so its later ones were not recorded.');
+        if (reason.endsWith('_module_backlog')) {
+          const unit = reason === 'native_wasm_module_backlog' ? 'Each count is one record.'
+            : reason.startsWith('native_guest_') ? 'Each count is one guest adapter setup, not one step.'
+              : reason.startsWith('native_wasm_execution_') ? 'Each count is one second of sampling, not one result, and nothing else is kept of them.'
+                : 'Each count is one second of sampling, not one step. Only where they ran is kept, up to a limit, then how many.';
+          return words('not sent: modules still copying', `The browser was still copying out earlier Wasm modules, so these were not sent. ${unit}`,
+            'loss', reason !== 'native_wasm_module_backlog');
+        }
+        if (isSamplePolicyReason(reason)) return words('left out by your filter', 'This session\'s own module or function filter left these out. They took no place in the sample.', 'policy');
+        if (/limit_or_invalid|module_invalid/.test(reason)) return words('refused: not valid', 'These were malformed or larger than the format allows, so they were refused.');
+        if (browserLimitRefusalReasons.has(reason)) return words('refused: over the browser\'s limit', 'These were over the browser\'s own limit, so it refused them and they were not kept.');
+        if (wasmWindowBudgetReasons.has(reason)) {
+          const [one, limit] = /_site_/.test(reason) ? ['One call site ran', 'limit per call site'] : /_function_/.test(reason) ? ['One function ran', 'limit per function'] : ['The page ran', 'limit per second'];
+          return words(`skipped: ${limit}`, `${one} more of these in a second than this session samples. Every one up to the limit is exact. ${keptIdentities}`, 'limit');
+        }
+        if (/budget|limit|capped/.test(reason)) return words('skipped: limit reached', 'This session\'s limit for these was reached. The ones kept are exact, and later ones were skipped.', 'limit');
+        if (/document_unavailable/.test(reason)) return words('not kept: page already gone', 'Their page was already gone when they arrived, so they were not kept.');
+        if (/transport_unavailable/.test(reason)) return words('not kept: could not be sent', 'They could not be sent to the browser, so they were not kept.');
+        if (/input_unavailable/.test(reason)) return words('not kept: values not readable', 'Their values could not be read, so they were not kept.');
+        if (/(artifact|module)_(unavailable|lost|or_document_lost)/.test(reason)) return words('not kept: module not stored', 'The Wasm module they belong to was not stored, so they were not kept.');
+        if (/unavailable|lost/.test(reason)) return words('not recorded', 'Part of the capture was not available, so these were not recorded.');
+        if (/unbound/.test(reason)) return words('not kept: module unknown', 'The browser could not tell which Wasm module they belong to, so they were not kept.');
+        if (/unresolved|mismatch|omitted/.test(reason)) return words('recorded without a link', 'What they belong to could not be established, so they are recorded without that link.');
+        if (/worker_unsupported|worklet_unsupported/.test(reason)) return words(`not sampled: in a ${/worklet/.test(reason) ? 'worklet' : 'worker'}`, `They ran in a ${/worklet/.test(reason) ? 'worklet' : 'worker'}, which is not sampled.`);
+        if (/unsupported|left_liftoff/.test(reason)) return words('not sampled: other compiled code', 'They ran in compiled code this capture cannot sample, outside V8\'s Liftoff.');
+        return words('not kept', 'The capture refused or dropped these.');
+      }
+      // One named gap and its count as part of a sentence, such as "Wasm br_table
+      // steps skipped 4 times (limit per second)".
+      function namedGapSentence({reason, count}) {
+        const {label, times} = namedGapWords(reason);
+        const [what, why] = (label ?? RebEvidenceChips.reason(reason).label).split(': ');
+        const shown = RebEvidenceChips.formatCount(count), one = BigInt(count) === 1n;
+        const counted = what.replace(/^(Requests|Tracked)/, word => word.toLowerCase());
+        return `${times ? `${what} ${gapTimes(shown, one)}` : `${shown} ${one ? counted.replace(/(call|record|request|result|step)s/, '$1') : counted}`}${why ? ` (${why})` : ''}`;
+      }
+      // A reason chip's words. One this page has no subject for reads as its own words.
+      function namedGapReason(gap) {
+        const {label, meaning, kind} = namedGapWords(gap.reason);
+        return {token: gap.reason, count: gap.count, ...(label ? {label} : {}), meaning, kind};
+      }
 
       function namedGapOf(event) {
         if (event?.type !== 'gap' || event.payload_truncated === true || !namedGapCategoryPattern.test(event.category)) return null;
@@ -356,68 +399,68 @@
         return gaps.filter(gap => categories.has(gap.category));
       }
 
-      function namedGapItems(gaps, describe) {
-        const items = gaps.slice(0, 4).map(gap => `${describe(gap)}${gap.count > 1n ? ` ×${RebEvidenceChips.formatCount(gap.count)}` : ''}`);
-        if (gaps.length > 4) items.push(`${RebEvidenceChips.formatCount(gaps.length - 4)} more ${gaps.length === 5 ? 'reason' : 'reasons'}`);
-        return items.join('; ');
-      }
+      // The glossary for reason chips: the named gaps this page knows by name.
+      // The gap classes give every other reason its words by its shape.
+      globalThis.RebEvidenceChips?.defineReasons(Object.fromEntries([...samplingBudgetReasons, ...samplePolicyReasons,
+        ...moduleBacklogReasons, 'native_wasm_module_backlog', 'service_worker_end_lost'].map(reason => {
+        const {label, meaning, kind} = namedGapWords(reason);
+        return [reason, {label: label ?? 'Service worker end lost', meaning, kind}];
+      })));
 
-      // The glossary for reason chips: each named gap's label and its one-line
-      // meaning. A reason not listed here is a reported loss and renders as
-      // its own words.
-      globalThis.RebEvidenceChips?.defineReasons(Object.fromEntries([
-        ...[...samplingBudgetGapLabels].map(([reason, label]) => [reason, {label: `${label} budget`, kind: 'limit',
-          meaning: wasmWindowBudgetReasons.has(reason)
-            ? 'This second\'s sampling window filled: retained samples are exact, later executions keep only a compact overflow identity (past its ring, a count), and the next second samples again.'
-            : 'The sampling budget filled: retained observations are exact and later ones were not sampled.'}]),
-        ...[...samplePolicyFilterGapLabels].map(([reason, label]) => [reason, {label: `${label} excluded`, kind: 'policy',
-          meaning: 'The sample policy excluded these executions: none was sampled or took a sample slot.'}]),
-        ...[...moduleBacklogGapLabels].map(([reason, label]) => [reason, {label: `${label} module backlog`, kind: 'loss',
-          meaning: `${moduleBacklogShortage} ${moduleBacklogUnits.get(reason)}`}]),
-        ['native_wasm_module_backlog', {label: 'Wasm module backlog', kind: 'loss',
-          meaning: 'The renderer\'s artifact credit had too little room left for each record\'s module copy, so it was not sent. Builds through v0.6.0 name each refused record: the count is records.'}],
-        ['service_worker_end_lost', {label: 'Service worker end lost', kind: 'loss',
-          meaning: 'A service worker request\'s end record was lost, so its row reads End lost instead of Pending.'}]
-      ]));
+      // What a category's records are called in a sentence, and what a sampler
+      // of it counts.
+      const gapCategoryNames = {unknown: 'unidentified', vm: 'VM', wasm: 'Wasm', webgl: 'WebGL', web_audio: 'audio', webrtc: 'WebRTC', runtime: 'page'};
+      const gapCategoryName = category => gapCategoryNames[category] ?? category.replaceAll('_', ' ');
+      const gapRecords = (category, one = false, word = one ? 'record' : 'records') => `${gapCategoryName(category)} ${word}`;
+      const gapSteps = category => vmGapCategories.has(category) ? gapRecords(category, false, 'steps') : gapRecords(category);
+      const gapTimes = (count, one) => one ? 'once' : `${count} ${countWord(count, 'time')}`;
+      const capitalized = text => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 
       // Every class of missing or limited evidence the summaries count, one
       // entry per class and per named category, for the status bar's gap chip
       // and the Traffic and VM notices. A zero count is no entry, and a
-      // saturated count is a lower bound.
+      // saturated count is a lower bound. `text` is what the chip says and
+      // `label` what its row says beside the count; a class whose count is
+      // how often something happened counts in times.
       const namedGapClassDefinitions = [
-        {kind: 'lost', tone: 'loss', noun: ['lost', 'lost'], label: 'Reported lost',
-          matches: gap => !samplingBudgetGapLabels.has(gap.reason) && !isSamplePolicyReason(gap.reason) &&
-            !moduleBacklogGapLabels.has(gap.reason),
-          detail: 'A capture stage reported this evidence as lost.'},
-        {kind: 'backlog', tone: 'loss', noun: ['module backlog', 'module backlogs'], label: 'Module backlog',
-          matches: gap => moduleBacklogGapLabels.has(gap.reason),
-          detail: 'The renderer\'s artifact credit had too little room left for Wasm records\' module copies, so they were not sent. Each count is one stream\'s sample window, or one guest adapter configuration, not a record.'},
-        {kind: 'browser_limit', tone: 'loss', noun: ['record past a browser limit', 'records past a browser limit'], label: 'Past a browser limit',
+        {kind: 'lost', tone: 'loss',
+          matches: gap => !samplingBudgetReasons.has(gap.reason) && !isSamplePolicyReason(gap.reason) && !moduleBacklogReasons.has(gap.reason),
+          text: (category, count, one) => `${count} ${gapRecords(category, one)} lost`, label: category => `${gapRecords(category)} lost`,
+          detail: 'The capture saw these happen but could not keep them.'},
+        {kind: 'backlog', tone: 'loss', times: true,
+          matches: gap => moduleBacklogReasons.has(gap.reason),
+          text: (category, count, one) => `${gapSteps(category)} not sent ${gapTimes(count, one)}`, label: category => `${gapSteps(category)} not sent`,
+          detail: 'The browser was still copying out earlier Wasm modules, so these steps were not sent. The count is how often that happened, not how many steps are missing.'},
+        {kind: 'browser_limit', tone: 'loss',
           matches: gap => browserLimitRefusalReasons.has(gap.reason),
-          detail: 'The browser refused each of these records for passing its own sampling limit.'},
-        {kind: 'budget', tone: 'limit', noun: ['sampling budget', 'sampling budgets'], label: 'Sampling budgets',
-          matches: gap => samplingBudgetGapLabels.has(gap.reason) && !browserLimitRefusalReasons.has(gap.reason),
-          detail: 'Retained observations are exact; later ones were not sampled. Each count is one time a limit filled, not a lost record.'},
-        {kind: 'policy', tone: 'limit', noun: ['policy exclusion', 'policy exclusions'], label: 'Sample policy',
+          text: (category, count, one) => `${count} ${gapRecords(category, one)} over the browser's limit`, label: category => `${gapRecords(category)} over the browser's limit`,
+          detail: 'The browser takes a limited number of these and refused the rest, so they were not kept.'},
+        {kind: 'budget', tone: 'limit', times: true,
+          matches: gap => samplingBudgetReasons.has(gap.reason) && !browserLimitRefusalReasons.has(gap.reason),
+          text: (category, count, one) => `${gapSteps(category)} skipped ${gapTimes(count, one)}`, label: category => `${gapSteps(category)} skipped`,
+          detail: 'The page ran more steps than this session samples, so some are missing. Those shown are exact. The count is how often a limit was reached, not how many steps are missing.'},
+        {kind: 'policy', tone: 'limit', times: true,
           matches: gap => isSamplePolicyReason(gap.reason),
-          detail: 'The sample policy excluded these executions; none took a sample slot.'}
+          text: (category, count, one) => `${gapSteps(category)} filtered out ${gapTimes(count, one)}`, label: category => `${gapSteps(category)} filtered out`,
+          detail: 'This session\'s own module or function filter left these steps out.'}
       ];
       function captureGapClasses({sequenceGaps = 0n, queueDrops = 0n, malformedLines = 0, namedGaps = [], brokerRefusals = []} = {}) {
         const classes = [];
+        const records = (count, one) => `${count} ${one ? 'record' : 'records'}`;
         if (sequenceGaps > 0n) {
           classes.push({key: 'sequence', tone: 'loss', count: sequenceGaps, atLeast: state.sequenceGapsSaturated === true,
-            noun: ['sequence gap', 'sequence gaps'], label: 'Sequence gaps',
-            detail: 'Sequence IDs absent between the first and last record of a process; a late arrival can still close one. Browsers through v0.6.0 also skip one ID for each request body they read, and nothing is lost there.'});
+            text: (count, one) => `${count} ${one ? 'record number' : 'record numbers'} missing`, label: 'Record numbers missing',
+            detail: 'The browser numbers its records, and these numbers were never stored. A late record can still fill one. Browsers through v0.6.0 also skip one number for each request body they read, and nothing is lost there.'});
         }
         if (queueDrops > 0n) {
           classes.push({key: 'drops', tone: 'loss', count: queueDrops, atLeast: state.queueDropsSaturated === true,
-            noun: ['queue drop', 'queue drops'], label: 'Queue drops',
-            detail: 'Records a full native queue dropped; they can overlap sequence gaps.'});
+            text: (count, one) => `${records(count, one)} dropped`, label: 'Records dropped',
+            detail: 'The page made records faster than the browser could take them, so these were dropped. A dropped record can also leave its number missing.'});
         }
         if (malformedLines > 0) {
           classes.push({key: 'unreadable', tone: 'loss', count: BigInt(malformedLines), atLeast: false,
-            noun: ['unreadable line', 'unreadable lines'], label: 'Unreadable lines',
-            detail: 'Stored lines that are not valid events were skipped; no count includes them.'});
+            text: (count, one) => `${count} unreadable ${one ? 'line' : 'lines'}`, label: 'Unreadable lines',
+            detail: 'These stored lines are not valid records, so they were skipped. No other count includes them.'});
         }
         for (const definition of namedGapClassDefinitions) {
           const matching = namedGaps.filter(definition.matches);
@@ -425,9 +468,9 @@
             const gaps = matching.filter(gap => gap.category === category);
             const windows = definition.kind === 'budget' && gaps.some(gap => wasmWindowBudgetReasons.has(gap.reason));
             classes.push({key: `${definition.kind}:${category}`, tone: definition.tone, count: namedGapTotal(gaps), atLeast: false,
-              noun: definition.noun, suffix: `(${category})`, label: `${definition.label} · ${category}`,
-              detail: windows ? `${definition.detail} A session started with Every Wasm record has no Wasm window to fill.` : definition.detail,
-              reasons: gaps.map(gap => ({token: gap.reason, count: gap.count}))});
+              text: (count, one) => definition.text(category, count, one), label: capitalized(definition.label(category)), ...(definition.times ? {times: true} : {}),
+              detail: windows ? `${definition.detail} A session started with Every Wasm record keeps them all.` : definition.detail,
+              reasons: gaps.map(namedGapReason)});
           }
         }
         // Each record the broker refused at validation is lost but for the
@@ -435,8 +478,8 @@
         for (const category of [...new Set(brokerRefusals.map(refusal => refusal.category))]) {
           const refusals = brokerRefusals.filter(refusal => refusal.category === category);
           classes.push({key: `refused:${category}`, tone: 'loss', count: namedGapTotal(refusals), atLeast: false,
-            noun: ['refused record', 'refused records'], suffix: `(${category})`, label: `Refused by the broker · ${category}`,
-            detail: 'The broker refused these records at validation. A broker_refusal record stands in for each; the refused payload was not stored.',
+            text: (count, one) => `${count} ${gapRecords(category, one)} refused`, label: capitalized(`${gapRecords(category)} refused`),
+            detail: 'These records failed the format check, so what they held was not stored. A marker stands in for each.',
             reasons: refusals.map(refusal => ({token: refusal.reason, count: refusal.count, kind: 'loss',
               ...brokerRefusalReasonLabels.get(refusal.reason)}))});
         }
@@ -452,7 +495,7 @@
       // A chip that opens one class: its scope, its meaning and its reasons.
       function captureGapClassChip(gapClass, extra = {}) {
         const scope = eventCountScopeLabel();
-        const text = `${gapClass.atLeast ? '≥' : ''}${RebEvidenceChips.formatCount(gapClass.count)} ${gapClass.count === 1n ? gapClass.noun[0] : gapClass.noun[1]}${gapClass.suffix ? ` ${gapClass.suffix}` : ''}`;
+        const text = gapClass.text(`${gapClass.atLeast ? '≥' : ''}${RebEvidenceChips.formatCount(gapClass.count)}`, gapClass.count === 1n && !gapClass.atLeast);
         return {key: gapClass.key, tone: gapClass.tone, text, name: `${text} in ${scope}`,
           breakdown: {title: gapClass.label, scope: eventCountScopeTitle(), detail: gapClass.detail, reasons: gapClass.reasons ?? [],
             actions: extra.actions ?? []}};
@@ -475,14 +518,14 @@
         const total = losses.reduce((sum, gapClass) => sum + gapClass.count, 0n);
         const atLeast = losses.some(gapClass => gapClass.atLeast);
         const lost = `${atLeast ? '≥' : ''}${RebEvidenceChips.formatCount(total)} ${total === 1n && !atLeast ? 'gap' : 'gaps'}`;
-        const text = !losses.length ? 'Capture limits' : limits.length ? `${lost} · capture limits` : lost;
+        const text = !losses.length ? 'Some steps skipped' : limits.length ? `${lost} · some steps skipped` : lost;
         const overlap = classes.some(gapClass => gapClass.key === 'drops') && classes.some(gapClass => gapClass.key === 'sequence');
-        const notes = [overlap ? 'Counts can overlap: a queue drop can also leave a sequence gap.' : '',
-          losses.length && limits.length ? 'The total counts lost evidence. Capture limits are listed here and not added to it.' : ''];
+        const notes = [overlap ? 'Counts can overlap: a dropped record can also leave its number missing.' : '',
+          losses.length && limits.length ? 'The total counts what was lost. Skipped steps are listed but not added to it.' : ''];
         return {key: 'gaps', tone: losses.length ? 'loss' : 'limit', text, prefer: 'above',
           name: `${text} in ${eventCountScopeLabel()}`,
-          breakdown: {title: losses.length ? 'Capture gaps' : 'Capture limits', scope: eventCountScopeTitle(),
-            rows: [...losses, ...limits].map(gapClass => ({label: gapClass.label, count: gapClass.count, atLeast: gapClass.atLeast, tone: gapClass.tone,
+          breakdown: {title: losses.length ? 'What is missing' : 'What was skipped', scope: eventCountScopeTitle(),
+            rows: [...losses, ...limits].map(gapClass => ({label: gapClass.label, count: gapClass.count, atLeast: gapClass.atLeast, times: gapClass.times, tone: gapClass.tone,
               detail: gapClass.detail, reasons: gapClass.reasons})),
             note: notes.filter(Boolean).join(' '), actions}};
       }
@@ -542,17 +585,9 @@
 
       // namedGaps must already be limited to fingerprint categories.
       function fingerprintCoverageNotice(gapCount, reportedDrops, scope = 'the stored capture', namedGaps = []) {
-        const limits = [];
-        if (scope === 'the scanned tail') limits.push('gap counts cover only the newest 64 MiB');
-        if (gapCount > 0n) limits.push(`${state.sequenceGapsSaturated ? 'at least ' : ''}${countText(gapCount, 'sequence-gap ID was', 'sequence-gap IDs were')} observed in ${scope}`);
-        if (reportedDrops > 0n) limits.push(`${state.queueDropsSaturated ? 'at least ' : ''}${countText(reportedDrops, 'queue drop was', 'queue drops were')} reported in ${scope} (may overlap sequence gaps)`);
-        const filters = namedGaps.filter(gap => isSamplePolicyReason(gap.reason));
-        const losses = namedGaps.filter(gap => !samplingBudgetGapLabels.has(gap.reason) && !isSamplePolicyReason(gap.reason));
-        const budgets = namedGaps.filter(gap => samplingBudgetGapLabels.has(gap.reason));
-        if (losses.length) limits.push(`capture reported lost evidence in ${scope}: ${namedGapItems(losses, gap => `${gap.category} ${gap.reason}`)}`);
-        if (filters.length) limits.push(`a sample policy excluded observations in ${scope}: ${namedGapItems(filters, gap => gap.reason)}`);
-        if (budgets.length) limits.push(`a sampling budget was reached in ${scope}: ${namedGapItems(budgets, gap => gap.reason)}`);
-        return `Fingerprint activity is visible with partial coverage: ${limits.join('; ')}.`;
+        const parts = captureGapClasses({sequenceGaps: gapCount, queueDrops: reportedDrops, namedGaps}).map(gapClass => captureGapClassChip(gapClass).text);
+        const checked = scope === 'the scanned tail' ? ' Only the newest 64 MiB was checked for missing records.' : '';
+        return `Some fingerprint activity may be missing${parts.length ? `: ${parts.join(', ')} in ${scope}. The status bar says why` : ''}.${checked}`;
       }
 
       // A store scope comes from the event index and can span more than the
@@ -588,14 +623,91 @@
         unproven: {text: 'Not proven complete', tone: 'limit',
           detail: 'Nothing is proven lost, but records that would show the capture is whole are missing or disagree. Do not read this session as complete.'},
         incomplete: {text: 'Capture incomplete', tone: 'loss',
-          detail: 'Evidence was lost. What is missing is listed.'}
+          detail: 'Some of what the page did is not in this session.'}
       };
       const COMPLETENESS_CERTAINTY = {
-        loss: {rank: 0, prefix: 'Lost', tone: 'loss'},
-        unproven: {rank: 1, prefix: 'Not shown', tone: 'limit'},
-        exclusion: {rank: 2, prefix: 'Left out', tone: undefined}
+        loss: {rank: 0, group: 'Missing', tone: 'loss'},
+        unproven: {rank: 1, group: 'Not proven', tone: 'limit'},
+        exclusion: {rank: 2, group: 'Left out on purpose', tone: undefined}
       };
-      const COMPLETENESS_ROWS = 12;
+      // Each cause code of protocol/capture-completeness-v1.md in plain words. The
+      // event broker, which stores the records, is "the capture" here, and the
+      // artifact receiver, which stores scripts, modules and bodies, is "file
+      // storage". A code this list lacks reads as its own words.
+      const COMPLETENESS_CAUSES = {
+        store_lines_missing: 'Stored records are gone', store_lines_extra: 'More records stored than written',
+        refusal_records_differ: 'Refusal counts disagree', derived_store_missing: 'A request file is gone',
+        derived_store_damaged: 'A request file is damaged', derived_store_unchecked: 'A request file was not checked in time',
+        recording_files_missing: 'Recording files are gone', recording_files_damaged: 'Recording files are damaged',
+        recording_files_unlisted: 'Unknown files in the recording', recording_files_unchecked: 'Recording files not checked in time',
+        capture_running: 'The capture is still running', broker_stop_missing: 'No note of how the capture ended',
+        broker_stop_unreadable: 'The note of how the capture ended is not readable', broker_not_stopped: 'The capture was cut off',
+        broker_stopped_unclean: 'The capture did not end normally', broker_stop_invalid: 'The note of how the capture ended is not valid',
+        receiver_stop_invalid: 'The note of how file storage ended is not valid', broker_sync_failed: 'The last write to disk was not confirmed',
+        broker_drain_incomplete: 'The capture ended before the browser was done', browser_running_at_stop: 'The browser kept running after the capture',
+        streams_open_at_stop: 'Processes still running at the end', broker_records_unaccounted: 'Records arrived and were not stored',
+        broker_counters_exceed_records: 'The capture\'s own counts disagree', stop_record_other_session: 'A note from another session',
+        stop_records_disagree_on_session: 'Notes from different sessions', broker_partial_record: 'The last record arrived in part',
+        connection_delivered_nothing: 'The browser connected and sent nothing', end_records_lost: 'Final counts of a process are gone',
+        end_records_unexplained: 'More final counts than processes sent', index_short_of_stop_record: 'Not every stored record was read',
+        store_write_failed: 'Writing to disk failed', store_truncated: 'The session file is shorter than it was',
+        store_missing: 'The session file is gone', store_extended: 'The session file grew after the capture',
+        torn_last_record: 'The last stored record is cut off', store_unreadable: 'The session file could not be read',
+        index_behind: 'The session is still being read', duplicate_event_identity: 'Records stored twice',
+        broker_line_counts_disagree: 'The capture\'s own counts disagree', malformed_records: 'Unreadable stored lines',
+        evidence_cleared: 'Evidence was cleared', records_expired: 'Records past the time limit',
+        refusals_unrecorded: 'Records refused without a marker', broker_refusals: 'Records refused',
+        queue_drops: 'Records dropped', broker_queue_drops: 'Records dropped', named_gap: 'Records not kept',
+        sample_policy_excluded: 'Steps filtered out', network_headers_unattributed: 'Headers that belong to no request',
+        counters_saturated: 'A counter reached its maximum', browser_end_missing: 'A process sent no final counts',
+        no_streams: 'No records to judge', stream_records_missing: 'Records missing',
+        stream_starts_late: 'A process starts late', stream_ledger_overclaims: 'A process counted more than it sent',
+        burned_numbers_unverified: 'Skipped record numbers', events_unpublished: 'Records lost when a process died',
+        events_excluded: 'Records a session setting left out', events_excluded_unbacked: 'Left-out records with no note',
+        span_overlap: 'A process\'s own counts overlap', span_counters_regress: 'A process\'s own counts went down',
+        stream_not_closed: 'A process did not close its records', end_record_number_off: 'A process\'s final count has the wrong number',
+        span_gap: 'Records missing between two counts', records_outside_spans: 'Records no count covers',
+        events_refused_at_admission: 'Records the browser turned away', stream_stalled: 'A process stopped answering',
+        receiver_stop_missing: 'No note of how file storage ended', receiver_stop_unreadable: 'The note of how file storage ended is not readable',
+        receiver_running: 'File storage is still running', receiver_not_stopped: 'File storage was cut off',
+        receiver_stopped_unclean: 'File storage did not end normally', receiver_sync_failed: 'The last file write was not confirmed',
+        earlier_receiver_killed: 'File storage was cut off before', artifact_streams_lost: 'Files that did not arrive whole',
+        earlier_receiver_streams_lost: 'Files that did not arrive whole', artifact_streams_aborted: 'Files that did not arrive whole',
+        artifacts_refused: 'Files refused', artifact_manifest_short: 'The list of stored files is too short',
+        artifact_blobs_missing: 'Stored files are gone', artifact_blobs_changed: 'Stored files changed size',
+        artifact_blobs_corrupt: 'Stored files are damaged', artifact_ids_unaccounted: 'Files that are nowhere to be found',
+        artifact_blobs_unreadable: 'Stored files could not be read', artifact_manifest_grown: 'The list of stored files grew after the capture',
+        artifact_manifest_damaged: 'The list of stored files is damaged', artifact_manifest_unreadable: 'The list of stored files could not be read',
+        artifact_store_unchecked: 'Stored files not checked in time', artifact_capture_failed: 'Scripts, modules or buffers not stored',
+        request_content_not_retained: 'Request content not kept', configuration_missing: 'The session\'s settings are gone',
+        configuration_unreadable: 'The session\'s settings are not readable', configuration_contradicts_store: 'The session\'s settings and files disagree',
+        recording_incomplete: 'The recording is not whole', recording_not_judged_yet: 'The recording is not checked yet',
+        recording_report_missing: 'The recording was never checked', recording_report_unreadable: 'The recording\'s check is not readable',
+        recording_of_another_session: 'The recording is of another session', recording_report_stale: 'The recording\'s check is out of date',
+        recording_steps_not_recorded: 'Steps of a light recording', recording_renderers_excluded: 'The browser\'s own pages, in the recording',
+        no_event_store: 'No session file', captures_disabled: 'Captures that were switched off',
+        captures_unsupported: 'Captures this browser does not have', capture_support_unconfirmed: 'Captures that may not have run',
+        capture_limits: 'Limits set for this session', capture_exclusion: 'The browser\'s own activity',
+        buffers_left_out: 'Buffers with no sign of a VM', category_mask: 'Kinds of record that were switched off',
+        sensitive_artifacts_withheld: 'Files that hold credentials', artifact_streams_not_needed: 'Empty or repeated files'
+      };
+      // Where the backend's message names parts of this program, in plain words.
+      const COMPLETENESS_DETAILS = {
+        artifact_capture_failed: 'Not in this session. Each has a record that says why.',
+        artifact_streams_aborted: 'The browser gave up sending these before their end, so they are not stored.',
+        network_headers_unattributed: 'They arrived for requests the capture no longer followed, so they are on no row and not stored.',
+        request_content_not_retained: 'These requests are listed without it.'
+      };
+      const COMPLETENESS_CONTENT = {request_body: 'Request bodies', response_body: 'Response bodies', request_headers: 'Request headers',
+        response_headers: 'Response headers', cookie_list: 'Cookie lists', request_target: 'Request URLs'};
+      // The session settings a cause names, as the start panel calls them.
+      const COMPLETENESS_SETTINGS = {request_content: 'request content', canvas_images: 'canvas images', wasm_dispatch: 'Wasm dispatch sampling',
+        wasm_call_indirect: 'Wasm call_indirect sampling', wasm_every_record: 'Every Wasm record', request_stacks: 'request stacks',
+        promise_stacks: 'Promise stacks', js_invocation_sites: 'tracked calls', browser_internal: 'browser-internal traffic',
+        extension_traffic: 'extension traffic', category_mask: 'kinds of record', duration_seconds: 'time limit',
+        wasm_samples_per_function: 'Wasm samples per function', wasm_samples_per_indirect_site: 'Wasm samples per call site',
+        wasm_function_allow: 'Wasm functions to record', wasm_function_deny: 'Wasm functions to leave out',
+        wasm_module_allowlist_sha256: 'Wasm modules to record', js_invocation_sites_sha256: 'chosen call sites'};
 
       // The answer when it is one this chip can word: a known verdict and a
       // list of causes that each name a certainty, a code and a message.
@@ -603,6 +715,55 @@
         return isPlainObject(value) && Object.hasOwn(COMPLETENESS_VERDICTS, value.verdict) && Array.isArray(value.causes) &&
           value.causes.every(cause => isPlainObject(cause) && Object.hasOwn(COMPLETENESS_CERTAINTY, cause.certainty) &&
             typeof cause.code === 'string' && /^[a-z0-9_]{1,80}$/.test(cause.code) && typeof cause.message === 'string');
+      }
+
+      // What a cause means for the reader. What was left out on purpose needs
+      // only its label and, where the answer names them, which settings did it.
+      // The backend's message is written for a caller of the API, so the row
+      // leaves out the reason names in it.
+      function completenessDetail(cause) {
+        if (cause.certainty === 'exclusion') {
+          const names = [cause.captures, cause.limits].find(Array.isArray) ?? [];
+          return capitalized(names.filter(name => typeof name === 'string').map(name => COMPLETENESS_SETTINGS[name] ?? name.replaceAll('_', ' ')).join(', '));
+        }
+        return COMPLETENESS_DETAILS[cause.code] ?? cause.message.replace(/ \([a-z0-9]+(?:_[a-z0-9]+)+\)/g, '')
+          // A record or field name in the middle of the sentence reads as words.
+          .replace(/(^|[ (])([a-z]+(?:_[a-z]+)+)(?=[ ,.;:)]|$)/g, (_, before, name) => `${before}${name.replaceAll('_', ' ')}`);
+      }
+      // One cause as a panel row: what happened, the count and what it means,
+      // with the raw code and the backend's whole message on the label.
+      function completenessRow(cause, kind) {
+        const content = cause.code === 'request_content_not_retained' ? COMPLETENESS_CONTENT[cause.category] : null;
+        const kinds = cause.code === 'capture_exclusion' && typeof cause.kind === 'string' && cause.kind ? cause.kind : null;
+        const row = {group: kind.group, label: content ? `${content} not kept` : kinds ? capitalized(kinds) : COMPLETENESS_CAUSES[cause.code] ?? capitalized(cause.code.replaceAll('_', ' ')),
+          detail: completenessDetail(cause),
+          raw: {text: `${cause.code}: ${cause.message}`, copy: typeof cause.reason === 'string' ? cause.reason : cause.code}};
+        if (kind.tone) row.tone = kind.tone;
+        if (completenessCount(cause.count)) row.count = BigInt(cause.count);
+        return row;
+      }
+      const completenessCount = value => typeof value === 'string' && /^(?:0|[1-9][0-9]{0,19})$/.test(value);
+
+      // The rows, worst first. The backend has one cause per named gap reason;
+      // here they are the gap classes of the chip beside this one, a row each.
+      function completenessRows(causes) {
+        const named = cause => ['named_gap', 'sample_policy_excluded'].includes(cause.code) && namedGapCategoryPattern.test(cause.category) &&
+          namedGapReasonPattern.test(cause.reason) && completenessCount(cause.count);
+        const rows = [], classes = new Set();
+        for (const [certainty, kind] of Object.entries(COMPLETENESS_CERTAINTY)) {
+          const own = causes.filter(cause => cause.certainty === certainty);
+          const gapClasses = captureGapClasses({namedGaps: own.filter(named).map(({category, reason, count}) => ({category, reason, count: BigInt(count)}))});
+          for (const cause of own) {
+            const gapClass = named(cause) ? gapClasses.find(entry => entry.reasons.some(reason => reason.token === cause.reason) && entry.key.endsWith(`:${cause.category}`)) : null;
+            if (!gapClass) { rows.push(completenessRow(cause, kind)); continue; }
+            if (classes.has(gapClass)) continue;
+            classes.add(gapClass);
+            rows.push({group: kind.group, label: gapClass.label, count: gapClass.count, times: gapClass.times, detail: gapClass.detail, ...(kind.tone ? {tone: kind.tone} : {}),
+              raw: {text: gapClass.reasons.map(reason => `${reason.token} ×${RebEvidenceChips.formatCount(reason.count)}`).join(', '),
+                copy: gapClass.reasons.map(reason => reason.token).join('\n')}});
+          }
+        }
+        return rows;
       }
 
       // `read` is {status: 'loading' | 'ready' | 'failed', answer, reason}. A
@@ -618,19 +779,8 @@
               : 'Reading whether this session holds everything its capture produced.'};
         }
         const verdict = COMPLETENESS_VERDICTS[answer.verdict];
-        const causes = answer.causes
-          .map((cause, index) => ({cause, index, kind: COMPLETENESS_CERTAINTY[cause.certainty]}))
-          .sort((a, b) => a.kind.rank - b.kind.rank || a.index - b.index);
-        const rows = causes.slice(0, COMPLETENESS_ROWS).map(({cause, kind}) => {
-          const row = {label: `${kind.prefix}: ${cause.code.replaceAll('_', ' ')}`, detail: cause.message};
-          if (kind.tone) row.tone = kind.tone;
-          if (typeof cause.count === 'string' && /^(?:0|[1-9][0-9]{0,19})$/.test(cause.count)) row.count = BigInt(cause.count);
-          return row;
-        });
-        const notes = [];
-        if (typeof answer.qualifier === 'string' && answer.qualifier) notes.push(`${answer.qualifier[0].toUpperCase()}${answer.qualifier.slice(1)}.`);
-        if (causes.length > rows.length) notes.push(`${RebEvidenceChips.formatCount(causes.length - rows.length)} more are not listed here.`);
+        const qualifier = typeof answer.qualifier === 'string' && answer.qualifier ? `${capitalized(answer.qualifier)}.` : '';
         return {key: 'completeness', tone: verdict.tone, text: verdict.text, prefer: 'above',
           name: `Capture completeness: ${verdict.text.toLowerCase()}${verdict.name ? `, ${verdict.name}` : ''}${answer.qualifier ? `, ${answer.qualifier}` : ''}`,
-          breakdown: {title: 'Capture completeness', scope: 'this session', detail: verdict.detail, rows, note: notes.join(' ')}};
+          breakdown: {title: 'Capture completeness', scope: 'this session', detail: verdict.detail, rows: completenessRows(answer.causes), note: qualifier}};
       }

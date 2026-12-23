@@ -294,6 +294,7 @@
         menu.addEventListener('keydown', event => {
           if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); menu.open = false; menu.querySelector('summary').focus(); }
         });
+        enableMenuKeyboardNavigation(menu, '.vm-menu-items button');
       });
       document.addEventListener('pointerdown', event => { if (!event.target.closest('.vm-menu')) closeVmMenus(); });
       document.querySelectorAll('[data-vm-command]').forEach(button => {
@@ -301,7 +302,7 @@
           const command = button.dataset.vmCommand;
           const summary = button.closest('.vm-menu').querySelector('summary');
           closeVmMenus(); summary.focus();
-          if (command === 'vm-return-traffic') { document.querySelector('#screen-vm .back-button').click(); return; }
+          if (command === 'vm-return-traffic') { showScreen('traffic'); return; }
           if (command.startsWith('vm-handler-')) {
             vmWorkspaceCommand(command === 'vm-handler-filter' ? 'search' : command === 'vm-handler-next' ? 'next' : 'previous', true);
             return;

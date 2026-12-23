@@ -504,16 +504,16 @@ extension OriginTraceRenderedUITests {
 
   // A live Wasm page exhausted two 16-observation budgets. Those named vm gaps
   // are sampling limits: the status bar's gap chip names them beside its total
-  // and lists them as sampling budgets, not queue drops, Traffic and
+  // and lists them as skipped steps, not dropped records, Traffic and
   // Fingerprinting keep their coverage, and VM Lab's chip opens both reasons
   // with their raw tokens.
   @MainActor
   func test14NamedBudgetGapsStayInVmScope() async throws {
     let expected = try Expectations.load()
-    let budgets = "\(expected.namedGapReasons.count) sampling budgets (vm)"
+    let budgets = "VM steps skipped \(expected.namedGapReasons.count) times"
     // The fixture also holds one network gap (service_worker_end_lost), so
     // the status bar counts that one, names the limits, and has a row per class.
-    let total = "1 gap · capture limits"
+    let total = "1 gap · some steps skipped"
     for size in windowSizes {
       let ui = try await prepare(size)
       try await show(ui, "traffic")
@@ -539,11 +539,11 @@ extension OriginTraceRenderedUITests {
       for reason in expected.namedGapReasons {
         XCTAssertTrue(breakdown.contains(reason), "\(size.name): the gap breakdown names \(reason): \(breakdown)")
       }
-      XCTAssertFalse(breakdown.contains("Queue drops"), "\(size.name): \(breakdown)")
+      XCTAssertFalse(breakdown.contains("Records dropped"), "\(size.name): \(breakdown)")
       let rows = try await ui.value("""
         [...document.querySelectorAll('#gap-status .ev-panel-line')].map(line => line.textContent).join(' | ')
         """) as? String ?? ""
-      XCTAssertEqual(rows, "Reported lost · network1 | Sampling budgets · vm\(expected.namedGapReasons.count)",
+      XCTAssertEqual(rows, "Network records lost1 | VM steps skipped\(expected.namedGapReasons.count) times",
         "\(size.name): one row per class, loss before limits")
       try await assertFullyVisible(ui, "#gap-status .ev-panel", "\(size.name) status gap breakdown")
       try await assertInert(ui, "\(size.name) status gap breakdown")
@@ -565,7 +565,7 @@ extension OriginTraceRenderedUITests {
       XCTAssertEqual(closed["expanded"] as? String, "false", "\(size.name): Escape closes the gap breakdown: \(closed)")
       XCTAssertEqual(closed["focused"] as? Bool, true, "\(size.name): Escape returns focus to the chip: \(closed)")
       let traffic = try await ui.value("(notice => notice.hidden ? '' : notice.textContent)(document.querySelector('#network-notice'))") as? String ?? ""
-      XCTAssertFalse(traffic.contains("queue"), "\(size.name): Traffic reports no queue loss: \(traffic)")
+      XCTAssertFalse(traffic.contains("dropped"), "\(size.name): Traffic reports no queue loss: \(traffic)")
       XCTAssertFalse(traffic.contains("native_"), "\(size.name): vm reasons stay out of Traffic: \(traffic)")
       // The network loss makes Traffic's line a loss line; its dot and wash say so.
       let trafficLine = try await ui.json("(notice => ({lead: notice.querySelector('.ev-notice-lead')?.textContent, tone: notice.dataset.tone}))(document.querySelector('#network-notice'))")
@@ -575,7 +575,7 @@ extension OriginTraceRenderedUITests {
       try await show(ui, "signals")
       let signal = try await ui.json("({kind: document.querySelector('#signal-notice').dataset.kind, text: document.querySelector('#signal-notice').textContent})")
       XCTAssertNotEqual(signal["kind"] as? String, "partial", "\(size.name): a vm budget leaves fingerprint coverage complete: \(signal)")
-      XCTAssertFalse((signal["text"] as? String ?? "").contains("queue drop"), "\(size.name): \(signal)")
+      XCTAssertFalse((signal["text"] as? String ?? "").contains("dropped"), "\(size.name): \(signal)")
 
       try await show(ui, "vm")
       // The notice says "Analyzing" until the first analysis answered.

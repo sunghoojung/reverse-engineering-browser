@@ -327,8 +327,8 @@ assert.doesNotMatch(cookiesPanel.textContent, /cdp-header-needle/);
     delete context.beforeCookies;
   }
 }
-// The Traffic footer names header blocks and cookie lists not retained, late
-// blocks and requests without final headers, each with its reason.
+// The Traffic footer names header sets and cookie lists that were not kept,
+// late ones and requests without the headers that were sent, each with its reason.
 runInContext(`state.headerCoverage = trafficHeaderCoverage([{headerBlocks: [
   {kind: 'request', source: 'browser', state: 'captured', hop: 0},
   {kind: 'response', source: 'browser', state: 'not_captured_session_budget', hop: 0, unattributedBlocks: 1}],
@@ -337,11 +337,11 @@ runInContext(`state.headerCoverage = trafficHeaderCoverage([{headerBlocks: [
   renderTrafficWindowStatus(1, 1, false);`, context);
 // One footer item, whatever the number of reasons: a button whose breakdown
 // opens below it and closes with Escape, returning focus to the button.
-assert.doesNotMatch(document.getElementById('request-window-status').textContent, /not retained|final headers|header gap/);
+assert.doesNotMatch(document.getElementById('request-window-status').textContent, /not kept|without the headers|header set/);
 const gapsButton = document.getElementById('request-header-gaps');
 const gapsDetail = document.getElementById('request-header-gaps-detail');
 assert.equal(gapsButton.hidden, false);
-assert.equal(gapsButton.textContent, '3 header gaps');
+assert.equal(gapsButton.textContent, '3 header sets missing');
 assert.equal(gapsButton.getAttribute('aria-controls'), 'request-header-gaps-detail');
 assert.equal(gapsButton.getAttribute('aria-expanded'), 'false');
 assert.equal(gapsDetail.hidden, true);
@@ -349,7 +349,10 @@ gapsButton.dispatchEvent(new window.Event('click'));
 assert.equal(gapsButton.getAttribute('aria-expanded'), 'true');
 assert.equal(gapsDetail.hidden, false);
 assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.textContent),
-  ['1 header block not retained (older header budget)', '1 late header record on no row', '1 request without final headers (HTTP cache)']);
+  ['1 header set not kept: past the limit of an older browser', '1 header set arrived too late to belong to a request',
+    '1 request without the headers that were sent: answered by the HTTP cache']);
+assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.title),
+  ['not_captured_session_budget ×1', 'unattributed_header_blocks ×1', 'from_cache ×1'], 'each line keeps its recorded reason names');
 {
   let focused = null;
   const focus = window.HTMLElement.prototype.focus;
@@ -446,17 +449,16 @@ assert.doesNotMatch(contentLabel.getAttribute('title'), /Budget|16 MiB/, 'a cont
   assert.match(document.getElementById('session-mode').title, /stored session opened for review/);
   runInContext('state.events = [];', context);
   shell('idle', false, false);
-  assert.deepEqual(labels(), ['Ready', 'No session']);
+  assert.deepEqual(labels(), ['No session', 'No session'], 'an empty window has one name for itself');
   runInContext('state.events = keptEvents;', context);
 }
-// The arrow beside a title goes where the bar's Back goes, and says so.
+// The bar's Back names the step it goes to, and is the only way back drawn.
 {
-  const names = () => { const arrows = [...document.querySelectorAll('.back-button')]; assert(arrows.length >= 5); return [...new Set(arrows.map(arrow => arrow.getAttribute('aria-label')))]; };
-  runInContext("investigationNavigation.clear();", context);
-  assert.deepEqual(names(), ['Back to Traffic'], 'with no step to go back, the arrow opens Traffic');
   runInContext("showScreen('backtrace'); investigationNavigation.clear(); investigationNavigation.record(); showScreen('tools');", context);
   assert.equal(document.getElementById('investigation-back').textContent, 'Back to Flow');
-  assert.deepEqual(names(), ['Back to Flow']);
+  assert.equal(document.getElementById('investigation-navigation').hidden, false);
+  assert.deepEqual([...document.querySelectorAll('.screen-head button')].map(button => button.getAttribute('aria-label') ?? button.textContent)
+    .filter(name => /^(?:←|Back to )/.test(name)), [], 'no screen repeats it in its own head');
   runInContext('investigationNavigation.clear();', context);
 }
 // The stacked footer's not-kept sentence closes when focus leaves it, on a press

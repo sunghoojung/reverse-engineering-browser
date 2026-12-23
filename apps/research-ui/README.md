@@ -72,8 +72,10 @@ that takes the VM analysis waits for such an answer too.
 ## VM desktop workspace
 
 The compact Analysis, Navigation, Search and Window menus invoke the existing
-workspaces and handler navigation. Escape closes a menu and returns focus to its
-trigger; the toolbar keeps all seven workspace modes directly accessible.
+workspaces and handler navigation. An open menu, here and in Sources, takes the
+arrow keys, Home and End, and Down on its closed trigger opens it. Escape closes
+it and returns focus to the trigger. The toolbar keeps all seven workspace modes
+directly accessible.
 
 The Findings view uses compact docks: **Findings** holds what the analysis
 found, **Handlers** lists the selected finding's retained handlers, the central
@@ -238,8 +240,8 @@ script evaluates; `evidence_models.js` defines the named-gap glossary there.
 ```js
 const chips = globalThis.RebEvidenceChips;
 chips.renderChips(container, [
-  {key: 'drops', tone: 'loss', count: 3n, noun: 'queue drop', name: '3 queue drops in the stored capture',
-    breakdown: {title: 'Queue drops', scope: 'stored capture', detail: 'One sentence.',
+  {key: 'drops', tone: 'loss', count: 3n, noun: ['record dropped', 'records dropped'], name: '3 records dropped in the stored capture',
+    breakdown: {title: 'Records dropped', scope: 'stored capture', detail: 'One sentence.',
       reasons: [{token: 'native_wasm_dispatch_transport_unavailable', count: 2n}],
       actions: [{key: 'evidence', label: 'Show in Evidence', run: showEvidence}]}},
   {key: 'failed', tone: 'neutral', count: 2, noun: ['failed', 'failed'], pressed: false, run: toggleFailed},
@@ -254,7 +256,7 @@ chips.formatCount(75511n);   // '75,511' in English: the locale grouping
 chips.formatEvidenceTime(ns);   // {text: '+12.345 s', title, exact}; timeElement and timeButton wrap it
 ```
 
-- **Chips.** A chip is a counted noun (`280 sequence gaps`, `≥3 gaps` for a
+- **Chips.** A chip is a counted noun (`280 records dropped`, `≥3 gaps` for a
   saturated lower bound) or its own text, in a tone: `loss` (recorded loss,
   the danger state), `limit` (a sampling or window limit, the warning state),
   `neutral` or `ok`. It opens a `breakdown` (title, scope, one-sentence detail,
@@ -262,7 +264,11 @@ chips.formatEvidenceTime(ns);   // {text: '+12.345 s', title, exact}; timeElemen
   an action with an optional `aria-pressed` state, or only shows its
   `description` tooltip. `renderChips` reconciles by key: a kept key is
   updated in place, so an open panel, its nodes and focus survive every poll,
-  and a panel action always runs the newest callback.
+  and a panel action always runs the newest callback. A breakdown row may name a
+  `group`, whose rows stand under its heading, count in `times`, and carry `raw`,
+  the name a developer looks for: its label then shows that name in a tooltip
+  and copies it on a click. A panel never leaves the window; one taller than its
+  room scrolls, fades at the edge it goes on past, and keeps its actions in view.
 - **Reasons.** `defineReasons({token: {label, meaning, kind}})` adds glossary
   entries (kind is loss, limit, policy or state). A reason chip shows the label
   and the monospace token, its tooltip is the meaning, and a click copies the
@@ -297,20 +303,23 @@ chips.formatEvidenceTime(ns);   // {text: '+12.345 s', title, exact}; timeElemen
   on it, and Escape hides it. Captured values are always inserted as text.
 
 The status bar is five slots: the connection chip (Live, Stored, Ended,
-Stopped, Degraded, Not responding, Offline or Malformed, whose facts list the
-session, backend, broker, artifact receiver, retained evidence and last
+Stopped, Degraded, Not responding, Offline or Malformed, or **No session**, the
+one name the sidebar, the title bar and this chip give an empty window; its facts
+list the session, backend, broker, artifact receiver, retained evidence and last
 update), the request count, one gap chip, an ended session's completeness chip
 and **Local only**, which is hidden while the session on screen has data
-sharing on. The gap chip totals lost
-evidence, in the tone of the worst class. A sampling budget counts times a
-limit filled and a policy exclusion is the session's own choice, so neither is
-a lost record: both are named beside the total (`14 gaps · capture limits`),
-and alone they read **Capture limits**. A single class keeps its own noun
-(`2 sampling budgets (vm)`), and zero gaps draws no chip. Its breakdown has one
-row per class, losses first, with its scope, meaning and reasons, says when a
-queue drop can overlap a sequence gap and that limits are not in the total, and
-offers **Show in Evidence**, which opens Evidence's Coverage & gaps. The Traffic and VM gap
-lines are notices of one chip per class plus their limits (`newest 5,000
+sharing on. Status texts say what happened and what it leaves the reader with;
+the producer's reason name is beside the words in the breakdown, or in a tooltip.
+The gap chip totals lost evidence, in the tone of the worst class. A sampling
+budget counts times a limit filled and a filter is the session's own choice, so
+neither is a lost record: both are named beside the total (`14 gaps · some steps
+skipped`), and alone they read **Some steps skipped**. A single class says what
+it counts (`3 records dropped`, `VM steps skipped 2 times`), and zero gaps draws
+no chip. Its breakdown, **What is missing**, has one row per class, losses first,
+with its scope, meaning and reasons, says when a dropped record can also be a
+missing record number and that skipped steps are not in the total, and offers
+**Show in Evidence**, which opens Evidence's Coverage & gaps. The Traffic and VM
+gap lines are notices of one chip per class plus their limits (`newest 5,000
 events` before the request index answers, `newest 64 MiB` before the event
 index catches up) and Traffic's `N failed` chip, which is the Failed filter.
 A line leads with **Incomplete capture** and the loss tone when any class is
@@ -326,19 +335,22 @@ tone). A session with named exclusions is whole and is worded and toned as
 whole, never as a warning; its chip's accessible name says that what was left
 out is listed in its panel, one click away. The backend decides; the chip only
 words it. Its panel says in a sentence what the word means and lists what is
-missing or left out, one row per cause, losses first, then what is not shown,
-then what was left out on purpose, each row labeled with that class (**Lost**,
-**Not shown**, **Left out**) so the tone is never the only channel, with the
-cause's exact count and the backend's own sentence as text. **Left out** rows
-carry no warning tone. A session started as a complete recording adds its own
-rows with no new code in the page: **Lost: recording incomplete** (the verifier's
-reasons and counts, and the browser's recording gap events, in one row), **Not
-shown: recording not judged yet**, **recording report missing**, **recording
-report unreadable**, **recording of another session** and **recording report
-stale**, and **Left out: recording renderers excluded** for the browser's own
-pages. A complete recording that is whole adds no row, only the chip's note that
-the decoder was not run. The first twelve causes are
-listed and the rest are counted. When the answer did not read the stored files
+missing or left out, one row per cause, under up to three headings: **Missing**,
+**Not proven** and **Left out on purpose**, so the tone is never the only
+channel. A row says in plain words what happened, with the cause's exact count
+and what it means as text; the cause's code and the backend's own message are the
+label's tooltip, and a click copies the code (`COMPLETENESS_CAUSES` in
+`evidence_models.js` holds the words, and `tools/check-completeness-footer.mjs`
+fails when the contract has a code it lacks). The backend names each lost reason
+as a cause of its own; here they are one row per gap class, in the words of the
+gap chip beside it. What was left out on purpose carries no warning tone. A
+session started as a complete recording adds its own rows: **The recording is not
+whole** (the verifier's reasons and counts, and the browser's recording gap
+events, in one row), under **Not proven** a recording not checked yet, never
+checked, of another session or whose check is out of date or not readable, and
+under **Left out on purpose** the browser's own pages. A complete recording that
+is whole adds no row, only the chip's note that the decoder was not run. Every
+cause is listed. When the answer did not read the stored files
 back, its qualifier is the panel's note. In the packaged app the stored window (`reb://`) sends this read, and the
 session summary the page also reads, to the bundled backend
 (`StoredEvidenceBackend.getRoutes`), which finds the session folder's stop
@@ -363,7 +375,14 @@ and the ended session's completeness chip from the keyboard in the packaged app.
 Every workspace is a direct sidebar entry; none waits behind a menu. A
 sidebar choice keeps keyboard focus on that entry, while linked Back/Forward
 keeps its existing destination-focus restoration. A refused link leaves the
-current workspace intact.
+current workspace intact. **Back to** the previous screen, in the bar above the
+workspace, is the one way back: a screen's own head has no second one.
+
+Escape that nothing closer used closes what is open around the workspace:
+**History**, the Agent dock, Cross-references or the Console. The one that has
+the keyboard goes first, then the one that had it last, so it also works after
+Tab has left the pane, and the keyboard then stays where it is. A text field
+outside the pane keeps the key.
 
 Cross-workspace navigation uses one in-memory Back/Forward trail (at most 24
 stops). Alt+Left and Alt+Right work outside editors; visible controls remain
@@ -424,7 +443,8 @@ stays readable.
 
 Arrow keys move through rows, Enter or double-click opens the existing row in
 Traffic, Sources, Fingerprinting or Evidence, `/` focuses the filter, and Escape
-returns focus to where it came from. A record that opens in Evidence can be
+closes the dock and returns focus to where it came from, also after Tab has left
+the dock ([Escape](#connected-investigations)). A record that opens in Evidence can be
 anywhere in the stored session: the dock says that it is looking, the workspace
 changes only once that exact record is found, and the dock keeps the selection
 the reference belongs to. If the record is missing, duplicated or cannot be read,
@@ -434,8 +454,9 @@ edge instead of squeezing it. The dock queries [`/api/xrefs`](../../protocol/htt
 once per selection, debounces selection changes, and aborts stale requests.
 Only visible rows are mounted, and at most a few nearby pages stay in memory; the
 rest are refetched as the list scrolls. Closing the dock drops the results and
-stops its timers. The app's stored-evidence window does not answer this
-read, so the dock says so instead of listing nothing.
+stops its timers. The app's stored-evidence window sends the read to its bundled
+backend; a window with no backend, a page opened as a file, says so instead of
+listing nothing.
 
 ## Debugger sidebar
 
@@ -1593,8 +1614,12 @@ Startup allows up to 60 seconds for the bounded broker, receiver, backend and
 browser readiness stages; individual helper failures are reported sooner.
 The failure keeps the launcher's explicit browser/helper diagnosis
 when teardown writes later shell messages; the full session log path stays visible.
-**New Live Session…** in the application menu opens the start panel to choose
-the capture mode. The panel is part of the workspace, not
+**Start a session**, at the top of the sidebar while no session is open, and
+**New Live Session…** in the application menu open the start panel to choose
+the capture mode. The button takes the place of the capture state, is an icon in
+the collapsed sidebar, and is there only when the app says a session can start
+(`canStart` in the panel's state), so a browser window without the app never shows
+one that does nothing. The panel is part of the workspace, not
 a modal: the evidence beside it stays usable while you decide. It also lists
 the saved functions the capture will track (see
 [Track calls](#track-calls-to-a-function)). Start Session is focused, so
@@ -1803,7 +1828,8 @@ failed session running. A session that stops after its workspace opened is
 reported as **Live session ended**, with the launcher's cause, over the ended
 workspace; one that never became ready is **Live session unavailable**.
 **Continue Offline** keeps a later Dock reopen from starting a session for the
-rest of that app run; **New Live Session…** still starts one. After an ended
+rest of that app run; **Start a session** and **New Live Session…** still start
+one. After an ended
 session it also replaces its workspace, which can no longer load or save
 anything, with the offline workspace; the ended session's evidence stays in its
 session folder. Origin Trace asks first when that page
@@ -1944,15 +1970,19 @@ without it interprets every analyst script.
 `OriginTrace.icns` and `run-live-session.sh` stay at the Resources root, with
 the launcher's sourced parts in `live-session/` beside it.
 
-The `reb://` workspace answers what only Rust implements (the request index,
-filtered `get_events` reads, request headers and cookies, cookie provenance,
-request stacks, the Oxc source layout and native debugger state) through the
+The `reb://` workspace sends every read that works on a stored session to the
 bundled `OriginTraceBackend`
-([`StoredEvidenceBackend.swift`](macos/StoredEvidenceBackend.swift)). The first
-such read starts it idle over the same stores on a loopback port only the app
-knows. It exits with the app (`--owner-pid`) and stops when a live workspace
-opens. The unfiltered event window stays in Swift and keeps the network record
-types the Rust window keeps.
+([`StoredEvidenceBackend.swift`](macos/StoredEvidenceBackend.swift)): the lists
+`getRoutes` and `postRoutes` name them, among them cross-references, the Flow graph and its layout, offline Wasm runs, evidence packages and
+VM analysis packs. The first such read starts it idle over the same
+stores on a loopback port only the app knows. It exits with the app
+(`--owner-pid`) and stops when a live workspace opens. Swift itself answers only
+what is the app's own. What needs a running capture (Console contexts and
+commands, the owned VM fixture, and the capture and stream controls) stays
+unavailable there and says so (`liveOnly`). `tools/check-stored-window-routes.mjs` reads every `/api/` route
+the page asks for and fails on one that the backend serves and the stored window
+neither forwards, answers nor names as live only, so a new read cannot be
+forgotten.
 
 To package a new UI module, add its filename once to the explicit asset loop in
 [`build-research-app.sh`](../../scripts/build-research-app.sh). If it is served by
@@ -2009,7 +2039,9 @@ Analyst and Tools. **Search** at its top opens the [command palette](#command-pa
 Console, the investigation notebook and the theme switch sit at its foot. ⌘ or Ctrl with 1-9 opens the workspace at that position, except while a modal
 dialog is open, and so does choosing one in the command palette. Both put the
 keyboard in the screen that opened: on Traffic's selected request or its filter,
-elsewhere on the first control. A click on an entry keeps the focus there. In a browser on the development
+on the VM's finding list, the backend map's tab, the Analyst's file tree, the
+Tools input or the Evidence search (`screenMainControls`), and elsewhere on the
+first control. A click on an entry keeps the focus there. In a browser on the development
 path use Ctrl, because the browser keeps ⌘ with a digit for its own tabs. Windows narrower than 1100px
 show the sidebar as an icon rail with the same entries, names and shortcuts, so
 evidence panes keep the widths their layouts were designed for. The toggle at
@@ -2185,8 +2217,8 @@ windows of up to 5,000 events each from at most the newest 64 MiB. Canvas/WebGL 
 network slots within that byte budget. That network window, including
 redirect, failed, and response-completed outcomes, also supplies the inspector. Notices distinguish a capped
 window from the bounded tail and label summary counts by their actual scan scope.
-Sequence-gap counts are arrival-order high-water jumps, not a deduplicated count
-of still-missing IDs after late arrivals, and queue drops may overlap them.
+Sequence-gap counts (**record numbers missing**) are arrival-order high-water jumps, not a deduplicated count
+of still-missing IDs after late arrivals, and queue drops (**records dropped**) may overlap them.
 A gap whose payload is a producer reason identifier, such as
 `native_wasm_dispatch_budget_incomplete`, is a capture limit in its own category,
 not a queue drop. Both readers list up to 64 such category and reason pairs as
@@ -2210,7 +2242,7 @@ closes the window at once. See
 A record the broker refused at validation is stored as a `broker_refusal`
 ([broker refusal v1](../../protocol/broker-refusal-v1.md)). The backend counts
 these by category and reason in `broker_refusals`. Each category is a loss
-class of the status bar's gap chip, such as `3 refused records (canvas)`, whose
+class of the status bar's gap chip, such as `3 canvas records refused`, whose
 breakdown lists each reason as a reason chip with its own label and meaning.
 The Traffic and VM notices show the refusals of their categories, and
 Evidence's Coverage & gaps counts the refusal records in view. Signals does
@@ -2230,20 +2262,22 @@ malformed label is named rather than shown. The strip is
 hidden for every other session.
 Filter reasons (`native_wasm_dispatch_filtered`, `native_wasm_indirect_filtered`,
 their `_browser_` counterparts and any other reason that ends in `_filtered`)
-are sample-policy exclusions: the execution was not sampled and did not consume
-a sample slot. The notice chips, the status bar's gap chip and the Flow
+are sample-policy exclusions, **left out by your filter**: the execution was not
+sampled and did not consume a sample slot. The notice chips, the status bar's gap chip and the Flow
 timeline count them separately from sampling budgets and from reported losses.
 Module backlog reasons from the next paired Brave build
 (`native_wasm_dispatch_module_backlog`, `native_wasm_indirect_module_backlog`,
 `native_wasm_execution_module_backlog` and `native_guest_module_backlog`) are
-their own class, `N module backlogs`: each count is one stream's sample window
+their own class, `VM steps not sent N times`: each count is one stream's sample window
 or one guest adapter configuration, not a record, and the glossary names each
 unit. `native_wasm_module_backlog`, which builds through v0.6.0 write once per
 refused record, stays a reported loss counted in records.
 Every other reason, including transport, input, document, module, expiry,
 compiled-before-arming, capacity and parent-link reasons and any reason this
-build does not know, is counted as reported lost evidence, and its reason chip
-shows the raw token.
+build does not know, is counted as reported lost evidence. `namedGapWords` in
+`evidence_models.js` reads what each reason says and means from its shape, in
+the order the session summary reads it, so a reason no list names still reads as
+a sentence, and its reason chip shows the raw token under the words.
 Stored-evidence native mode forwards the event poll to the bundled Rust
 backend, so its windows and whole-store counts are the same answer; the app
 adds only its own broker state and capture mode. Every artifact list read goes
@@ -2261,7 +2295,8 @@ labeled. An actually evicted selection reports that it left the retained window
 instead of silently selecting another request.
 
 Arrow keys select adjacent request rows; inspector tabs use Left/Right and
-Home/End. Escape closes the inspector and returns focus to the ledger. The close
+Home/End. While a request is open, Tab goes from the list to its selected tab,
+and Shift+Tab goes back through the list's footer. Escape closes the inspector and returns focus to the ledger. The close
 button has the same behavior. A dismissed inspector stays closed across
 refreshes; selecting a request reopens it. Full URLs remain available in General
 and the row menu's Copy URL, and host-only metadata never implies a captured path or query.
@@ -2578,7 +2613,7 @@ capture, fetch anything or change a row.
 | `pane_layout.js` | Shared pointer and keyboard pane resizing, responsive constraints, and local size preferences |
 | `traffic_view.js` | Native request ledger cells (name, type, size, status, initiator, waterfall), request body record wording and artifact reads, the General coverage view, the stacked split, and the saved-capture export document |
 | `traffic_view_rows.js` | Row ordering, the read block and its mounted rows, request index rows in the row shape, selection, and URL/method/status/name search |
-| `traffic_view_coverage.js` | Header coverage of the loaded rows: missing final blocks and cookie lists by reason, possibly dropped records, and the footer's header gaps |
+| `traffic_view_coverage.js` | Header coverage of the loaded rows: missing final blocks and cookie lists by reason, possibly dropped records, and the footer's count of missing header sets |
 | `network_scope.js` | Counted browser-internal exclusions and the reversible browser-internal view filter |
 | `request_tabs.js` | Each Traffic row's tabs from tab sets and request tab links, tab page names and rows without a tab |
 | `traffic_headers.js` | The Headers tab: hops from native header records, checked block reads, Raw and copy |
@@ -2663,13 +2698,14 @@ covers `chrome:`, `devtools:` and other internal schemes
 reports what capture excluded, including memory-cache reuses past a renderer's
 budget ("N memory-cache reuses not recorded") and, apart, those in SVG images
 or popups that no tab owns. Header and cookie gaps of the loaded rows are one
-footer button, **N header gaps**, so the footer keeps its size: it opens a
+footer button, **N header sets missing**, so the footer keeps its size: it opens a
 breakdown below it (Space or Return; Escape closes it and returns focus) of
-header blocks and cookie lists not retained (with each reason: size limit,
-session budget, queue, channel or URL), network blocks that arrived after
-their request ended ("late header records on no row"), and requests that
-ended with only provisional headers, by reason (HTTP cache, service worker,
-download, failed, not reported); `get_session_summary` has the same counts
+header blocks and cookie lists that were not kept (with each reason: too large,
+past the limit of an older browser, a full queue, no file storage or no HTTP
+address), those that arrived too late to belong to a request, and requests that
+ended with only provisional headers, by reason (answered by the HTTP cache or a
+service worker, became a download, failed first, not reported). Each line's
+tooltip has the recorded reason names; `get_session_summary` has the same counts
 over the whole session. Sources reads retained artifact bytes only. A failed
 refresh preserves the last valid catalog, and a detached pending load is
 cancelled and cannot restore obsolete source text. Artifact loads, including
@@ -2920,10 +2956,10 @@ When the backend stops answering, both controls are withdrawn until a valid poll
 reports them again. Canvas artifact files and other saved files remain on disk.
 Detailed identifiers stay behind a disclosure. The captured-tab buttons are
 historical evidence, not an open-tab count. The status bar's gap chip separates
-missing per-process sequence IDs from reported queue drops, since a gap report
-can describe the same missing IDs. It counts named sampling budgets,
-sample-policy exclusions, module backlogs and reported capture losses
-separately, with their categories, and never adds them to queue drops.
+missing record numbers of a process from reported queue drops, since a gap report
+can describe the same missing numbers. It counts filled sampling budgets,
+filtered steps, module backlogs and reported capture losses separately, with
+their categories, and never adds them to queue drops.
 The custom browser observes generated Web IDL callbacks for a selected native
 allowlist across all eight families, in addition to the lower-level Canvas,
 WebGL, and Web Audio hooks needed by internal Blink paths and selected V8 Math,
@@ -3803,16 +3839,13 @@ focus stays on the item it was on.
   ends with why it is not drawn, and the drawn item nearest it in record order
   keeps the timeline's one tab stop.
 - Gaps are never silent. A notice under the banner names the shown
-  renderer's `gap` reasons with their counts and what they mean, read from
-  each reason's shape in the order the session summary reads it: a module
-  backlog (records for `native_wasm_module_backlog`, sample windows for the
-  per-stream Wasm reasons, guest adapter configurations for
-  `native_guest_module_backlog`), a sample policy filter, a refused malformed
-  record (`limit_or_invalid`), a sampling budget named as the evidence banner
-  names it, an older build's call budget (`native_js_invocation_budget_incomplete`), an unavailable stage, missing linkage, code outside Liftoff,
-  else a refusal. It also counts the executions `wasm_dispatch_overflow` and
-  `wasm_indirect_overflow` say their sample windows refused (identities, and
-  each window's omitted count added up) and the queue-drop markers. It names
+  renderer's gaps in the words the gap chip uses (`namedGapSentence` in
+  `evidence_models.js`), such as **631 Wasm br_table steps not kept (module
+  unknown)** or **Wasm call_indirect steps skipped 4 times (limit per
+  function)**; the reason names and their counts are its tooltip. It also counts
+  the steps `wasm_dispatch_overflow` and `wasm_indirect_overflow` say were
+  skipped (identities, and each window's omitted count added up) and the records
+  a full queue dropped. It names
   other renderers that have gaps, which the renderer picker also marks, and
   the page counters `sequence_gaps` and `queue_drops`, which cover the whole
   scanned store range, every session and type. A Gaps lane marks each record
@@ -4043,7 +4076,8 @@ With nothing selected it lists the realms (each jumps to its band), the
 crossings, what was not decoded, and what stacks cannot contain.
 
 **Find** matches names, files, hosts and requested hosts. It says `1 of 3`,
-steps with Enter, Shift+Enter or its arrows, and never dims a match.
+steps with Enter, Shift+Enter or its arrows, and never dims a match. It gives up
+its width first in a narrow pane, so the toolbar stays one row down to 560 px.
 
 **Status bar and feedback:**
 - The heading names the distinct stacks; its tooltip and the Key give the
@@ -4092,10 +4126,13 @@ steps with Enter, Shift+Enter or its arrows, and never dims a match.
 The canvas announces this list through `aria-describedby`.
 
 **Zoom:**
-- The first view fits the whole graph when its rows stay legible. A taller or
-  wider graph opens at reading size at the top of its first band, with the
-  whole width in view when it fits, else at the left edge of its first card.
-  It never opens as an unreadable overview.
+- The first view fits the whole graph when its rows stay legible, and shows the
+  selected request's stack or the selected card when there is one. A larger
+  graph opens at reading size where the most cards fit whole, never as an
+  unreadable overview or on an empty part (`flowGraphPlaces` in
+  `flow_graph_viewport.js`), with its cards clear of the heading, its toolbar and
+  the minimap. A resized pane or a realm laid out again places it anew, until the
+  view is moved or something else is selected.
 - The view stays on the graph. Every change of view, a drag, a scroll,
   Shift+arrows, a minimap press, a zoom or a resized canvas, keeps to the
   block graph's rule, `graphBoundView` in `block_graph.js`: half the canvas on
@@ -4294,7 +4331,8 @@ only when the layout or its size changes; the lit stacks and matches are an
 overlay, and the view box is drawn each frame. Cards drop their lift shadow
 when more than 160 are in view, and the lit stack drops its glow past 600
 edges. A refresh failure keeps the last graph under a banner.
-The `reb://` stored-evidence window has no flow graph route and says so.
+The `reb://` stored-evidence window forwards the graph, its paths and its layout
+to the bundled backend, so an ended session has the same graph as a live one.
 
 ## Pane sizes
 
@@ -4369,7 +4407,7 @@ results, fuel used, every recorded import call with its arguments, and the
 memory reads. Editing any field marks the result as one of the earlier fields
 until the next **Run**. Captured names, values and bytes are text, never markup. Each run
 is stored as a derived experiment record, not evidence. The stored-evidence
-window cannot run code and says so. See [WASM run v1](../../protocol/wasm-run-v1.md).
+window runs it in its bundled backend. See [WASM run v1](../../protocol/wasm-run-v1.md).
 
 **Inspect** also shows a library identification summary above the listing: a
 **Toolchain** line (for example Rust, wasm-bindgen, Emscripten or WASI, each with
@@ -4545,9 +4583,8 @@ No save or clipboard action is automatic. In the browser development UI,
 check the browser's download UI for completion. The native WKWebView has no
 reviewed download adapter, so Download is disabled with a visible explanation.
 **Copy validated metadata** is an explicit JSON-text clipboard action and reports
-clipboard denial without claiming a save. In `reb://` stored-evidence native
-mode, export and validation are unavailable; the live native workspace uses the
-bundled Rust HTTP backend.
+clipboard denial without claiming a save. Live and stored-evidence windows of the
+app both use the bundled Rust backend.
 
 The browser-free contract and DOM-fixture tests run under `make lint` via
 `node tools/check-origin-trace-debugger.mjs --field-provenance-only`. These tests
@@ -4658,11 +4695,10 @@ A departing document disposes the owned component; BFCache suspension cancels
 work without discarding drafts. Navigation history contains only view metadata,
 not file objects, exported keys, comparison buffers or approvals.
 
-Comparison works in browser HTTP and the native application's live HTTP
-workspace, including the native=1 entry marker. Stored `reb://` mode has an
-explicit unsupported explanation and mounts no comparison file inputs. This
-restriction does not apply to the whole native app. macOS runtime and packaged
-asset acceptance remain separate checks.
+Comparison works in browser HTTP and in the native application's live and
+stored-evidence windows. A page opened from a file has no backend: it says so and
+mounts no comparison file inputs. macOS runtime and packaged asset acceptance
+remain separate checks.
 
 ## Float32 comparison
 
@@ -4943,8 +4979,8 @@ exact interpreter artifact IDs for comparison, then explicitly apply or compare.
 No imported code executes. Invalid schema, stale digests and undeclared source
 families are rejected. A request runs until it is done or **Cancel** stops it,
 with its elapsed seconds in the status; Clear, the whole report and complete
-report download are available. The local Rust HTTP backend is required; native stored-evidence
-mode explains how to use the backend or CLI. See the
+report download are available. The app's live and stored-evidence windows both
+send the request to the bundled Rust backend. See the
 [versioned pack contract](../../protocol/vm-analysis-pack-v1.md) for limits and
 agent-facing `vm_pack_apply`/`vm_pack_compare` routes.
 

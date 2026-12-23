@@ -30,9 +30,7 @@ function evidencePackageSelectionKey(selection) {
 }
 
 function evidencePackageUnavailable(protocol) {
-  return ['http:', 'https:'].includes(protocol) ? '' : protocol === 'reb:'
-    ? 'Package export and validation are unavailable in stored-evidence native mode. Open a live workspace or the local browser development UI.'
-    : 'Open the local browser development UI for package export and validation.';
+  return protocol === 'file:' ? 'Package export and validation need a backend, and this page was opened from a file. Open the session in the app or with make ui.' : '';
 }
 
 async function evidencePackageReadBytes(response, maximum, signal) {
@@ -433,8 +431,8 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
   const comparisonToggle = find('evidence-compare-toggle'), comparisonSection = find('evidence-comparison-section');
   const comparisonHost = find('evidence-comparison-panel'), comparisonClose = find('evidence-comparison-close');
   let comparison = null, comparing = false;
-  const comparisonUnavailable = !['http:', 'https:'].includes(protocol)
-    ? protocol === 'reb:' ? 'Package comparison is unavailable in stored-evidence native mode. Open a live workspace or the local browser development UI.' : 'Open the local browser development UI for package comparison.'
+  const comparisonUnavailable = protocol === 'file:'
+    ? 'Package comparison needs a backend, and this page was opened from a file. Open the session in the app or with make ui.'
     : !comparisonApi?.mount ? 'Package comparison is unavailable in this application build.' : '';
   find('evidence-comparison-unavailable').textContent = comparisonUnavailable;
   find('evidence-comparison-unavailable').hidden = !comparisonUnavailable;

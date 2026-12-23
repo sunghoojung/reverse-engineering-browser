@@ -20,9 +20,7 @@ enum StoredEvidenceBackendChecks {
     }
     for route in StoredEvidenceBackend.getRoutes { precondition(StoredEvidenceBackend.serves(request(route)), route) }
     precondition(StoredEvidenceBackend.serves(request("/api/events?request_id=1&limit=5")))
-    precondition(StoredEvidenceBackend.serves(request("/api/native-debugger/actions", method: "POST")))
-    // Wasm names are renamed through their own store, not the native Analyst library.
-    precondition(StoredEvidenceBackend.serves(request("/api/wasm/annotations/actions", method: "POST")))
+    for route in StoredEvidenceBackend.postRoutes { precondition(StoredEvidenceBackend.serves(request(route, method: "POST")), route) }
     // The workspace pages the whole catalog, and a bare list is a page of it too; the scheme handler
     // once answered the bare list with its newest records and no cursor to the rest.
     for path in ["/api/artifacts?after=0&limit=1", "/api/artifacts?artifact_id=1&limit=1", "/api/artifacts?limit=500", "/api/artifacts"] {
@@ -167,6 +165,43 @@ enum StoredEvidenceBackendChecks {
       && cleanup.json["representation"] != nil, "\(cleanup)")
     let map = call(request("/api/artifact-map?artifact_id=1"))
     precondition(map.status == 200 && map.json["schema"] as? String == "artifact-map-v1", "\(map)")
+    // Cross-references, the Flow graph, the VM analysis with its two documents and the tracked functions are read of
+    // the stores like the rest: a stored window once refused them although this backend answers each.
+    for (path, field) in [("/api/xrefs?kind=artifact&session_id=1&artifact_id=1&direction=both&limit=5", "counts"),
+      ("/api/flow-graph?session_id=1", "stacks"), ("/api/session/context", "capture_mode"), ("/api/js-invocation-sites", "sites"),
+      ("/api/analysis/vm/experiments", "records"), ("/api/wasm/runs?limit=1", "runs")] {
+      let answer = call(request(path))
+      precondition(StoredEvidenceBackend.serves(request(path)), path)
+      precondition(answer.status == 200 && answer.json[field] != nil, "\(path): \(answer)")
+    }
+    var analysis = call(request("/api/analysis/vm?view=findings&wait_ms=2000"))
+    for _ in 0..<30 where analysis.status == 202 { analysis = call(request("/api/analysis/vm?view=findings&wait_ms=2000")) }
+    precondition(analysis.status == 200 && analysis.json["document_kind"] as? String == "vm-analysis",
+      "a session the analyzer never read is analyzed on demand: \(analysis)")
+    for path in ["/api/analysis/vm/opcodes?wait_ms=2000", "/api/analysis/vm/host-links?wait_ms=2000"] {
+      precondition(StoredEvidenceBackend.serves(request(path)) && call(request(path)).status == 200, path)
+    }
+    // What the page computes from a body of its own runs here too. The body has no limit but the operation's: this
+    // graph is far over the 64 KiB the forwarder once allowed.
+    let nodes = Array(repeating: "[120,40]", count: 12_000).joined(separator: ",")
+    let graph = #"{"graphs":[{"nodes":[\#(nodes)],"edges":[[0,1]]}]}"#
+    let laidOut = call(request("/api/graph-layout", method: "POST", body: graph))
+    precondition(graph.utf8.count > 64 * 1024 && laidOut.status == 200 && laidOut.json["schema"] as? String == "graph-layout-v1", "\(laidOut)")
+    let package = call(request("/api/evidence/packages/validate", method: "POST", body: "{}"))
+    precondition(package.status == 200 && package.json["status"] as? String == "invalid", "\(package)")
+    // Every other forwarded action reaches its own operation, which answers an empty body with what is wrong in it.
+    for route in StoredEvidenceBackend.postRoutes.subtracting(["/api/evidence/packages/validate"]) {
+      let answer = call(request(route, method: "POST", body: "{}"))
+      precondition((400..<500).contains(answer.status) && answer.status != 404 && answer.status != 405, "\(route): \(answer)")
+    }
+    // What the page is told needs a live session does: the same backend, with no session, refuses it.
+    for (route, body) in [("/api/capture/actions", #"{"action":"stop"}"#), ("/api/session/actions", #"{"action":"end","confirm":true}"#)] {
+      let answer = call(request(route, method: "POST", body: body))
+      precondition(answer.status == 409 && answer.json["code"] as? String == "idle_backend", "\(route): \(answer)")
+    }
+    for route in StoredEvidenceBackend.liveOnly.keys {
+      precondition(!StoredEvidenceBackend.serves(request(route)) && !StoredEvidenceBackend.serves(request(route, method: "POST")), route)
+    }
     let notWasm = call(request("/api/wasm?artifact_id=1"))
     precondition(notWasm.status == 400, "the Rust provider refuses a JavaScript artifact as Wasm: \(notWasm)")
     let debugger = call(request("/api/native-debugger"))
@@ -264,6 +299,6 @@ enum StoredEvidenceBackendChecks {
     let missing = StoredEvidenceBackend(executableURL: root.appendingPathComponent("missing"), arguments: stores)
     let refused = call(request("/api/requests"), on: missing)
     precondition(refused.status == 503 && refused.json["code"] as? String == "dependency_unavailable", "\(refused)")
-    print("PASS stored-evidence reb:// reads of the request index, the event poll with the app's broker state, filtered events, headers, cookies, HAR exports and saves, stacks, source format, Facts, static cleanup, artifact map, Wasm inspection, debugger state, the session summary and an ended session folder's completeness verdict (complete with its stop records and configuration, unproven without) come from the bundled backend, which stops and restarts on demand and never sends a cancelled forward")
+    print("PASS stored-evidence reb:// reads of the request index, the event poll with the app's broker state, filtered events, headers, cookies, HAR exports and saves, stacks, source format, Facts, static cleanup, artifact map, Wasm inspection, cross-references, the Flow graph, the VM analysis, debugger state, the session summary and an ended session folder's completeness verdict (complete with its stop records and configuration, unproven without) come from the bundled backend, which stops and restarts on demand and never sends a cancelled forward")
   }
 }

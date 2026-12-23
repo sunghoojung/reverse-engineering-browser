@@ -39,7 +39,8 @@
   let opening = null, openNotice = '';
 
   const node = (tag, className, text) => {const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = String(text); return element;};
-  const dockAvailable = () => location.protocol === 'http:' || location.protocol === 'https:';
+  // Only a page opened from a file has no backend to ask.
+  const dockAvailable = () => location.protocol !== 'file:';
   const pretty = text => String(text).replaceAll('_', ' ');
 
   // Selection comes from the view the researcher is looking at. It is only
@@ -135,7 +136,7 @@
       view.pageError = '';
     } else resetView(selection);
     if (selection.empty) { view.status = 'empty'; view.error = selection.empty; render(); return; }
-    if (!dockAvailable()) { view.status = 'unavailable'; view.error = 'Cross-references are not available in this stored-evidence window. Open a live workspace or the browser development UI.'; render(); return; }
+    if (!dockAvailable()) { view.status = 'unavailable'; view.error = 'Cross-references need a backend, and this page was opened from a file. Open the session in the app or with make ui.'; render(); return; }
     const generation = view.generation;
     const controller = new AbortController();
     view.controller = controller;

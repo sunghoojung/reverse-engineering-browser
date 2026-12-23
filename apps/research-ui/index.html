@@ -58,6 +58,7 @@
       <aside id="sidebar" class="sidebar" aria-label="Origin Trace">
         <div class="sidebar-head">
           <div id="capture-state" class="capture-state" role="status"><span class="pulse" aria-hidden="true"></span><span>Connecting</span></div>
+          <button id="session-start" class="session-start" type="button" aria-label="Start a session. No session is open." title="No session is open. Choose what to capture, then start one (also New Live Session… in the Origin Trace menu)." hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.5v11l8.5-5.5z"/></svg><span class="nav-label">Start a session</span></button>
           <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Collapse sidebar" aria-keyshortcuts="Meta+B Control+B" title="Collapse sidebar (⌘ / Ctrl + B)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zM8 4v12M5 7h1M5 10h1"/></svg></button>
         </div>
         <button id="command-palette-open" class="sidebar-search" type="button" aria-haspopup="dialog" aria-controls="command-palette" aria-expanded="false" aria-label="Search" aria-keyshortcuts="Meta+K Control+K" title="Search workspaces and evidence (⌘ / Ctrl + K)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 3.5a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm3.6 8.6 4.4 4.4"/></svg><span class="nav-label">Search</span><kbd class="sidebar-search-key" aria-hidden="true">⌘K</kbd></button>
@@ -147,7 +148,7 @@
                 <div class="request-table" data-hidden-columns="protocol">
                   <div class="request-head" role="group" aria-label="Sort requests"><button type="button" data-column="name" data-request-sort="name" aria-pressed="false">Name<span aria-hidden="true"></span></button><button type="button" data-column="status" data-request-sort="status" aria-pressed="false">Status<span aria-hidden="true"></span></button><button type="button" data-column="type" data-request-sort="type" aria-pressed="false">Type<span aria-hidden="true"></span></button><button type="button" data-column="method" data-request-sort="method" aria-pressed="false">Method<span aria-hidden="true"></span></button><button type="button" data-column="protocol" data-request-sort="protocol" aria-pressed="false">Protocol<span aria-hidden="true"></span></button><button type="button" data-column="initiator" data-request-sort="initiator" aria-pressed="false">Initiator<span aria-hidden="true"></span></button><button type="button" data-column="size" data-request-sort="size" aria-pressed="false">Size<span aria-hidden="true"></span></button><button type="button" data-column="time" data-request-sort="time" aria-pressed="false">Time<span aria-hidden="true"></span></button><button type="button" data-column="waterfall" data-request-sort="start" aria-pressed="false">Waterfall<span aria-hidden="true"></span></button></div>
                   <div id="request-rows" class="request-rows" role="listbox" aria-label="Captured requests" tabindex="0"></div>
-                  <div class="request-window"><span id="request-window-status">0 requests</span><span id="request-not-kept" class="request-not-kept" data-expanded="false" hidden><button id="request-not-kept-toggle" class="request-not-kept-toggle" type="button" aria-expanded="false" aria-controls="request-not-kept-text"></button><span id="request-not-kept-text" class="request-not-kept-text"></span></span><button id="request-latest" type="button" hidden>New requests</button><button id="request-unresolved" type="button" aria-pressed="false" title="List the requests the capture could not link to a tab" hidden></button><button id="request-header-gaps" type="button" aria-expanded="false" aria-controls="request-header-gaps-detail" title="Header blocks and cookie lists not retained, and requests without final headers" hidden></button><button id="request-overview-toggle" type="button" aria-controls="request-overview" aria-expanded="false" title="Show the timing strip, to choose a time range">Time range</button><button id="request-order" type="button" title="Restore capture order, newest first">Capture order</button><button id="open-captured-export" type="button" aria-haspopup="dialog">Export…</button><div id="request-header-gaps-detail" class="request-header-gaps-detail" role="region" aria-label="Header gaps" hidden></div></div>
+                  <div class="request-window"><span id="request-window-status">0 requests</span><span id="request-not-kept" class="request-not-kept" data-expanded="false" hidden><button id="request-not-kept-toggle" class="request-not-kept-toggle" type="button" aria-expanded="false" aria-controls="request-not-kept-text"></button><span id="request-not-kept-text" class="request-not-kept-text"></span></span><button id="request-latest" type="button" hidden>New requests</button><button id="request-unresolved" type="button" aria-pressed="false" title="List the requests the capture could not link to a tab" hidden></button><button id="request-header-gaps" type="button" aria-expanded="false" aria-controls="request-header-gaps-detail" title="A header set is the headers or cookies of one request or response. Open for why each is missing." hidden></button><button id="request-overview-toggle" type="button" aria-controls="request-overview" aria-expanded="false" title="Show the timing strip, to choose a time range">Time range</button><button id="request-order" type="button" title="Restore capture order, newest first">Capture order</button><button id="open-captured-export" type="button" aria-haspopup="dialog">Export…</button><div id="request-header-gaps-detail" class="request-header-gaps-detail" role="region" aria-label="Missing header sets" hidden></div></div>
                 </div>
               </div>
 
@@ -400,7 +401,6 @@
                 <details class="vm-menu"><summary>Window</summary><div class="vm-menu-items"><button type="button" data-vm-command="vm-show-findings">Findings</button><button type="button" data-vm-command="vm-show-execution">Execution</button><button type="button" data-vm-command="vm-show-owned">Live fixture</button><button type="button" data-vm-command="vm-show-static">Static bytecode</button><button type="button" data-vm-command="native-console-toggle">Console</button></div></details>
               </nav>
               <span id="vm-analysis-scope" class="vm-analysis-scope" hidden></span>
-              <button class="back-button" type="button" data-screen="traffic" aria-label="Back to Traffic" title="Back to Traffic">←</button>
               <div class="vm-window-title"><h1>VM</h1></div>
               <nav class="vm-workspace-switch" aria-label="VM workspace"><button id="vm-show-findings" class="secondary-button" type="button" aria-pressed="true" aria-controls="vm-findings-workspace">Findings</button><button id="vm-show-execution" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-semantics-workflow">Execution</button><button id="vm-show-owned" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-owned-debugger">Live fixture</button><button id="vm-show-static" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-static-workspace">Static bytecode</button><button id="vm-show-contextual" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-contextual-workspace">Contextual</button><button id="vm-show-packs" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-packs-workspace">Analysis packs</button><button id="vm-show-ledger" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-ledger-workspace">Opcode ledger</button></nav>
               <div id="vm-session-status" class="vm-session-status" role="status" aria-live="polite"></div>
@@ -523,7 +523,6 @@
 
           <section id="screen-evidence" class="screen" aria-label="Supporting evidence" hidden>
             <header class="screen-head">
-              <button class="back-button" type="button" data-screen="traffic" aria-label="Back to Traffic" title="Back to Traffic">←</button>
               <div><h1>Evidence</h1><div class="screen-subtitle">Inspect what was recorded and how it connects</div></div>
               <div class="screen-head-actions"><button id="evidence-trace" class="secondary-button" type="button">Show in Flow</button><button id="evidence-package-toggle" class="secondary-button" type="button" aria-expanded="false" aria-controls="evidence-package-mode">Metadata package</button></div>
             </header>
@@ -639,7 +638,6 @@
 
           <section id="screen-analyst" class="screen" aria-label="Local Analyst Workspace" hidden>
             <header class="screen-head">
-              <button class="back-button" type="button" data-screen="traffic" aria-label="Back to Traffic" title="Back to Traffic">←</button>
               <div><h1>Analyst</h1><div class="screen-subtitle">Save a script or note to inspect captured evidence locally.</div></div>
               <div class="screen-head-actions"><span id="analyst-generation" class="memory-readonly">Generation 0</span><span id="analyst-runner-badge" class="memory-readonly">Runner checking</span></div>
             </header>
@@ -730,7 +728,6 @@
 
           <section id="screen-backend" class="screen backend-map" aria-label="Backend" hidden>
             <header class="screen-head">
-              <button class="back-button" type="button" data-screen="traffic" aria-label="Back to Traffic" title="Back to Traffic">←</button>
               <div><h1>Backend</h1><div class="screen-subtitle">A guess at the site's backend from the traffic it sent this page. Nothing is requested or looked up.</div></div>
               <div class="screen-head-actions"><button class="secondary-button backend-map-refresh" type="button" title="Read every captured request again">Refresh</button></div>
             </header>
@@ -759,7 +756,6 @@
           </section>
           <section id="screen-tools" class="screen" aria-label="Tools" hidden>
             <header class="screen-head">
-              <button class="back-button" type="button" data-screen="traffic" aria-label="Back to Traffic" title="Back to Traffic">←</button>
               <div><h1>Tools</h1><div class="screen-subtitle">Decode values or inspect JWTs. Inputs and results stay on this device.</div></div>
               <div class="screen-head-actions"><span id="decoder-engine-badge" class="memory-readonly">Engine checking</span><span class="memory-readonly">No network</span></div>
             </header>

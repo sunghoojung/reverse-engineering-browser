@@ -92,6 +92,7 @@ async function loadHarness(root) {
     section(app, '      function vmField(', '      function vmSessionPresentation(') +
     section(app, '      function renderVmDetail(', '      function rebuildTrafficRequests(') +
     section(app, '      function showScreen(', '      function enableTabKeyboardNavigation(') +
+    section(app, '      const screenMainControls =', '      // A menu made of <details>.') +
     section(app, '      // Evidence times are relative to the store', '      async function refresh()') +
     // The VM candidates and sampling reset listeners end the request pivots step.
     section(app, "      elements.requestVmCandidates.addEventListener(", '\n    }\n') + '\n' +

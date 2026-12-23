@@ -64,6 +64,7 @@ blobs, by digest.
 | --- | --- |
 | `recording/` | The replay's own complete recording, in the format of the original, so the existing reader indexes it |
 | `values.jsonl` | One line for each pause: the word of the stream it stands at, the site, the values |
+| `states.bin` | For the sites a recipe [follows](#following-a-dispatcher): everything the dispatcher reaches, at each pause |
 | `replay.json` | The verdict and what it rests on |
 
 ## What "matched" means
@@ -309,6 +310,47 @@ locals and memory to read besides the bookmark and the opcode.
 
 A pause is V8's own breakpoint, set when the script or module is compiled. It
 sits in a copy of the bytecode, so the stream does not change.
+
+### Following a dispatcher
+
+To name `pc`, `sp` and `stack` one has to know them first, and in obfuscated code
+nobody does. A site can ask for everything instead:
+
+```json
+{"schema": "reb-replay-values-v1",
+ "javascript": [{"site": {"source_sha256": "...", "anchor_offset": 812,
+                          "function_offset": 640}, "follow": true}],
+ "wasm": [{"module_sha256": "...", "site": {"dispatch_module_offset": 129},
+           "follow": {"most_steps": 4000}}]}
+```
+
+`source_sha256` is that of the script's UTF-16 units, the lower byte first, and both
+offsets count units: `anchor_offset` is the `source_position` that
+`get_recording_dispatchers` gives for the place, and `function_offset` the
+`source_start` of its function. V8 pauses at the last place at or before the anchor
+where it can. `most_steps` ends the pauses after so many, and the replay goes on.
+
+At each pause the follower reads the variables of the function and of those around
+it, `this`, the globals its code uses, what the functions it reaches keep from around
+them, and everything below these, the nearest first. In WebAssembly it reads the
+locals, the mutable globals, the memories and what the dispatcher picks by. It reads
+V8's own fields and allocates nothing there while it walks, so it runs no getter, no
+proxy and no other code of the page. It writes what changed since the pause before to
+`states.bin`: [the format](../../protocol/vm-states-v1.md) says what that file holds,
+and what it leaves out. `replay.json` has, for each such site, how many pauses were
+`followed` and how often something was `left_out`.
+
+A memory of WebAssembly is not compared whole. Between two pauses its pages are
+read-only; the first write to one faults, and only those pages are compared.
+
+It was checked against pages of our own that log their state themselves. All 1,131
+states of a stack machine were equal, all 636 of a register machine in WebAssembly
+with its memory, and 23,320 of forty generated machines in one page. Three machines
+from two public obfuscators gave the same values as an instrumented copy of them, at
+every step. On an Apple M-series Mac a step takes 20 µs for most of these, 110 µs for
+a machine with hundreds of decoded strings within reach, and 150 µs in Lua and
+QuickJS compiled to WebAssembly with 16 MiB of memory.
+`tools/followed_replay_checks.py` holds the checks that CI runs.
 
 ## Beside the session
 

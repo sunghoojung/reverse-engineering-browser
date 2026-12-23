@@ -52,6 +52,9 @@ export async function checkInvestigationCore(root) {
   assert.match(coverageValue.textContent,/2 reported gaps/);
   assert.doesNotMatch(coverageValue.textContent,/missing predecessor|predecessor coverage/);
   assert.match(coverageValue.title,/do not identify missing links or prove value flow/);
+  const labelsStart = app.indexOf('const gapLabels = {');
+  const gapLabels = runInNewContext(`(() => {${app.slice(labelsStart,app.indexOf('};',labelsStart)+2)} return gapLabels;})()`);
+  assert.equal(gapLabels.capture_gap,'Records were lost · not known to belong to this trace','a lost record says what is known, not the name of a queue');
   // Fixture counterexample: session replacement retires a selection, not every
   // request. Derive each replacement through the real /api/events handler/model.
   const fixtureRequests=async session=>{
@@ -244,6 +247,7 @@ export async function checkWorkspaceNames(root, source) {
 export async function checkSidebarNavigation(root) {
   const app=await readResearchUiApp(root);
   const source=app.slice(app.indexOf('      function showScreen('),app.indexOf('      function enableTabKeyboardNavigation('))+
+    app.slice(app.indexOf('      const screenMainControls ='),app.indexOf('      // A menu made of <details>.'))+
     app.slice(app.indexOf('      // Evidence times are relative to the store'),app.indexOf('      async function refresh()'));
   const html=await readFile(join(root,'apps/research-ui/index.html'),'utf8');
   const sidebar=html.slice(html.search(/<aside\b[^>]*class="sidebar"/),html.indexOf('</aside>'));
@@ -267,14 +271,14 @@ export async function checkSidebarNavigation(root) {
   const focused=[],frames=[];let current='traffic';
   const document={activeElement:null};
   const buttons=order.map(name=>({
-    dataset:{screen:name},classList:{contains:value=>value==='nav-button'},
+    dataset:{screen:name},classList:{contains:value=>value==='nav-button'},closest:()=>null,
     focus(){document.activeElement=this;},setAttribute(key,value){this[key]=value;},removeAttribute(key){delete this[key];},
   }));
   const screens=names.map(name=>({id:`screen-${name}`,hidden:name!=='traffic'}));
   document.getElementById=id=>screens.find(screen=>screen.id===id)??null;
-  const destination={focus(){document.activeElement=this;focused.push('destination');}};
+  const destination={tabIndex:0,closest:()=>null,getClientRects:()=>[{}],focus(){document.activeElement=this;focused.push('destination');}};
   document.querySelectorAll=selector=>selector==='.screen'?screens:selector==='.nav-button'?buttons:[];
-  document.querySelector=selector=>selector.endsWith('.back-button')?destination:null;
+  document.querySelector=()=>destination;
   const noop=()=>{};
   const context={document,state:{requests:[],selectedRequestId:null,originTraceStatus:'idle'},investigationRevision:0,
     investigationBeforeScreen:name=>{current=name;},investigationScreen:()=>current,
@@ -318,22 +322,36 @@ export async function checkSidebarNavigation(root) {
   assert.deepEqual(linkToTraffic(null,null,{id:'row in the list'}),[],'A citation keeps the keyboard on the list');
 
   // A workspace opened by its shortcut or in the palette takes the keyboard:
-  // Traffic as above, a screen with a way back there, and any other at its
+  // Traffic as above, a screen with a main control there, and any other at its
   // first control that can be used. The screen already open keeps its focus.
-  const control=(name,usable={})=>({name,tabIndex:0,disabled:false,getClientRects:()=>[{}],...usable,focus(){document.activeElement=this;focused.push(name);}});
+  const control=(name,usable={})=>({name,tabIndex:0,closest:()=>null,disabled:false,getClientRects:()=>[{}],...usable,focus(){document.activeElement=this;focused.push(name);}});
   const controls=[control('roving tab',{tabIndex:-1}),control('disabled',{disabled:true}),control('hidden',{getClientRects:()=>[]}),control('first control'),control('second control')];
   for(const screen of screens)Object.assign(screen,{contains:node=>node?.screen===screen.id,querySelectorAll:()=>controls});
   for(const button of buttons)button.click=()=>showScreen(button.dataset.screen,button);
-  const withoutBack=new Set(['api-collection']);
-  document.querySelector=selector=>selector.endsWith('.back-button')?withoutBack.has(selector.slice('#screen-'.length,selector.indexOf(' ')))?null:destination:screens.find(screen=>`#${screen.id}`===selector)??null;
+  const mainControls=runInNewContext(`(()=>{${source};return screenMainControls;})()`,context);
+  const markup=name=>html.slice(html.indexOf(`<section id="screen-${name}"`),html.indexOf('</section>\n\n          <section id="screen-',html.indexOf(`<section id="screen-${name}"`)));
+  for(const [name,selectors] of Object.entries(mainControls)){
+    assert(names.includes(name),`${name} is a screen`);
+    // The last one is always on the page, so the screen always has one.
+    const [,kind,value]=/^([#.])([\w-]+)/.exec(selectors.at(-1));
+    assert(markup(name).includes(kind==='#'?`id="${value}"`:`class="${value}`),`${name} holds ${selectors.at(-1)}`);
+  }
+  // Only the last of a screen's main controls is shown here, so the ones before
+  // it that are missing or cannot be used are passed over.
+  document.querySelector=selector=>{
+    const [,name,rest]=/^#screen-([\w-]+)(?: (.+))?$/.exec(selector)??[];
+    if(!rest)return screens.find(screen=>`#${screen.id}`===selector)??null;
+    assert(mainControls[name].includes(rest));
+    return rest===mainControls[name].at(-1)?destination:control('passed over',{getClientRects:()=>[]});
+  };
   const byKeyboard=(name,selected=null,active=buttons[0])=>{
     Object.assign(context.state,{selectedRequestId:selected,trafficRenderedView:{positionOf:()=>0}});document.activeElement=active;focused.length=0;
     openWorkspaceByKeyboard(buttons.find(button=>button.dataset.screen===name));flush();
     assert.equal(current,name);return [...focused];
   };
-  for(const name of order)assert.deepEqual(byKeyboard(name),[withoutBack.has(name)?'first control':'destination'],`${name} takes the keyboard`);
+  for(const name of order)assert.deepEqual(byKeyboard(name),[name==='traffic'||mainControls[name]?'destination':'first control'],`${name} takes the keyboard`);
   assert.deepEqual(byKeyboard('traffic','a'),['row a'],'Traffic continues on the selected request');
-  const inside={screen:'screen-traffic'};
+  const inside={screen:'screen-traffic',closest:()=>null};
   assert.deepEqual(byKeyboard('traffic','a',inside),[],'The screen that is open keeps the focus it has');assert.equal(document.activeElement,inside);
   assert.deepEqual(byKeyboard('tools',null,inside),['destination'],'Focus in the screen that is left does not count');
 
@@ -589,7 +607,7 @@ async function checkInvestigationReturns(root) {
       selectedSource:()=>null,sourceFactsPanel:{cancel:noop},float32Panel:{cancel:noop},evidenceWorkspace:{setVisible:noop},retireCanvasPreviews:noop,
       renderRequests:noop,updateSelectionSummary:noop,renderInspector:noop,fieldSets:{body:[]},holdRequestRowFocus:()=>row.focus(),elements:{requestRows:{contains:()=>false},requestFilter:row}});
     const run=code=>runInContext(code,context);
-    run(rootFunction+'\n'+nav+'\n'+section('      function showScreen(', '      function enableTabKeyboardNavigation(')+section('      // Evidence times are relative to the store', '      async function refresh()'));
+    run(rootFunction+'\n'+nav+'\n'+section('      function showScreen(', '      function enableTabKeyboardNavigation(')+section('      const screenMainControls =', '      // A menu made of <details>.')+section('      // Evidence times are relative to the store', '      async function refresh()'));
     context.entry={screen:'traffic',label:'Requests',request:run('investigationRequestIdentity(state.requests[0])'),inspectorTab:'evidence',fieldTab:'body',fieldPath:'',focus:'#trace-origin',scroll:[]};
     document.activeElement=back;
     assert(run('restoreInvestigation(entry)'));

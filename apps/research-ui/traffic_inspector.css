@@ -406,14 +406,6 @@
       }
       .screen-head h1 { margin: 0; font-size: 13px; font-weight: 600; }
       .screen-subtitle { margin-top: 4px; color: var(--muted); font: 11px/1.5 var(--sans); }
-      .back-button {
-        width: 28px;
-        height: 28px;
-        border: 1px solid var(--line);
-        border-radius: 4px;
-        background: var(--panel);
-        color: var(--muted);
-      }
       .screen-head-actions { margin-left: auto; display: flex; gap: 8px; }
 
       #screen-backtrace:not([hidden]) { display: flex; flex-direction: column; }

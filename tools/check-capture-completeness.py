@@ -27,7 +27,7 @@ import urllib.request
 from pathlib import Path
 
 CANVAS, NETWORK, ARTIFACT, RUNTIME = 1, 9, 11, 12
-API_CALL, GAP, CAPTURE_EXCLUSION, CAPTURE_STREAM_END = 1, 7, 36, 54
+API_CALL, GAP, CAPTURE_EXCLUSION, CAPTURE_STREAM_END, WEBSOCKET_RECORDER = 1, 7, 36, 54, 55
 SESSION, PROCESS = 7, 9
 CLEAN_STOP = 1
 VALIDATOR = Path(__file__).with_name("validate-evidence-store.py")
@@ -63,11 +63,25 @@ def broker_clock_ns():
 
 def record(sequence, category=CANVAS, operation=API_CALL, *, process=PROCESS, payload=b"", time_ns=None,
            artifact=0):
-    """`artifact` is the id the header names, as a request body or a captured artifact does."""
+    """`artifact` is the id the header names, as a request body or a captured artifact does. The
+    first record of a stream is `connections_looked_for` where a scenario asks for no other one."""
+    if sequence == 1 and (category, operation, artifact) == (CANVAS, API_CALL, 0):
+        return connections_looked_for(sequence, process=process, time_ns=time_ns)
     data = bytearray(320)
     struct.pack_into("<HHHHIIQQQII", data, 0, 3, 144, category, operation, len(payload), 1, sequence,
                      1000 + sequence if time_ns is None else time_ns, SESSION, process, 3)
     struct.pack_into("<QQQQQ", data, 48, 5, 6, artifact, 0, 0)
+    data[144:144 + len(payload)] = payload
+    return bytes(data)
+
+
+def connections_looked_for(sequence, *, process=PROCESS, time_ns=None):
+    """The browser's `websocket_recorder` record (protocol/native-websocket-v1.md), state started
+    with every flag. Without one the verdict says that connections were not recorded."""
+    payload = struct.pack("<HHBB74x", 1, 80, 1, 7)
+    data = bytearray(320)
+    struct.pack_into("<HHHHIIQQQII", data, 0, 3, 144, NETWORK, WEBSOCKET_RECORDER, len(payload), 0,
+                     sequence, 1000 + sequence if time_ns is None else time_ns, SESSION, process, 3)
     data[144:144 + len(payload)] = payload
     return bytes(data)
 
@@ -1460,7 +1474,7 @@ def artifact_ids_the_events_name_are_in_the_manifest(tools, folder):
     connection it did not read, a manifest line that was lost) is a loss however clean its stop
     record reads."""
     # The producer's three artifacts are 300, 301 and 302.
-    named = b"".join(record(n, artifact=300 + n % 3) for n in range(1, 25)) + stream_end(25, 1, 24)
+    named = record(1) + b"".join(record(n, artifact=300 + n % 3) for n in range(2, 25)) + stream_end(25, 1, 24)
     session = Session(tools, folder)
     session.complete_session(named)
     verdict = read(session)
@@ -1470,12 +1484,14 @@ def artifact_ids_the_events_name_are_in_the_manifest(tools, folder):
     # Naming only some is no fault: a manifest entry no event names is still stored.
     with tempfile.TemporaryDirectory(prefix="reb-completeness-") as other:
         some = Session(tools, other)
-        some.complete_session(b"".join(record(n, artifact=300) for n in range(1, 25)) + stream_end(25, 1, 24))
+        some.complete_session(record(1) + b"".join(record(n, artifact=300) for n in range(2, 25))
+                              + stream_end(25, 1, 24))
         assert read(some)["verdict"] == "complete"
     # An event names an artifact the manifest does not hold, and nothing explains it.
     with tempfile.TemporaryDirectory(prefix="reb-completeness-") as other:
         lost = Session(tools, other)
-        lost.complete_session(b"".join(record(n, artifact=300 + n % 3 if n != 9 else 999) for n in range(1, 25))
+        lost.complete_session(record(1)
+                              + b"".join(record(n, artifact=300 + n % 3 if n != 9 else 999) for n in range(2, 25))
                               + stream_end(25, 1, 24))
         verdict = faulty(lost, "artifact_ids_unaccounted")
         found = next(c for c in verdict["causes"] if c["code"] == "artifact_ids_unaccounted")

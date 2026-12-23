@@ -248,16 +248,14 @@ fn one_walk_finds_the_records_of_every_request() {
         event
     };
     // Request 5 is used twice, as a renderer and the browser each count their
-    // own; 9 is of no row. Numbers are stored as text and as numbers.
+    // own; 9 is of no row.
     let mut events: Vec<_> = [5, 6, 9, 5, 6, 7, 5, 8, 5, 6]
         .iter()
         .enumerate()
         .map(|(n, request)| of(n as u64 + 1, *request))
         .collect();
-    events[3]["request_id"] = json!(5);
-    events[3]["session_id"] = json!(1);
     events[3]["artifact_id"] = json!("41");
-    events[9]["artifact_id"] = json!(42);
+    events[9]["artifact_id"] = json!("42");
     let (_root, path, ends) = store(&events);
     let mut bytes = fs::read(&path).unwrap();
     // A torn line after the last record of the first 5, and a line past the

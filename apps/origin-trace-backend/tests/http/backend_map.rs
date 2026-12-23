@@ -339,16 +339,22 @@ async fn a_map_of_a_session_that_grows_reads_only_what_is_new() {
     received["artifact_id"] = json!("5");
     let mut response = event(3, 17, "response_started", 1, b"text/html; protocol=h2");
     response["status_code"] = json!(200);
-    server.file(
-        "events.jsonl",
-        &jsonl(&[
-            event(1, 17, "request_started", 0, b"GET app.example.test"),
-            event(2, 17, "request_target", 1, &target(b"/")),
-            response,
-            received,
-            event(5, 17, "request_completed", 3, b""),
-        ]),
-    );
+    let others = |from: u64, count: u64| -> Vec<Value> {
+        let start = b"GET api.example.test";
+        (from..from + count)
+            .map(|id| event(id, id + 100, "request_started", 0, start))
+            .collect()
+    };
+    let mut events = vec![
+        event(1, 17, "request_started", 0, b"GET app.example.test"),
+        event(2, 17, "request_target", 1, &target(b"/")),
+        response,
+        received,
+        event(5, 17, "request_completed", 3, b""),
+    ];
+    // Rows are kept 32 together, and the ones of a full part stay as they are.
+    events.extend(others(6, 40));
+    server.file("events.jsonl", &jsonl(&events));
     server.file("artifacts/manifest.jsonl", b"");
     // The block is named by its event before the receiver has written it.
     let first = map().await;
@@ -362,28 +368,17 @@ async fn a_map_of_a_session_that_grows_reads_only_what_is_new() {
     assert_eq!(names(&arrived), ["vercel", "cloudflare"]);
     // Only a map that reads the old row again would miss its block now.
     std::fs::remove_file(server.root.path().join(&blob)).unwrap();
-    let next: Vec<Value> = (0..100)
-        .map(|at| {
-            event(
-                6 + at,
-                100 + at,
-                "request_started",
-                0,
-                b"GET api.example.test",
-            )
-        })
-        .collect();
-    append("events.jsonl", &next);
+    append("events.jsonl", &others(46, 100));
     let grown = map().await;
     assert_eq!(names(&grown), ["vercel", "cloudflare"]);
     assert_eq!(grown["coverage"]["entries_with_response_headers"], 1);
-    assert_eq!(grown["coverage"]["rows"], 101);
+    assert_eq!(grown["coverage"]["rows"], 141);
     let host = |name: &str| -> &Value {
         let hosts = grown["hosts"].as_array().unwrap();
         hosts.iter().find(|one| one["host"] == name).unwrap()
     };
     assert_eq!(host("app.example.test")["rows"], 1);
-    assert_eq!(host("api.example.test")["rows"], 100);
+    assert_eq!(host("api.example.test")["rows"], 140);
     // The part that was kept also says whose address the host had.
     let address = &host("app.example.test")["addresses"][0];
     assert_eq!(address["ranges"], json!(["cloudflare"]));

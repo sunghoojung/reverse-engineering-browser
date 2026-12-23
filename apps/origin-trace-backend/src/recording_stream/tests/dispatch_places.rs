@@ -68,6 +68,7 @@ fn table(otherwise: usize) -> Vec<Ins> {
         JumpIfFalse(7),
         Ldar(0),
         Star(3),
+        Same(0),
         JumpIfFalse(7),
         Ldar(3),
         Switch(vec![1, 2, 3], 1),

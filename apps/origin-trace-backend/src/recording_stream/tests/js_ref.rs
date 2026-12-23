@@ -39,6 +39,7 @@ const TABLE: &[(u8, &str, &[&str])] = &[
     (23, "SuspendGenerator", &[]),
     (24, "CallUndefinedReceiver0", &[]),
     (25, "StaGlobal", &[]),
+    (26, "TestEqualStrict", &["Reg"]),
 ];
 
 /// V8's own answers for a bytecode of the table, as the stream's table says
@@ -100,6 +101,8 @@ pub enum JI {
     Add(u8),
     Sub(u8),
     Inc,
+    /// Whether the accumulator is what the register holds: 1 or 0.
+    Same(u8),
     Jump(usize),
     JumpIfTrue(usize),
     JumpIfFalse(usize),
@@ -201,6 +204,7 @@ fn id_of(op: &JI) -> u8 {
         JI::Suspend => 23,
         JI::CallAcc => 24,
         JI::Store => 25,
+        JI::Same(_) => 26,
         JI::Label(_) | JI::Statement(_) | JI::Expression(_) => unreachable!(),
     }
 }
@@ -272,7 +276,7 @@ pub fn encode(f: &JsFn) -> Encoded {
         let rel = |l: &usize| starts[label[l]] as i64 - op_offs[n] as i64;
         let values: Vec<i64> = match &op.op {
             JI::Smi(v) => vec![*v],
-            JI::Star(r) | JI::Ldar(r) | JI::Add(r) | JI::Sub(r) => vec![*r as i64],
+            JI::Star(r) | JI::Ldar(r) | JI::Add(r) | JI::Sub(r) | JI::Same(r) => vec![*r as i64],
             JI::Jump(l) | JI::JumpIfTrue(l) | JI::JumpIfFalse(l) => vec![rel(l)],
             JI::JumpLoop(l) => vec![-rel(l), 0],
             JI::JumpConst(l) | JI::JumpIfTrueConst(l) | JI::JumpIfFalseConst(l) => {
@@ -502,6 +506,7 @@ impl World {
             JI::Add(r) => *acc += regs[*r as usize],
             JI::Sub(r) => *acc -= regs[*r as usize],
             JI::Inc => *acc += 1,
+            JI::Same(r) => *acc = i64::from(*acc == regs[*r as usize]),
             JI::Jump(l) | JI::JumpConst(l) => return After::Next(to(l)),
             JI::JumpIfTrue(l) | JI::JumpIfTrueConst(l) => return branch(self, *acc != 0, l),
             JI::JumpIfFalse(l) | JI::JumpIfFalseConst(l) => return branch(self, *acc == 0, l),

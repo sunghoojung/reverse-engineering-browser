@@ -26,7 +26,7 @@ use crate::{
     recording_stream::{
         dispatch::{Dispatcher, From, MAX_CHOICES, PageCursor, Sequence},
         error::{Reason, StreamError},
-        query::{MAX_PAGE, NOT_RUN},
+        query::{FnDesc, MAX_PAGE, NOT_RUN},
         reader::{Place, Progress, StreamReader},
         replays,
         script_text::SourceRange,
@@ -595,6 +595,9 @@ impl App {
                     if let Some(error) = lookup {
                         answer["artifact_lookup_error"] = json!(error);
                     }
+                    if let Some(apart) = apart_note(&ranking.apart) {
+                        answer["incomplete"] = json!(apart);
+                    }
                     note_partial(&mut answer, &ranking.progress, None);
                     Ok(answer)
                 })
@@ -636,6 +639,9 @@ impl App {
                     "sequence": if compact { compact_sequence(&sequence) } else { json!(sequence) },
                     "index": sequence.progress,
                 });
+                if sequence.apart {
+                    answer["incomplete"] = json!(PART);
+                }
                 let not_yet = sequence.form.is_none();
                 if !sequence.exhausted && !not_yet {
                     answer["more"] = json!(rest_of_sequence(&sequence, compact, limit, budget));
@@ -940,6 +946,32 @@ pub(super) fn note_partial(answer: &mut Value, progress: &Progress, not_yet: Opt
             "That {what} is not in the stream yet, and the recording is still being written. Ask again later."
         ),
     });
+}
+
+/// What a sequence of one part of such a `switch` says.
+const PART: &str = "This is one part of a switch: the way from its other tests to these could not be read from the bytecode. It holds the steps that came to this part and no others. Read get_recording_dispatchers without offset for where the other parts stand.";
+
+/// Each `switch` whose tests are not one place of a ranking: function number
+/// and where its parts stand.
+fn apart_note(apart: &[(FnDesc, Vec<u32>)]) -> Option<String> {
+    const NAMED: usize = 5;
+    let named: Vec<String> = apart
+        .iter()
+        .take(NAMED)
+        .map(|(function, offsets)| {
+            let offsets: Vec<String> = offsets.iter().map(u32::to_string).collect();
+            format!("js:{} at offsets {}", function.id, offsets.join(", "))
+        })
+        .collect();
+    let more = match apart.len() {
+        0 => return None,
+        n if n > NAMED => format!(" and {} more", n - NAMED),
+        _ => String::new(),
+    };
+    Some(format!(
+        "The way from one test of a switch to the next could not be read from the bytecode in {}{more}. Each part counts the steps that came to it, and one that went fewer than 3 ways is not listed.",
+        named.join("; ")
+    ))
 }
 
 /// Adds to the answer's `index` what waiting for it came to.

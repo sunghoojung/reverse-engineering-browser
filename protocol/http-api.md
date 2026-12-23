@@ -2201,7 +2201,15 @@ just closed. `get_request_headers` then has a `network` block for each time, in
 order, and the HAR writes the last.
 
 A connection that is still open is read up to its newest stored segment, which
-is a few seconds old. Payloads, reasons, failure messages and sub-protocols are
+is a few seconds old. The newest messages can be there in part: `complete` is
+then false and `missing` null, or an item says `not_in_store` for a segment that
+is recorded and not stored yet. `resume_offset` of the messages says where to read
+on later, in the same count as `offset`: before the first message that can still
+change, or behind the last one. A message that is read again has the same
+`direction` and `number`, and the later answer replaces the one before.
+`resume_offset` is null once the connection has ended; one without an end in a
+session that is over, as after a crash, keeps its number and gets nothing more.
+Payloads, reasons, failure messages and sub-protocols are
 [withheld](#withheld-content) without `--allow-content`; sizes, times, numbers,
 codes and states are not.
 

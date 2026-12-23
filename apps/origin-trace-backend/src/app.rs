@@ -53,7 +53,7 @@ use crate::{
     native_console::NativeConsole,
     native_debugger_pause::NativeDebuggerPause,
     owned_vm_debugger::OwnedVmDebugger,
-    request_index::{self, SharedIndex},
+    request_index::{self, RequestIndex, SharedIndex},
     source_facts, source_format, validation,
     workspace::{Kind, Store},
 };
@@ -474,7 +474,11 @@ impl App {
             ),
             live_browser: LiveBrowser::new(&options),
             lifecycle: Capture::new(&options),
-            requests: Arc::new(SharedIndex::new(&options.store)),
+            requests: Arc::new(
+                RequestIndex::new(&options.store)
+                    .with_artifacts(&options.artifacts)
+                    .into(),
+            ),
             indexes: Arc::new(std::sync::Mutex::new(crate::event_index::Indexes::new(
                 &options.store,
                 &options.trace_store,

@@ -11,13 +11,14 @@ use crate::{
     event_query::RecordRange,
     index_db::{self, Indexed, Position, SqlResult},
     request_cookies::RequestsWithoutLists,
+    websocket::store,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -311,6 +312,11 @@ struct View {
 
 pub struct RequestIndex {
     store: PathBuf,
+    /// The folder of the session's stored artifacts, which `with_artifacts` names.
+    artifacts: Option<PathBuf>,
+    /// The segments of WebSocket logs a failure mark names and the list of stored
+    /// artifacts holds, as far as `settle_marks` asked for them.
+    stored_segments: HashSet<u64>,
     index: Indexed,
     /// Answers for a store that does not exist yet, or no longer does.
     empty: Option<Connection>,
@@ -399,6 +405,8 @@ impl RequestIndex {
                     std::time::SystemTime::now()
                 ))[..8],
             ),
+            artifacts: None,
+            stored_segments: HashSet::new(),
             position: None,
             read_fold: READ_FOLD,
             missing: false,
@@ -411,10 +419,19 @@ impl RequestIndex {
         }
     }
 
+    /// Names the folder of the session's stored artifacts, whose list says whether
+    /// a segment with a failure mark is stored all the same. Without it the marks
+    /// stand.
+    pub fn with_artifacts(mut self, artifacts: &Path) -> Self {
+        self.artifacts = Some(artifacts.to_owned());
+        self
+    }
+
     /// Removes the index from disk before a capture clear empties the store.
     pub fn discard(&mut self) -> Result<()> {
         self.index.discard()?;
         self.remove_legacy()?;
+        self.stored_segments.clear();
         self.position = None;
         self.selection = None;
         self.facets = None;
@@ -487,6 +504,13 @@ impl RequestIndex {
             .position
             .as_ref()
             .is_none_or(|old| old.epoch != position.epoch || old.indexed_to != position.indexed_to);
+        if self
+            .position
+            .as_ref()
+            .is_some_and(|old| old.epoch != position.epoch)
+        {
+            self.stored_segments.clear();
+        }
         self.position = Some(position);
         if moved {
             self.generation += 1;
@@ -744,16 +768,20 @@ impl RequestIndex {
 
     pub fn respond(&mut self, query: &RequestQuery, etag: Option<&str>) -> Result<Answer> {
         self.read()?;
+        // A list that cannot be read now leaves the marks as they are for this
+        // answer. The next one asks again, and its tag differs once one is stored.
+        let _ = self.settle_marks();
         let position = self.position.clone().expect("a refreshed index");
         let tag = format!(
             "\"{}\"",
             digest(
                 format!(
-                    "{}:{}:{}:{}:{}",
+                    "{}:{}:{}:{}:{}:{}",
                     position.epoch,
                     self.generation,
                     position.indexed_to,
                     position.file_end,
+                    self.stored_segments.len(),
                     query.raw
                 )
                 .as_bytes()
@@ -775,7 +803,7 @@ impl RequestIndex {
         let (facets, failed) = self.facets(query, through)?;
         let summary = self.select(query, through)?;
         let db = self.db();
-        let recorder = crate::websocket::store::recorder(db)?;
+        let recorder = store::recorder(db)?;
         let clamped = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
         let ordinals = collect(
             db.prepare_cached(

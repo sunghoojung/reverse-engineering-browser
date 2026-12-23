@@ -3,6 +3,8 @@
 //! fixture cannot hold.
 mod damage;
 mod made;
+mod marks;
+mod resume;
 
 use super::{
     document, log,
@@ -63,11 +65,25 @@ impl Session {
         }
     }
     fn index(&self) -> RequestIndex {
-        let mut index = RequestIndex::new(&self.root.path().join("events.jsonl"));
+        let mut index = RequestIndex::new(&self.root.path().join("events.jsonl"))
+            .with_artifacts(&self.artifacts());
         while !index.is_caught_up() {
             index.refresh(Duration::from_secs(5)).unwrap();
         }
         index
+    }
+    /// Takes the last segment of a connection's log out of the list of stored
+    /// artifacts, as when the receiver never got it.
+    fn lose_last_segment(&self, name: &str) {
+        let lost = self.socket(name).parts.last().unwrap().artifact.to_string();
+        let path = self.artifacts().join("manifest.jsonl");
+        let manifest = std::fs::read_to_string(&path).unwrap();
+        let kept: String = manifest
+            .split_inclusive('\n')
+            .filter(|line| serde_json::from_str::<Value>(line).unwrap()["artifact_id"] != lost)
+            .collect();
+        assert!(kept.len() < manifest.len());
+        std::fs::write(path, kept).unwrap();
     }
     pub(crate) fn artifacts(&self) -> PathBuf {
         self.root.path().join("artifacts")
@@ -144,7 +160,7 @@ fn every_message_reads_as_the_two_sides_sent_it() {
                 assert_eq!(log.total(), truth.len() as u64, "{name}");
                 for item in pages(&mut log, limit) {
                     let Item::Message(message) = item else {
-                        assert!(["lost-segment", "still-open"].contains(&name), "{name}");
+                        assert_eq!(name, "lost-segment");
                         continue;
                     };
                     let truth = &truth[message.position as usize];
@@ -174,13 +190,15 @@ fn every_message_reads_as_the_two_sides_sent_it() {
                 }
             }
         }
-        assert_eq!(read_back, if kept { 517 } else { 0 });
+        assert_eq!(read_back, if kept { 518 } else { 0 });
     }
 }
 
 #[test]
 fn a_segment_that_is_not_stored_is_named_with_the_messages_it_held() {
     let session = Session::open("content");
+    // Its last segment had no answer when the capture ended. Here it never came.
+    session.lose_last_segment("still-open");
     let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
     for (name, reason, position, ranges) in [
         ("lost-segment", "disk_reserve", 1, [(0, 1), (1, 1)]),
@@ -244,6 +262,9 @@ fn a_connection_says_who_closed_it_and_why() {
     assert_eq!((kinds.as_str(), complete), ("failed", true));
     assert_eq!(refused[0].net_error, Some(-2));
     assert!(refused[0].reason.as_deref().unwrap().contains("403"));
+    let (kinds, _, complete) = endings("still-open");
+    assert_eq!((kinds.as_str(), complete), ("", true));
+    session.lose_last_segment("still-open");
     let (_, _, complete) = endings("still-open");
     assert!(!complete, "its last segment is not stored");
 }
@@ -410,8 +431,8 @@ fn both_indexes_count_one_loss_and_the_same_connections() {
         };
         let facts = index.connection_facts().unwrap();
         assert_eq!((facts.connections, facts.refused_in_page), (13, 1));
-        assert_eq!((facts.messages, facts.loss.messages), ([109, 411], [1, 2]));
-        assert_eq!((facts.open, facts.loss.segments), (1, 2));
+        assert_eq!((facts.messages, facts.loss.messages), ([109, 411], [1, 1]));
+        assert_eq!((facts.open, facts.loss.segments), (1, 1));
         let recorder = index.websocket(&request).unwrap().recorder.unwrap();
         assert_eq!(facts.recorder, Some(recorder));
         assert_eq!(recorder.payloads, kind == "content");

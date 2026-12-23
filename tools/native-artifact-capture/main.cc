@@ -518,6 +518,9 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 #include "websocket_pump_test.h"
 #include "websocket_relay_test.h"
 
+#include "websocket_network_model.h"
+
+#include "websocket_equal_test.h"
 #include "websocket_relay_random_test.h"
 }  // namespace
 
@@ -698,6 +701,7 @@ int main(int argc, char** argv) {
     WebSockets(output);
     WebSocketPump();
     WebSocketRelay();
+    WebSocketEqual();
     WebSocketRelayRandom();
     event_wire.flush();
     artifact_wire.flush();

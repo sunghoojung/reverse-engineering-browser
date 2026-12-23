@@ -11,7 +11,6 @@
 namespace reb {
 namespace {
 
-constexpr std::size_t kChunkBytes = 64U * 1024U;
 // The UI thread's other work waits no longer than this many bytes take, and an
 // item counts as some besides its own.
 constexpr std::size_t kTurnBytes = 1024U * 1024U;
@@ -98,9 +97,9 @@ NativeWebSocketPump::Step NativeWebSocketPump::Move(const Entry& entry) {
     }
   }
   const std::uint64_t left = entry.run ? 0 : entry.size - front_.done;
-  std::size_t size = 0;
+  std::span<const std::uint8_t> bytes;
   if (left != 0) {
-    std::size_t room = kChunkBytes;
+    std::size_t room = kTurnBytes;
     if (!discard_) {
       const State target = ends_->Room(room);
       if (target == State::kWait) {
@@ -108,13 +107,11 @@ NativeWebSocketPump::Step NativeWebSocketPump::Move(const Entry& entry) {
       }
       if (target == State::kClosed) {
         discard_ = true;
-        room = kChunkBytes;
+        room = kTurnBytes;
       }
     }
-    chunk_.resize(kChunkBytes);
-    const auto wanted =
-        static_cast<std::size_t>(std::min<std::uint64_t>(left, std::min(room, kChunkBytes)));
-    const State source = ends_->Peek(std::span(chunk_).first(wanted), size);
+    const State source =
+        ends_->Peek(static_cast<std::size_t>(std::min<std::uint64_t>(left, room)), bytes);
     if (source == State::kWait) {
       return Step::kWaitSource;
     }
@@ -125,16 +122,15 @@ NativeWebSocketPump::Step NativeWebSocketPump::Move(const Entry& entry) {
       return Step::kIdle;
     }
   }
-  const std::span<const std::uint8_t> bytes = std::span(chunk_).first(size);
-  if (!ends_->Record(frame, frame.last && size == left, bytes)) {
+  if (!ends_->Record(frame, frame.last && bytes.size() == left, bytes)) {
     return Step::kWaitRecord;
   }
-  if (size != 0) {
-    ends_->Take(size);
+  if (!bytes.empty()) {
+    ends_->Take(bytes.size());
     if (!discard_) {
       ends_->Put(bytes);
     }
-    front_.done += size;
+    front_.done += bytes.size();
   }
   if (entry.run) {
     ++front_.done;
@@ -147,8 +143,8 @@ NativeWebSocketPump::Step NativeWebSocketPump::RunToEnd() {
   const bool taken = TakeRest();
   const Step record = RecordRest(/*all=*/false);
   Step pass = PassRest();
-  if ((at_once_ || rest_->cut) && (pass == Step::kWaitTarget || pass == Step::kWaitSource)) {
-    // The events are left, and nothing they would wait for.
+  if (pass == Step::kWaitTarget) {
+    // No more fits, so the events are left and nothing they would wait for.
     discard_ = true;
     pass = PassRest();
   }
@@ -158,9 +154,7 @@ NativeWebSocketPump::Step NativeWebSocketPump::RunToEnd() {
   if (!taken) {
     return Step::kWaitSource;
   }
-  // The recorder says itself when it has room, so the reader is the one to wait
-  // for when both have none.
-  return pass == Step::kIdle ? record : pass;
+  return record;
 }
 
 void NativeWebSocketPump::HandOver() {
@@ -178,11 +172,10 @@ bool NativeWebSocketPump::TakeRest() {
       continue;
     }
     while (!rest_->cut && rest_->taken < entry.size) {
-      chunk_.resize(kChunkBytes);
-      const auto wanted =
-          static_cast<std::size_t>(std::min<std::uint64_t>(entry.size - rest_->taken, kChunkBytes));
-      std::size_t size = 0;
-      const State source = ends_->Peek(std::span(chunk_).first(wanted), size);
+      std::span<const std::uint8_t> bytes;
+      const State source = ends_->Peek(
+          static_cast<std::size_t>(std::min<std::uint64_t>(entry.size - rest_->taken, kTurnBytes)),
+          bytes);
       if (source == State::kWait) {
         return false;
       }
@@ -190,10 +183,9 @@ bool NativeWebSocketPump::TakeRest() {
         rest_->cut = true;
         break;
       }
-      const auto bytes = std::span<const std::uint8_t>(chunk_).first(size);
       rest_->bytes.insert(rest_->bytes.end(), bytes.begin(), bytes.end());
-      rest_->taken += size;
-      ends_->Take(size);
+      rest_->taken += bytes.size();
+      ends_->Take(bytes.size());
     }
   }
   return true;

@@ -1,5 +1,5 @@
 //! The stored counts the answer lists, read at one position of the index.
-use super::refusals::{DISK_RESERVE, KEPT_BODIES};
+use super::refusals::{DISK_RESERVE, KEPT_BODIES, NO_ANSWER};
 use super::worker_answers::{Unrecorded, unrecorded};
 use super::{FRAME_TYPES, FRAMES, SESSIONS, counts_named, data_urls};
 use crate::{
@@ -12,7 +12,10 @@ use crate::{
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
 
 /// The stored counts the answer lists, read at one position of the index.
 pub(super) struct Stored {
@@ -55,6 +58,22 @@ fn refused_after_reading(connection: &Connection) -> Result<Vec<(i64, u64)>> {
         .sql()?
         .map(|row| row.sql())
         .collect()
+}
+
+/// The marked segments of a WebSocket's log that are no loss as far as `files`
+/// was read, for the count that stands until `completeness::names` compared every
+/// artifact with the list of stored ones: those the list holds, and those that
+/// only had no answer, which the verdict's `artifact_answers_missing` leaves open.
+fn not_lost(connection: &Connection, files: &Files) -> Result<HashSet<u64>> {
+    let marked = store::marked(connection)?;
+    let mut found = HashSet::new();
+    if !marked.is_empty() {
+        let listed = files.artifact_store.scan.ids.as_slice().iter();
+        found.extend(listed.filter(|id| marked.contains_key(id)));
+        let open = marked.iter().filter(|(_, reason)| *reason == NO_ANSWER);
+        found.extend(open.map(|(id, _)| id));
+    }
+    Ok(found)
 }
 
 /// Counts them with the bodies whose own record names the reserve, so a body
@@ -296,7 +315,7 @@ impl Stored {
             unattributed_lists,
             missing: counts_named(connection, "missing:")?,
             request_tabs: request_tabs::document(connection, &unresolved)?,
-            sockets: store::facts(connection)?,
+            sockets: store::facts(connection, &not_lost(connection, files)?)?,
             unresolved,
             worker_answers: unrecorded(connection)?,
             data_urls: data_urls::count(connection, artifacts, canvas_images)?,

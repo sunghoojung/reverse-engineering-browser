@@ -133,6 +133,11 @@ struct RandomConnection {
           "Each side gets a beginning of what the other sent");
     return bytes;
   }
+  // This network service does not wait for the page before it ends (that one is
+  // ModelNetwork), so a page is without what its full pipe had no room for.
+  [[nodiscard]] bool PageGotAll(const std::string& bytes) const {
+    return bytes == Joined(received) + cut || bytes.size() >= kSocketPipe;
+  }
   [[nodiscard]] bool PageWasTold() const {
     return socket.page.told.size() > 1 && !socket.page.told.back().starts_with("data") &&
            !socket.page.told.back().starts_with("closing");
@@ -203,12 +208,77 @@ void RelayInAnyOrder(const std::uint32_t seeds) {
       received.pop_back();
     }
     Check(same(received, run.received), "The log has every message the network sent");
-    Check(run.end == End::kPageCloses || run.end == End::kCut || bytes == run.Joined(run.received),
-          "and so has the page");
+    Check(run.end == End::kPageCloses || run.PageGotAll(bytes), "and so has the page");
     Check(closed.closer == (run.end == End::kClean        ? 2
                             : run.end == End::kPageCloses ? 1
                                                           : 3),
           "The log says who ended it");
+  });
+  StopRelay();
+}
+
+// With the network service that waits for the page (ModelNetwork). Whatever
+// comes before what, a page that reads on at some time gets every message the
+// server sent before its close, and then the close.
+void RelayWaitsInAnyOrder(const std::uint32_t seeds) {
+  ForEachSeed(seeds, [](std::mt19937& random) {
+    ConfigureRelay();
+    ModelSocket socket;
+    socket.Open();
+    socket.page.ReadsOn();
+    socket.page.socket->StartReceiving();
+    std::vector<std::string> said, sent;
+    for (std::size_t steps = random() % 40; steps != 0; --steps) {
+      const std::string text = RandomConnection::Text();
+      switch (random() % 5) {
+        case 0:
+          said.push_back(text);
+          socket.network.ServerSays(text);
+          break;
+        case 1:
+          sent.push_back(text);
+          socket.page.Send(text);
+          break;
+        case 2:
+          socket.page.stopped ? socket.page.GoOn() : socket.page.Stop();
+          break;
+        default:
+          base::SequencedTaskRunner::RunPosted(random() % 12);
+      }
+    }
+    const bool page_closes = random() % 2 != 0;
+    if (page_closes) {
+      socket.page.Close(4001, "mine");
+    } else {
+      socket.network.ServerCloses(1000, "theirs");
+    }
+    base::SequencedTaskRunner::RunPosted(random() % 12);
+    if (socket.page.stopped) {
+      socket.page.GoOn();
+    }
+    SettleSockets();
+    Check(socket.page.told.back() == (page_closes ? "clean 4001 mine" : "clean 1000 theirs"),
+          "The connection ends as the server or the page wanted");
+    // The last bytes may be in the page's pipe when it learns of the end.
+    std::string bytes = RandomConnection::Joined(socket.page.got) + socket.page.part;
+    for (std::string more = socket.page.Read(); !more.empty(); more = socket.page.Read()) {
+      bytes += more;
+    }
+    Check(std::equal(socket.page.got.begin(), socket.page.got.end(), said.begin()) &&
+              (page_closes || bytes == RandomConnection::Joined(said)),
+          "A page that reads on has every message before the server's close");
+    // The page may have announced a message whose last bytes had no room yet,
+    // and not have come to the next.
+    WaitSeconds(5);
+    const auto read = ReadSocket(socket.record);
+    const auto closed = ClosedOf(socket.record);
+    Check(closed.closer == (page_closes ? 1 : 2) &&
+              (page_closes ? closed.sent.messages == sent.size()
+                           : closed.sent.messages <= sent.size()) &&
+              closed.sent.lost + closed.received.lost == 0 &&
+              std::equal(socket.page.got.begin(), socket.page.got.end(), read.messages[1].begin(),
+                         [](const std::string& got, const auto& log) { return got == log.bytes; }),
+          "and so has the log");
   });
   StopRelay();
 }
@@ -245,9 +315,7 @@ void RelayStopsInAnyOrder(const std::uint32_t seeds) {
     if (run.socket.network.client) {
       run.Finish(RandomConnection::End::kLost);
     }
-    Check(run.PageGot() == run.Joined(run.received) + run.cut ||
-              run.end == RandomConnection::End::kCut,
-          "The page gets everything without the recorder too");
+    Check(run.PageGotAll(run.PageGot()), "The page gets everything without the recorder too");
     run.socket.page.Leave();
     SettleSockets();
   });
@@ -256,7 +324,8 @@ void RelayStopsInAnyOrder(const std::uint32_t seeds) {
 
 void WebSocketRelayRandom() {
   RelayInAnyOrder(1500);
+  RelayWaitsInAnyOrder(1000);
   RelayStopsInAnyOrder(1000);
-  std::cout << "PASS WebSocket relay in any order: 1,500 connections, and 1,000 cut by the "
-               "capture's end\n";
+  std::cout << "PASS WebSocket relay in any order: 1,500 connections, 1,000 with a page that "
+               "is waited for, and 1,000 cut by the capture's end\n";
 }

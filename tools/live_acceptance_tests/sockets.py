@@ -15,6 +15,7 @@ from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 import zlib
 
 from live_acceptance import sockets
@@ -38,6 +39,12 @@ return (async () => {
   got.many = await talk('many', Array.from({length: 500}, (_, index) => 'n' + index));
   got.leave = await connect('leave', 'leave').closed;
   got.drop = await connect('drop', 'drop').closed;
+  for (const name of ['behind', 'unread']) {
+    const {socket, opened, closed} = connect(name, name);
+    await opened;
+    socket.send('go');
+    got[name] = await closed;
+  }
   got.refused = await connect('refused', 'refused').closed;
   return got;
 })();`);
@@ -62,6 +69,10 @@ class SocketServer(unittest.TestCase):
         self.assertEqual(told["leave"], [4001, "server says", True])
         self.assertEqual((told["drop"][0], told["drop"][2]), (1006, False))
         self.assertEqual((told["refused"][0], said["refused"].status), (1006, 403))
+        # A client that reads as it comes gets all of it and the server's close, whichever of the two it is.
+        for name, messages, size in (("behind", 6, 20_000), ("unread", 40, 6_550)):
+            self.assertEqual((told[name], said[name].page_close[0]), ([1000, "over", True], 1000), name)
+            self.assertEqual([m.length for m in said[name].messages], [2] + [size] * messages, name)
         self.assertEqual([m.type for m in said["text"].messages if m.direction == "sent"], ["text"] * 4)
         self.assertEqual(said["text"].messages[0].sha256, sha256(b"hello"))
         self.assertEqual((said["text"].protocol, said["text"].extensions, said["text"].pings, said["text"].pongs),
@@ -179,9 +190,66 @@ class StoredSockets(unittest.TestCase):
         del served.conversation.messages[0]
         self.assertNotEqual(self.problems("still-open", served), [])
 
+    def test_a_page_that_closes_with_messages_unread_has_a_prefix(self):
+        """The log ends where the network stopped reading, inside a message, and the server says whose close it got."""
+        name, entries = "server-closes", sockets.log_entries
+        request = self.truth[name]["request_id"]
+        whole = [m for m in self.store.messages(request)[0] if m.direction == "received"]
+
+        def cut(content: bytes):
+            seen = 0
+            for kind, direction, opcode, flags, at, length, held in entries(content):
+                seen += kind == 1 and direction == 2
+                if seen == len(whole) and kind == 1 and direction == 2:
+                    flags, length, held = flags & ~4, 1, held[:1]
+                yield kind, direction, opcode, flags, at, length, held
+
+        closed = next(event for event in self.store.of(request) if event["type"] == "websocket_closed")
+        end = bytearray.fromhex(closed["payload"])
+        for offset in (64, 72):
+            end[offset:offset + 8] = (sum(m.length for m in whole[:-1]) + 1).to_bytes(8, "little")
+        closed["payload"] = end.hex()
+        served, want = self.served(name), replace(self.CASES[name], answer=(4001, "too late"))
+        served.conversation.page_close = (4001, "too late")
+        later = Message("received", "text", 9, 9, sha256(payload("later", 9)))
+        served.conversation.messages.append(later)
+        with mock.patch.object(sockets, "log_entries", cut):
+            self.assertEqual(self.problems(name, served, replace(want, unread=True)), [])
+            self.assertIn("no last part", self.problems(name, served, want)[0])
+            served.conversation.page_close = (1000, "over")
+            self.assertIn("the server got the close (1000, 'over')",
+                          self.problems(name, served, replace(want, unread=True))[0])
+
+    def test_a_size_the_browser_never_saw_is_not_compared(self):
+        """Sizes come late, so the last ones are missing when the capture or the page ends first."""
+        entries = sockets.log_entries
+
+        def without_the_last(content: bytes):
+            for kind, *rest, held in entries(content):
+                yield kind, *rest, held[:-8] if kind == 2 else held
+
+        request = self.truth["chat"]["request_id"]
+        closed = next(event for event in self.store.of(request) if event["type"] == "websocket_closed")
+        with mock.patch.object(sockets, "log_entries", without_the_last):
+            stored, _, _ = self.store.messages(request)
+            known = {way: [m.wire_length for m in stored if m.direction == way] for way in ("sent", "received")}
+            self.assertEqual([sizes[-1] for sizes in known.values()], [None, None])
+            self.assertIn("messages sent have no size", "; ".join(self.problems("chat")))
+            # The end counts the sizes it saw and says that they are not all.
+            end = bytearray.fromhex(closed["payload"])
+            end[4], end[5] = 4, end[5] & ~16
+            for offset, sizes in zip((40, 72), known.values()):
+                end[offset:offset + 8] = sum(size or 0 for size in sizes).to_bytes(8, "little")
+            closed["payload"] = end.hex()
+            gone = replace(self.CASES["chat"], closer="page_gone")
+            self.assertEqual(self.problems("chat", want=gone), [])
+            end[5] |= 16
+            closed["payload"] = end.hex()
+            self.assertIn("have no size", self.problems("chat", want=gone)[0])
+
     def test_a_session_without_content_keeps_sizes(self):
         store, chat = Store(RECORDED / "metadata"), self.truth["chat"]
-        stored, problems = store.messages(chat["request_id"])
-        self.assertEqual(problems, [])
+        stored, cut, problems = store.messages(chat["request_id"])
+        self.assertEqual((cut, problems), ([], []))
         self.assertEqual([(m.direction, m.type, m.length, m.sha256) for m in stored],
                          [(m["direction"], m["type"], m["length"], "") for m in chat["messages"]])

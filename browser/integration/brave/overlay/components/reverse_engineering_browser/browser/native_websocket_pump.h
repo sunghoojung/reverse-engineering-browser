@@ -26,14 +26,13 @@ namespace reb {
 //
 // Once the end of the connection is in the queue nothing comes after it, and
 // what is left is no more than the pipe of bytes holds. The pump then takes that
-// into its own memory, and the recorder and the reader each go through it at
-// their own pace: neither waits for the other any more.
+// into its own memory, where a recorder that is behind goes through it at its
+// own pace.
 //
-// The reader gets all of it before the end, as it does without a recorder, with
-// two exceptions, in which Chromium throws it away and tells the reader at once:
-// one that asked to close, and a connection whose loss a write found. The sign
-// of the second is a frame the source ends inside. A read that finds the loss
-// has handed over every byte before.
+// The reader gets what of it its pipe has room for and is then told of the end,
+// whatever it left unread, as Chromium tells it. An end that has to come after
+// every byte waits in the network service, which goes no further than the end
+// of the bytes the reader's pipe took (websocket_observer.mojom).
 class NativeWebSocketPump final {
  public:
   enum class Kind : std::uint8_t { kData, kPageClose, kServerClose, kDropped, kEnded };
@@ -57,8 +56,9 @@ class NativeWebSocketPump final {
   // The two pipes of bytes, the other side and the recorder.
   class Ends {
    public:
-    // Copies up to `into` from the front of the source and takes nothing.
-    virtual State Peek(std::span<std::uint8_t> into, std::size_t& size) = 0;
+    // What comes next, at most `most` bytes of it, and takes nothing. Theirs
+    // until the next call.
+    virtual State Peek(std::size_t most, std::span<const std::uint8_t>& bytes) = 0;
     virtual void Take(std::size_t size) = 0;
     // The bytes Put() takes now, and at least one when ready.
     virtual State Room(std::size_t& size) = 0;
@@ -89,9 +89,6 @@ class NativeWebSocketPump final {
   [[nodiscard]] Step Run();
   // From here on bytes are recorded and passed to nobody.
   void Discard() noexcept { discard_ = true; }
-  // The reader asked to close: the end no longer waits until it has read what
-  // came before.
-  void EndAtOnce() noexcept { at_once_ = true; }
   // After the end, with a recorder that refuses nothing: records everything that
   // is still here in one turn, and waits for no byte that is still on its way.
   void HandOver();
@@ -172,9 +169,7 @@ class NativeWebSocketPump final {
   // Before the end: of the entry in front. Both sides are at the same place.
   Place front_;
   std::optional<Rest> rest_;
-  std::vector<std::uint8_t> chunk_;
   bool discard_ = false;
-  bool at_once_ = false;
 };
 
 }  // namespace reb

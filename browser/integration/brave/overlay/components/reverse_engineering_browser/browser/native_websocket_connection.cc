@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -201,6 +202,8 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
   void OnClosingHandshake() override {
     // The queue may get to it long after, behind data the page has not read.
     NativeWebSocketCapture::Get().OnServerCloses(request_id_);
+    server_closes_ = true;
+    TellClosing();
     received_.Push({.kind = Pump::Kind::kServerClose});
   }
 
@@ -233,7 +236,7 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
     sent_.Push({.kind = Pump::Kind::kPageClose,
                 .code = code,
                 .reason = reason.substr(0, kNativeWebSocketReasonBytes + 1)});
-    received_.OnPageCloses();
+    TellClosing();
   }
 
  private:
@@ -245,7 +248,8 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
     std::int32_t response_code = -1;
   };
 
-  // What the network service says of the handshake and the frames.
+  // What the network service says of the handshake and the frames, and where the
+  // two of them make the pipes on both sides of the relay count as one.
   class Reports final : public network::mojom::WebSocketObserver {
    public:
     explicit Reports(Relay& relay) : relay_(&relay) {}
@@ -316,24 +320,54 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
       NativeWebSocketCapture::Get().OnControlFrames(relay_->request_id_, count);
     }
 
+    void OnReceivedBytes(const std::uint64_t bytes, OnReceivedBytesCallback reply) override {
+      asked_ = bytes;
+      reply_ = std::move(reply);
+      ReplyIfPassedOn();
+    }
+
+    void OnSentBytes(const std::uint64_t bytes) override { relay_->sent_.OnReaderTook(bytes); }
+
+    // Called whenever the relay took bytes from the network service.
+    void ReplyIfPassedOn() {
+      if (reply_ && relay_->received_.taken() >= asked_) {
+        std::move(reply_).Run(relay_->received_.Fits());
+      }
+    }
+
    private:
     void OnGone() {
       receiver_.reset();
+      reply_.Reset();
+      relay_->sent_.StopKeeping();
       relay_->MaybeFinish();
     }
 
     const raw_ptr<Relay> relay_;
+    // The network service waits for this one. Before the receiver, which has to
+    // go first: Mojo wants an answer while it is there.
+    OnReceivedBytesCallback reply_;
+    std::uint64_t asked_ = 0;
     mojo::Receiver<network::mojom::WebSocketObserver> receiver_{this};
     bool heard_ = false;
     std::optional<Failure> failure_;
   };
 
   // One direction: its pump and the two data pipes it moves bytes between.
+  //
+  // Without a relay there is one pipe, and its writer can tell how much of it is
+  // free: a page by `bufferedAmount`, and the network service holds back a
+  // server's close and a loss until the page's pipe took what came before. So
+  // the bytes that wait in both pipes of a side take the room of one. What the
+  // page sends stays in its pipe until the network service took it out of the
+  // other, and the network service goes on when the page's pipe has what it
+  // sent (Reports).
   class Side final : public Pump::Ends {
    public:
     Side(Relay& relay, const NativeWebSocketDirection direction)
         : relay_(&relay),
           direction_(direction),
+          keeps_(direction == NativeWebSocketDirection::kSent),
           source_watcher_(FROM_HERE,
                           mojo::SimpleWatcher::ArmingPolicy::MANUAL,
                           base::SequencedTaskRunner::GetCurrentDefault()),
@@ -385,18 +419,33 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
               FROM_HERE, base::BindOnce(&Side::Run, weak_factory_.GetWeakPtr()));
           break;
       }
+      if (direction_ == NativeWebSocketDirection::kReceived) {
+        relay_->reports_.ReplyIfPassedOn();
+      }
       if (pump_.recorded()) {
         relay_->MaybeFinish();
       }
     }
 
-    // The page asked to close, so it learns of the end as it does without a
-    // relay: whatever it left unread.
-    void OnPageCloses() {
-      pump_.EndAtOnce();
-      if (pump_.ending()) {
-        Run();
-      }
+    // The reader of the target took `bytes` out of it since the start.
+    void OnReaderTook(const std::uint64_t bytes) {
+      Release(static_cast<std::size_t>(
+          std::min<std::uint64_t>(bytes - std::min(bytes, released_), kept_)));
+      GoOn();
+    }
+    // Nobody says any more what the reader of the target takes.
+    void StopKeeping() {
+      keeps_ = false;
+      Release(kept_);
+      GoOn();
+    }
+    // The bytes that came out of the source since the start.
+    [[nodiscard]] std::uint64_t taken() const { return released_ + kept_; }
+    // How many of all that come the target has room for now.
+    [[nodiscard]] std::uint64_t Fits() {
+      std::size_t room = 0;
+      return Room(room) == Pump::State::kClosed ? std::numeric_limits<std::uint64_t>::max()
+                                                : taken() + room;
     }
 
     // The capture ends and takes what is here now.
@@ -410,11 +459,8 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
     // the source still holds is recorded.
     void StopPassing() {
       pump_.Discard();
-      target_watcher_.Cancel();
-      target_.reset();
-      if (waiting_ && !for_record_) {
-        Run();
-      }
+      CloseTarget();
+      GoOn();
     }
 
     void Clear() {
@@ -427,18 +473,31 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
     [[nodiscard]] bool waits_for_recorder() const { return for_record_ && !pump_.recorded(); }
 
     // NativeWebSocketPump::Ends:
-    Pump::State Peek(const std::span<std::uint8_t> into, std::size_t& size) override {
-      if (!source_) {
-        return Pump::State::kClosed;
+    Pump::State Peek(const std::size_t most, std::span<const std::uint8_t>& bytes) override {
+      if (at_ == copy_.size()) {
+        // Before the pipe is asked, since its last bytes may come in between.
+        const bool closed = source_->QuerySignalsState().peer_closed();
+        std::size_t here = 0;
+        std::ignore = source_->ReadData(MOJO_READ_DATA_FLAG_QUERY, {}, here);
+        if (here <= kept_) {
+          return closed ? Pump::State::kClosed : Pump::State::kWait;
+        }
+        copy_.resize(here);
+        const MojoResult result = source_->ReadData(MOJO_READ_DATA_FLAG_PEEK, copy_, here);
+        CHECK_EQ(result, MOJO_RESULT_OK);
+        CHECK_EQ(here, copy_.size());
+        at_ = kept_;
       }
-      const MojoResult result = source_->ReadData(MOJO_READ_DATA_FLAG_PEEK, into, size);
-      return StateOf(result, size);
+      bytes = std::span<const std::uint8_t>(copy_).subspan(at_);
+      bytes = bytes.first(std::min(most, bytes.size()));
+      return Pump::State::kReady;
     }
     void Take(const std::size_t size) override {
-      std::size_t taken = 0;
-      const MojoResult result = source_->DiscardData(size, taken);
-      CHECK_EQ(result, MOJO_RESULT_OK);
-      CHECK_EQ(taken, size);
+      at_ += size;
+      kept_ += size;
+      if (!keeps_) {
+        Release(kept_);
+      }
     }
     Pump::State Room(std::size_t& size) override {
       base::span<std::uint8_t> buffer;
@@ -450,11 +509,13 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
         target_->EndWriteData(0);
       }
       size = buffer.size();
-      const Pump::State state = StateOf(result, size);
-      if (state == Pump::State::kClosed && direction_ == NativeWebSocketDirection::kSent) {
+      if (result == MOJO_RESULT_OK || result == MOJO_RESULT_SHOULD_WAIT) {
+        return size != 0 ? Pump::State::kReady : Pump::State::kWait;
+      }
+      if (direction_ == NativeWebSocketDirection::kSent) {
         relay_->OnNetworkGone();
       }
-      return state;
+      return Pump::State::kClosed;
     }
     void Put(const std::span<const std::uint8_t> bytes) override {
       // Room() said so and nobody else writes here, unless the reader closed its
@@ -500,21 +561,15 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
       options.capacity_num_bytes = kPipeBytes;
       return mojo::CreateDataPipe(&options, producer, consumer) == MOJO_RESULT_OK;
     }
-    static Pump::State StateOf(const MojoResult result, const std::size_t size) {
-      if (result == MOJO_RESULT_OK && size != 0) {
-        return Pump::State::kReady;
-      }
-      return result == MOJO_RESULT_OK || result == MOJO_RESULT_SHOULD_WAIT ? Pump::State::kWait
-                                                                           : Pump::State::kClosed;
-    }
-
     bool Attach(mojo::ScopedDataPipeConsumerHandle source,
                 mojo::ScopedDataPipeProducerHandle target) {
       source_ = std::move(source);
       target_ = std::move(target);
       return source_ && target_ &&
+             // What is kept there is readable all the time.
              source_watcher_.Watch(
-                 source_.get(), MOJO_HANDLE_SIGNAL_READABLE | MOJO_HANDLE_SIGNAL_PEER_CLOSED,
+                 source_.get(),
+                 MOJO_HANDLE_SIGNAL_NEW_DATA_READABLE | MOJO_HANDLE_SIGNAL_PEER_CLOSED,
                  MOJO_TRIGGER_CONDITION_SIGNALS_SATISFIED,
                  base::BindRepeating(&Side::OnSignal, base::Unretained(this))) == MOJO_RESULT_OK &&
              target_watcher_.Watch(
@@ -528,17 +583,44 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
       Run();
     }
 
-    void OnSignal(MojoResult, const mojo::HandleSignalsState&) {
-      // One the recorder holds up goes on when the recorder says so.
-      if (!for_record_) {
+    void OnSignal(MojoResult, const mojo::HandleSignalsState&) { GoOn(); }
+
+    // One the recorder holds up goes on when the recorder says so.
+    void GoOn() {
+      if (waiting_ && !for_record_) {
         Run();
       }
     }
 
+    // Gives the source's writer the room of the first `size` bytes that wait.
+    // The pipe forgets with it that others are new.
+    void Release(const std::size_t size) {
+      if (size == 0) {
+        return;
+      }
+      std::size_t gone = 0;
+      const MojoResult result = source_->DiscardData(size, gone);
+      CHECK_EQ(result, MOJO_RESULT_OK);
+      CHECK_EQ(gone, size);
+      kept_ -= size;
+      released_ += size;
+    }
+
     const raw_ptr<Relay> relay_;
     const NativeWebSocketDirection direction_;
+    // What was taken from the source stays in its pipe until the reader of the
+    // target took it too.
+    bool keeps_;
     mojo::ScopedDataPipeConsumerHandle source_;
     mojo::ScopedDataPipeProducerHandle target_;
+    // The bytes that came out of the pipe of the source, and those in front of
+    // it that were taken and are kept.
+    std::uint64_t released_ = 0;
+    std::size_t kept_ = 0;
+    // What the pipe held when it was last looked at, and how much of that was
+    // taken. The page can still change its pipe.
+    std::vector<std::uint8_t> copy_;
+    std::size_t at_ = 0;
     // After the handles they watch, so they stop first.
     mojo::SimpleWatcher source_watcher_;
     mojo::SimpleWatcher target_watcher_;
@@ -550,6 +632,19 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
     bool asked_for_room_ = false;
     base::WeakPtrFactory<Side> weak_factory_{this};
   };
+
+  // The network service tells a page that asked to close at once that the server
+  // closes too, and any other when it has what came before.
+  void TellClosing() {
+    if (server_closes_ && page_closes_) {
+      PassClosing();
+    }
+  }
+  void PassClosing() {
+    if (page_client_ && !std::exchange(closing_told_, true)) {
+      page_client_->OnClosingHandshake();
+    }
+  }
 
   // Announces a frame to the other side, or passes an event on.
   void Pass(const NativeWebSocketDirection direction, const Pump::Item& item) {
@@ -575,7 +670,7 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
             item.last, static_cast<network::mojom::WebSocketMessageType>(item.type), item.left);
         return;
       case Pump::Kind::kServerClose:
-        page_client_->OnClosingHandshake();
+        PassClosing();
         return;
       case Pump::Kind::kDropped:
         page_client_->OnDropChannel(item.clean, code, item.reason);
@@ -822,6 +917,9 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
   // last thing it says.
   bool page_closes_ = false;
   bool page_broke_protocol_ = false;
+  // The server closes, and the page knows it.
+  bool server_closes_ = false;
+  bool closing_told_ = false;
   End end_ = End::kNone;
   // The page sends nothing any more.
   bool page_done_ = false;

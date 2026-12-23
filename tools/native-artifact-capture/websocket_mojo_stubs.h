@@ -104,12 +104,14 @@ inline constexpr MojoResult MOJO_RESULT_OK = 0;
 inline constexpr MojoResult MOJO_RESULT_FAILED_PRECONDITION = 9;
 inline constexpr MojoResult MOJO_RESULT_SHOULD_WAIT = 17;
 inline constexpr std::uint32_t MOJO_READ_DATA_FLAG_NONE = 0;
+inline constexpr std::uint32_t MOJO_READ_DATA_FLAG_QUERY = 4;
 inline constexpr std::uint32_t MOJO_READ_DATA_FLAG_PEEK = 8;
 inline constexpr std::uint32_t MOJO_BEGIN_WRITE_DATA_FLAG_NONE = 0;
 inline constexpr std::uint32_t MOJO_CREATE_DATA_PIPE_FLAG_NONE = 0;
 inline constexpr MojoHandleSignals MOJO_HANDLE_SIGNAL_READABLE = 1;
 inline constexpr MojoHandleSignals MOJO_HANDLE_SIGNAL_WRITABLE = 2;
 inline constexpr MojoHandleSignals MOJO_HANDLE_SIGNAL_PEER_CLOSED = 4;
+inline constexpr MojoHandleSignals MOJO_HANDLE_SIGNAL_NEW_DATA_READABLE = 32;
 enum MojoTriggerCondition { MOJO_TRIGGER_CONDITION_SIGNALS_SATISFIED };
 struct MojoCreateDataPipeOptions {
   std::uint32_t struct_size = 0;
@@ -119,7 +121,10 @@ struct MojoCreateDataPipeOptions {
 };
 
 namespace mojo {
-struct HandleSignalsState {};
+struct HandleSignalsState {
+  bool closed = false;
+  bool peer_closed() const { return closed; }
+};
 
 // A pipe keeps its own order, and between two of them there is none. With
 // `random` a test gets that too: tasks of different pipes run in any order, what
@@ -158,11 +163,20 @@ struct TestPipeOrder {
   }
 };
 
-// Both ends of a data pipe. A watcher is a closure its pipe runs at a change.
+// Both ends of a data pipe. A watcher is a closure its pipe runs at a change. As
+// in mojo/core/ipcz_driver/data_pipe.cc the bytes are a ring, so what either end
+// is offered in one piece stops at the ring's end.
 struct TestDataPipe : std::enable_shared_from_this<TestDataPipe> {
   explicit TestDataPipe(std::size_t size) : capacity(size) {}
   [[nodiscard]] std::size_t Room() const { return capacity - bytes.size() - on_way; }
+  [[nodiscard]] std::size_t RoomInOnePiece() const {
+    return std::min(Room(), static_cast<std::size_t>(capacity - written % capacity));
+  }
+  [[nodiscard]] std::size_t BytesInOnePiece() const {
+    return std::min(bytes.size(), static_cast<std::size_t>(capacity - taken % capacity));
+  }
   void Write(std::span<const std::uint8_t> more) {
+    written += more.size();
     while (TestPipeOrder::random && !more.empty()) {
       const auto part = more.first(1 + TestPipeOrder::Below(more.size()));
       more = more.subspan(part.size());
@@ -179,6 +193,12 @@ struct TestDataPipe : std::enable_shared_from_this<TestDataPipe> {
   }
   void Arrive(const std::span<const std::uint8_t> more) {
     bytes.insert(bytes.end(), more.begin(), more.end());
+    new_bytes = true;
+    Changed();
+  }
+  void Take(const std::size_t size) {
+    bytes.erase(bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size));
+    taken += size;
     Changed();
   }
   void CloseProducer() {
@@ -200,6 +220,10 @@ struct TestDataPipe : std::enable_shared_from_this<TestDataPipe> {
   std::vector<std::uint8_t> bytes;
   std::size_t on_way = 0;
   std::size_t capacity;
+  std::uint64_t written = 0;
+  std::uint64_t taken = 0;
+  // Bytes came since the consumer last read, peeked or discarded.
+  bool new_bytes = false;
   bool producer_open = true;
   bool consumer_open = true;
   std::vector<std::pair<const void*, std::function<void()>>> watchers;
@@ -213,6 +237,11 @@ class DataPipeConsumerHandle {
     pipe_->Changed();
   }
   MojoResult ReadData(std::uint32_t flags, std::span<std::uint8_t> into, std::size_t& size) {
+    if (flags == MOJO_READ_DATA_FLAG_QUERY) {
+      size = pipe_->bytes.size();
+      return MOJO_RESULT_OK;
+    }
+    pipe_->new_bytes = false;
     if (pipe_->bytes.empty()) {
       return pipe_->producer_open ? MOJO_RESULT_SHOULD_WAIT : MOJO_RESULT_FAILED_PRECONDITION;
     }
@@ -221,14 +250,27 @@ class DataPipeConsumerHandle {
     return flags == MOJO_READ_DATA_FLAG_PEEK ? MOJO_RESULT_OK : DiscardData(size, size);
   }
   MojoResult DiscardData(std::size_t size, std::size_t& taken) {
+    pipe_->new_bytes = false;
     taken = std::min(size, pipe_->bytes.size());
-    pipe_->bytes.erase(pipe_->bytes.begin(),
-                       pipe_->bytes.begin() + static_cast<std::ptrdiff_t>(taken));
-    pipe_->Changed();
+    pipe_->Take(taken);
     return MOJO_RESULT_OK;
   }
+  MojoResult BeginReadData(std::uint32_t, std::span<const std::uint8_t>& buffer) {
+    pipe_->new_bytes = false;
+    if (pipe_->bytes.empty()) {
+      return pipe_->producer_open ? MOJO_RESULT_SHOULD_WAIT : MOJO_RESULT_FAILED_PRECONDITION;
+    }
+    buffer = std::span<const std::uint8_t>(pipe_->bytes).first(pipe_->BytesInOnePiece());
+    return MOJO_RESULT_OK;
+  }
+  MojoResult EndReadData(std::size_t size) {
+    pipe_->Take(size);
+    return MOJO_RESULT_OK;
+  }
+  HandleSignalsState QuerySignalsState() const { return {.closed = !pipe_->producer_open}; }
   MojoHandleSignals Signals() const {
     return (pipe_->bytes.empty() ? 0U : MOJO_HANDLE_SIGNAL_READABLE) |
+           (pipe_->new_bytes ? MOJO_HANDLE_SIGNAL_NEW_DATA_READABLE : 0U) |
            (pipe_->producer_open ? 0U : MOJO_HANDLE_SIGNAL_PEER_CLOSED);
   }
   const std::shared_ptr<TestDataPipe>& pipe() const { return pipe_; }
@@ -246,7 +288,7 @@ class DataPipeProducerHandle {
     if (!pipe_->consumer_open) {
       return MOJO_RESULT_FAILED_PRECONDITION;
     }
-    room_.resize(pipe_->Room());
+    room_.resize(pipe_->RoomInOnePiece());
     if (TestPipeOrder::random && !room_.empty()) {
       room_.resize(1 + TestPipeOrder::Below(room_.size()));
     }
@@ -374,6 +416,29 @@ struct TestInterfacePipe : std::enable_shared_from_this<TestInterfacePipe<T>> {
   void Post() {
     TestPipeOrder::Post(this, [pipe = this->shared_from_this()] { pipe->Step(); });
   }
+  // What a message with a reply hands to its receiver. The answer is a task at
+  // the remote, unless that is gone.
+  template <class... Params>
+  base::OnceCallback<void(Params...)> Reply(base::OnceCallback<void(Params...)> reply) {
+    struct Unanswered {
+      std::shared_ptr<TestInterfacePipe> pipe;
+      // Mojo's own DCHECK: a receiver that still listens has to answer.
+      ~Unanswered() {
+        if (pipe && pipe->receiver.open && pipe->remote.open) {
+          std::abort();
+        }
+      }
+    };
+    auto pending = std::make_unique<Unanswered>(this->shared_from_this());
+    return [pending = std::move(pending), reply = std::move(reply)](Params... params) mutable {
+      const auto pipe = std::exchange(pending->pipe, nullptr);
+      TestPipeOrder::Post(pipe.get(), [pipe, reply = std::move(reply), params...]() mutable {
+        if (pipe->remote.open) {
+          std::move(reply).Run(params...);
+        }
+      });
+    };
+  }
   void Step() {
     if (receiver_paused) {
       return;
@@ -473,6 +538,12 @@ class Remote {
   }
   void set_disconnect_with_reason_handler(typename Pipe::GoneCallback handler) {
     pipe_->remote.peer_gone = std::move(handler);
+  }
+  void set_disconnect_handler(base::OnceClosure handler) {
+    set_disconnect_with_reason_handler(
+        [handler = std::move(handler)](std::uint32_t, const std::string&) mutable {
+          std::move(handler).Run();
+        });
   }
   explicit operator bool() const { return pipe_ != nullptr; }
   T* operator->() {
@@ -582,6 +653,9 @@ class WebSocketObserver {
                          std::int32_t response_code) = 0;
   virtual void OnMessageWireSizes(bool sent, const std::vector<std::uint64_t>& payload_bytes) = 0;
   virtual void OnPingOrPong(std::uint64_t count) = 0;
+  using OnReceivedBytesCallback = base::OnceCallback<void(std::uint64_t)>;
+  virtual void OnReceivedBytes(std::uint64_t bytes, OnReceivedBytesCallback reply) = 0;
+  virtual void OnSentBytes(std::uint64_t bytes) = 0;
 };
 class WebSocketHandshakeClient;
 }  // namespace network::mojom
@@ -671,6 +745,10 @@ class TestProxy<network::mojom::WebSocketObserver> final
     Call(&I::OnMessageWireSizes, sent, sizes);
   }
   void OnPingOrPong(std::uint64_t count) override { Call(&I::OnPingOrPong, count); }
+  void OnReceivedBytes(std::uint64_t bytes, I::OnReceivedBytesCallback reply) override {
+    Call(&I::OnReceivedBytes, bytes, pipe->Reply(std::move(reply)));
+  }
+  void OnSentBytes(std::uint64_t bytes) override { Call(&I::OnSentBytes, bytes); }
 };
 template <>
 class TestProxy<network::mojom::WebSocketHandshakeClient> final

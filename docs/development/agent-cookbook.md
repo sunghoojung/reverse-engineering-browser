@@ -1499,8 +1499,12 @@ log is missing and says why.
 
 `connections.recorded` false means the browser of this session did not look for
 WebSockets, so no row says nothing about the page. A connection that is still
-open is read while the page runs, a few seconds behind; call again with the last
-`next_offset`, or the same `offset`, for what came since.
+open is read while the page runs, a few seconds behind, and its newest messages
+can be there in part (`complete` false, `missing` null). For what came since, call
+again with the last `resume_offset` as `offset`: it stands before the first
+message that was not whole, so that one comes once more, now whole. Keep one
+answer for each `direction` and `number`. `resume_offset` is null when the
+connection has ended.
 
 Sizes, times and directions read at every level. What a message held, its text
 search (`q`) and close reasons need Full access; `get_websocket_message` and
@@ -1517,7 +1521,7 @@ is where the connection was opened, and the handler is usually set beside it.
 | `get_events` | `events`, `named_gaps`, `query` |
 | `get_requests` | `incomplete`, `index.complete`, `index.wait`, `matching`, `requests` |
 | `get_websocket` | `request.socket` (`state`, `closer`, `code`, `sent`, `received`), `connection.ending`, `connection.log.missing`, `recorder` |
-| `get_websocket_messages` | `messages` (`direction`, `number`, `opcode`, `length`, `preview`, `not_stored`), `total`, `matching`, `search.complete`, `next_offset` |
+| `get_websocket_messages` | `messages` (`direction`, `number`, `opcode`, `length`, `preview`, `not_stored`), `total`, `matching`, `search.complete`, `next_offset`, `resume_offset` |
 | `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`, `checked`), `dialog`, `next_offset`, `truncated`, `text_nodes_withheld` |
 | `browser_action` | `ok`, `confirmed`, `unconfirmed`, `dialog`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |

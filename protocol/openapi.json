@@ -2461,7 +2461,7 @@
       "get": {
         "operationId": "get_websocket_messages",
         "summary": "Page through the messages of one WebSocket",
-        "description": "The messages of one connection, sent and received together in the order they passed the browser, each with its number in its direction, kind, size, size on the wire, time and the start of what it held. offset counts messages, so a page anywhere in a million of them is read at once: only the parts of the log it falls into are opened. Messages in a part that is not stored are one item that names how many of each direction are missing and why. direction, opcode, min_size, max_size, from_ns, to_ns and q narrow the list; offset then counts the matches, and a search that has not passed the whole log within two seconds answers with what it found and search.complete false, and the next call goes on from there. A connection that is still open is read up to its newest stored segment, a few seconds behind. Next: get_websocket_message for one message whole.",
+        "description": "The messages of one connection, sent and received together in the order they passed the browser, each with its number in its direction, kind, size, size on the wire, time and the start of what it held. offset counts messages, so a page anywhere in a million of them is read at once: only the parts of the log it falls into are opened. Messages in a part that is not stored are one item that names how many of each direction are missing and why. direction, opcode, min_size, max_size, from_ns, to_ns and q narrow the list; offset then counts the matches, and a search that has not passed the whole log within two seconds answers with what it found and search.complete false, and the next call goes on from there. A connection that is still open is read up to its newest stored segment, a few seconds behind, and the newest messages can be there in part: read on later from resume_offset, which stands before them. Next: get_websocket_message for one message whole.",
         "tags": [
           "websockets"
         ],
@@ -56378,6 +56378,7 @@
             "limit",
             "returned",
             "next_offset",
+            "resume_offset",
             "messages"
           ],
           "properties": {
@@ -56492,7 +56493,15 @@
                 "null"
               ],
               "minimum": 0,
-              "description": "offset of the next page, or null at the end. A list of an open connection grows, so ask again from total."
+              "description": "offset of the next page, or null at the end. The list of an open connection grows: read on later from resume_offset."
+            },
+            "resume_offset": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0,
+              "description": "Where to read on later while the connection goes on, in the same count as offset: before the first message that has not ended or whose part of the log is not stored yet, or behind the last one. A message that is read again has the same direction and number, and its later answer replaces the one before. Null once the connection has ended."
             },
             "messages": {
               "type": "array",

@@ -647,7 +647,10 @@ places work together:
   `WebSocketObserver`. The network service tells it the handshake's real headers
   and answer, the size of each message on the wire and the number of ping and
   pong frames, and the connector tells it that the network service was asked at
-  all. Every caller but the connector passes none, and then nothing is counted.
+  all. Over the same interface the network service and the relay below keep
+  their two pipes in step, so that they hold what one holds without a relay.
+  Every caller but the connector passes none, and then nothing is counted and
+  nothing waits.
 - Chromium `0078` records in Blink that a script opened the connection, with its
   stack, or that the page's own rules refused it, and passes that record's
   number to `WebSocketConnectorImpl`. There
@@ -663,16 +666,19 @@ gives them their row. One it takes goes through
 network service with a pipe on each side.
 `browser/native_websocket_pump.cc` moves one direction: it records each part
 before it passes it on, in order, and reads no further while the other side or
-the recorder has no room. Once the connection has ended neither waits for the
-other: the record is complete at once, and the page reads the rest without a time
-limit ([the end](../../../protocol/native-websocket-v1.md#where-it-is-watched)).
+the recorder has no room. Once the connection has ended it waits for neither: the
+page is told as soon as Chromium would tell it, and the record has what was still
+on its way. An end that has to come after everything waits in the network
+service, which goes no further than the page's pipe took
+([why](../../../protocol/native-websocket-v1.md#where-it-is-watched)).
 When the capture stops, each connection first hands over what it still holds.
 `browser/native_websocket_capture.cc` writes the records and the
 message log. With no capture the hook is one atomic load, and connections never
 pass through any of this. All four run in `make native-artifact-capture-check`,
 the relay over Mojo pipes in memory between a page and a network service of the
-test's own. What Blink, the connector and the network service themselves do needs
-a browser.
+test's own. It has to look the same to both as no relay does:
+`websocket_equal_test.h` plays each connection once without it and once with it.
+What Blink, the connector and the network service themselves do needs a browser.
 
 ## Debugger observations
 

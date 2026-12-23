@@ -114,7 +114,7 @@ and its messages are in the log.
 | `refusal` | Why the page's own security refused it, else null |
 | `clean`, `code`, `net_error`, `handshake_status` | As its `websocket_closed` says; null when it does not |
 | `sent`, `received` | `messages`, `bytes`, `wire_bytes` (null when the browser did not see the size of each) and `lost`, the messages that are not stored whole |
-| `segments`, `segments_not_stored` | Of its message log |
+| `segments`, `segments_not_stored` | Of its message log. A segment that the list of stored artifacts holds is stored, also when an `artifact_capture_failed` names it |
 | `contents` | `kept`, or `sizes_only` in a session without content |
 
 While a connection is open the numbers come from the segments stored so far; its

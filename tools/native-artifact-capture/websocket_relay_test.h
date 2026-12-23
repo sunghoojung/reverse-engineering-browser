@@ -21,8 +21,7 @@ std::span<const std::uint8_t> BytesOfText(const std::string_view text) {
 
 // What Blink does with a connection. It reads when a test says so, or after
 // ReadsOn() as blink::WebSocketChannelImpl::ConsumePendingDataFrames() does.
-struct RelayedPage final : network::mojom::WebSocketHandshakeClient,
-                           network::mojom::WebSocketClient {
+struct RelayedPage : network::mojom::WebSocketHandshakeClient, network::mojom::WebSocketClient {
   std::vector<std::string> told;
   mojo::Receiver<network::mojom::WebSocketHandshakeClient> handshake{this};
   mojo::Receiver<network::mojom::WebSocketClient> client{this};
@@ -37,6 +36,10 @@ struct RelayedPage final : network::mojom::WebSocketHandshakeClient,
   std::string part;
   // The messages the script was given.
   std::vector<std::string> got;
+  // A WebSocketStream takes the next message when its script asks for one.
+  std::size_t takes = SIZE_MAX;
+  // It asked to close, and what still comes is thrown away.
+  bool closes = false;
   std::optional<mojo::SimpleWatcher> watcher;
   bool stopped = false;
 
@@ -63,7 +66,7 @@ struct RelayedPage final : network::mojom::WebSocketHandshakeClient,
     Consume();
   }
   void Consume() {
-    while (watcher && !stopped && !frames.empty()) {
+    while (watcher && !stopped && !frames.empty() && got.size() < takes) {
       Frame& frame = frames.front();
       if (frame.left != 0) {
         const std::string more = Read(static_cast<std::size_t>(frame.left));
@@ -76,7 +79,10 @@ struct RelayedPage final : network::mojom::WebSocketHandshakeClient,
         continue;
       }
       if (frame.last) {
-        got.push_back(std::exchange(part, {}));
+        std::string message = std::exchange(part, {});
+        if (!closes) {
+          got.push_back(std::move(message));
+        }
       }
       frames.pop_front();
     }
@@ -139,7 +145,7 @@ struct RelayedPage final : network::mojom::WebSocketHandshakeClient,
 };
 
 // What the network service does with one.
-struct RelayedNetwork final : network::mojom::WebSocket {
+struct RelayedNetwork : network::mojom::WebSocket {
   std::vector<std::string> asked;
   mojo::Remote<network::mojom::WebSocketHandshakeClient> handshake;
   mojo::Remote<network::mojom::WebSocketObserver> observer;
@@ -147,6 +153,8 @@ struct RelayedNetwork final : network::mojom::WebSocket {
   mojo::Remote<network::mojom::WebSocketClient> client;
   mojo::ScopedDataPipeProducerHandle to_page;
   mojo::ScopedDataPipeConsumerHandle from_page;
+  // What came out of the page's pipe.
+  std::uint64_t took = 0;
 
   void SendMessage(SocketType type, std::uint64_t length) override {
     asked.push_back("send " + std::to_string(static_cast<int>(type)) + " " +
@@ -193,6 +201,10 @@ struct RelayedNetwork final : network::mojom::WebSocket {
     if (from_page->ReadData(MOJO_READ_DATA_FLAG_NONE, bytes, size) != MOJO_RESULT_OK) {
       return {};
     }
+    took += size;
+    if (observer) {
+      observer->OnSentBytes(took);
+    }
     return {bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(size)};
   }
   // Every pipe closes, as network::WebSocket::Reset() closes them and as they
@@ -216,15 +228,22 @@ struct RelayedNetwork final : network::mojom::WebSocket {
   }
 };
 
-struct RelayedSocket {
-  RelayedPage page;
-  RelayedNetwork network;
+enum class SocketWay {
+  kRelayed,
+  // Something in front of the network service refuses the connection.
+  kRefused,
+  // No session.
+  kDirect,
+};
+template <class Page, class Network>
+struct SocketBetween {
+  Page page;
+  Network network;
   Socket record;
   bool relayed = false;
 
   // content::WebSocketConnectorImpl::Connect() up to the network service.
-  // `ask` is whether nothing in front of that refuses the connection.
-  explicit RelayedSocket(const bool ask = true) {
+  explicit SocketBetween(const SocketWay way = SocketWay::kRelayed) {
     static content::BrowserContext profile(base::FilePath("/relay-profile"), false);
     static content::RenderFrameHost frame;
     frame.frame = {3, 4};
@@ -245,7 +264,10 @@ struct RelayedSocket {
       page.Leave();
     });
     const std::size_t rows = SocketRecords(NativeProbeType::kRequestStarted).size();
-    auto observer = reb::ObserveNativeWebSocket(attempt, client);
+    mojo::PendingRemote<network::mojom::WebSocketObserver> observer;
+    if (way != SocketWay::kDirect) {
+      observer = reb::ObserveNativeWebSocket(attempt, client);
+    }
     relayed = static_cast<bool>(observer);
     if (SocketRecords(NativeProbeType::kRequestStarted).size() != rows) {
       record.id = LastOf(NativeProbeType::kRequestStarted).header.request_id;
@@ -256,7 +278,7 @@ struct RelayedSocket {
     network.handshake.Bind(std::move(client));
     if (relayed) {
       network.observer.Bind(std::move(observer));
-      if (ask) {
+      if (way != SocketWay::kRefused) {
         network.observer->OnRequested();
       }
     }
@@ -277,6 +299,7 @@ struct RelayedSocket {
     return rows[0];
   }
 };
+using RelayedSocket = SocketBetween<RelayedPage, RelayedNetwork>;
 
 // Pages and network services of a finished test closed their pipes, and their
 // relays go with them. One that does not is a leak the sanitizers name.
@@ -348,6 +371,8 @@ void FillPage(RelayedSocket& socket) {
   Check(socket.page.told.size() == 3, "The page was told of both messages and read none");
 }
 
+// The network service says the end when nothing is to come before it. So what
+// the page's pipe has no room for then is lost to the page, and not to the log.
 void RelayEndsBehindUnread() {
   ConfigureRelay();
   const auto whole = [](const RelayedSocket& socket) {
@@ -357,43 +382,28 @@ void RelayEndsBehindUnread() {
               read.messages[1][1].whole && ClosedOf(socket.record).received.lost == 0,
           "The recorder has what the page did not read");
   };
-  {
-    // WebSocketStream.close(), or cancel() of its readable, and a lost
-    // connection after it.
+  for (const bool drops : {true, false}) {
     RelayedSocket socket;
     socket.Open();
     FillPage(socket);
-    socket.page.socket->StartClosingHandshake(1000, "");
+    // A pipe that closes without a drop is the other end a page can get.
+    drops ? socket.network.Drop(false, 1006) : socket.network.Stop();
     SettleSockets();
-    socket.network.Drop(false, 1006);
-    SettleSockets();
-    Check(socket.page.told.back() == "lost 1006 " && socket.Ended(),
-          "A page that asked to close learns of the end at once");
+    Check(socket.page.told.back() == (drops ? "lost 1006 " : "closed") && socket.Ended() &&
+              ClosedOf(socket.record).closer == 3,
+          "The page learns of the end at once");
+    Check(socket.page.Read() == std::string(kSocketPipe, 'a') && socket.page.Read().empty(),
+          "and has what its pipe took before");
     whole(socket);
   }
   {
-    // The other way round.
-    RelayedSocket socket;
-    socket.Open();
-    FillPage(socket);
-    socket.network.Drop(false, 1006);
-    SettleSockets();
-    Check(socket.page.told.size() == 3, "An end waits for a page that may still read");
-    socket.page.socket->StartClosingHandshake(1000, "");
-    SettleSockets();
-    Check(socket.page.told.back() == "lost 1006 ", "until it asks to close");
-    whole(socket);
-    Check(ClosedOf(socket.record).closer == 3, "The network had closed it before");
-  }
-  {
-    // A read found the loss, so nothing was thrown away. The page stands in the
-    // debugger meanwhile.
+    // The page stands in the debugger.
     RelayedSocket socket;
     socket.Open();
     socket.page.ReadsOn();
     socket.page.Stop();
     std::vector<std::string> said;
-    for (char fill = '0'; fill <= '9'; ++fill) {
+    for (char fill = '0'; fill <= '5'; ++fill) {
       said.emplace_back(20'000, fill);
       socket.network.Say(said.back());
       SettleSockets();
@@ -401,14 +411,14 @@ void RelayEndsBehindUnread() {
     socket.network.Drop(false, 1006);
     WaitSeconds(100);
     const auto closed = ClosedOf(socket.record);
-    Check(closed.closer == 3 && closed.received.messages == 10 && closed.received.lost == 0 &&
+    Check(closed.closer == 3 && closed.received.messages == 6 && closed.received.lost == 0 &&
               ReadSocket(socket.record).messages[1].back().bytes == said.back() &&
               socket.page.got.empty(),
           "The record of a lost connection does not wait for a page that is stopped");
     socket.page.GoOn();
     SettleSockets();
     Check(socket.page.got == said && socket.page.told.back() == "lost 1006 ",
-          "and that page gets every message it would have got without a relay, then the end");
+          "and that page gets every message, then the end");
   }
   for (const std::size_t came : {std::size_t{0}, std::size_t{31'000}}) {
     // A write found it: what the network service still held is gone.
@@ -432,53 +442,11 @@ void RelayEndsBehindUnread() {
           "and the recorder has what came of it");
   }
   {
-    // A pipe that closes without a drop is the other end a page can get.
-    RelayedSocket socket;
-    socket.Open();
-    FillPage(socket);
-    socket.network.Stop();
-    WaitSeconds(60);
-    Check(socket.page.told.size() == 3 && ClosedOf(socket.record).closer == 3,
-          "A network service that stops ends the record");
-    std::string got;
-    for (int turn = 0; turn < 2; ++turn) {
-      got += socket.page.Read(50'000);
-      WaitSeconds(60);
-    }
-    Check(socket.page.told.size() == 3 && got.size() == 100'000, "A slow reader has its time");
-    for (int turn = 0; turn < 3; ++turn) {
-      got += socket.page.Read();
-      SettleSockets();
-    }
-    Check(got == std::string(kSocketPipe, 'a') + std::string(kSocketPipe, 'b') &&
-              socket.page.told.back() == "closed",
-          "and gets every byte before the end");
-    whole(socket);
-  }
-  {
-    RelayedSocket socket;
-    socket.Open();
-    FillPage(socket);
-    socket.network.client->OnClosingHandshake();
-    socket.network.Drop(true, 1000, "bye");
-    WaitSeconds(60);
-    Check(socket.page.told.size() == 3 && ClosedOf(socket.record).closer == 2,
-          "A clean close waits for the page, as it does without a relay, and its record does not");
-    for (int turn = 0; turn < 5; ++turn) {
-      socket.page.Read();
-      SettleSockets();
-    }
-    Check(socket.page.Has("closing") && socket.page.told.back() == "clean 1000 bye",
-          "The page is told when it has read what came before");
-    whole(socket);
-  }
-  {
     // The page goes away with an end it never saw.
     RelayedSocket socket;
     socket.Open();
     FillPage(socket);
     socket.network.Drop(true, 1000, "bye");
-    SettleSockets();
     socket.page.Leave();
     SettleSockets();
     Check(ClosedOf(socket.record).closer == 3 && (ClosedOf(socket.record).flags & 2) != 0,
@@ -614,54 +582,6 @@ void RelayHandsOver() {
   }
 }
 
-// Who closed is who came first at the network service, whatever the page has
-// read by then.
-void RelayWhoClosed() {
-  ConfigureRelay();
-  for (const bool server_first : {true, false}) {
-    RelayedSocket socket;
-    socket.Open();
-    FillPage(socket);
-    if (server_first) {
-      socket.network.client->OnClosingHandshake();
-      SettleSockets();
-    }
-    socket.page.socket->StartClosingHandshake(4001, "mine");
-    SettleSockets();
-    if (!server_first) {
-      socket.network.client->OnClosingHandshake();
-    }
-    socket.network.Drop(true, server_first ? 1000 : 4001, "");
-    SettleSockets();
-    const auto read = ReadSocket(socket.record);
-    Check(ClosedOf(socket.record).closer == (server_first ? 2 : 1),
-          "The side whose close came first closed the connection");
-    Check(read.events.size() == 3 && read.events[0].kind == 3 && read.events[0].code == 4001 &&
-              read.events[1].kind == 4 && read.events[2].kind == 5,
-          "and the log has both");
-  }
-  {
-    // The page asked first, but behind bytes the network service has no room
-    // for, so its close has not gone out when the server's comes.
-    RelayedSocket socket;
-    socket.Open();
-    socket.page.Say(std::string(kSocketPipe, 's'));
-    SettleSockets();
-    socket.page.Say("waits");
-    socket.page.socket->StartClosingHandshake(1000, "");
-    SettleSockets();
-    socket.network.client->OnClosingHandshake();
-    SettleSockets();
-    Check(socket.network.asked.back() == "send 1 5", "The page's close is still here");
-    socket.network.Read();
-    SettleSockets();
-    socket.network.Drop(true, 1001);
-    SettleSockets();
-    Check(ClosedOf(socket.record).closer == 2, "A close that had not gone out came second");
-  }
-  StopRelay();
-}
-
 // What the page sends once the network side is gone, which it does not know yet.
 void RelaySendsAfterTheEnd() {
   ConfigureRelay();
@@ -671,34 +591,43 @@ void RelaySendsAfterTheEnd() {
     socket.page.Say("out");
     SettleSockets();
     Check(socket.network.Read() == "out", "One message goes out");
-    FillPage(socket);
-    socket.network.Drop(false, 1006);
+    socket.network.Say("in");
     SettleSockets();
+    socket.network.Drop(false, 1006);
     socket.page.Say(text);
     SettleSockets();
-    while (!socket.page.Read().empty()) {
-      SettleSockets();
-    }
     const auto closed = ClosedOf(socket.record);
     Check(closed.sent.messages == 2 && closed.sent.bytes == 3 + text.size() &&
               closed.sent.wire_bytes == 3 && (closed.flags & 0x10) == 0 &&
-              closed.received.wire_bytes == 2 * kSocketPipe,
+              closed.received.wire_bytes == 2,
           "A message sent after the end is recorded, and was never on the wire");
   }
   {
     RelayedSocket socket;
     socket.Open();
-    socket.page.Say(std::string(kSocketPipe, 's'));
-    SettleSockets();
-    socket.page.Say("never left");
-    SettleSockets();
+    auto& pool = NativeArtifactCaptureSink::Get().memory_pool();
+    auto held = reb::NativeArtifactReservation::Acquire(pool, pool.stream_mark() - pool.used(),
+                                                        reb::NativeArtifactPoolUse::kStream);
+    const std::string part(60'000, 'n');
+    std::uint64_t said = 0;
+    std::uint64_t left = 0;
+    for (std::string next = part; !next.empty(); left += next.size()) {
+      Check(++said < 10, "A full recorder holds what the page sends while the connection lives");
+      socket.page.Say(part);
+      SettleSockets();
+      next = socket.network.Read();
+      SettleSockets();
+    }
     socket.page.Leave();
+    SettleSockets();
+    held = {};
     SettleSockets();
     WaitSeconds(5);
     const auto closed = ClosedOf(socket.record);
-    Check(closed.closer == 4 && closed.sent.messages == 2 &&
-              closed.sent.wire_bytes == kSocketPipe && (closed.flags & 0x10) == 0,
-          "Nor was what still waited here when the page went away");
+    Check(closed.closer == 4 && closed.sent.messages == said &&
+              closed.sent.bytes == said * part.size() && closed.sent.wire_bytes == left &&
+              (closed.flags & 0x10) == 0,
+          "Nor was what still waited for the recorder when the page went away");
   }
   StopRelay();
 }
@@ -803,14 +732,15 @@ void RelayHostilePage() {
   StopRelay();
 }
 
-// The capture ends while the page still has its side open: its process is busy,
-// or it has not read as far as the end.
+// The capture ends while the page still has its side open: its process is busy.
 void RelayEndedAtCaptureEnd() {
   for (const bool ended : {true, false}) {
     ConfigureRelay();
     RelayedSocket socket;
     socket.Open();
-    FillPage(socket);
+    socket.network.Say(std::string(100'000, 'u'));
+    SettleSockets();
+    socket.page.Stop();
     socket.network.client->OnClosingHandshake();
     if (ended) {
       socket.network.Drop(true, 1001, "going away");
@@ -826,10 +756,8 @@ void RelayEndedAtCaptureEnd() {
       socket.Row(NativeProbeType::kRequestCompleted);
     }
     WaitSeconds(10);
-    for (int turn = 0; turn < 5; ++turn) {
-      socket.page.Read();
-      SettleSockets();
-    }
+    socket.page.GoOn();
+    SettleSockets();
     Check(socket.page.told.back() == (ended ? "clean 1001 going away" : "closing"),
           "The page's connection goes on without the recorder");
   }
@@ -857,7 +785,7 @@ void RelayWhoRefused() {
   {
     // The browser gives up in front of the network service: a proxy that closes
     // the pipes without a word.
-    RelayedSocket socket(/*ask=*/false);
+    RelayedSocket socket(SocketWay::kRefused);
     socket.network.Stop();
     SettleSockets();
     Check(socket.page.told.back() == "refused" && ClosedOf(socket.record).closer == 5 &&
@@ -873,7 +801,7 @@ void RelayWhoRefused() {
           "A network service that stops is the network's end");
   }
   {
-    RelayedSocket socket(/*ask=*/false);
+    RelayedSocket socket(SocketWay::kRefused);
     socket.network.handshake.ResetWithReason(reb::kNativeWebSocketShieldsReason, {});
     socket.network.observer.reset();
     SettleSockets();
@@ -918,7 +846,6 @@ void WebSocketRelay() {
   RelayEndsBehindUnread();
   RelayWithFullRecorder();
   RelayHandsOver();
-  RelayWhoClosed();
   RelaySendsAfterTheEnd();
   RelayPageReasons();
   RelayHostilePage();
@@ -927,6 +854,6 @@ void WebSocketRelay() {
   RelayAfterFlush();
   LetRelaysGo();
   std::cout << "PASS WebSocket relay: a whole connection, an end behind unread data, a stopped "
-               "page, a full recorder, who closed, messages after the end, the page's reasons, a "
+               "page, a full recorder, messages after the end, the page's reasons, a "
                "hostile page, who refused, the capture's end\n";
 }

@@ -5,6 +5,8 @@ using SocketPump = reb::NativeWebSocketPump;
 
 struct PumpEnds final : SocketPump::Ends {
   std::vector<std::uint8_t> source{};
+  // What it has to give in one piece.
+  std::size_t piece = 65'536;
   std::size_t taken = 0;
   bool source_closed = false;
   std::vector<std::uint8_t> target{};
@@ -35,13 +37,12 @@ struct PumpEnds final : SocketPump::Ends {
   }
   [[nodiscard]] std::string Target() const { return {target.begin(), target.end()}; }
 
-  SocketPump::State Peek(const std::span<std::uint8_t> into, std::size_t& size) override {
-    const std::size_t held = source.size() - taken;
-    if (held == 0) {
+  SocketPump::State Peek(const std::size_t most, std::span<const std::uint8_t>& bytes) override {
+    const auto held = std::span<const std::uint8_t>(source).subspan(taken);
+    if (held.empty()) {
       return source_closed ? SocketPump::State::kClosed : SocketPump::State::kWait;
     }
-    size = std::min(held, into.size());
-    std::copy_n(source.begin() + static_cast<std::ptrdiff_t>(taken), size, into.begin());
+    bytes = held.first(std::min({most, held.size(), piece}));
     return SocketPump::State::kReady;
   }
   void Take(const std::size_t size) override { taken += size; }
@@ -187,51 +188,27 @@ void PumpEndsBehindUnread() {
   using Kind = SocketPump::Kind;
   using Step = SocketPump::Step;
   const std::string large(200'000, 'z');
-  const auto unread = [&large](PumpEnds& ends, SocketPump& pump) {
+  for (const std::size_t more : {std::size_t{0}, std::size_t{100'000}, std::size_t{130'000}}) {
+    PumpEnds ends;
+    SocketPump pump(ends);
     ends.Feed(large);
     ends.room = 70'000;
     pump.Push(Frame(large.size()));
     Check(pump.Run() == Step::kWaitTarget && !pump.ending(), "The reader is full");
     ends.source_closed = true;
+    ends.room = more;
     pump.Push(Frame(0));
     pump.Push({.kind = Kind::kServerClose});
     pump.Push({.kind = Kind::kDropped, .code = 1006});
-  };
-  {
-    PumpEnds ends;
-    SocketPump pump(ends);
-    unread(ends, pump);
-    Check(pump.Run() == Step::kWaitTarget && pump.ending() && pump.recorded() && !pump.idle() &&
+    Check(pump.Run() == Step::kIdle && pump.ending() && pump.recorded() && pump.idle() &&
               ends.Recorded() == large && ends.recorded.back().last &&
               ends.noted == std::vector<Kind>({Kind::kServerClose, Kind::kDropped}),
           "The recorder has everything at once, the end included");
-    Check(!ends.Told(Kind::kDropped) && ends.target.size() == 70'000,
-          "The reader is told of the end after what came before it");
-    ends.room = SIZE_MAX;
-    Check(pump.Run() == Step::kIdle && pump.idle() && ends.Target() == large &&
-              ends.forwarded.size() == 4 && ends.forwarded[1].left == 0 &&
-              ends.forwarded[3].kind == Kind::kDropped && ends.recorded_first,
-          "A reader that goes on gets all of it, in order");
-    Check(ends.noted.size() == 2 && ends.recorded_bytes == large.size(),
-          "Nothing is recorded twice");
-  }
-  for (const bool before : {true, false}) {
-    PumpEnds ends;
-    SocketPump pump(ends);
-    if (before) {
-      pump.EndAtOnce();
-    }
-    unread(ends, pump);
-    if (!before) {
-      Check(pump.Run() == Step::kWaitTarget && !ends.Told(Kind::kDropped), "The end waits");
-      pump.EndAtOnce();
-    }
-    Check(pump.Run() == Step::kIdle && pump.idle() && ends.Told(Kind::kServerClose) &&
-              ends.Told(Kind::kDropped),
-          "A reader that asked to close is told of the end at once");
-    Check(ends.Recorded() == large && ends.target.size() == 70'000 && ends.forwarded.size() == 3 &&
-              ends.noted.size() == 2,
-          "and what is in front of it is recorded and passed to nobody");
+    Check(ends.target.size() == 70'000 + more && large.starts_with(ends.Target()) &&
+              ends.recorded_first && ends.Told(Kind::kServerClose) &&
+              ends.forwarded.back().kind == Kind::kDropped &&
+              ends.forwarded.size() == (more == 130'000 ? 4 : 3),
+          "The reader gets what it has room for, and is told of the end at once");
   }
   {
     // A write found the loss, so the source ends inside a frame.
@@ -309,18 +286,17 @@ void PumpHandsOver() {
       pump.Push(Frame(0));
     }
     pump.Push({.kind = Kind::kDropped, .code = 1000, .clean = true});
-    Check(pump.Run() == Step::kWaitTarget && ends.recorded.empty(), "Both are full");
+    Check(pump.Run() == Step::kWaitRecord && ends.recorded.empty() && ends.Target() == "o" &&
+              ends.Told(Kind::kDropped),
+          "Both are full, and the reader knows the end");
     ends.records_left = SIZE_MAX;
     pump.HandOver();
-    Check(pump.recorded() && !pump.idle() && ends.Recorded() == "onetwo" &&
-              ends.recorded.size() == 10'002 && ends.noted == std::vector<Kind>({Kind::kDropped}),
+    Check(pump.idle() && ends.Recorded() == "onetwo" && ends.recorded.size() == 10'002 &&
+              ends.noted == std::vector<Kind>({Kind::kDropped}),
           "The recorder gets everything in one turn, the end included");
-    ends.room = SIZE_MAX;
-    while (pump.Run() != Step::kIdle) {
-    }
-    Check(ends.Target() == "onetwo" && ends.forwarded.size() == 10'003 &&
+    Check(pump.Run() == Step::kIdle && ends.forwarded.size() == 2 &&
               ends.recorded.size() == 10'002 && ends.noted.size() == 1,
-          "and the reader the rest, which is recorded once");
+          "and all of it once");
   }
   {
     PumpEnds ends;
@@ -390,13 +366,13 @@ void PumpEndsBehindManySmall() {
     for (std::size_t index = 0; index < kMany; ++index) {
       pump.Push(Frame(1));
     }
-    pump.Push({.kind = SocketPump::Kind::kDropped, .code = 1006});
+    if (!slow) {
+      ends.room = SIZE_MAX;
+      pump.Push({.kind = SocketPump::Kind::kDropped, .code = 1006});
+    }
     std::size_t turns = 0;
     Step step = pump.Run();
     const auto start = std::chrono::steady_clock::now();
-    if (!slow) {
-      ends.room = SIZE_MAX;
-    }
     for (; step != Step::kIdle; step = pump.Run()) {
       if (slow && step == Step::kWaitTarget) {
         ends.room = 1;

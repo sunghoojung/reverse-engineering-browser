@@ -753,15 +753,20 @@ number the stream has no record for), and other cells in a
 [light stream](#webassembly-in-a-light-stream); for
 a regular expression (kind 15), three cells: its source as `source` gives it,
 its flags as `flags` gives them (a string cell) and `lastIndex`; for a boxed
-primitive (kind 16), one cell, the primitive it holds; none for anything else.
+primitive (kind 16), one cell, the primitive it holds; for an error (kind 5), from V8
+patch `0053` on, one cell, the message it was made with where that is another one than
+`message` now is, and else `undefined`; none for anything else.
 **Which extra words stand depends on flag bit 3, content not recorded.** The
 extra words of a function, a view and a callback are not content, they say what
 the entity is, and stand whatever the flags are (bit 3 is always set for them).
-The time value of a `Date`, the three cells of a regular expression and the cell
-of a boxed primitive are content: they stand when bit 3 is clear, and when bit 3
+The time value of a `Date`, the three cells of a regular expression, the cell
+of a boxed primitive and the cell of an error are content: they stand when bit 3 is
+clear, and when bit 3
 is set (the entity first crossed from the page, which made it and replays it)
 the record ends after the name cell and has none of them. A reader demands the
-cells when bit 3 is clear and refuses a record that has them when it is set. An
+cells when bit 3 is clear and refuses a record that has them when it is set. Only the
+cell of an error can be missing: a stream of before `0053` does not say which message
+the error was made with. An
 object of kind 10 that is neither a `Date` nor a Wasm module or instance carries
 nothing after the name, and has
 bit 6 set when its content would have been recorded: a reader reads a time value
@@ -794,8 +799,11 @@ what V8 captured, and no code runs:
 
 - the lines of the stack frames as V8 writes them, each starting with a newline
   and `    at `, and none for an error made outside every function. The first line
-  is left out, because V8 makes it from the error's name and message when the
-  page asks;
+  is left out, because V8 makes it when the page asks, from the error's name and the
+  message it was made with. That is not always the `message` the page sees: Blink makes
+  the error of `new URL('::')` with `Invalid URL` and then puts
+  `Failed to construct 'URL': ` before it. The cell behind the name of the error says
+  the first one. A stream without that cell does not say what the page read;
 - or the whole text where the error came with one, as an error another agent
   posted does. A whole text that is empty or starts like the lines of frames
   would read as those, so it stays `not kept`.

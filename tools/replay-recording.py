@@ -300,7 +300,9 @@ class Values:
             lines.append(f"  place {at} ({place.language}): {said}")
         agreed = self.replay_values.agreed(report)
         if states > agreed:
-            lines.append(f"  {states - agreed} of the {states} states come after the last thing that agreed; "
+            after = ("the page read what the recording does not say" if report.get("verdict") == "matched_incomplete"
+                     else "the last thing that agreed")
+            lines.append(f"  {states - agreed} of the {states} states come after {after}; "
                          "they say `\"agreed\": false`")
         if made is not None and made["cut"] is not None:
             lines.append(f"  values.jsonl holds {made['states']} states and is not whole: {made['cut']}")

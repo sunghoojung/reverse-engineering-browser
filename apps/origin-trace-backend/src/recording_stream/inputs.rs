@@ -313,6 +313,7 @@ const ENTITY_VIEW: u8 = 7;
 const ENTITY_SYMBOL: u8 = 11;
 const ENTITY_FUNCTION: u8 = 2;
 const ENTITY_ARRAY: u8 = 4;
+const ENTITY_ERROR: u8 = 5;
 const ENTITY_CALLBACK: u8 = 12;
 const ENTITY_OTHER: u8 = 10;
 const ENTITY_MAP: u8 = 13;
@@ -789,6 +790,12 @@ impl Inputs {
                 r.string()?;
                 r.string()?;
                 r.value()?;
+            }
+            // An error: the message it was made with, from V8 patch 0053 on.
+            ENTITY_ERROR if flags & NO_CONTENT == 0 && r.at < rec.count => {
+                r.expect("a message or undefined", |c| {
+                    matches!(c, Cell::Str | Cell::Undefined | Cell::NotKept(_))
+                })?;
             }
             // A boxed primitive: the primitive it holds.
             ENTITY_BOXED if flags & NO_CONTENT == 0 => {

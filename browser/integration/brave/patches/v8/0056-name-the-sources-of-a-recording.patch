@@ -98,13 +98,13 @@ index 4d867e62..4bfa3abe 100644
               uint16_t version = v8::kNativeRecordingVersion);
  
 diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
-index c42de2f0..702031b4 100644
+index e2226986..b48f4277 100644
 --- a/src/reb-replay/main.cc
 +++ b/src/reb-replay/main.cc
-@@ -285,6 +285,15 @@ class Program final {
-     const std::string verdict =
-         partly ? "matched_incomplete" : NameOf(outcome.verdict);
-     std::string why = outcome.why;
+@@ -296,6 +296,15 @@ class Program final {
+     if (outcome.verdict != Verdict::kMatched && !unknown_stacks.empty()) {
+       why += "; before that, " + unknown_stacks;
+     }
 +    const uint64_t recorded = session_->recorded_build();
 +    const uint64_t own = RebRecorder::Build();
 +    // What a recorder writes and what a replay does change together. So a program
@@ -117,7 +117,7 @@ index c42de2f0..702031b4 100644
      std::string lacks;
      for (const std::string& one : lacking) {
        if (!lacks.empty()) lacks += ", ";
-@@ -327,8 +336,12 @@ class Program final {
+@@ -338,8 +347,12 @@ class Program final {
      text += "  \"replayed_words\": " + std::to_string(end) + ",\n";
      text += "  \"v8\": \"" + std::string(V8_VERSION_STRING) + "\",\n";
      text += "  \"flag_hash\": {\"recorded\": " +
@@ -146,13 +146,13 @@ index 5a303694..54785311 100644
  }
  
 diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
-index ed91c4a0..044ebe0f 100644
+index de116d0c..9cb4d4fc 100644
 --- a/src/reb-replay/session.h
 +++ b/src/reb-replay/session.h
-@@ -125,10 +125,12 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
-     return light_ == nullptr && states_ != nullptr ? states_->steps()
-                                                    : states_agreed_;
-   }
+@@ -128,10 +128,12 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   // How many stand before the page read something that the recording does not say,
+   // when it did.
+   std::optional<uint64_t> states_known() const { return states_known_; }
 -  // The flag hash of the recorded V8. The replay's differs when it ran with other
 -  // flags; whether that matters shows in the words after it.
    uint64_t recorded_version() const;

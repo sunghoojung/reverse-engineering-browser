@@ -489,6 +489,19 @@ def check_values(scratch, program, port, private):
         assert line in said, said
     assert "\033" not in said, said
 
+    # Nor is a state right behind which the page read what no record holds. Another program than
+    # that of today may not say where that was.
+    kept = (recording / "values.json").read_text()
+    for told, right in ((2, 2), (None, 3)):
+        (recording / "script").write_text(f"matched_incomplete 5 {port}")
+        (recording / "values.json").write_text(kept.replace('"states_agreed": 2', f'"states_agreed": {json.dumps(told)}'))
+        said, made_of, (head, *lines) = replayed(code=5)
+        assert head["verdict"] == "matched_incomplete" and made_of == {"states": 3, "cut": None}, (head, made_of)
+        assert [one["agreed"] for one in lines] == [step < right for step in range(3)], lines
+        assert ("1 of the 3 states come after the page read what the recording does not say" in said) == (right == 2), said
+    (recording / "values.json").write_text(kept)
+    (recording / "script").write_text(f"left 3 {port}")
+
     # A program that was stopped leaves its states without their end, and maybe half a one.
     for data, states, why in ((whole[:-1], 3, "the replay was stopped"), (whole[:-3], 2, "the replay was stopped"),
                               (b"", 0, "not a file of states"), (whole + b"\0", 3, "states.bin: ")):

@@ -1155,7 +1155,7 @@ modules of JSON, and what the console reads of the page's objects. Where the rec
 page code is played to its end, and a match says what of the page's run the recording
 does not hold.
 
-The patch also changes the recorder in six places, and the browser with it:
+The patch also changes the recorder in seven places, and the browser with it:
 
 - A plain object that has a getter among its functions, such as `window.CSS`, is written
   whole. Before, the getter was marked as not kept, and no replay could go on.
@@ -1170,17 +1170,23 @@ The patch also changes the recorder in six places, and the browser with it:
 - A buffer that the browser gives a detach key before the page has it, as WebGPU does with
   the memory it maps, is written with its bytes. Before, it stood there as one the page had
   made, without them.
+- An error that the browser made is written with the message V8 made it with, when that is not
+  the one the page sees. V8 makes the first line of `stack` from it, and
+  [no older recording says it](../../../docs/product/replay-tool-v1.md#the-first-line-of-a-stack).
 - The `stack` of an error is made one piece before its first line is compared. Before, a build
   with V8's debug checks could crash there.
 
-None of them changes the format of
-[the recording](../../../protocol/native-recording-stream-v1.md). Older recordings play as
-before, but for one with a mapped buffer of WebGPU, which leaves there.
+The message is one more cell of the error's record in
+[the recording](../../../protocol/native-recording-stream-v1.md), and the other places do
+not change the format. Older recordings play as before, but for one with a mapped buffer of
+WebGPU, which leaves there, and one whose page read a stack with an unknown first line, which
+is `matched_incomplete`.
 `test-reb-replay-pages`, `test-reb-replay-page-objects`, `test-reb-replay-page-modules` and
-`test-reb-replay-page-memory` record such pages complete and light, and replay them. Three
+`test-reb-replay-page-memory` record such pages complete and light, and replay them. Four
 more places of V8 ask whether a replay runs, and do in a browser what they did before: the
 result of an asynchronous WebAssembly call, which a replay gives in the order of the
-recording, and the timer and the wake-up task of `Atomics.waitAsync`. The patch needs no
+recording, the timer and the wake-up task of `Atomics.waitAsync`, and the text of a stack
+as it is made. The patch needs no
 Chromium change and applies on top of `0052`.
 
 V8 patch `0056` names the sources a build was made of. The build runs

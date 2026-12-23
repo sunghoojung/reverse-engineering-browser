@@ -30,6 +30,7 @@
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/web/web_local_frame.h"
+#include "v8/include/v8-callbacks.h"
 #include "v8/include/v8-native-wasm-dispatch.h"
 
 namespace reb {
@@ -225,6 +226,11 @@ void NativeProbeTransport::Configure(const std::uint64_t session_id,
               : std::span<const NativeJsInvocationSite>(),
         js_invocation_digests, sites.has_value());
   }
+  // After the sink holds the sites, and after the emitters: every isolate of
+  // the process, a worker's included, reads them now on its own thread, so that
+  // one which compiles nothing more still reports the sites it compiled before.
+  if (!js_dispatch_sites.empty() || js_invocation_sites)
+    v8::JsSitesChanged();
   // After emitters, so a jitless notice can be admitted.
   NativeProbeSink::Get().ProbeNativeWasmLimits();
 }
@@ -246,6 +252,7 @@ void NativeProbeTransport::UpdateJsInvocationSites(mojo_base::BigBuffer js_invoc
       sites ? std::span<const NativeJsInvocationSite>(*sites)
             : std::span<const NativeJsInvocationSite>(),
       sites.has_value());
+  v8::JsSitesChanged();
 }
 
 void NativeProbeTransport::SetDebuggerWatchScope(mojom::NativeWatchScopePtr scope) {

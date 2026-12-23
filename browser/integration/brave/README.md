@@ -819,7 +819,9 @@ has been built with patch `0073` yet and no worker kind has been observed, so
 this is what the code is written to do
 ([contract](../../../protocol/native-js-dispatch-v1.md#workers)). Every dispatch
 is recorded through the ordinary renderer ring with its site's ordinal on its
-thread, and every refusal is a coalesced `gap`. V8 patch
+thread, and every refusal is a coalesced `gap`. A site that was compiled before
+the configuration arrived leaves its gap when it arrives, also in an isolate
+that compiles nothing more (V8 patch `0047`). V8 patch
 `0023` and Chromium patch `0066` removed the earlier 8-site limit and the 256
 and 64 sample budgets. V8 patch `0034` added the read and the if ladder; the
 `test-reb-js-dispatch-reads` cctests check both against small guest programs in

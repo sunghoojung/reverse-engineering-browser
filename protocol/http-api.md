@@ -1147,15 +1147,15 @@ plain message:
 | `js_dispatch_workers_unsupported` | Severity `warning`: this Brave was built before Chromium patch `0073`, so JavaScript dispatch sites are armed in documents only. A worker or worklet that runs one leaves no record and no gap. The launcher passes `--session-js-dispatch-workers browser-unsupported`; a stored session opened later does not have it. |
 | `js_dispatch_workers_unknown` | Severity `warning`: the launcher could not read this Brave to tell which of the two it is (`--session-js-dispatch-workers unknown`). |
 | `js_dispatch_sites_quiet` | Severity `info`: `count` execution contexts compiled a script that holds an armed JavaScript dispatch site and have neither a record nor a `compiled_before_arming` gap for it; `js_dispatch_sites.contexts` names them. Not a known loss: the site may not have run ([contract](native-js-dispatch-v1.md#quiet-sites)). |
-| `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, and no compile of it was recorded; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, where a site it ran leaves no record and may leave no gap. |
+| `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, with no recorded compile, no record and no `compiled_before_arming` gap; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, which only a Brave with V8 patch `0047` marks with a gap. |
 | `js_dispatch_sites_unreadable` | Severity `warning`: the session folder's armed site file cannot be read, so quiet contexts are not checked. |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `js_dispatch_sites` is present when the session folder holds the launcher's
 copy of the armed site file. `armed` counts its sites,
 `without_compiled_script` the sites whose text no `script_compiled` record
-matches, `stored_without_compile` lists those of them whose text the session
-stores all the same, and `quiet_contexts` counts the contexts of the
+matches, `stored_without_compile` lists those of them that no gap names and
+whose text the session stores all the same, and `quiet_contexts` counts the contexts of the
 `js_dispatch_sites_quiet` check. `contexts` names up to 256 of them
 (`contexts_omitted` counts the rest), each with its `session_id`,
 `execution_context_id`, `realm` (`document` or `worker_or_worklet`),

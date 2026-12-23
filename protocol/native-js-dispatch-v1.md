@@ -71,10 +71,14 @@ and is a script of its own, with its own text and sites.
   whole renderer process and names no thread. So the missing ordinals can add up
   to less than the counter, and a worker whose records end is not thereby known
   to have stopped dispatching.
-- A site the worker compiled before the configuration arrived is reported at
-  that isolate's next compile. A worker that compiles nothing more never
-  reports it. A document has the same limit. The session names such a context
-  as a [quiet site](#quiet-sites).
+- A site that a document or a worker compiled before the configuration arrived
+  is reported when the configuration arrives, whether the isolate is idle, runs
+  or is inside an endless loop (V8 patch
+  `0047-report-sites-when-a-configuration-arrives`). It stays unobserved until
+  its function compiles again. A browser without that patch reports it only at
+  the isolate's next compile, so one that compiles nothing more never does; the
+  session then has no record and no gap for it, and names what it can as a
+  [quiet site](#quiet-sites).
 - `tab_id` is usually 0, because the browser finds a tab through a frame. A
   dedicated worker's tab is that of the document its owner chain ends in.
 - Complete recording and JavaScript invocation sites do not follow this table;
@@ -132,10 +136,16 @@ The browser sends the renderer only fixed 44-byte site records
 ## V8 embedder interface
 
 `include/v8-callbacks.h` and `include/v8-isolate.h` gain
-`v8::JsDispatchSite`, `v8::JsDispatchObservation`, `v8::JsDispatchCallbacks`
-and `Isolate::SetJsDispatchCallbacks`. V8 pulls the embedder epoch (0 means
-inactive) at bytecode generation and before each trace, and pulls the armed
-sites when the epoch changes. `enabled(epoch, slot)` runs before any frame
+`v8::JsDispatchSite`, `v8::JsDispatchObservation`, `v8::JsDispatchCallbacks`,
+`Isolate::SetJsDispatchCallbacks` and `v8::JsSitesChanged`. V8 pulls the
+embedder epoch (0 means inactive) at bytecode generation and before each trace,
+and pulls the armed sites when the epoch changes. An isolate that reaches
+neither never looks, so the embedder calls `JsSitesChanged` once its new sites
+can be read: every isolate with the callbacks then pulls the epoch on its own
+thread, from an interrupt if it is running and from a task if it is idle. Any
+thread may call it and it waits for none of them. The renderer calls it when a
+configuration with dispatch or invocation sites is in the sink, and at each
+revision of the invocation sites. `enabled(epoch, slot)` runs before any frame
 walk or handle and must not allocate or call into V8. `observe` and `status`
 run synchronously on the isolate thread and must not execute JavaScript,
 allocate V8 objects, block or perform I/O. `kJsDispatchSiteLimit` is 256
@@ -170,7 +180,7 @@ counts take about 1.1 KiB, allocated at a thread's first armed dispatch or gap.
 | --- | --- |
 | Emitter rejected a record | one `gap`, `native_js_dispatch_transport_unavailable` |
 | Record invalid, or its context has no identity above | one `gap`, `native_js_dispatch_input_unavailable` |
-| Armed after its function was compiled | one `gap`, `native_js_dispatch_site_<n>_compiled_before_arming` (`n` is the slot, 0 to 255), per slot |
+| Armed after its function was compiled | one `gap`, `native_js_dispatch_site_<n>_compiled_before_arming` (`n` is the slot, 0 to 255), per slot, when the configuration arrives |
 | V8 used every activation ID of the isolate | one `gap`, `native_js_dispatch_ids_exhausted` |
 | Renderer ring full | the ring's existing drop counter, and a missing site ordinal if the thread records that site again (see [Workers](#workers)) |
 
@@ -202,10 +212,13 @@ completeness verdict.
   digest without it is computed from the stored bytes.
 - **A script compiled before the configuration reached its process has no
   compile record either**, because the sites and the compile records start with
-  the same configuration. Its context cannot be named. What is left is a site
-  whose text the session stores with no compile of it recorded, which is
-  reported as `stored_without_compile`. When another context's compile of the
-  same text was recorded, nothing shows the earlier one.
+  the same configuration. Its `compiled_before_arming` gap is then all the
+  session has of it, and names the thread. Two cases have no gap: a function
+  that was not compiled yet, which is armed when it compiles, and a browser
+  without V8 patch `0047`. A site whose text the session stores, with no compile
+  of it recorded and no gap, is reported as `stored_without_compile`. When
+  another context's compile of the same text was recorded, only a gap shows the
+  earlier one.
 
 The session summary has the contexts in `js_dispatch_sites`, with the checks
 `js_dispatch_sites_quiet` and `js_dispatch_sites_compile_not_recorded`

@@ -182,6 +182,18 @@ fn a_session_that_armed_nothing_or_heard_every_site_has_no_check() {
     );
 }
 
+/// Stores `text` as the response body of a worker's script.
+fn store_worker_response(artifacts: &Path, text: &str) {
+    keep_blob(artifacts, text.as_bytes());
+    let hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(text));
+    let body = json!({"protocol_version":1,"artifact_id":"1","session_id":SESSION,
+        "navigation_id":"1","frame_id":"1","parent_artifact_id":"0","creator_event_id":"0",
+        "kind":"response_body","url":"https://synthetic.invalid/sw.js",
+        "mime_type":"text/javascript","byte_size":text.len(),"sha256":hash,
+        "sensitive":true,"content_path":format!("blobs/{hash}.bin")});
+    std::fs::write(artifacts.join("manifest.jsonl"), format!("{body}\n")).unwrap();
+}
+
 #[test]
 fn a_stored_text_with_no_recorded_compile_is_said() {
     let root = tempfile::tempdir().unwrap();
@@ -190,14 +202,7 @@ fn a_stored_text_with_no_recorded_compile_is_said() {
     // The worker compiled before capture was configured in its process: its
     // script's response is stored, and the other text is not.
     let marked = format!("\u{feff}{SOURCE}");
-    keep_blob(&artifacts, marked.as_bytes());
-    let hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&marked));
-    let body = json!({"protocol_version":1,"artifact_id":"1","session_id":SESSION,
-        "navigation_id":"1","frame_id":"1","parent_artifact_id":"0","creator_event_id":"0",
-        "kind":"response_body","url":"https://synthetic.invalid/sw.js",
-        "mime_type":"text/javascript","byte_size":marked.len(),"sha256":hash,
-        "sensitive":true,"content_path":format!("blobs/{hash}.bin")});
-    std::fs::write(artifacts.join("manifest.jsonl"), format!("{body}\n")).unwrap();
+    store_worker_response(&artifacts, &marked);
     arm(
         &store,
         &[
@@ -232,4 +237,33 @@ fn a_stored_text_with_no_recorded_compile_is_said() {
     let summary = summarize(&store, &artifacts, &state());
     assert_eq!(code(&summary), None);
     assert_eq!(summary["js_dispatch_sites"]["quiet_contexts"], "1");
+}
+
+#[test]
+fn a_gap_from_a_late_configuration_names_a_site_with_no_recorded_compile() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let artifacts = root.path().join("artifacts");
+    store_worker_response(&artifacts, SOURCE);
+    arm(
+        &store,
+        &[
+            (SOURCE, SOURCE.as_bytes(), 0),
+            (SOURCE, SOURCE.as_bytes(), 14),
+        ],
+    );
+    let worker = place(40, 8, 4);
+    let stored = |events: &[Value]| {
+        write(&store, events);
+        summarize(&store, &artifacts, &state())["js_dispatch_sites"]["stored_without_compile"]
+            .clone()
+    };
+    // The worker compiled the text before the configuration reached it, so its
+    // compile has no record. The gap of the first site says so; the second
+    // site's function had not been compiled yet, and nothing speaks for it.
+    let elsewhere = compiled(1, "another text", worker);
+    let gap = unarmed(2, 0, worker);
+    let events = [elsewhere, gap];
+    assert_eq!(stored(&events[..1]), json!([0, 1]));
+    assert_eq!(stored(&events), json!([1]));
 }

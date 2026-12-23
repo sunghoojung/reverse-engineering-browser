@@ -171,7 +171,9 @@ fn seen(connection: &Connection, armed: &Armed) -> Result<Seen> {
 }
 
 /// The slots of `report.without_compiled_script` whose text the session holds
-/// all the same, as a source or a response body.
+/// all the same, as a source or a response body, and that no
+/// `compiled_before_arming` gap names: V8 reports such a gap when a
+/// configuration arrives after the compile, which then has no record.
 fn stored_without_compile(
     connection: &Connection,
     artifacts: &Path,
@@ -182,6 +184,13 @@ fn stored_without_compile(
     if report.without_compiled_script.is_empty() {
         return Ok(Vec::new());
     }
+    let marked = connection
+        .prepare_cached("SELECT DISTINCT slot FROM dispatch_unarmed")
+        .sql()?
+        .query_map([], |row| row.get::<_, i64>(0))
+        .sql()?
+        .map(|row| row.sql().map(|slot| slot as usize))
+        .collect::<Result<HashSet<_>>>()?;
     let sessions = connection
         .prepare_cached("SELECT session FROM summary_sessions")
         .sql()?
@@ -192,6 +201,7 @@ fn stored_without_compile(
     let (slots, wanted): (Vec<_>, Vec<_>) = report
         .without_compiled_script
         .iter()
+        .filter(|slot| !marked.contains(slot))
         .flat_map(|&slot| {
             armed.sites[slot]
                 .digests
@@ -283,7 +293,7 @@ pub(super) fn document(
             "js_dispatch_sites_compile_not_recorded",
             "info",
             format!(
-                "{} in a script this session stores, and no compile of it was recorded; js_dispatch_sites.stored_without_compile lists them. Either nothing compiled it, or it compiled before capture was configured in its process, where a site it ran leaves no record and may leave no gap.",
+                "{} in a script this session stores, with no recorded compile, no record and no gap; js_dispatch_sites.stored_without_compile lists them. Either nothing compiled it, or it compiled before capture was configured in its process, which only a Brave with V8 patch 0047 marks with a gap.",
                 if stored.len() == 1 {
                     "1 armed JavaScript dispatch site is".to_owned()
                 } else {

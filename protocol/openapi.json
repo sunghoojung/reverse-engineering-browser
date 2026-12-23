@@ -54272,7 +54272,7 @@
                   "items": {
                     "type": "integer"
                   },
-                  "description": "Those of without_compiled_script whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process."
+                  "description": "Those of without_compiled_script that no compiled_before_arming gap names and whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process, in a browser without V8 patch 0047."
                 },
                 "quiet_contexts": {
                   "$ref": "#/components/schemas/Uint64String"

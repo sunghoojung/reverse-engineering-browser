@@ -2273,9 +2273,13 @@ link. Analyst prioritizes the editor and evidence permissions; folder settings,
 storage, variables, execution limits, and history can be expanded as needed.
 A script that cannot start says why beside **Run**, with focus on the field that
 answers it. A run reads every stored event and artifact record, not only those
-the page holds, and says how many it got.
+the page holds, and says how many it got. While it runs, the notice and the
+history say which part it is in: reading the evidence, being sent to the runner,
+or running, which it says once the runner names the run.
 Tools keeps input and output visible with transformation history available on
-demand. An operation run after the input changed starts a new chain from it;
+demand. A run reads the input, or the step chosen under **Apply to**, and leaves
+that choice alone, so running again gives the same answer. An operation run after
+the input changed starts a new chain from it;
 until then the result says it is from the earlier input.
 
 Analyst keeps unsaved file and folder changes with their selected owners. Clicking
@@ -2283,7 +2287,8 @@ the same file, refreshing, or visiting another workspace preserves the draft.
 Switching, creating, deleting, or moving a file away from a dirty folder requires
 saving or explicitly choosing **Discard changes** first. A changed or deleted
 saved owner keeps the draft and its original version visible; copy any edits you
-need, discard them, then **Retry load** to review the current saved version. No
+need, discard them, then **Retry load**, which shows beside the notice while a
+load or a save needs it, to review the current saved version. No
 background refresh silently rebases a changed draft over another window's work.
 
 A save acknowledgement must match the exact submitted contents and generation.

@@ -239,6 +239,8 @@
         localAnalystNoticeRevision: 0,
         localAnalystNeedsReload: false,
         localAnalystPendingSave: null,
+        // The last read of the workspace failed, so there is something to retry.
+        localAnalystLoadFailed: false,
         analystDraftBase: null,
         analystFolderBase: null,
         localAnalystStatus: 'loading',
@@ -281,7 +283,10 @@
         toolsTab: 'decoder',
         decoderInputSnapshot: null,
         decoderSteps: [],
+        // The step whose output is shown, and the one whose output the next run
+        // reads. Without one, a run reads the input.
         decoderSelectedStepId: null,
+        decoderSourceStepId: null,
         decoderNextOperationId: 1,
         decoderPending: false,
         // The running decoder or JWT request, which Cancel aborts.
@@ -561,6 +566,9 @@
         inputEncoding: document.querySelector('#decoder-input-encoding'),
         operation: document.querySelector('#decoder-operation'),
         input: document.querySelector('#decoder-input'),
+        sourceRow: document.querySelector('#decoder-source-row'),
+        source: document.querySelector('#decoder-source'),
+        sourceEffect: document.querySelector('#decoder-source-effect'),
         inputBadge: document.querySelector('#decoder-input-badge'),
         append: document.querySelector('#decoder-append'),
         cancel: document.querySelector('#decoder-cancel'),

@@ -633,7 +633,14 @@
       }));
       analystElements.revert.addEventListener('click', () => discardAnalystDraft());
       analystElements.revertFolder.addEventListener('click', () => discardAnalystDraft(true));
-      analystElements.reload.addEventListener('click', () => refreshLocalAnalyst(true));
+      analystElements.reload.addEventListener('click', async () => {
+        await refreshLocalAnalyst(true);
+        // The control is off while it loads and gone once there is nothing to
+        // retry, so the focus it held goes on to the saved files.
+        if (document.activeElement && document.activeElement !== document.body) return;
+        (analystElements.reload.hidden ? analystElements.tree.querySelector('[aria-selected="true"]') ?? analystElements.newFolder
+          : analystElements.reload).focus({preventScroll: true});
+      });
       window.addEventListener('beforeunload', guardUnsavedWorkUnload);
       analystElements.deleteFile.addEventListener('click', deleteAnalystFile);
       analystElements.runForm.addEventListener('submit', event => {
@@ -688,6 +695,11 @@
         renderTools();
       };
       toolsElements.operation.addEventListener('change', () => { clearToolsError(); renderTools(); });
+      toolsElements.source.addEventListener('change', () => {
+        state.decoderSourceStepId = Number(toolsElements.source.value) || null;
+        clearToolsError();
+        renderTools();
+      });
       for (const field of [toolsElements.jwtToken, toolsElements.jwtSecret, toolsElements.jwtPayload,
         toolsElements.jwtExpiry, toolsElements.jwtCreateSecret]) field.addEventListener('input', () => jwtInputChanged(field === toolsElements.jwtToken));
       toolsElements.useField.addEventListener('click', useSelectedFieldInDecoder);

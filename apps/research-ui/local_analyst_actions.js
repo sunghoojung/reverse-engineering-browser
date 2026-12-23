@@ -160,7 +160,8 @@
             library_generation: run.library_generation,
             evidence_summary: null,
             file_name: file.name,
-            pending: true
+            pending: true,
+            phase: 'reading'
           };
           state.analystRuns.unshift(pending);
           state.analystSelectedRunId = run.run_id;
@@ -180,6 +181,7 @@
           state.analystReader = null;
           state.analystReading = null;
           pending.evidence_summary = evidence.summary;
+          pending.phase = 'sending';
           showAnalystRunProgress(run.run_id);
           renderLocalAnalyst();
           const sender = state.analystSender = new AbortController();
@@ -221,20 +223,43 @@
         }
       }
 
+      // What a run waits for: its evidence, its way to the runner, or its script.
+      const ANALYST_RUN_PHASES = {reading: 'Reading evidence', sending: 'Sending', running: 'Running'};
+      function analystRunPhaseText(run) {
+        return run.phase === 'reading' ? `Run ${run.run_id} is reading the stored evidence`
+          : run.phase === 'sending' ? `Run ${run.run_id} is being sent to the runner. Its script has not started`
+            : `Run ${run.run_id} is running in a fresh isolated helper process`;
+      }
+
       // A run has no deadline, so the notice counts its seconds until it
       // settles or is cancelled.
       function analystRunTick(runId) {
         if (state.analystActiveRunId !== runId || state.analystRunStartedAt === null) return;
         showAnalystRunProgress(runId);
+        void checkAnalystRunStarted(runId);
         setTimeout(() => analystRunTick(runId), 1000);
+      }
+
+      // The runner knows a run once its whole request arrived and was checked,
+      // and names it from then on. Until it does, the run is still being sent.
+      async function checkAnalystRunStarted(runId) {
+        const run = state.analystRuns.find(candidate => candidate.run_id === runId);
+        if (run?.phase !== 'sending') return;
+        try {
+          const {response, body} = await analystReadJSON('/api/local-analyst/runner', {cache: 'no-store'});
+          if (!response.ok || !isLocalAnalystRunner(body) || body.active_run_id !== runId || !run.pending) return;
+          run.phase = 'running';
+          showAnalystRunProgress(runId);
+          renderAnalystHistory();
+        } catch { /* The next tick asks again. */ }
       }
 
       function showAnalystRunProgress(runId) {
         if (state.analystCancelRunId === runId) return;
+        const run = state.analystRuns.find(candidate => candidate.run_id === runId);
+        if (!run?.pending) return;
         const seconds = Math.floor((performance.now() - state.analystRunStartedAt) / 1000);
-        setAnalystNotice('running', state.analystReading === null
-          ? `Run ${runId} is running in a fresh isolated helper process · ${seconds} s. Cancel stops it.`
-          : `Run ${runId} is reading the stored evidence${state.analystReading && ` · ${state.analystReading}`} · ${seconds} s. Cancel stops it.`);
+        setAnalystNotice('running', `${analystRunPhaseText(run)}${state.analystReading ? ` · ${state.analystReading}` : ''} · ${seconds} s. Cancel stops it.`);
       }
 
       // A requested cancellation is state, so a render while the run is

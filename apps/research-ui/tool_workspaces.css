@@ -290,6 +290,8 @@
       .decoder-form label { display: grid; gap: 4px; color: var(--faint); font: 11px var(--sans); text-transform: none; }
       .decoder-form input, .decoder-form textarea, .decoder-form select { width: 100%; min-height: 32px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); font: 11px/1.45 var(--mono); text-transform: none; }
       .decoder-form textarea { min-height: 100px; resize: vertical; tab-size: 2; }
+      .decoder-run-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+      .decoder-source-effect { align-self: center; color: var(--muted); font: 11px/1.5 var(--sans); }
       .decoder-form-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, .55fr); gap: 8px; }
       .decoder-actions { display: flex; flex-wrap: wrap; gap: 8px; }
       .decoder-actions button { min-height: 30px; }

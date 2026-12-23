@@ -218,7 +218,7 @@ extension OriginTraceRenderedUITests {
         ({text: document.querySelector('#request-window-status').textContent, total: (\(indexed)).toLocaleString('en-US')})
         """)
       let total = footer["total"] as? String ?? "?"
-      XCTAssertTrue((footer["text"] as? String ?? "").hasPrefix("\(total) / \(total) requests"), "\(size.name): footer counts the session: \(footer)")
+      XCTAssertTrue((footer["text"] as? String ?? "").hasPrefix("\(total) requests"), "\(size.name): footer counts the session: \(footer)")
       try await assertTrafficColumns(ui, size.name)
       // A stored session is a fixed set; none of its requests is new.
       let latestHidden = try await ui.value("document.querySelector('#request-latest').hidden") as? Bool

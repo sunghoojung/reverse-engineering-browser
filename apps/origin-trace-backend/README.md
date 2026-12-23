@@ -181,7 +181,11 @@ one piece of memory), the index
 (`index`, `build`: SQLite checkpoints of the frame stack beside the stream in
 `recording-index/`), the verifier (`verify`) and the queries (`query`,
 `service`). `src/app/recording.rs` serves them; see
-[Recording streams](../../protocol/http-api.md). The stream stays the only
+[Recording streams](../../protocol/http-api.md). One worker (`follow`) indexes
+the open streams. It works on a stream that was just opened, that a request asks
+for or that the recorder's manifest says something new of, and looks at no other,
+so an idle backend costs one look at the manifest however many stream folders
+there are. The stream stays the only
 authority: an index that is missing, damaged, from another version or built from
 other words (its source's name, first words, words before the last checkpoint,
 every closed chunk's digest, length) is rebuilt, and a stream is never changed.

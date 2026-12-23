@@ -393,6 +393,7 @@ python-check: vm-lab-check
 	python3 tools/check-cookie-import-terminal.py
 	python3 tools/check-header-observer-patch.py
 	python3 tools/check-project-headers.py
+	python3 tools/update-chromium-names.py --check
 	python3 tools/check-live-acceptance-test.py
 	python3 tools/check-twin-runs-test.py
 	python3 tools/check-first-real-recording.py

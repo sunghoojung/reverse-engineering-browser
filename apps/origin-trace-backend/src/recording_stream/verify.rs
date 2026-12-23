@@ -271,6 +271,18 @@ fn state_meaning(state: &str) -> &'static str {
     }
 }
 
+/// Which stream folders the manifest does not list. A process can prepare many,
+/// so their numbers are given once, in the recording's `unlisted_streams`.
+pub fn not_in_the_manifest(unlisted: &[u64]) -> String {
+    match unlisted {
+        [one] => format!("stream folder {one} is not in the manifest"),
+        many => format!(
+            "{} stream folders are not in the manifest: see recording.unlisted_streams",
+            many.len()
+        ),
+    }
+}
+
 /// What the recording as a whole has to say about every one of its streams
 /// (condition 1 of "Complete"): the manifest is closed and lists no reason it
 /// is incomplete and no stream folder it does not know.
@@ -322,27 +334,22 @@ pub fn check_container(
     // Reasons only ever get added, so one is a failure whether or not the
     // manifest is closed. A folder the manifest lacks may be a stream the
     // recorder has not listed yet, which only a closed manifest settles.
-    let one = if !manifest.incomplete.is_empty() {
+    let one = if let Some((first, more)) = manifest.incomplete.split_first() {
+        // Every stream of the recording says this, so it names one reason and
+        // where the others are.
+        let more = match more.len() {
+            0 => String::new(),
+            n => format!(" (and {n} more in recording.incomplete)"),
+        };
         Condition::fail(
             1,
-            format!(
-                "the recording says it is incomplete: {}",
-                manifest.incomplete.join("; ")
-            ),
+            format!("the recording says it is incomplete: {first}{more}"),
             Some((entry.words, 0)),
         )
     } else if !recording.unlisted.is_empty() && manifest.closed {
         Condition::fail(
             1,
-            format!(
-                "stream folder {} is not in the manifest",
-                recording
-                    .unlisted
-                    .iter()
-                    .map(u64::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
+            not_in_the_manifest(recording.unlisted),
             Some((entry.words, 0)),
         )
     } else {

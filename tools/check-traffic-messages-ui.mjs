@@ -24,7 +24,7 @@ window.HTMLElement.prototype.focus = function focus() { focused = this; };
 Object.defineProperty(document, 'activeElement', {get: () => focused ?? document.body, configurable: true});
 const context = createContext({window, document, URL, URLSearchParams, TextDecoder, TextEncoder, Uint8Array, console, AbortController, Response, Date,
   setTimeout, clearTimeout, requestAnimationFrame: callback => setTimeout(callback, 0), cancelAnimationFrame: clearTimeout, navigator: {clipboard: {writeText: async () => {}}}});
-for (const file of ['count_text.js', 'source_syntax.js', 'source_syntax_mapping.js', 'source_syntax_pretty.js', 'source_syntax_tokens.js', 'source_syntax_highlight.js',
+for (const file of ['count_text.js', 'evidence_models_chromium.js', 'source_syntax.js', 'source_syntax_mapping.js', 'source_syntax_pretty.js', 'source_syntax_tokens.js', 'source_syntax_highlight.js',
   'source_format.js', 'code_view.js', 'source_facts.js', 'traffic_view.js', 'traffic_view_rows.js', 'traffic_body_view.js', 'traffic_messages.js',
   'traffic_message_list.js']) {
   runInContext(await readFile(new URL(file, ui), 'utf8'), context, {filename: file});

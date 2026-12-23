@@ -3,6 +3,7 @@
 //! UTF-8 in which a surrogate that stands alone is written as its three-byte
 //! form. A pair of surrogates is one four-byte sequence, never two three-byte
 //! ones, so a writer that mixed the two forms up is found here.
+use sha2::{Digest, Sha256};
 
 /// A decoder that takes the bytes of a blob in any pieces.
 #[derive(Clone, Copy, Debug, Default)]
@@ -79,6 +80,42 @@ impl Utf16Count {
     }
 }
 
+/// The digest V8 gives a script: that of its UTF-16 units, the lower byte first.
+/// The bytes are a `source_text` blob, which [`Utf16Count`] has checked.
+pub fn utf16_sha256(text: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    let mut units = Vec::with_capacity(1 << 16);
+    let mut at = 0;
+    while at < text.len() {
+        let next = |i: usize| u32::from(text.get(at + i).copied().unwrap_or(0) & 0x3f);
+        let lead = u32::from(text[at]);
+        let (len, cp) = match lead {
+            0x00..=0x7f => (1, lead),
+            0x80..=0xdf => (2, (lead & 0x1f) << 6 | next(1)),
+            0xe0..=0xef => (3, (lead & 0x0f) << 12 | next(1) << 6 | next(2)),
+            _ => (
+                4,
+                (lead & 0x07) << 18 | next(1) << 12 | next(2) << 6 | next(3),
+            ),
+        };
+        at += len;
+        // A surrogate that stands alone is its own unit.
+        match cp.checked_sub(0x1_0000) {
+            None => units.extend_from_slice(&(cp as u16).to_le_bytes()),
+            Some(pair) => {
+                units.extend_from_slice(&(0xd800 | (pair >> 10) as u16).to_le_bytes());
+                units.extend_from_slice(&(0xdc00 | (pair & 0x3ff) as u16).to_le_bytes());
+            }
+        }
+        if units.len() >= 1 << 16 {
+            hasher.update(&units);
+            units.clear();
+        }
+    }
+    hasher.update(&units);
+    format!("{:x}", hasher.finalize())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +137,21 @@ mod tests {
         assert_eq!(count(&[0xed, 0xb0, 0x80]), Ok(1));
         // A low surrogate and then a high one is two lone units.
         assert_eq!(count(&[0xed, 0xb0, 0x80, 0xed, 0xa0, 0x80]), Ok(2));
+    }
+
+    /// V8 digests the units, whatever form the stream keeps them in.
+    #[test]
+    fn digests_the_units_of_a_text() {
+        let digest = |units: &[u16]| {
+            let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+            format!("{:x}", Sha256::digest(bytes))
+        };
+        for text in ["", "abc", "é€ 😀 \u{10ffff}", &"é😀x".repeat(30_000)] {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            assert_eq!(utf16_sha256(text.as_bytes()), digest(&units));
+        }
+        let lone = [b"a".as_slice(), &[0xed, 0xa0, 0xbd], b"b"].concat();
+        assert_eq!(utf16_sha256(&lone), digest(&[0x61, 0xd83d, 0x62]));
     }
 
     #[test]

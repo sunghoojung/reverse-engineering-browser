@@ -429,6 +429,8 @@
           .then(response => response.ok ? response.json() : null)
           .then(summary => {
             if (!Array.isArray(summary?.checks)) throw new Error('No session summary');
+            // The Cookies tab names Chromium's numbers itself and says when they may be named wrongly.
+            state.chromiumNamesDiffer = summary.checks.some(check => check?.code === 'chromium_names_of_another_version');
             const next = {counts: {}, marker, stale: false,
               bounded: summary.events?.scope !== 'store'};
             for (const entry of TRAFFIC_NOT_KEPT) {

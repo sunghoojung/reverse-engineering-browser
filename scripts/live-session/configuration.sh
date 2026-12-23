@@ -8,9 +8,9 @@
 # The effective capture configuration, stored in the session folder before the
 # broker starts so a stored session can say which captures were switched off on
 # purpose (protocol/capture-completeness-v1.md). It holds booleans, numbers,
-# the browser's reported support states and digests of the two input files,
-# never a path, a socket, a token or a secret, and is written whole or not at
-# all.
+# the browser's version and reported support states and digests of the two input
+# files, never a path, a socket, a token or a secret, and is written whole or
+# not at all.
 
 capture_configuration_path="${session_directory}/capture-configuration-v1.json"
 
@@ -77,6 +77,9 @@ capture_configuration_temporary="${capture_configuration_path}.tmp.$$"
 {
   printf '{\n'
   printf '  "schema": "reb-capture-configuration-v1",\n'
+  # Which Chromium numbered the enum values this session records, so a reader
+  # can tell when its names are of another one.
+  printf '  "browser_version": %s,\n' "$(configuration_word "$(brave_version "${brave_binary}" || true)")"
   printf '  "complete_recording": %s,\n' "$(configuration_flag "${configuration_complete_recording}")"
   printf '  "light_recording": %s,\n' "$(configuration_flag "${light_recording:-0}")"
   printf '  "artifact_receiver": true,\n'

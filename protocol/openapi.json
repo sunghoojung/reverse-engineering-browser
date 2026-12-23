@@ -180,7 +180,8 @@
         "export_requests_har",
         "get_browser_screenshot",
         "get_recording_function_source",
-        "get_websocket_message"
+        "get_websocket_message",
+        "get_recording_values"
       ],
       "description": "Operations whose purpose is captured content (source, bytecode, disassembly, request and response bodies and WebSocket messages) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted. Larger content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit (view=text for the text alone), and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, and a compare_float32 source of type artifact returns its bytes as numbers, so without --allow-content each is refused before any request. compare_float32 on words or bytes the caller sends works at every level. A parameter marked x-reb-content searches captured content, such as q of get_websocket_messages, and is refused in the same way."
     },
@@ -304,22 +305,22 @@
       },
       "fields": {
         "list_recording_streams": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_functions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_steps": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_site_executions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_dispatchers": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "get_recording_function_source": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
         },
         "start_live_session": {
           "wasm_dispatch": "Sample Wasm br_table dispatch, at most 1,024 full records a second in each renderer. The wasm_samples and filter options pace it.",
@@ -612,7 +613,7 @@
       "get": {
         "operationId": "get_session_completeness",
         "summary": "Say whether the stored session holds everything its capture produced",
-        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished + excluded must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Numbers the browser left out by a session rule (excluded_events) are a named exclusion when the session holds an exclusion record for that process and unproven when it does not. Overlapping or missing spans and stored events outside every span are causes, and so is a stream whose last span says it was reconfigured and went on with no later record that closes it, or an end record that did not take the number after its last one. The receiver's stop record is checked against the store: the manifest's length and entries against what the receiver accepted, and every blob the manifest names must be there with the size it names (a short or missing manifest or a missing blob is a loss, an unreadable or damaged manifest is unproven, and so is one with a line no reader takes for an artifact record or an artifact id listed twice, since no artifact can then be read by its id). The blobs' contents are read back only on request: verify=contents hashes every blob and compares it with its name and the manifest's digest, and every chunk file of a recording with the recording manifest's, and until that has been done an answer that would read complete or complete_with_named_exclusions carries the qualifier \"stored files present, contents not checked\". A read that runs out of time reports how far it got and the next request carries on from there. The broker's records read must equal the records it accepted, refused, rejected or expired, and its stop record must be for the session the store holds. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete, unless capture was stopped on purpose while the browser kept running (stop capture, or the session's deadline) and the stream starts at sequence number 1 with no hole: that is a named exclusion (browser_running_at_stop, and streams_open_at_stop with the highest number it is whole up to), while a stream with a hole or a later start stays unproven. A capture the browser was asked for but does not report supporting is a named exclusion when it says it lacks it (captures_unsupported) and unproven when the configuration does not confirm it (capture_support_unconfirmed). A session recorded before these records existed is unproven with causes that say so, not an error. Events must agree with the stores: every artifact id an event names must be in the manifest or be explained (artifact_ids_unaccounted), the store's lines must equal the broker's count of lines it wrote (store_lines_missing), a record identity that appears twice is never complete (duplicate_event_identity), and while the event index is behind nothing computed from the events is reported (index_behind). A capture configuration is read whole: a missing or mistyped key is configuration_unreadable, never an empty list of limits. A session whose configuration says complete_recording is judged by its recording as well, from the verification report the launcher stores beside the recording folder (recording-verification.json, written by reb-recording-verify): a report that says the recording is complete adds no cause, only a qualifier (the verifier does not run the decoder); a report that says it is not complete, a recording that holds no stream, or a recording gap event of the browser (recording_rings_unavailable, recording_ring_limit_reached, recording_process_without_probe) is one loss, recording_incomplete, that lists the report's reasons and counts and the events together; a report that is missing (recording_report_missing), unreadable (recording_report_unreadable), of another session (recording_of_another_session) or not the report of the recording on disk (recording_report_stale) leaves the session unproven; while the session or its recorder runs the recording is not judged yet (recording_not_judged_yet), never a loss; the browser's own pages, which get no ring, are a named exclusion (recording_renderers_excluded); the report says what the recording was when the session ended, so the files are compared with the recording manifest in every answer, and one that is gone (recording_files_missing) or is not what the manifest lists (recording_files_damaged) is a loss named by its path, whatever the report says; and a recording folder or report beside a configuration that says there was none is configuration_contradicts_store. An event store that is gone while the broker's stop record says it was written is a loss (store_missing). origin-trace.jsonl and request-signals.jsonl hold no evidence of their own, so one that is gone or not what the broker wrote (derived_store_missing, derived_store_damaged) leaves the session unproven: without it traces and signal profiles read as if there were none. A named gap says in unit what its count counts: records, or for Wasm sampling the windows. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
+        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished + excluded must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Numbers the browser left out by a session rule (excluded_events) are a named exclusion when the session holds an exclusion record for that process and unproven when it does not. Overlapping or missing spans and stored events outside every span are causes, and so is a stream whose last span says it was reconfigured and went on with no later record that closes it, or an end record that did not take the number after its last one. The receiver's stop record is checked against the store: the manifest's length and entries against what the receiver accepted, and every blob the manifest names must be there with the size it names (a short or missing manifest or a missing blob is a loss, an unreadable or damaged manifest is unproven, and so is one with a line no reader takes for an artifact record or an artifact id listed twice, since no artifact can then be read by its id). The blobs' contents are read back only on request: verify=contents hashes every blob and compares it with its name and the manifest's digest, and every chunk file of a recording with the recording manifest's, and until that has been done an answer that would read complete or complete_with_named_exclusions carries the qualifier \"stored files present, contents not checked\". A read that runs out of time reports how far it got and the next request carries on from there. The broker's records read must equal the records it accepted, refused, rejected or expired, and its stop record must be for the session the store holds. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete, unless capture was stopped on purpose while the browser kept running (stop capture, or the session's deadline) and the stream starts at sequence number 1 with no hole: that is a named exclusion (browser_running_at_stop, and streams_open_at_stop with the highest number it is whole up to), while a stream with a hole or a later start stays unproven. A capture the browser was asked for but does not report supporting is a named exclusion when it says it lacks it (captures_unsupported) and unproven when the configuration does not confirm it (capture_support_unconfirmed). A session recorded before these records existed is unproven with causes that say so, not an error. Events must agree with the stores: every artifact id an event names must be in the manifest or be explained (artifact_ids_unaccounted), every script text a compile record says was sent must be a stored source (script_text_missing, or script_text_unchecked when it was not looked up), the store's lines must equal the broker's count of lines it wrote (store_lines_missing), a record identity that appears twice is never complete (duplicate_event_identity), and while the event index is behind nothing computed from the events is reported (index_behind). A capture configuration is read whole: a missing or mistyped key is configuration_unreadable, never an empty list of limits. A session whose configuration says complete_recording is judged by its recording as well, from the verification report the launcher stores beside the recording folder (recording-verification.json, written by reb-recording-verify): a report that says the recording is complete adds no cause, only a qualifier (the verifier does not run the decoder); a report that says it is not complete, a recording that holds no stream, or a recording gap event of the browser (recording_rings_unavailable, recording_ring_limit_reached, recording_process_without_probe) is one loss, recording_incomplete, that lists the report's reasons and counts and the events together; a report that is missing (recording_report_missing), unreadable (recording_report_unreadable), of another session (recording_of_another_session) or not the report of the recording on disk (recording_report_stale) leaves the session unproven; while the session or its recorder runs the recording is not judged yet (recording_not_judged_yet), never a loss; the browser's own pages, which get no ring, are a named exclusion (recording_renderers_excluded); the report says what the recording was when the session ended, so the files are compared with the recording manifest in every answer, and one that is gone (recording_files_missing) or is not what the manifest lists (recording_files_damaged) is a loss named by its path, whatever the report says; and a recording folder or report beside a configuration that says there was none is configuration_contradicts_store. An event store that is gone while the broker's stop record says it was written is a loss (store_missing). origin-trace.jsonl and request-signals.jsonl hold no evidence of their own, so one that is gone or not what the broker wrote (derived_store_missing, derived_store_damaged) leaves the session unproven: without it traces and signal profiles read as if there were none. A named gap says in unit what its count counts: records, or for Wasm sampling the windows. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
         "tags": [
           "health"
         ],
@@ -4743,7 +4744,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4915,7 +4916,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -5150,7 +5151,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -5359,7 +5360,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -5611,7 +5612,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -5807,7 +5808,7 @@
             "name": "replay",
             "in": "query",
             "required": false,
-            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -5921,6 +5922,193 @@
             {
               "path": "apps/origin-trace-backend/src/recording_stream/source_read.rs",
               "symbol": "source_page"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/values": {
+      "get": {
+        "operationId": "get_recording_values",
+        "summary": "Read the values a replay of a recording read at the places it was asked for",
+        "description": "Captured content: what a replay read of the page's state at each pause at a place its recipe names (--values of tools/replay-recording.py). sites lists the places in the order of the recipe: names says what each value of a row is, offset where the replay stopped for it, states how often. Each row is one pause: its site, its number among all that the replay read (state), the values, and the step of the replay's stream that was about to run then, as get_recording_steps with the same replay counts it, with its word and bits. Numbers, texts, true, false, null and arrays of the page stand as in JSON. Every object is a description of something else, and its is says of what: undefined, NaN, an object with properties, a Map with entries, a name that is not there (absent) and others, listed in docs/product/replay-tool-v1.md, \"The lines\". agreed is false for a row behind the first difference between the replay and the recording. Rows are in the order of the run. A page ends at limit rows, at 1 MiB or when budget_ms is used up; next_cursor is null at the end, and a page read for one site can be empty and still go on. cut says why the replay wrote no more rows, when some are missing. step is null for a row the index of the replay does not cover yet, and for one whose place no step was found at: rows_without_step counts them. A place that follows its dispatcher (follow) has no rows here, only its number of states. Values that an earlier replay-recording.py wrote in another form are refused with 409: play the recording again. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Only the rows of this place, by its number in sites. Default: every place.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "from_word",
+            "in": "query",
+            "required": false,
+            "description": "Start at the first row at or after this word of the replay's stream. Not with cursor.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "next_cursor of the page before.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows wanted, 1 to 1000 (default 100).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          },
+          {
+            "name": "budget_ms",
+            "in": "query",
+            "required": false,
+            "description": "How long the read may look for rows, and then for their steps, 1 to 10000 milliseconds (default 2000). A page the budget cut short goes on at next_cursor.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 2000
+            }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay that read the values: a number from replays in list_recording_streams. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingValues"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording or no such stream or replay, or the replay was not asked to read values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream or a file of the replay cannot be read: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-mcp-page": {
+          "parameters": ["limit"],
+          "next": [{"cursor": {"cursor": "/next_cursor"}}]
+        },
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/replay_values.rs",
+              "symbol": "Values::page"
             }
           ]
         },
@@ -18893,6 +19081,11 @@
           }
         }
       },
+      "ChromiumNamesNote": {
+        "type": "string",
+        "x-reb-content": false,
+        "description": "Present only when the session's browser is built on another major version of Chromium than the names in this answer (capture-configuration-v1.json, browser_version). Chromium renumbers these lists between versions, so a name can be wrong. Absent for a session whose browser version is not known."
+      },
       "RequestHeaders": {
         "type": "object",
         "additionalProperties": false,
@@ -18906,6 +19099,9 @@
           "credential_values"
         ],
         "properties": {
+          "chromium_names_note": {
+            "$ref": "#/components/schemas/ChromiumNamesNote"
+          },
           "credential_values": {
             "enum": [
               "withheld",
@@ -19148,6 +19344,9 @@
           "credential_values"
         ],
         "properties": {
+          "chromium_names_note": {
+            "$ref": "#/components/schemas/ChromiumNamesNote"
+          },
           "credential_values": {
             "enum": [
               "withheld",
@@ -19523,6 +19722,9 @@
           "credential_values"
         ],
         "properties": {
+          "chromium_names_note": {
+            "$ref": "#/components/schemas/ChromiumNamesNote"
+          },
           "credential_values": {
             "enum": [
               "withheld",
@@ -26867,6 +27069,15 @@
             ],
             "description": "Live capture lifecycle, from the kernel lock the native event broker holds on its event store for its whole life. not_live: idle or demo backend. running: the broker is running. stop_requested: stop was delivered and the broker has not exited yet. stopped: the broker exited after this backend asked it to stop. ended: the broker exited through its own shutdown (session expiry, browser disconnect, or a failure in its log). lost: the broker is gone and left its socket behind, so it was killed or crashed. Exits are final for a backend."
           },
+          "browser_state": {
+            "description": "The capture browser of a live backend: starting until it first holds its profile, when it cannot be driven yet, then running, and closed once it was closed. Null for a backend that was not started with one.",
+            "enum": [
+              "starting",
+              "running",
+              "closed",
+              null
+            ]
+          },
           "api_calls": {
             "type": "object",
             "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts. A body that is still being sent never holds a reader slot; while it holds one of the export places it is counted in streaming.",
@@ -32967,7 +33178,7 @@
             ]
           },
           "agreed_to_word": {
-            "description": "The word of that stream up to which the replay agreed with it. What a replay that left or was refused ran after it is its own.",
+            "description": "The word of that stream, not of the replay, up to which the replay agreed with it. What a replay that left or was refused ran after it is its own: proven_to_step says from which step on.",
             "anyOf": [
               {
                 "type": "integer",
@@ -32977,6 +33188,23 @@
                 "type": "null"
               }
             ]
+          },
+          "proven_to_step": {
+            "description": "Only in an answer read from a replay that left the recording or could not go on: its steps below this number are proven to be what the page did, and none from it on. Counted in the replay, as every step of the answer is. null while the index of the replay does not reach the place, and absent when the place is not known: then no step is proven.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proven_to_word": {
+            "description": "The word of the replay's own stream where that is. Of a light recording only what crossed between the page and the browser was compared, so there it is the end of the crossing before the steps that led to the one that did not agree.",
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -32991,6 +33219,11 @@
         "properties": {
           "replay": {
             "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "replays": {
             "type": "array",
@@ -33215,7 +33448,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -33392,7 +33625,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -33419,6 +33652,11 @@
         "properties": {
           "replay": {
             "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "schema": {
             "const": "recording-steps-v1"
@@ -33714,7 +33952,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           }
         }
       },
@@ -33950,7 +34188,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -34166,7 +34404,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "returned": {
             "type": "integer",
@@ -34264,6 +34502,235 @@
           }
         }
       },
+      "RecordingValues": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "sites",
+          "total_rows",
+          "rows",
+          "rows_without_step",
+          "cut",
+          "next_cursor",
+          "index",
+          "replay"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present while the index of the replay does not cover its whole stream: how much is indexed. Also present when the replay left the recording or could not go on: which of its steps are proven."
+          },
+          "schema": {
+            "const": "recording-values-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sites": {
+            "type": "array",
+            "description": "The places the recipe names, in the order the rows number them.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "site",
+                "language",
+                "sha256",
+                "names",
+                "follow",
+                "found",
+                "copies",
+                "asked",
+                "offset",
+                "states",
+                "left_out",
+                "problem"
+              ],
+              "properties": {
+                "site": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "language": {
+                  "enum": [
+                    "javascript",
+                    "wasm"
+                  ]
+                },
+                "sha256": {
+                  "type": "string",
+                  "x-reb-content": false,
+                  "description": "The digest of the script's UTF-16 units, or of the Wasm module."
+                },
+                "names": {
+                  "type": "array",
+                  "description": "What each value of a row is, in their order: a text, or an object as in values for one that is no text in JSON.",
+                  "items": {
+                    "x-reb-content": true
+                  }
+                },
+                "follow": {
+                  "type": "boolean",
+                  "description": "The place follows its dispatcher: its states are in states.bin and have no rows here."
+                },
+                "found": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "False when the replay ran no such script or module, or V8 could not pause there: problem says why. This and the numbers below are null when the replay was stopped before it said."
+                },
+                "copies": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "How often the page compiled the script or the module. Every copy is read."
+                },
+                "asked": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "The place the recipe names: UTF-16 units into the script, or bytes into the module."
+                },
+                "offset": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Where the replay paused for it, the last place at or before asked where V8 can."
+                },
+                "states": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "How often it paused there."
+                },
+                "left_out": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "How many values were left out of its states: a row says so where they would stand."
+                },
+                "problem": {
+                  "x-reb-content": true,
+                  "description": "What went wrong at this place, empty when nothing did."
+                }
+              }
+            }
+          },
+          "total_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "How many rows there are, of every place together. Null when the replay did not say."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "site",
+                "state",
+                "step",
+                "word",
+                "bits",
+                "agreed",
+                "values"
+              ],
+              "properties": {
+                "site": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "state": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The number of this state among all that the replay read, from 0. Places that follow count too and have no row."
+                },
+                "step": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "The step of the replay's stream that was about to run. Null when the index does not cover it yet or no step was found there."
+                },
+                "word": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "How many words of its stream the replay had written, and in bits how many decisions of the word that was open."
+                },
+                "bits": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "agreed": {
+                  "type": "boolean",
+                  "description": "Whether all that the replay and the recording wrote before this row is the same. Only a replay that matched proves the values: an input that differs shows at the next decision, call or input it changes."
+                },
+                "values": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "description": "One for each of names, as JSON. Null for a row above 16 MiB, whose size values_bytes says.",
+                  "items": {
+                    "x-reb-content": true
+                  }
+                },
+                "values_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "rows_without_step": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The rows of this page whose step is null."
+          },
+          "cut": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-reb-content": false,
+            "description": "Why the replay wrote no more rows, when some are missing: they would have been larger than 1 GiB, the disk was nearly full, or it was stopped. tools/replay_values.py prints them all."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
       "RecordingFunctionSource": {
         "type": "object",
         "additionalProperties": false,
@@ -34282,7 +34749,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "schema": {
             "const": "recording-function-source-v1"
@@ -57269,7 +57736,12 @@
                     "js_dispatch_workers_unknown",
                     "connections_not_recorded",
                     "connections_counted_only",
-                    "websocket_messages_lost"
+                    "websocket_messages_lost",
+                    "js_dispatch_sites_quiet",
+                    "js_dispatch_sites_compile_not_recorded",
+                    "js_dispatch_sites_unreadable",
+                    "artifact_answers_missing",
+                    "chromium_names_of_another_version"
                   ]
                 },
                 "severity": {

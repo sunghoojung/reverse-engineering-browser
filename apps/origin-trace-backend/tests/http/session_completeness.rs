@@ -136,8 +136,8 @@ pub(crate) struct Session {
     events: Vec<Value>,
     /// The broker's record; its byte count is the store's unless it is set.
     broker: Option<Value>,
-    receiver: Value,
-    configuration: Value,
+    pub(crate) receiver: Value,
+    pub(crate) configuration: Value,
 }
 
 impl Session {

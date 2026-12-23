@@ -405,7 +405,7 @@ pub(crate) fn plant(server: &Server) {
     );
 
     super::sockets::plant(&mut capture);
-    super::recording::write(&root.join("recording"), &module(1));
+    super::recording::write(root, &module(1));
     sidecars(root);
     let lines = |records: &[Value]| {
         records

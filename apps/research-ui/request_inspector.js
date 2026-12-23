@@ -36,9 +36,8 @@
       function requestContentView(record, kind, after = '0') {
         if (location.protocol === 'file:') return {status: 'unavailable'};
         // The receiver's refusal joins the creator record exactly, as its parent.
-        const refusal = state.events.find(event => event.type === 'artifact_capture_failed' &&
-          event.artifact_id === record.artifactId && event.parent_event_id === record.sequenceNumber &&
-          event.session_id === record.sessionId && event.process_id === record.processId);
+        const refusal = state.events.find(event => trafficArtifactRefused(event, record) &&
+          event.parent_event_id === record.sequenceNumber && event.process_id === record.processId);
         if (refusal) return {status: 'refused', reason: decodePayload(refusal)};
         let artifact = requestContentArtifact(record, kind);
         if (!artifact) {

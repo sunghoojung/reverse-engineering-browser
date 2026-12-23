@@ -276,16 +276,12 @@ if [[ "${light_recording:-0}" == 1 ]]; then
     REB_LIGHT_RECORDING=1 REB_LIGHT_RECORDING=0
 fi
 
-# Print the one file that holds the V8 flag table Brave will load.
+# Print the framework Brave will load.
 # chrome/app/chrome_exe_main_mac.cc dlopens a path compiled into the executable,
 # ../Frameworks/<product> Framework.framework/Versions/<version>/<product> Framework,
 # relative to the executable. Versions/Current can point at another version, so
 # that literal is read from the small executable itself.
-# In a component build that framework re-exports @rpath/libchrome_dll.dylib
-# (chrome/BUILD.gn) or links @rpath/libv8.dylib, both resolved from the output
-# directory beside the app, and V8 is libv8.dylib there. Load commands sit at
-# the start of the Mach-O, so the first MiB decides which kind of build this is.
-locate_brave_v8_image() {
+locate_brave_framework() {
   local executable="$1"
   local bundle="${executable%/Contents/MacOS/*}"
   local loader_path
@@ -303,6 +299,30 @@ locate_brave_v8_image() {
   if [[ ! -f "${framework}" ]]; then
     return 1
   fi
+  printf '%s\n' "${framework}"
+}
+
+# Print the version of Brave at $1, which begins with Chromium's major version
+# (157.1.99.57 is Brave 1.99.57 on Chromium 157). It is the framework's folder.
+brave_version() {
+  local version
+  version="$(locate_brave_framework "$1")" || return 1
+  version="${version%/*}"
+  version="${version##*/}"
+  [[ "${version}" =~ ^[0-9]+(\.[0-9]+){1,3}$ ]] || return 1
+  printf '%s\n' "${version}"
+}
+
+# Print the one file that holds the V8 flag table Brave will load.
+# In a component build that framework re-exports @rpath/libchrome_dll.dylib
+# (chrome/BUILD.gn) or links @rpath/libv8.dylib, both resolved from the output
+# directory beside the app, and V8 is libv8.dylib there. Load commands sit at
+# the start of the Mach-O, so the first MiB decides which kind of build this is.
+locate_brave_v8_image() {
+  local executable="$1"
+  local bundle="${executable%/Contents/MacOS/*}"
+  local framework
+  framework="$(locate_brave_framework "${executable}")" || return 1
   # Keep -c: with -q, grep exits at the first match, head dies of SIGPIPE,
   # and pipefail would report a component build as a release build.
   if head -c 1048576 "${framework}" |
@@ -325,20 +345,8 @@ locate_brave_v8_image() {
 locate_brave_browser_image() {
   local executable="$1"
   local bundle="${executable%/Contents/MacOS/*}"
-  local loader_path
   local framework
-  if [[ "${bundle}" != *.app || "${executable}" != "${bundle}/Contents/MacOS/${executable##*/}" ]]; then
-    return 1
-  fi
-  if ! loader_path="$(LC_ALL=C grep -a -o -e \
-       '\.\./Frameworks/[^[:cntrl:]/]* Framework\.framework/Versions/[^[:cntrl:]/]*/[^[:cntrl:]/]* Framework' \
-       "${executable}" | LC_ALL=C sort -u)" || [[ "${loader_path}" == *$'\n'* ]]; then
-    return 1
-  fi
-  framework="${bundle}/Contents/${loader_path#../}"
-  if [[ ! -f "${framework}" ]]; then
-    return 1
-  fi
+  framework="$(locate_brave_framework "${executable}")" || return 1
   if head -c 1048576 "${framework}" | LC_ALL=C grep -a -c -F -e '@rpath/libchrome_dll.dylib' >/dev/null; then
     if [[ ! -f "${bundle%/*}/libchrome_dll.dylib" ]]; then
       return 1

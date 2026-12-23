@@ -75,7 +75,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 186] = [
+const UI_ASSETS: [&str; 187] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -152,6 +152,7 @@ const UI_ASSETS: [&str; 186] = [
     "evidence_chips.css",
     "app_state.js",
     "evidence_models.js",
+    "evidence_models_chromium.js",
     "evidence_models_vm_records.js",
     "evidence_models_request_records.js",
     "evidence_models_sockets.js",
@@ -576,7 +577,7 @@ impl App {
         let mut value = match path {
             "/api/health" => {
                 let capture = self.capture_view();
-                json!({"status":"ok","instance_id":self.instance_id,"store":self.options.store,"store_exists":self.options.store.exists(),"trace_store":self.options.trace_store,"trace_store_exists":self.options.trace_store.exists(),"signal_store":self.options.signal_store,"signal_store_exists":self.options.signal_store.exists(),"artifact_store":self.options.artifacts,"artifact_store_exists":self.options.artifacts.exists(),"artifact_receiver_configured":self.options.artifact_socket.is_some(),"artifact_receiver_connected":self.receiver_connected().await,"api_collection_store":self.collection.path,"api_collection_store_exists":self.collection.path.exists(),"local_analyst_store":self.workspace.path,"local_analyst_store_exists":self.workspace.path.exists(),"local_analyst_runner_available":self.analyst.state()["available"],"decoder_available":self.decoder.state()["available"],"broker_connected":capture.source_connected(),"capture_mode":capture.mode.as_str(),"capture_state":capture.state.as_str(),"debugger_state":"unavailable","api_calls":self.api_calls.document(self.io.available_permits(), self.exports.available_permits())})
+                json!({"status":"ok","instance_id":self.instance_id,"store":self.options.store,"store_exists":self.options.store.exists(),"trace_store":self.options.trace_store,"trace_store_exists":self.options.trace_store.exists(),"signal_store":self.options.signal_store,"signal_store_exists":self.options.signal_store.exists(),"artifact_store":self.options.artifacts,"artifact_store_exists":self.options.artifacts.exists(),"artifact_receiver_configured":self.options.artifact_socket.is_some(),"artifact_receiver_connected":self.receiver_connected().await,"api_collection_store":self.collection.path,"api_collection_store_exists":self.collection.path.exists(),"local_analyst_store":self.workspace.path,"local_analyst_store_exists":self.workspace.path.exists(),"local_analyst_runner_available":self.analyst.state()["available"],"decoder_available":self.decoder.state()["available"],"broker_connected":capture.source_connected(),"capture_mode":capture.mode.as_str(),"capture_state":capture.state.as_str(),"browser_state":self.live_browser.state(),"debugger_state":"unavailable","api_calls":self.api_calls.document(self.io.available_permits(), self.exports.available_permits())})
             }
             "/api/session/context" => return self.session_context_route(q, headers).await,
             "/api/browser/tabs" => {
@@ -641,6 +642,7 @@ impl App {
             "/api/recording/site" => self.recording_site_route(q).await?,
             "/api/recording/dispatchers" => self.recording_dispatchers_route(q).await?,
             "/api/recording/source" => self.recording_source_route(q).await?,
+            "/api/recording/values" => self.recording_values_route(q).await?,
             "/api/recording/locate" => self.recording_locate_route(q).await?,
             "/api/requests/har" => {
                 let credentials = q.credentials()?;
@@ -692,7 +694,7 @@ impl App {
             _ => return self.ui_asset_route(path).await,
         };
         if let Some(replay) = replay {
-            value["replay"] = replay;
+            self.mark_replay(&mut value, replay).await?;
         }
         Ok(axum::Json(value).into_response())
     }

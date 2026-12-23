@@ -6,7 +6,7 @@
 //! summarized from a few rows. It is counts, identifiers and origin labels
 //! only; it never includes payloads, source or bodies.
 use crate::{
-    artifact_lookup,
+    artifact_lookup, chromium_names,
     config::JsDispatchWorkers,
     count_text::plural,
     error::Result,
@@ -46,7 +46,7 @@ use meanings::{
 };
 pub(crate) use meanings::{counts_windows, excluded_by_filter};
 use refusals::Refusals;
-pub(crate) use refusals::{kept_body, names_disk_reserve};
+pub(crate) use refusals::{kept_body, names_disk_reserve, names_no_answer};
 use script_sources::ScriptSources;
 use stored::Stored;
 
@@ -209,8 +209,8 @@ pub fn build(
         match indexes.summary_index(deadline)? {
             Some(index) => {
                 let stored = Stored::read(index.connection, &index.position)?;
-                let (scripts, script_checks) =
-                    script_sources::document(index.connection, artifacts, deadline)?;
+                let texts = script_sources::join(index.connection, artifacts, deadline)?;
+                let (scripts, script_checks) = script_sources::document(index.connection, &texts)?;
                 let dispatch =
                     dispatch_sites::document(index.connection, &store, artifacts, deadline)?;
                 let ends = event_index::ends(index.connection)?;
@@ -219,6 +219,7 @@ pub fn build(
                     &index.position,
                     index.stopped.as_ref().map(|error| error.message.as_str()),
                     &files,
+                    texts.texts(),
                 )?;
                 (
                     index.position,
@@ -304,6 +305,15 @@ pub fn build(
             "The artifact receiver is not connected; new scripts and Wasm modules are not being stored.",
         ));
     }
+    if let Some(note) = chromium_names::of_another_version(&files.configuration) {
+        checks.push(check(
+            "chromium_names_of_another_version",
+            "warning",
+            format!(
+                "{note} They name cookie reasons, priorities and schemes, referrer policies, resource types, CSP directives and network errors."
+            ),
+        ));
+    }
     // Without its file the store reads as empty, which its own check explains.
     let missing_files = completeness::file_checks(&verdict);
     let store_gone = missing_files
@@ -333,11 +343,25 @@ pub fn build(
     }
     // The most frequent reasons each have a check, in name order; the rest
     // share one, which says how many reasons it holds.
-    let mut failures = stored
-        .failures
-        .iter()
-        .take(REFUSAL_REASONS)
-        .collect::<Vec<_>>();
+    let (reasons, unanswered) = completeness::failures(
+        &stored,
+        names.as_ref().map(|(names, _)| names),
+        &files,
+        state.broker_connected,
+    );
+    if unanswered > 0 {
+        let mut item = check(
+            "artifact_answers_missing",
+            "warning",
+            format!(
+                "The artifact receiver had not answered {} when the capture ended. The list of stored artifacts says whether those bytes are stored, once it is read to its end and the receiver has stopped.",
+                plural(unanswered, "transfer", "transfers")
+            ),
+        );
+        item["count"] = json!(unanswered.to_string());
+        checks.push(item);
+    }
+    let mut failures = reasons.iter().take(REFUSAL_REASONS).collect::<Vec<_>>();
     failures.sort_by(|a, b| a.0.cmp(&b.0));
     for (reason, count) in failures {
         let (severity, message) = match (exclusion_meaning(reason), failure_meaning(reason)) {
@@ -368,7 +392,7 @@ pub fn build(
         item["count"] = json!(count.to_string());
         checks.push(item);
     }
-    let rest = &stored.failures[stored.failures.len().min(REFUSAL_REASONS)..];
+    let rest = &reasons[reasons.len().min(REFUSAL_REASONS)..];
     if !rest.is_empty() {
         let count = rest
             .iter()

@@ -47,17 +47,30 @@ extension LocalContentHandler {
     return artifacts
   }
 
+  /// Every kind and every capture origin the artifact receiver writes, as
+  /// ARTIFACT_KINDS and CAPTURE_ORIGINS of evidence.rs list them. One record of
+  /// a kind or an origin this file does not know refuses the whole manifest,
+  /// so check-origin-trace-package.mjs holds the two files to the same lists.
+  private static let artifactKinds: Set<String> = [
+    "javascript", "wasm", "source_map", "response_body", "canvas_data_url", "bytecode_buffer",
+    "wasm_guest_adapter", "request_body", "request_target", "request_headers",
+    "response_headers", "cookie_list", "stack", "wasm_error", "websocket_messages",
+  ]
+  private static let captureOrigins: Set<String> = [
+    "unknown", "network_response", "dynamic_javascript", "webassembly_compile",
+    "webassembly_module", "webassembly_instantiate", "canvas_to_data_url",
+    "runtime_typed_array", "runtime_allocating_script", "native_wasm_guest",
+    "network_request", "request_stack", "stack_script", "compiled_script",
+    "webassembly_streaming", "webassembly_embedder_compile", "webassembly_imported",
+    "webassembly_deserialized", "webassembly_validate", "shields_injected", "websocket",
+  ]
+
   private func isValidArtifact(_ artifact: [String: Any]) -> Bool {
     guard let protocolVersion = artifact["protocol_version"] as? NSNumber,
       CFGetTypeID(protocolVersion) != CFBooleanGetTypeID(),
       protocolVersion.stringValue == "1",
       let kind = artifact["kind"] as? String,
-      Set([
-        "javascript", "wasm", "source_map", "response_body", "canvas_data_url", "request_body",
-        "request_target",
-        "request_headers", "response_headers", "cookie_list", "stack", "wasm_error",
-        "websocket_messages",
-      ]).contains(kind),
+      Self.artifactKinds.contains(kind),
       let url = artifact["url"] as? String,
       !url.isEmpty,
       let mimeType = artifact["mime_type"] as? String,
@@ -100,49 +113,49 @@ extension LocalContentHandler {
     let networkRequest = [
       "request_body", "request_target", "request_headers", "response_headers", "cookie_list",
     ].contains(kind)
-    guard hasExecutionContext == hasCaptureOrigin,
-      hasCaptureOrigin || !(networkRequest || kind == "websocket_messages")
+    guard hasExecutionContext == hasCaptureOrigin else { return false }
+    guard hasExecutionContext else {
+      return !networkRequest
+        && !["wasm_guest_adapter", "stack", "wasm_error", "websocket_messages"].contains(kind)
+    }
+    guard let executionContextID = artifact["execution_context_id"] as? String,
+      executionContextID.range(of: #"^(?:0|[1-9][0-9]*)$"#, options: .regularExpression) != nil,
+      UInt64(executionContextID) != nil,
+      let captureOrigin = artifact["capture_origin"] as? String,
+      Self.captureOrigins.contains(captureOrigin)
     else {
       return false
     }
-    if hasExecutionContext {
-      guard let executionContextID = artifact["execution_context_id"] as? String,
-        executionContextID.range(
-          of: #"^(?:0|[1-9][0-9]*)$"#, options: .regularExpression) != nil,
-        UInt64(executionContextID) != nil,
-        let captureOrigin = artifact["capture_origin"] as? String,
-        Set([
-          "unknown", "network_response", "dynamic_javascript", "webassembly_compile",
-          "webassembly_module", "webassembly_instantiate",
-          "canvas_to_data_url", "network_request", "request_stack", "stack_script",
-          "compiled_script", "webassembly_streaming", "webassembly_embedder_compile",
-          "webassembly_imported", "webassembly_deserialized", "webassembly_validate",
-          "websocket",
-        ]).contains(captureOrigin),
-        networkRequest == (captureOrigin == "network_request"),
-        (kind == "stack") == (captureOrigin == "request_stack"),
-        (kind == "websocket_messages") == (captureOrigin == "websocket"),
-        captureOrigin != "websocket"
-          || (executionContextID == "0" && artifact["creator_event_id"] as? String != "0"),
-        captureOrigin != "stack_script" || (kind == "javascript" && executionContextID != "0"),
-        captureOrigin != "network_request"
-          || (executionContextID == "0" && artifact["creator_event_id"] as? String != "0"),
-        captureOrigin != "dynamic_javascript" || (kind == "javascript" && executionContextID != "0"),
-        captureOrigin != "compiled_script" || (kind == "javascript" && executionContextID != "0"),
-        !captureOrigin.hasPrefix("webassembly_")
-          || ((kind == "wasm" || kind == "wasm_error") && executionContextID != "0"),
-        kind != "wasm_error"
-          || (captureOrigin.hasPrefix("webassembly_") && artifact["creator_event_id"] as? String != "0")
-      else {
-        return false
-      }
-      if captureOrigin == "canvas_to_data_url"
-        && (kind != "canvas_data_url" || executionContextID != "0")
-      {
-        return false
-      }
+    let context = executionContextID != "0"
+    let named = { (field: String) in artifact[field] as? String != "0" }
+    let webAssembly = captureOrigin.hasPrefix("webassembly_")
+    guard networkRequest == (captureOrigin == "network_request"),
+      (kind == "stack") == (captureOrigin == "request_stack"),
+      (kind == "websocket_messages") == (captureOrigin == "websocket"),
+      kind != "wasm_guest_adapter" || captureOrigin == "native_wasm_guest",
+      kind != "wasm_error" || (webAssembly && named("creator_event_id"))
+    else {
+      return false
     }
-    return true
+    switch captureOrigin {
+    case "native_wasm_guest":
+      return ["bytecode_buffer", "wasm_guest_adapter"].contains(kind) && context
+        && ["frame_id", "parent_artifact_id", "creator_event_id"].allSatisfy(named)
+    case "stack_script":
+      return kind == "javascript" && context && named("creator_event_id")
+    case "dynamic_javascript", "runtime_allocating_script", "compiled_script", "shields_injected":
+      return kind == "javascript" && context
+    case "request_stack":
+      return context && named("creator_event_id")
+    case "canvas_to_data_url":
+      return kind == "canvas_data_url" && !context
+    case "runtime_typed_array":
+      return kind == "bytecode_buffer" && context
+    case "network_request", "websocket":
+      return !context && named("creator_event_id")
+    default:
+      return !webAssembly || (["wasm", "wasm_error"].contains(kind) && context)
+    }
   }
 
   func artifactError(_ message: String) -> NSError {

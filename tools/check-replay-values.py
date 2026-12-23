@@ -101,8 +101,9 @@ def check_values():
         "states_agreed": 2, "sites": [{"found": True, "copies": 2, "asked": 9, "offset": 5, "followed": 4,
                                        "left_out": 1, "problem": "\ud800"}]}})
     assert head == {"schema": "reb-replayed-values-v1", "verdict": "left", "sites": [
-        {"site": 0, "language": "javascript", "names": ["x", "y"], "follow": False, "found": True, "copies": 2,
-         "asked": 9, "offset": 5, "states": 4, "left_out": 1, "problem": {"is": "string", "utf16": [0xD800]}}]}, head
+        {"site": 0, "language": "javascript", "sha256": DIGEST, "names": ["x", "y"], "follow": False, "found": True,
+         "copies": 2, "asked": 9, "offset": 5, "states": 4, "left_out": 1,
+         "problem": {"is": "string", "utf16": [0xD800]}}]}, head
     first = {"is": "object", "class": "Machine", "properties": {
         "left": {"is": "left out"}, "early": {"is": "not set yet"}, "outside": {"is": "browser object"},
         "bare": {"is": "array", "items": [1], "far": [[4001, 2], [4002, {"is": "undefined"}]], "length": 5000},
@@ -151,7 +152,7 @@ def check_wasm():
     head, *lines = shown(file.end(), recipe([], [{"module_sha256": DIGEST, "site": ADAPTER, "locals": [2, 9],
                                                   "memory": sources, "globals": [0, 7]}]))
     absent = {"is": "absent"}
-    assert head["sites"][0]["names"] == [
+    assert head["sites"][0]["sha256"] == DIGEST and head["sites"][0]["names"] == [
         "bookmark", "opcode", "local 2", "local 9", "range 0", "range 1", "range 2", "range 3", "range 4",
         "global 0", "global 7"], head
     rest = [{"is": "int64", "value": "-1"}, absent, [255, 255, 255, 127], [0x7FFFFFFF], absent, absent, absent,

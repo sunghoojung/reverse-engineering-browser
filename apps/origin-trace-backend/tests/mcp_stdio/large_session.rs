@@ -442,6 +442,7 @@ fn ask(name: &str) -> Option<Value> {
         | "get_recording_site_executions"
         | "get_recording_dispatchers"
         | "get_recording_function_source"
+        | "get_recording_values"
         | "locate_recording_event" => return None,
         // The browser of a live session.
         "get_browser_tabs" | "get_browser_snapshot" | "get_browser_screenshot" => {

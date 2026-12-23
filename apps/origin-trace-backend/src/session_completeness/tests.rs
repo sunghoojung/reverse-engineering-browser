@@ -2,7 +2,7 @@
 //! each way a session can be short reads incomplete with a cause that names it.
 use super::{
     ArtifactNames, Connections, ExclusionCount, ExclusionRecords, Files, IndexState, Inputs,
-    LeftOut, Unattributed,
+    LeftOut, ScriptTexts, Unattributed,
     artifact_store::{Manifest, Pass, Store},
     assess,
     files::{Clears, Record},
@@ -258,6 +258,7 @@ impl Case {
             connections: self.connections,
             left_out: &[],
             failures: &[],
+            unanswered: 0,
             content: &[],
             index: &self.index,
             broker_connected: self.connected,
@@ -482,6 +483,19 @@ fn a_configuration_that_does_not_say_is_not_read_as_no_limits() {
             has(&verdict, "configuration_unreadable"),
             "{fault}: {verdict:#}"
         );
+    }
+    // The browser's version came later: absent and null read, a word does not.
+    for (version, unreadable) in [
+        (json!("157.1.99.57"), false),
+        (Value::Null, false),
+        (json!("nightly"), true),
+        (json!(157), true),
+    ] {
+        let mut case = Case::complete();
+        let mut configuration = configuration();
+        configuration["browser_version"] = version;
+        case.files.configuration = Record::Present(configuration);
+        assert_eq!(has(&case.verdict(), "configuration_unreadable"), unreadable);
     }
 }
 

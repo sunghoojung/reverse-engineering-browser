@@ -24,12 +24,13 @@ const NEEDS_A_BROWSER: [&str; 8] = [
 
 /// The list a tool answers with. An empty one reads as "nothing is there", so
 /// a recipe that filters everything out fails.
-const ROWS: [(&str, &str); 17] = [
+const ROWS: [(&str, &str); 18] = [
     ("get_artifacts", "/artifacts"),
     ("get_events", "/events"),
     ("get_origin_trace", "/steps"),
     ("get_recording_dispatchers", "/dispatchers"),
     ("get_recording_function_source", "/functions"),
+    ("get_recording_values", "/rows"),
     ("get_request_signal_profile", "/signals"),
     ("get_requests", "/requests"),
     ("get_wasm_annotations", "/rows"),

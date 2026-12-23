@@ -1254,8 +1254,11 @@ every thread offline and says for each whether it was the same run.
 `list_recording_streams` then lists it under `replays`, and `get_recording_steps`,
 `get_recording_functions`, `get_recording_site_executions`,
 `get_recording_dispatchers` and `get_recording_function_source` read it with
-`replay` and its number. Say in a report
-that such an answer comes from a replay, with its `verdict`.
+`replay` and its number, and `get_recording_values` what it read at the places it
+was asked for. Say in a report
+that such an answer comes from a replay, with its `verdict`. Trust all of its steps
+only when that is `matched`. When it is `left` or `refused`, use only the steps below
+`replay.proven_to_step`: the page never took the ones after it.
 
 ## 35. Check that capture did not change what the page did
 
@@ -1327,7 +1330,8 @@ get_recording_dispatchers {"stream": "<stream>", "kind": "wasm", "id": "<functio
 `wait_ms` waits for the index; without it a large recording answers from
 part of itself and the answer says so in `incomplete`. Ask again while
 `index.wait.timed_out` is true. Each ranked row has `sequence_call` and, for
-JavaScript, `source_call`: pass their `arguments` as they stand. `tools/vmre.py
+JavaScript, `source_call`: pass their `arguments` as they stand (they name the
+replay when the row came from one). `tools/vmre.py
 scan` and `trace` do all of this for you ([vmre](../../tools/vmre_kit/README.md)).
 
 The first `get_recording_dispatchers` ranks the places that chose between many
@@ -1356,6 +1360,24 @@ function are one handler, several steps glued into one are one handler, and
 `null` is a call of a function the recording does not hold (a built-in such as
 `Math.imul`). Handlers that each call the next from a place of their own have
 no one dispatcher; the ranking then lists several places with a part each.
+
+The recording has no values. The researcher's replay reads them, at the places a
+[recipe](../product/replay-tool-v1.md#values) names: `anchor_offset` is the
+`source_position` of the ranked place, and `names` the variables to read there.
+Then each pause is a row (Full access):
+
+```text
+list_recording_streams {}
+get_recording_values {"stream": "<stream>", "replay": "<replays[0].number>", "limit": 1000}
+```
+
+Take the number of the replay that was asked to: one without values answers 404.
+`sites` names the values of a row, and its `step` is the one that was about to run
+in that replay, so `get_recording_steps` with the same `replay` and `from_step`
+shows what it did with them. An object in `values` describes what JSON has no word
+for, and its [`is`](../product/replay-tool-v1.md#the-lines) says what: `undefined`,
+`absent` for a name that is not there, a `Map` with its `entries`. Leave out a row
+whose `agreed` is false, and say so when `cut` gives a reason: rows are missing then.
 
 ## 37. Take a virtual machine apart with several agents
 
@@ -1431,6 +1453,7 @@ is where the connection was opened, and the handler is usually set beside it.
 | `get_native_console` | `binding_id`, `targets` (`frame`, `origin`, `top_relation`, `out_of_process`), `selection` |
 | `native_console_action` `evaluate` | `status`, `type`, `text`, `truncated` |
 | `get_recording_dispatchers` | `dispatchers` (`form`, `executions`, `handler_count`, `score`, `handlers`), or `sequence.choices`, `sequence.next_cursor`, `sequence.exhausted`; `complete`, `index.error` |
+| `get_recording_values` | `sites` (`names`, `offset`, `states`, `problem`), `rows` (`site`, `step`, `agreed`, `values`), `cut`, `next_cursor`, `replay.verdict` |
 | `get_native_console_document_start` | `document_start.scripts`, `pending_renderer_processes`, `output.records` |
 | `get_live_wasm` | `availability`, `reason`, `attachments`, `budget`, `observations` |
 | `live_wasm_action` | `status`, `entered`, `memory`, `results` |

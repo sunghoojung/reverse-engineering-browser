@@ -159,10 +159,27 @@ pub struct ArtifactNames {
     /// Ids no manifest entry holds that an `artifact_capture_failed` event
     /// names: the browser's own account that they are not stored.
     pub failed: u64,
+    /// Failure events of the stored ids that say only that the receiver had
+    /// not answered when the capture ended: it answered later, by storing them.
+    pub answered_late: u64,
     /// Ids no manifest entry holds and no failure event names.
     pub unaccounted: u64,
     /// The first few of them, lowest first.
     pub examples: Vec<u64>,
+    /// The script texts the events name by digest instead.
+    pub texts: ScriptTexts,
+}
+
+/// The script texts the `script_compiled` records say were sent to the artifact
+/// receiver, looked up by digest among what is stored
+/// (protocol/capture-completeness-v1.md, "Script texts the records name").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScriptTexts {
+    /// Distinct texts that no stored source or body holds.
+    pub missing: u64,
+    /// Distinct texts not looked up, or not found while the index of the
+    /// manifest was still behind it.
+    pub unchecked: u64,
 }
 
 /// What a capture exclusion left out, for one and for more of them.
@@ -212,6 +229,9 @@ pub struct Inputs<'a> {
     /// and those that are failures.
     pub left_out: &'a [(String, u64)],
     pub failures: &'a [(String, u64)],
+    /// Transfers the receiver had not answered when the capture ended, that the
+    /// manifest does not say are stored and could not yet say are not.
+    pub unanswered: u64,
     pub content: &'a [(String, String, u64)],
     pub unattributed: Unattributed,
     pub index: &'a IndexState,
@@ -372,6 +392,19 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .count(total)
             .with("reasons", reasons)
             .with("reasons_omitted", json!(text(omitted))),
+        );
+    }
+    if inputs.unanswered > 0 {
+        causes.push(
+            Cause::new(
+                "artifact_answers_missing",
+                Certainty::Unproven,
+                format!(
+                    "The artifact receiver had not answered {} when the capture ended, and the list of stored artifacts could not be compared yet, so whether those bytes are stored is not known.",
+                    plural(inputs.unanswered, "transfer", "transfers")
+                ),
+            )
+            .count(inputs.unanswered),
         );
     }
     for (category, reason, count) in inputs.content {

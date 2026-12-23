@@ -224,9 +224,10 @@ and the refusal names the flag and the levels that list it.
 
 `x-reb-mcp.content_reads` names the operations whose purpose is captured
 content, `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`,
-`get_websocket_message`, `get_recording_function_source` and
-`export_requests_har`, the offline Wasm runs `run_wasm_function`,
-`get_wasm_runs` and `get_wasm_run_memory`, since running captured code
+`get_websocket_message`, `get_recording_function_source`,
+`get_recording_values` and `export_requests_har`, the offline Wasm runs
+`run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, since running
+captured code
 discloses what it computes, and `get_browser_screenshot`, whose pixels are
 the page. They are listed only
 with `--allow-content` (which `full` sets, and which conflicts with
@@ -669,7 +670,9 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   `--brave-binary` with the session's `--brave-profile` and the URL. It
   refuses with 409 `native_capture_unavailable` unless `capture_state` is
   `running`, and with 409 `target_unavailable` when no live
-  process holds the profile's `SingletonLock`. The relay carries proxy and
+  process holds the profile's `SingletonLock`: health's `browser_state` is then
+  `starting` or `closed`. A session start waits until it is `running`, so the
+  first action after one is not refused for that. The relay carries proxy and
   resolver switches that the running browser ignores but that leave a relay
   with no network if it ever starts a browser of its own; such a relay is
   stopped after 10 seconds and reported. A running broker proves only that the
@@ -1162,7 +1165,8 @@ plain message:
 | `no_events` | The store is empty. Not said while its events are still being indexed or cannot be. |
 | `store_missing`, `derived_store_missing`, `derived_store_damaged`, `recording_files_missing`, `recording_files_damaged` | A file of the session is gone or is not what was written. The message names it; the same causes are in `get_session_completeness` ([capture completeness v1](capture-completeness-v1.md#cause-codes)). |
 | `wasm_without_artifacts` | Wasm compiled, but no Wasm module was stored. |
-| `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that kept more than 256 MiB of buffers and their scripts waiting for its checkpoint; builds through v0.6.1 counted instead, at 64 buffers, or 16 through v0.6.0. Only builds through v0.6.1 report `runtime_typed_array_session_limit`, a page process or session that filled its snapshot count, and `allocating_script_registry_limit` and `runtime_buffer_snapshot_contention`, the same counts seen from the allocating scripts and from two threads. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
+| `artifact_answers_missing` | Severity `warning`: the artifact receiver had not answered `count` transfers when the capture ended, and the list of stored artifacts cannot yet say whether they are stored. |
+| `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `capture_ended_before_acknowledgment` is counted only for artifacts the list of stored ones does not hold. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that kept more than 256 MiB of buffers and their scripts waiting for its checkpoint; builds through v0.6.1 counted instead, at 64 buffers, or 16 through v0.6.0. Only builds through v0.6.1 report `runtime_typed_array_session_limit`, a page process or session that filled its snapshot count, and `allocating_script_registry_limit` and `runtime_buffer_snapshot_contention`, the same counts seen from the allocating scripts and from two threads. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
 | `request_content_not_retained` | A content session kept less than the whole of some request bodies, full targets, response bodies, header blocks or cookie lists; `category` names which (`request_headers`, `response_headers` and `cookie_list` among them), `reason` the state and `count` how many. `not_captured_disk_reserve` means the artifact receiver's free-disk reserve refused the content. For a request or response body it also counts one whose own record says `captured` and whose artifact an `artifact_capture_failed` record then reports refused for `disk_reserve`: the browser had read the body before the refusal arrived. The budget reasons (`not_captured_session_budget`, `not_retained_session_budget`), `captured_truncated` and `not_captured_type` appear only in records an older browser wrote, and their messages say so; current capture has no budget, size limit or media exception. |
 | `network_headers_unattributed` | Severity `warning`: `blocks` network header blocks and `lists` cookie lists arrived for requests the capture no longer tracked, so no row shows them. |
 | `final_headers_missing` | `count` requests of a content session ended with provisional headers and no cookie lists, one check per `reason`: `download`, `service_worker`, `from_cache` or `failed` (`info`, no request reached the network or it failed first), `not_reported` (`warning`, no observer or an untracked block) and `record_dropped` (`warning`, a full queue dropped records while it ran, so the block may have been lost). See [missing final blocks](native-network-v3.md#missing-final-blocks). |
@@ -1194,6 +1198,7 @@ plain message:
 | `js_dispatch_sites_quiet` | Severity `info`: `count` execution contexts compiled a script that holds an armed JavaScript dispatch site and have neither a record nor a `compiled_before_arming` gap for it; `js_dispatch_sites.contexts` names them. Not a known loss: the site may not have run ([contract](native-js-dispatch-v1.md#quiet-sites)). |
 | `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, with no recorded compile, no record and no `compiled_before_arming` gap; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, which only a Brave with V8 patch `0047` marks with a gap. |
 | `js_dispatch_sites_unreadable` | Severity `warning`: the session folder's armed site file cannot be read, so quiet contexts are not checked. |
+| `chromium_names_of_another_version` | Severity `warning`: the session's browser is built on another major version of Chromium than the names this backend gives to Chromium's numbers (cookie reasons, priorities and schemes, referrer policies, resource types, CSP directives and network errors), and Chromium renumbers such lists, so a name can be wrong. `get_request_cookies`, `get_cookie_provenance` and `get_request_headers` repeat it as `chromium_names_note`. A session from before the launcher recorded the browser's version says nothing. |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `js_dispatch_sites` is present when the session folder holds the launcher's
@@ -1701,7 +1706,7 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/20`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/22`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
 every broker refusal pair, the Wasm executions each stream's windows refused,
 every `capture_stream_end` record (one row each, so every span of a stream is
@@ -2250,9 +2255,9 @@ hashing is 409 `state_conflict` and says to ask again. When `recording/` or its 
 `not_complete` and names it, never `recorded: false`, and the other reads
 answer 422 with the same reason. A recording that was
 replaced in the same folder, longer or shorter, therefore never answers `whole`
-from the old one. Until the first checkpoint of a rebuilt index exists, a step,
-word or locate request that needs one answers 500 `the index holds no checkpoint
-yet; ask again when it has begun`; `index.checkpoints` says when it has.
+from the old one. While a rebuilt index has no checkpoint yet
+(`index.checkpoints` 0), a request reads from the start of the stream, so it
+answers from what is indexed like any other.
 
 Steps follow the executor of the stream, not the Wasm text format: every
 instruction that runs is one step, the structure instructions included, as the
@@ -2283,6 +2288,17 @@ nothing in the answer was captured from the page), `verdict`, `recorded_stream` 
 it. An answer without `replay` is about the recording. The stream of a replay keeps
 the recorded number, and its words and steps are counted anew. A replay that `failed`
 or is `unfinished` answers 404, and nothing starts a replay from here.
+A replay that `left` or was `refused` ran on with steps the page never took. Its
+answers then have two more fields in `replay`: `proven_to_step`, the first of its own
+steps not known to be what the page did (`null` while its index does not reach there),
+and `proven_to_word`, the word of its own stream where that is. For a complete
+recording it stands where `agreed_to_word` does. For a light one only what crossed
+between the page and the browser was compared, so it is the end of the crossing before
+the steps that led to the one that did not agree. Its `complete` is never true, `incomplete` says the same in words, and the
+`recording` of `list_recording_streams` is `not_complete` with the reason, as it is
+for one that is `matched_incomplete`. The calls a dispatcher row offers
+(`sequence_call`, `source_call`) name the replay the row was read from. A stream that
+replay does not hold answers 404 and names the replay that does.
 
 - `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
   verdict of the recording as a whole, and `streams`, each stream with the
@@ -2296,7 +2312,10 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   replay beside the recording (`verdict` is `matched`, `matched_incomplete`, `left`,
   `refused`, `failed` or `unfinished`); why and where one stopped can name what the
   page held, so that stays in its files. A reason
-  a stream is not whole names the place. A kind or sub-kind of record this
+  a stream is not whole names the place. What is wrong with the recording is wrong
+  with each of its streams, so condition 1 names the first of the manifest's
+  reasons and how many more `recording.incomplete` holds, and `recording.reasons`
+  says a reason that streams share once, with their numbers. A kind or sub-kind of record this
   reader does not decode is a failure of condition 5 ("this reader is older than
   the recording"), never a skip, and so is a reserved field that is not 0, a second `stream_end`, any word after it, a return bit of 1, and a
   `wasm_suspend` or `wasm_unwind` that does not match the stacks the stream has
@@ -2495,6 +2514,31 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   `next_cursor` is null at the end. The ranges are in the dispatcher answers at
   every level. A Wasm function has no source text (400), and `not_javascript`
   says how many handlers of a dispatcher are such functions.
+- `GET /api/recording/values` (`get_recording_values`): captured content, listed
+  by MCP only with `--allow-content`. What a replay read at the places its
+  [recipe](../docs/product/replay-tool-v1.md#values) names, so `replay=` is
+  required here. It reads the replay's `values.jsonl` in the form
+  [`reb-replayed-values-v1`](../docs/product/replay-tool-v1.md#the-lines), and
+  no other: 409 for one that an earlier `replay-recording.py` wrote, which has
+  to be played again. `sites` lists the places as the first line of that file
+  does: `names` says what each value of a row is, `offset` where the replay
+  stopped for it, `states` how often, and `problem` why not. A row is one pause:
+  its `site`, its number among all states (`state`), the `values`, whether all
+  before it `agreed` with the recording, and the `step` of the replay's stream
+  that was about to run, with its `word` and `bits`, so `get_recording_steps`
+  with the same `replay` goes on from there. The choice a dispatcher then makes
+  has a later `step` in `get_recording_dispatchers`: the one it led to. A value
+  is the JSON the replay wrote: every object in it is a description, whose `is`
+  says of what, such as `{"is": "undefined"}`. The keys of an object come
+  sorted. The order in which the page sees its properties is in the file.
+  `site=` keeps one place, `from_word=` starts at a word, and pages of `limit`
+  rows (1 to 1000, default 100) follow `next_cursor` to null. A page also ends
+  at 1 MiB, and when `budget_ms` is used up. `cut` says why rows are missing at
+  the end, where some are, and `total_rows` counts those that are there. `step`
+  is null, and counted in `rows_without_step`, for a row past what the index
+  covers and for one at whose place no step was found. The rows of a place that
+  follows its dispatcher (`follow`) are in `states.bin` and not here. 404 for a
+  replay without values.
 - `GET /api/recording/locate` (`locate_recording_event`): the step, word and
   frames at which the stream holds a copy of the event with `process_id` and
   `sequence`. A Wasm frame whose function has returned to the embedder is not
@@ -2508,8 +2552,7 @@ Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
 or event that a finished stream does not show; 409 for a dispatcher `cursor` whose reading the
 grown index no longer holds; 422 for a stream the reader cannot decode (the
 message names the reason, word and bit); 500 when the recording or the index
-cannot be read (500 also answers a request that needs a checkpoint the index
-has not written yet, see above). A definition table is bounded at 256 MiB of
+cannot be read. A definition table is bounded at 256 MiB of
 heap (limit 422 `resource_limit`), because a stream can name up to 2^24
 definitions of a kind and the index stores about the size of a
 definition-heavy stream (1.03 times, measured, 4 imports per instance, at the

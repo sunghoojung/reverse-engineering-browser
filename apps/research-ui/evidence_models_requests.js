@@ -225,11 +225,6 @@
         return 'other';
       }
 
-      // Blink ResourceType at the pin, from a memory_cache_reuse record.
-      function memoryCacheTypeFilter(resourceType) {
-        return {1: 'img', 2: 'css', 3: 'js', 4: 'font', 10: 'media', 11: 'media'}[resourceType] ?? 'other';
-      }
-
       // A WebSocket (protocol/native-websocket-v1.md): the browser's start names
       // its loader kind, and one the page's own security refused has only the
       // renderer's records, whose scheme says it. The request index's fold.rs
@@ -242,12 +237,12 @@
 
       function resourceTypeFilter(event, previous, payload, response) {
         if (event.type === 'memory_cache_reuse') {
-          return memoryCacheTypeFilter(decodeMemoryCacheReuse(event)?.resourceType);
+          return chromiumNames.memory_cache_type_classes[decodeMemoryCacheReuse(event)?.resourceType] ?? 'other';
         }
         if (previous?.type === 'socket' || webSocketRow(event, previous)) return 'socket';
         if (/^application\/wasm(?:;|$)/i.test(payload)) return 'wasm';
         if (event.protocol_version >= 2 && event.type === 'request_started') {
-          return resourceTypeFilters.get(event.resource_type) ?? 'other';
+          return chromiumNames.resource_type_classes[event.resource_type] ?? 'other';
         }
         const type = previous?.type ?? 'other';
         return type === 'other' && response?.mimeType ? mimeTypeFilter(response.mimeType) : type;

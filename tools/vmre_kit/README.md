@@ -114,10 +114,16 @@ the source hides them.
 `scan` puts what only looks like an interpreter last and says why: a place that
 calls into Wasm, or the switch with which V8 resumes an async function.
 
+A session recorded light has no steps. Where it has a
+[replay](../../docs/product/replay-tool-v1.md), the kit reads the steps of that
+replay, the one with the best verdict, and says which it was. Only one that
+`matched` makes an order whole.
+
 ## When something is missing
 
 | It says | Do |
 | --- | --- |
+| `they were recorded light` | Replay the session with `tools/replay-recording.py`, then run it again |
 | `there is nothing to judge by` | Record the page completely, or arm the JavaScript sites that `scan` names |
 | `the index is still being built` | Run it again. It waits `--wait` seconds, 900 unless you say otherwise |
 | `sampling left records out`, `N records lost` | Record completely. Samples cannot prove an order whole |

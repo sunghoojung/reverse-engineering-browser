@@ -52,6 +52,8 @@ class Session:
         self.missing: list[str] = []
         self.recorded = False       # the session has a recording, whole or not
         self.streams = 0            # how many streams it lists
+        self.replays: dict[str, dict] = {}    # of a stream recorded light: the replay its steps are read from
+        self.light = 0              # streams recorded light that no replay can stand for
         self.samples = 0            # dispatch samples read, usable or not
         self.wait = 0.0             # seconds to wait for a recording's index
         self._scripts: dict[str, dict] | None = None

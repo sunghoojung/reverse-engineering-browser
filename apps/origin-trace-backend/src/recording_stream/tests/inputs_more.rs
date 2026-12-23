@@ -682,7 +682,7 @@ fn the_new_entity_kinds_are_read() {
     let big = s.big(true, &[1, 2, 3]);
     // A raw descriptor of kind 13 is no `not kept` cell: nothing is marked.
     let map = s.entity(13, 0, short(b"Map"), &[]);
-    let set = s.entity(14, 0x20, short(b"Set"), &[]);
+    let set = s.entity(14, 0, short(b"Set"), &[]);
     let regexp = s.entity(
         15,
         0,

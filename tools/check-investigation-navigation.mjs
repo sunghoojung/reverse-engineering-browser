@@ -76,6 +76,7 @@ export async function checkInvestigationCore(root) {
   console.log('PASS investigation fixture counterexample: stale selection can coexist with a retained replacement; fresh exact request comes from normal event admission (not rendered QA)');
   await checkNativeRequestBacktrace(root);
   await checkSidebarNavigation(root);
+  await checkWorkspaceNames(root, source);
   await checkInvestigationReturns(root);
   await checkCollectionNavigation(root, source);
   console.log('PASS investigation exact identity, u64 boundaries, cross-process separation, stale/ambiguous resolution, bounded branching return history and packaged asset wiring (not rendered QA)');
@@ -122,6 +123,10 @@ export async function checkNativeRequestBacktrace(root) {
   const [lost]=api.requestsFromEvents([started]);
   assert.equal(api.rendererRequestOf(lost),null);
   assert.equal(api.rendererProcessOf(lost),initiated.process_id,'Without its own record, the browser names the renderer that made a request');
+  state.requests=[];
+  api.renderBacktrace();
+  assert.deepEqual(Array.from(elements.traceRequest.children,option=>option.textContent),['No captured request'],'An empty choice says why it is off');
+  assert.equal(elements.traceRequest.disabled,true);
   state.requests=native;
   api.renderBacktrace();
   assert.deepEqual(Array.from(elements.traceRequest.children,option=>option.value),['',native[0].id],
@@ -214,6 +219,28 @@ export async function checkNativeRequestBacktrace(root) {
 // Exercise the actual shared-shell switch, rather than a navigation stub.
 // Every workspace is a direct sidebar entry: nothing waits behind a menu, and
 // Cmd/Ctrl + digit follows the visible order.
+// Back and Forward call a workspace what the sidebar calls it, so a new or a
+// renamed entry needs no second list.
+export async function checkWorkspaceNames(root, source) {
+  const html=await readFile(join(root,'apps/research-ui/index.html'),'utf8');
+  const labels=new Map([...html.matchAll(/<button class="nav-button"[^>]*data-screen="([^"]+)"[^>]*aria-label="([^"]+)"/g)].map(match=>[match[1],match[2]]));
+  const headings=new Map(html.split(/<section id="screen-/).slice(1).map(part=>[part.slice(0,part.indexOf('"')),part.match(/<h1[^>]*>([^<]+)</)?.[1]]));
+  // The document as index.html writes it, for the two reads the name makes.
+  const document={querySelector(selector) {
+    const entry=selector.match(/^\.primary-nav \.nav-button\[data-screen="([^"]+)"\]$/)?.[1],heading=selector.match(/^#screen-(\S+) h1$/)?.[1];
+    assert(entry||heading,selector);
+    if(entry) return labels.has(entry)?{getAttribute:name=>name==='aria-label'?labels.get(entry):null}:null;
+    return headings.get(heading)?{textContent:headings.get(heading)}:null;
+  }};
+  const start=source.indexOf('const investigationName =');
+  const nameOf=runInNewContext(`${source.slice(start,source.indexOf('const investigationScreen',start))};investigationName`,{document});
+  assert(labels.size>=9);
+  for(const [screen,label] of labels) assert.equal(nameOf(screen),label);
+  assert.equal(nameOf('tools'),'Tools');assert.equal(nameOf('backend'),'Backend');
+  for(const screen of headings.keys()) assert.notEqual(nameOf(screen),'workspace',`${screen} has a name`);
+  console.log('PASS Back and Forward name every workspace as the sidebar does (index.html; not rendered QA)');
+}
+
 export async function checkSidebarNavigation(root) {
   const app=await readResearchUiApp(root);
   const source=app.slice(app.indexOf('      function showScreen('),app.indexOf('      function enableTabKeyboardNavigation('))+

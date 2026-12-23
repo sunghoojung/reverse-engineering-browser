@@ -489,7 +489,6 @@ final class LiveSessionCoordinator {
       macOSURL.appendingPathComponent("OriginTraceArtifactReceiver"),
       macOSURL.appendingPathComponent("OriginTraceRecorder"),
       macOSURL.appendingPathComponent("OriginTraceRecordingVerify"),
-      macOSURL.appendingPathComponent("OriginTraceHeapSnapshot"),
       macOSURL.appendingPathComponent("OriginTraceDecoder"),
       macOSURL.appendingPathComponent("OriginTraceDeobfuscator"),
     ]
@@ -605,10 +604,6 @@ final class LiveSessionCoordinator {
       macOSURL.appendingPathComponent(
         "OriginTraceRecordingVerify"
       ).path
-    environment["REB_HEAP_SNAPSHOT_BINARY"] =
-      macOSURL.appendingPathComponent(
-        "OriginTraceHeapSnapshot"
-      ).path
     environment["REB_DECODER_BINARY"] =
       macOSURL.appendingPathComponent(
         "OriginTraceDecoder"
@@ -640,10 +635,9 @@ final class LiveSessionCoordinator {
   }
 
   // Reports the published workspace or a timeout; the termination handler
-  // reports an exit. Broker and receiver each allow 5 seconds and the backend
-  // 15 before they report their own failure. A start that succeeds may first
-  // wait 10 seconds for the profile, and its wait for Brave to compile filter
-  // lists ends 50 seconds after the launch (scripts/live-session).
+  // reports an exit. Every wait of the launcher ends 45 seconds after its start
+  // (start_deadline in scripts/live-session/preflight.sh), so a slow start says
+  // here what it waited for: this timeout is for a launcher that says nothing.
   private static func waitForReadiness(
     process child: Process,
     handshakeURL: URL,

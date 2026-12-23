@@ -1,9 +1,9 @@
 //! One query's ordered selection over the index, the row documents and
 //! facets a page reads from it, and the whole selection an export reads.
 use super::{
-    Member, NO_ALPN, RequestIndex, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
+    Member, NO_ALPN, RequestIndex, Row, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
     query::RequestQuery,
-    root,
+    root, scheme_name,
     sql::{Condition, collect, load, load_id, matching, order, row_tabs},
     view::{
         body_document, duration, initiator, main_frame, milliseconds, outcome, sizes,
@@ -124,6 +124,10 @@ impl RequestIndex {
     }
 
     pub(super) fn row_document(&self, ordinal: i64) -> Result<Value> {
+        Ok(self.document_of(ordinal)?.0)
+    }
+
+    fn document_of(&self, ordinal: i64) -> Result<(Value, Row)> {
         let db = self.db();
         let row = load(db, ordinal)?;
         let view = view(&row);
@@ -229,7 +233,7 @@ impl RequestIndex {
                     "thread": row.stack_thread, "frame": hex::encode(frame), "identity": identity})
             }
         };
-        Ok(document)
+        Ok((document, row))
     }
 
     /// Owners and domains of the first `through` rows, and how many failed.
@@ -401,7 +405,11 @@ impl RequestIndex {
     pub fn export_documents(&mut self, ordinals: &[i64]) -> Result<Vec<Value>> {
         ordinals
             .iter()
-            .map(|ordinal| self.row_document(*ordinal))
+            .map(|ordinal| {
+                let (mut document, row) = self.document_of(*ordinal)?;
+                document["scheme"] = json!(scheme_name(row.scheme_class));
+                Ok(document)
+            })
             .collect()
     }
 }

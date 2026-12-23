@@ -1,6 +1,7 @@
 //! One tools/call: argument checks, the request, and the content rules and
 //! paging applied to its result before it is projected.
 use super::admission::{Admission, refusal};
+use super::arguments;
 use super::content::{
     ANALYST_ARTIFACT_REFUSED, Boundary, FLOAT32_ARTIFACT_REFUSED, SOURCE_FORMAT_BODY_REFUSED,
     hidden_parameters, source_format_body,
@@ -11,20 +12,37 @@ use super::results::{
     image_policy, inline, project_completed, project_document, project_image, project_part,
     tool_message,
 };
-use super::schema::{PART, defaults, input_schema, reads_parts, schema_violation};
+use super::schema::{PART, defaults, input_schema, is_switch, reads_parts};
+use super::session::START_TOOL;
 use super::summary::{CutCall, compact_len, read_part};
-use super::{Connection, Operation, missing_parameter, projection};
+use super::{Connection, Operation, projection};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-fn param_text(value: &Value) -> Result<String, String> {
+/// A checked argument as the HTTP API takes it.
+fn param_text(definition: &Value, name: &str, value: &Value) -> Result<String, String> {
+    let declared = definition["parameters"]
+        .as_array()
+        .and_then(|list| list.iter().find(|parameter| parameter["name"] == name))
+        .map_or(&Value::Null, |parameter| &parameter["schema"]);
     match value {
         Value::String(text) if !text.contains(['\r', '\n']) => Ok(text.clone()),
-        Value::String(_) => Err("line break in parameter".into()),
-        Value::Number(number) => Ok(number.to_string()),
-        Value::Bool(value) => Ok(value.to_string()),
-        _ => Err("parameter must be a string, number, or boolean".into()),
+        Value::String(_) => Err(format!(
+            "{name} cannot hold a line break. No request was sent"
+        )),
+        Value::Bool(value) if is_switch(declared) => Ok(u8::from(*value).to_string()),
+        value => Ok(value.to_string()),
     }
+}
+
+/// The refusal of a tool that does not exist, with the one it most likely
+/// stands for.
+pub(super) fn unknown_tool(ops: &BTreeMap<String, Operation>, name: &str) -> String {
+    let names = ops.keys().map(String::as_str).chain([START_TOOL]);
+    let near = arguments::nearest(name, &names.collect::<Vec<_>>())
+        .map(|near| format!(" Did you mean {near}?"))
+        .unwrap_or_default();
+    format!("Unknown OpenAPI operationId.{near} No request was sent")
 }
 
 pub(super) async fn call_tool(
@@ -46,7 +64,7 @@ pub(super) async fn call_tool(
     };
     let name = params["name"].as_str().unwrap_or("");
     let Some((method, path, definition)) = ops.get(name) else {
-        return tool_message("Unknown OpenAPI operationId. No request was sent", true);
+        return tool_message(unknown_tool(ops, name), true);
     };
     if let Some(refusal) = refusal(spec, admission, name, definition) {
         return tool_message(refusal, true);
@@ -58,49 +76,15 @@ pub(super) async fn call_tool(
     } else {
         return tool_message("Tool arguments must be a JSON object", true);
     };
-    let mut call_params = BTreeMap::new();
-    let mut body = None;
-    for (key, value) in arguments.as_object().unwrap() {
-        if key == "body" {
-            if definition.get("requestBody").is_none() {
-                return tool_message("Operation does not accept a body", true);
-            }
-            if !value.is_object() {
-                return tool_message("Request body must be a JSON object", true);
-            }
-            body = Some(match serde_json::to_vec(value) {
-                Ok(bytes) => bytes,
-                Err(error) => return tool_message(error.to_string(), true),
-            });
-            continue;
-        }
-        match param_text(value) {
-            Ok(text) => {
-                call_params.insert(key.clone(), text);
-            }
-            Err(error) => return tool_message(error, true),
-        }
-    }
-    if let Some(parameters) = definition.get("parameters").and_then(Value::as_array) {
-        for parameter in parameters {
-            if parameter["required"] == true
-                && !call_params.contains_key(parameter["name"].as_str().unwrap_or(""))
-            {
-                let name = parameter["name"].as_str().unwrap_or("");
-                return tool_message(missing_parameter(definition, name), true);
-            }
-        }
-    }
-    if definition.get("requestBody").is_some() && body.is_none() {
-        return tool_message("Operation requires a JSON object body", true);
-    }
     let schema = match input_schema(spec, definition) {
         Ok(schema) => schema,
         Err(error) => return tool_message(error, true),
     };
-    match schema_violation(&schema, &arguments) {
+    let arguments = arguments::accepted(&schema, &arguments);
+    match arguments::refusal(&schema, &arguments) {
         Ok(None) => {}
         Ok(Some(error)) => {
+            let error = format!("{error} No request was sent");
             let mut result = json!({"code":"invalid_request", "error":error, "details":{}});
             if let Some(guidance) = origin_trace_backend::action_guidance::action_guidance(
                 &schema["properties"]["body"],
@@ -114,6 +98,23 @@ pub(super) async fn call_tool(
             return message;
         }
         Err(error) => return tool_message(error, true),
+    }
+    let mut call_params = BTreeMap::new();
+    let mut body = None;
+    for (key, value) in arguments.as_object().into_iter().flatten() {
+        if key == "body" {
+            body = Some(match serde_json::to_vec(value) {
+                Ok(bytes) => bytes,
+                Err(error) => return tool_message(error.to_string(), true),
+            });
+            continue;
+        }
+        match param_text(definition, key, value) {
+            Ok(text) => {
+                call_params.insert(key.clone(), text);
+            }
+            Err(error) => return tool_message(error, true),
+        }
     }
     if binary_response(definition) {
         return tool_message(

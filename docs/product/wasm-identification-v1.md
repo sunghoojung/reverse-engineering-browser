@@ -28,5 +28,6 @@ and a constant match shows presence, not that an algorithm runs. Bounds, the
 evidence and confidence rules and the permission levels are in the
 [versioned contract](../../protocol/wasm-identification-v1.md).
 
-Not included: body-hash signature matching across modules (planned with module
-diffing), analyst names for functions, and any claim drawn from execution.
+Not included: body-hash signature matching across modules, and any claim drawn
+from execution. The names you give functions are
+[their own feature](wasm-function-names-v1.md).

@@ -11,6 +11,7 @@ use super::{
     wasm_map::{RET, WKind},
     words::{NO_CALLER, fn_ref, kind, symbol_width},
 };
+use crate::count_text::plural;
 
 /// A call that starts a frame, read from the stream and not yet taken.
 #[derive(Clone, Copy, Debug)]
@@ -394,7 +395,10 @@ impl<'a> Walker<'a> {
             if seen != want {
                 return Err(desync(
                     self,
-                    format!("stack {number} holds {want} Wasm frames and only {seen} stand on top"),
+                    format!(
+                        "stack {number} holds {} and the run on top has {seen}",
+                        plural(want, "Wasm frame", "Wasm frames")
+                    ),
                 ));
             }
             if want > 0 {
@@ -407,7 +411,8 @@ impl<'a> Walker<'a> {
                     return Err(desync(
                         self,
                         format!(
-                            "the {want} frames of stack {number} are not one run that a wasm_enter began"
+                            "on stack {number} {} not one run that a wasm_enter began",
+                            plural(want, "frame is", "frames are")
                         ),
                     ));
                 }
@@ -464,8 +469,9 @@ impl<'a> Walker<'a> {
                     Reason::BadWord,
                     index,
                     format!(
-                        "{} names {count} words, not {n}",
-                        super::words::kind_name(k)
+                        "{} names {}, not {n}",
+                        super::words::kind_name(k),
+                        plural(count, "word", "words")
                     ),
                 ))
             }
@@ -507,7 +513,8 @@ impl<'a> Walker<'a> {
             return Err(desync(
                 self,
                 format!(
-                    "wasm_unwind removes {n} frames and the run on top of the stack holds {}",
+                    "wasm_unwind removes {} and the run on top of the stack holds {}",
+                    plural(n, "frame", "frames"),
                     self.run_of_wasm()
                 ),
             ));

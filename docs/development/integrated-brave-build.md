@@ -19,7 +19,9 @@ installs system tools, accepts licenses, changes global Xcode selection, or enab
 worker/proxy capture. Set `DEVELOPER_DIR` for a nonstandard full Xcode location,
 and `REB_NODE_DIRECTORY` for the supported Node installation if necessary.
 For initialization, first builds and unproven/incomplete builds, keep at least
-150 GiB free on the Brave filesystem; 200–250 GiB is recommended.
+150 GiB free on the Brave filesystem; 200–250 GiB is recommended. When the pins
+are those of a finished build, [carry that build forward](#carrying-a-finished-build-forward)
+instead: it compiles only what changed and measures the disk it needs.
 A full source build takes hours. A small Linux workspace is not a build host.
 
 From the repository root:
@@ -57,7 +59,7 @@ receipts, not source artifacts. `make clean` keeps every
 `build/integrated-brave-*` file, because they describe the upstream checkout
 rather than build output.
 
-One build, sync, bootstrap or `advance-patch` changes an upstream workspace at a
+One build, sync, bootstrap, carry or `advance-patch` uses an upstream workspace at a
 time. Each takes the lock `.reb-source.lock` beside the workspace's `src/` and
 refuses to start while another holds it. The wrapper passes its lock only to the
 steps that change sources, so a compiler cache daemon cannot keep holding it.
@@ -153,17 +155,99 @@ no-op. Preserve conflicting receipts
 or audits separately; never edit them to admit an unexplained source state.
 Successful-build proof and the smaller disk reserve are not inherited.
 
+### Carrying a finished build forward
+
+A new release often keeps the pins and only adds patches and edits overlay
+files. `--carry` builds such a commit from a copy of the last finished build, and
+compiles only what the changes reach. The result has the same proof as a fresh
+`--init` at that commit: the same guarded steps run, and they record the same
+upstream state.
+
+```sh
+# In a clean, new checkout of the commit to build:
+export REB_BRAVE_WORKTREE=/absolute/path/to/new-folder
+./scripts/build-integrated-brave.sh --carry /path/to/the/previous/source-checkout
+```
+
+- The previous source checkout is the one that built the finished browser, still
+  at that commit, with both receipts in its `build/`.
+- `REB_BRAVE_WORKTREE` names a folder that does not exist yet. Its full path must
+  be **as long as the finished workspace's path**, because Siso's binary records
+  hold the path. The refusal prints both lengths.
+- `zstd` must be on `PATH` (`brew install zstd`).
+
+To check everything and see the disk figures without copying anything, run:
+
+```sh
+python3 tools/check-integrated-brave-state.py carry --dry-run \
+  --repository "$PWD" --brave "$REB_BRAVE_WORKTREE/src/brave" \
+  --receipt "$PWD/build/integrated-brave-state.json" \
+  --previous-repository /path/to/the/previous/source-checkout \
+  --previous-receipt /path/to/the/previous/source-checkout/build/integrated-brave-state.json
+```
+
+What happens, in this order:
+
+1. The changes between the two commits are checked. The finished workspace must
+   hold exactly what its receipts record. It is only read, never written.
+2. The workspace is copied with `clonefile`, which takes about a minute and
+   almost no disk on APFS. On a filesystem that cannot clone, the copy is made
+   only when there is room for all of it.
+3. The copy gets its own name in Siso's records, the manifests, the depfiles and
+   the absolute links, and is proven against the previous receipts again. It gets
+   its final folder name last.
+4. The normal steps run: sync, record, preparation, foundation check, full build,
+   `complete`. The sync writes only the overlay files whose bytes differ, so
+   every other object stays valid.
+5. After each build step, Siso's records must not name one file of the previous
+   workspace. A step that read one ends the build.
+
+If the build stops after the copy was made, repeat the same command; it resumes.
+If the copy itself was interrupted, remove the `.<name>.carry-partial` folder
+that the message names first.
+
+Both receipts then hold `carried_from`: the commit and the SHA-256 of both
+receipts of the build that was carried, and of every build before it.
+`adopt` and `advance-patch` refuse such a checkout, because they would lose that
+history. Carry it again instead.
+
+**When a fresh `--init` is still required:**
+
+| The new commit | Why a copy cannot follow |
+| --- | --- |
+| Changes a pin, a pre-initialization patch or `scripts/bootstrap-brave.sh` | Initialization would give another checkout |
+| Changes, removes or renames an applied patch, or adds one that sorts before the last applied one | The sync never reverses a patch. Put the change in a new patch at the end of the stack |
+| Removes or renames an overlay file, or adds a patch that deletes or renames a file | The old file, or what was built from it, would stay |
+| Changes anything else under `browser/` except documentation | Nothing says what it does to a finished checkout |
+| Does not contain the previous commit | The changes between the two cannot be listed |
+
+**Disk.** A carried build measures what it writes again: the objects whose
+recorded inputs changed and every linked or packed file. It adds 5 GiB for what
+no record names yet, and a floor for the links in progress: ten times the largest
+linked file, at least 5 GiB. It prints these figures and checks them before it
+starts. During each build step it also watches the disk: below the floor it stops
+the build between two links, and keeps the objects made so far. The distribution
+build does the same for its own output.
+
+**Limits.** The receipts cover the Brave, Chromium and V8 checkouts and the
+built browser, not the other dependencies that the pins fetch. An incremental
+build also cannot find an input that a build step never declared, and it keeps
+the output of a step that no longer exists. Linked files that were not made again
+can hold the old folder name in debug information, which nothing reads. When a
+carried browser behaves in a way its source does not explain, compare it with a
+fresh `--init` build before anything else.
+
 ### Fixing a compile error
 
 The wrapper builds only the exact recorded state of its own integration commit,
-so a fix needs either one of the two handoffs above or a fresh pinned checkout.
+so a fix needs one of the paths above or a fresh pinned checkout.
 Choose by what the fix changes:
 
 | The fix changes | Fastest guarded path |
 | --- | --- |
 | Only build tooling, or only patch routing | Commit, then `adopt` and rerun the wrapper on the same checkout |
 | One existing file that a patch owns, nothing else | Commit, then `advance-patch` and rerun the wrapper on the same checkout |
-| An overlay file, a GN or mojom file, a new file, or several patched files | Iterate in the development loop below, then build the final candidate from a fresh `--init` |
+| An overlay file, a GN or mojom file, a new file, or several patched files | Iterate in the development loop below, then build the final candidate with `--carry` from the last finished build, or from a fresh `--init` when there is none it can follow |
 
 `adopt` and `advance-patch` need the checkout still in its recorded state, so use
 them before the development loop touches it, not after.
@@ -213,9 +297,9 @@ Regenerate a changed patch against the state just before it, as the
 describes; a file Brave also patches carries Brave's own uncommitted changes in
 that state. When the browser builds, commit the fix, run the repository gate and
 merge it. The development checkout is no longer in a recorded state and the
-wrapper refuses it: build the final candidate from the merged commit with a
-fresh `--init` in a new `REB_BRAVE_WORKTREE`, and delete the development checkout
-once that candidate passes.
+wrapper refuses it: build the final candidate from the merged commit in a new
+`REB_BRAVE_WORKTREE`, with `--carry` or a fresh `--init`, and delete the
+development checkout once that candidate passes.
 
 The wrapper runs the existing doctor and sync, offline native foundations,
 Brave's prepare-only stage, and the `components/policy:generate_policy_templates`
@@ -282,7 +366,7 @@ stack is empty at `v1.99.57`.
 These pins moved from Brave `v1.95.52` (Chromium `151.0.7922.108`) in #439 by
 file-level replay of every patch, without an initialized checkout, and the
 v0.6.0 Brave was the first build from them. A pin change needs a fresh pinned
-checkout and full build; `adopt` and `advance-patch` do not cover it. The
+checkout and full build; `adopt`, `advance-patch` and `--carry` do not cover it. The
 [v0.6.1 runbook](paired-release.md#build-runbook-for-v061) orders the next build
 from the same pins and its acceptance.
 

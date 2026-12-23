@@ -287,7 +287,7 @@
 @media (max-width: 1150px) {
   #vm-findings-workspace > .vm-grid { grid-template-columns: 170px minmax(0, 1fr); }
   #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1fr) 200px; }
-  #screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 88px 42px minmax(60px, 1fr) 60px; gap: 4px; }
+  #screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 88px 50px minmax(60px, 1fr) 60px; gap: 4px; }
   #screen-vm .vm-workbench-listing .vm-handler-head > :nth-child(5), #screen-vm .vm-workbench-listing .vm-handler-samples { display: none; }
 }
 @media (max-width: 900px), (max-height: 650px) {
@@ -410,7 +410,8 @@
 #screen-vm .vm-listing-toolbar button { padding: 2px 6px; min-width: 24px; min-height: 24px; border-radius: 0; }
 #screen-vm .vm-listing-toolbar input { min-width: 96px; width: 100%; min-height: 24px; height: 24px; flex: 1; border-radius: 0; }
 #screen-vm .vm-listing-count { font: 10px var(--mono); color: var(--muted); white-space: nowrap; }
-#screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 104px 42px minmax(65px, 1fr) 66px 42px; gap: 6px; padding: 4px 8px; }
+/* The opcode column holds the word "unknown" whole. */
+#screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 104px 50px minmax(65px, 1fr) 66px 42px; gap: 6px; padding: 4px 8px; }
 #screen-vm .vm-workbench-listing .vm-handler-row { min-height: 24px; font: 11px/1.4 var(--mono); border-bottom: 0; }
 #screen-vm .vm-handler-row[hidden] { display: none; }
 #screen-vm .vm-handler-label strong { font-size: 11px; white-space: normal; overflow-wrap: anywhere; }
@@ -423,7 +424,7 @@
 #screen-vm .vm-tool-import-card, #screen-vm .vm-tool-results { border-radius: 0; }
 @media (max-width: 1150px) {
   #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1fr) 220px; }
-  #screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 88px 42px minmax(55px, 1fr) 60px; }
+  #screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 88px 50px minmax(55px, 1fr) 60px; }
 }
 /* A finding's detail beside a docked pane is narrower than the window says, so
    the listing and the selected handler stack where the detail itself is narrow,
@@ -433,7 +434,7 @@
   #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1fr); }
   #screen-vm .vm-workspace > .vm-workbench-body { min-height: 236px; }
   #screen-vm .vm-selection-inspector { border-left: 0; border-top: 1px solid var(--line); max-height: 160px; }
-  #screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 88px 42px minmax(55px, 1fr) 60px; }
+  #screen-vm .vm-handler-head, #screen-vm .vm-workbench-listing .vm-handler-row { grid-template-columns: 88px 50px minmax(55px, 1fr) 60px; }
   #screen-vm .vm-workbench-listing .vm-handler-head > :nth-child(5), #screen-vm .vm-workbench-listing .vm-handler-samples { display: none; }
 }
 @media (max-width: 900px), (max-height: 650px) {
@@ -456,9 +457,9 @@
   #screen-vm .vm-listing-count { flex-basis: 100%; padding: 1px 3px; }
 }
 /* A separate application menu row sits above the working workspace toolbar. */
-#screen-vm > .screen-head { grid-template-columns: 26px minmax(0, 1fr) auto; padding: 0; gap: 0; overflow: visible; }
+#screen-vm > .screen-head { grid-template-columns: 34px minmax(0, 1fr) auto; padding: 0; gap: 0; overflow: visible; }
 #screen-vm .vm-window-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-#screen-vm > .screen-head > .back-button { grid-column: 1; grid-row: 2; margin: 3px 0; }
+#screen-vm > .screen-head > .back-button { grid-column: 1; grid-row: 2; margin: 3px 0 3px 8px; }
 #screen-vm .vm-menu-bar { grid-column: 1 / -1; grid-row: 1; display: flex; border-bottom: 1px solid var(--line); background: var(--chrome); min-height: 24px; z-index: 25; }
 /* The part of the session the findings hold for, at the end of the menu row. */
 #screen-vm .vm-analysis-scope { grid-column: 1 / -1; grid-row: 1; justify-self: end; align-self: start; z-index: 25; padding: 4px 16px 0 0; color: var(--muted); font: 11px var(--sans); white-space: nowrap; }
@@ -474,7 +475,7 @@
 #screen-vm .vm-workspace-switch button[aria-pressed="true"] { box-shadow: none; background: var(--accent-soft); border-color: var(--line); }
 #screen-vm .vm-session-status { grid-column: 3; grid-row: 2; align-self: center; padding-right: 4px; }
 @media (max-width: 600px) {
-  #screen-vm > .screen-head { grid-template-columns: 26px minmax(0, 1fr); }
+  #screen-vm > .screen-head { grid-template-columns: 34px minmax(0, 1fr); }
   #screen-vm .vm-session-status { grid-column: 1 / -1; grid-row: 3; justify-self: start; padding: 2px 8px; }
   #screen-vm .vm-menu-items { min-width: 150px; }
   #screen-vm .vm-menu:last-child .vm-menu-items { left: auto; right: 0; }

@@ -55,7 +55,7 @@ extension LocalContentHandler {
           "code": "dependency_unavailable", "details": [:]
         ]), "application/json; charset=utf-8", 503, [:])
       case "/api/native-console":
-        response = (Data("{\"contract_version\":2,\"available\":false,\"state\":\"idle\",\"session_id\":null,\"message\":\"Open a live workspace to use the native console\"}".utf8), "application/json; charset=utf-8", 200, [:])
+        response = (Data("{\"contract_version\":2,\"available\":false,\"state\":\"idle\",\"session_id\":null,\"message\":\"The Console works in a live session: start one to use it. Captured evidence can be read without it.\"}".utf8), "application/json; charset=utf-8", 200, [:])
       case "/api/evidence/packages/export", "/api/evidence/packages/validate", "/api/evidence/packages/compare":
         response = (try JSONSerialization.data(withJSONObject: [
           "error": "Metadata packages are unavailable in stored-evidence native mode. Open a live workspace or the browser development UI.",

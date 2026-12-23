@@ -190,7 +190,8 @@ Arm a document-start snippet for a child frame (the session needs
 `document_start`: `start_live_session {"document_start": true, ...}`, and
 `get_native_console` must report `document_start_supported: true`;
 `capture_options.document_start: permitted` with support false means this
-Brave was built without the Native Console v3 overlay, so say so and stop):
+browser is older than v0.5.1 and has no document-start scripts, so say so and
+stop):
 
 ```text
 native_console_action {"body": {"action": "arm_document_start", "session_id": "<session_id>",
@@ -233,7 +234,9 @@ pages uses the narrower setup below.
    means it did not work. `dialog` names an alert, confirm, prompt or
    beforeunload dialog the page opened; read its message in the snapshot and
    answer it with `answer_dialog` (`accept`, `text` for a prompt), since
-   everything else is refused with `dialog_open` until then.
+   everything else is refused with `dialog_open` until then. A dialog with
+   `holds_window` is the browser's own, such as the question where to save a
+   download: `press` `Escape` cancels it.
    `tabs_changed` means a tab or popup window opened or closed; the browser
    tools act on the one `active_title` names, and `switch_tab` goes back.
    `page_state` says what an opened page shows, a dead address included.

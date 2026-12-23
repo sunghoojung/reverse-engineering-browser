@@ -59,7 +59,7 @@ pub(super) fn ignored_filters(
         return None;
     }
     Some(format!(
-        "The backend ignored the filters for {} and returned unfiltered records, so it predates filtered reads. Rebuild or update Origin Trace. The unfiltered result was discarded.",
+        "The backend ignored the filters for {} and returned unfiltered records, so it predates filtered reads. Update Origin Trace. The unfiltered result was discarded.",
         definition["operationId"]
             .as_str()
             .unwrap_or("this operation")
@@ -410,6 +410,10 @@ pub(super) async fn exchange(
     })
 }
 
+/// The bytes of an error text that are shown. The longest one of the API lists
+/// every event type.
+const ERROR_BYTES: usize = 2048;
+
 // This mode projects known fields only. A legacy or non-JSON response must
 // never turn into a raw body/header dump or a prose-derived reason.
 pub(super) fn bounded_http_error(spec: &Value, status: u16, bytes: &[u8]) -> Value {
@@ -417,7 +421,7 @@ pub(super) fn bounded_http_error(spec: &Value, status: u16, bytes: &[u8]) -> Val
     let message = value["error"]
         .as_str()
         .unwrap_or("API returned an unrecognized error response");
-    let mut end = message.len().min(512);
+    let mut end = message.len().min(ERROR_BYTES);
     while !message.is_char_boundary(end) {
         end -= 1;
     }

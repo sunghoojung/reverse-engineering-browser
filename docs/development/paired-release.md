@@ -80,8 +80,8 @@ becomes `build_source`. The release refuses the pair if any browser input
 differs between it and the released commit, so merge nothing that touches them
 until the pin PR in step 8 is merged. The browser inputs are exactly what the
 Brave build reads, listed in `browser_inputs` in `prepare-release-brave.sh`:
-`browser` (pins, overlays and patches), the six Brave scripts and the three
-patch-stack helpers they import (`tools/brave_patch_advance.py`,
+`browser` (pins, overlays and patches), the six Brave scripts and the four
+checkout helpers they import (`tools/brave_carry.py`, `tools/brave_patch_advance.py`,
 `tools/brave_patch_contract.py` and `tools/check-integrated-brave-state.py`).
 `include`, `src`, `protocol`, `services` and the app are not inputs: no overlay
 source or GN target reads them. `make check` compiles the overlay sources
@@ -149,11 +149,28 @@ Fix it on a branch from the build commit with nothing else in it, iterate in
 changes, as [Fixing a compile error](integrated-brave-build.md#fixing-a-compile-error)
 describes. Each merged fix moves the build commit of step 1 to that merge.
 
-### 5. Build the candidate from a fresh, guarded checkout
+### 5. Build the candidate from a guarded checkout
 
-The development checkout is no longer in a recorded state, and `adopt` and
-`advance-patch` do not carry new patches or overlay files, so the candidate is
-a fresh `--init` from the build commit in a new worktree:
+The development checkout is no longer in a recorded state, so it is never the
+candidate. There are two ways to a recorded one.
+
+**Carry the last finished build forward** when the pins are the same, every patch
+it applied is unchanged and new patches come after them. This compiles only what
+changed:
+
+```sh
+cd "$REPO"
+export REB_BRAVE_WORKTREE="$WT"    # does not exist yet; its path is as long as the previous worktree's
+REB_BRAVE_JOBS=<cores> ./scripts/build-integrated-brave.sh --carry <source checkout of the last finished build>
+```
+
+It refuses every other change and says what to do. The
+[guide](integrated-brave-build.md#carrying-a-finished-build-forward) lists the
+refusals, the dry run and the disk it needs. Keep the previous workspace and its
+source checkout; the copy never writes to them.
+
+**A fresh `--init`** is required for new pins, a changed or removed old patch, a
+removed overlay file, or when there is no finished build with both receipts:
 
 ```sh
 cd "$REPO"
@@ -245,8 +262,11 @@ code form is run by `make live-acceptance-check` too, or alone with
 | `records`: default Wasm sampling on a page that loads more modules in one task than the 256 MiB credit holds, then runs a hot loop through them | At most one `_module_backlog` named gap of each form per sample window, no `native_wasm_module_backlog`, and no hole in the session's numbers | #572 (#561) |
 | `records` | Invalid Wasm bytes, `WebAssembly.validate` and a second load of a module already loaded each leave a `wasm_module` record with the bytes and the outcome; the invalid bytes keep V8's error text | #633 |
 | `workers`: `REB_NATIVE_JS_DISPATCH_SITES` naming the workers' own interpreters, armed from a first session | A dedicated worker by URL, blob, data URL and module, a nested one, a script it loads with `importScripts`, a shared and a service worker and a paint and audio worklet each write `js_dispatch_observation` records with their realm, their own `frame_id` and the right owner; two workers of one script count ordinals from 0 apart; a worker ended with `terminate()` in its loop leaves the others recording; the launch line says `js_dispatch_workers=on` | #674 |
-| `REB_NATIVE_JS_DISPATCH_SITES` naming a site that a service worker's script runs once at top level, compiling nothing afterwards, with the worker started in a renderer of its own | Not a claim yet: the site either records or writes the `compiled_before_arming` gap. Neither one means the configuration arrives too late, as [#681](https://github.com/sunghoojung/reverse-engineering-browser/issues/681) asks | #681 |
-| `accounts` | A page that times its own `br_table` loop for five seconds: a refused step costs a few nanoseconds, and each one-second window keeps its 64 records of that function. The session then reaches its time limit, a little longer than the loop, and is not ended by hand: the kept, identity and omitted counts add up to the steps the page made. A session ended by hand while a window is open loses that window's omitted count, and a loop that runs into the last 250 ms before the limit has steps nobody counts ([the last window](../../protocol/native-wasm-dispatch-v1.md#the-last-window)). Compare with `--wasm-every-record`, where every step still costs a call | #657, #672, #675 |
+| `REB_NATIVE_JS_DISPATCH_SITES` naming a site that a service worker's script runs once at top level, compiling nothing afterwards, with the worker started in a renderer of its own | Not a claim yet: the site either records or writes the `compiled_before_arming` gap, which tells whether the script or the configuration came first ([#681](https://github.com/sunghoojung/reverse-engineering-browser/issues/681)). Neither one is a fault | #681 |
+| A function saved in Origin Trace for call recording while a page that compiled it at load sits idle | Within a second of saving, and with no click, call or compile in the page, `get_events` has one `native_js_invocation_site_<n>_compiled_before_arming` gap for its slot. Before V8 patch `0047` it came only when the page next compiled something or called an armed function. The same patch reports dispatch sites when a late configuration arrives; the service worker row above is where a live session can show that | #681, V8 `0047` |
+| A complete and a light recording of an owned page that keeps `error.stack` of `document.createElement('')`, and whose worker posts it `/a(?<n>b)/.exec('xab')` and an array with a named property | The stream holds every input (`list_recording_streams` answers `held` for its `inputs`, and `own_properties_not_kept` is 0). `reb-replay` of both ends in `matched`, with the page's `stack`, `index`, `input` and `groups.n` in its answers. The v0.6.1 browser recorded the array with flag bit 5 alone and nothing of the `stack` | #743, V8 `0051` |
+| `accounts` | A page that times its own `br_table` loop for five seconds: a refused step costs a few nanoseconds, and each one-second window keeps its 64 records of that function. The session then reaches its time limit, a little longer than the loop, and is not ended by hand: the kept, identity and omitted counts add up to the steps the page made. A loop that runs into the last 250 ms before the limit has steps nobody counts ([the last window](../../protocol/native-wasm-dispatch-v1.md#the-last-window)). Compare with `--wasm-every-record`, where every step still costs a call | #657, #672, #675 |
+| `accounts` with a loop that ends by itself after two and a half seconds, stopped by hand 200 ms later (Stop in the app, then the same with Ctrl-C in the launcher's terminal), before the page runs any more Wasm | The kept, identity and omitted counts add up to the steps the page made: the open window has its `wasm_dispatch_overflow` record with an omitted count, stored before the page process's stream end record. v0.6.1 has none for that window. Stopped again while the loop still runs: the counts are at most the steps the page had made, `REB_TRANSPORT_FLUSH` is written, and the stop takes no longer than before by more than 250 ms | #694 |
 | Twin runs | `python3 tools/check-twin-runs.py --only none,content,no-wasm,default --runs 5 --output DIR` on the owned page. Read the `default` row against `none` and `no-wasm` as [its README](../../tools/twin_runs/README.md#measured-on-the-v061-brave) says: `wasm` and `worker` under 2 ms (119 and 85 on v0.6.0), `calls` at most 10 ms above `no-wasm` (87 on v0.6.0), and the watchful page on its open path in every run | #654, #660, #661, #672 |
 | `accounts`, a paced session with filled Wasm windows | The broker's stop record is `reb-broker-stop-v2` with `queue_drops` 0 and `named_gaps` above 0, and `get_session_summary` has a `named_gap` check and no `queue_drops` check | #660 |
 | `pausing` (the start with `--native-debugger`) | A conditional breakpoint, scopes, step and resume as the contract's [Live verification](../../protocol/native-debugger-pause-v1.md#live-verification) ran them on the v0.6.0 Brave; a `pause` with a busy same-process iframe selected records `debugger_paused` with reason 4, not reason 5 | #576, #625 |
@@ -305,7 +325,7 @@ REB_BRAVE_DIRECTORY=/absolute/path/to/src/brave \
 
 The packager prints the ZIP's SHA-256. After this, the browser inputs listed in
 [`scripts/prepare-release-brave.sh`](../../scripts/prepare-release-brave.sh)
-(`browser`, the Brave scripts and their three patch-stack helpers) must not
+(`browser`, the Brave scripts and their four checkout helpers) must not
 change before the release, or CI refuses the pair.
 
 ## 2. Record identity and provenance
@@ -343,7 +363,12 @@ refuses to replace an existing file, and prints the record's SHA-256. It:
   Sparkle off, or one that re-enables bundled Brave services;
 - redacts credential-named build arguments and local home paths;
 - checks that the executable version matches the pinned Chromium major and
-  Brave minor version.
+  Brave minor version;
+- names in `carried_from` the builds this one was carried forward from, with the
+  digests of their receipts. It reads them from
+  `build/integrated-brave-complete.json`, so run it in the source checkout that
+  built the browser. It refuses the receipt of another commit or workspace, and
+  says so when there is none.
 
 `write-brave-provenance-test.py` covers these cases with synthetic inputs.
 

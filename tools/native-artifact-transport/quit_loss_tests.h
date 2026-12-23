@@ -285,6 +285,8 @@ void CheckQuitFlush(const std::string& root) {
   Require(session.stop_calls.load() == 1 &&
               session.stop_reason == reb::NativeStreamEndReason::kBrowserShutdown,
           "the quit stops the session first and says the browser shut down");
+  Require(session.count_waits_ns == std::vector<std::int64_t>{250'000'000},
+          "the page processes were asked for their last counts before that, once");
   Require(WaitFor([&] { return scenario.broker.Count() >= offered + 1; }),
           "every record and the end record reach the broker");
   Require(WaitFor([&] { return scenario.broker.Eof(); }),
@@ -333,7 +335,8 @@ void CheckQuitFlush(const std::string& root) {
           "a complete flush says what it sent on stderr");
   // A second quit, or one after the transport ended, does nothing.
   reb::NativeProbeSocketClient::Get().FlushAtQuit(base::Milliseconds(10));
-  Require(session.stop_calls.load() == 1, "a second quit is a no-op");
+  Require(session.stop_calls.load() == 1 && session.count_waits_ns.size() == 1,
+          "a second quit is a no-op");
   std::cout << "PASS broker writer: a quit with " << offered
             << " records stalled in the ring and spill sends them all, the session's closing "
                "drain and the browser stream's end record in "

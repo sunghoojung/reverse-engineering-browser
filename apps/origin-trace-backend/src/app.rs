@@ -6,11 +6,13 @@
 //! their action names from it, and Node checks under tools/ read `UI_ASSETS`
 //! and `App::new` from it as text. The routes live in children by domain:
 //! `events`, `session`, `native`, `requests`, `artifacts`, `library`,
-//! `sources`, `invocation_sites`, `wasm_modules`, `vm_analysis` and `flow`.
+//! `sources`, `invocation_sites`, `wasm_modules`, `vm_analysis`, `flow` and
+//! `backend_maps`.
 //! The HTTP entry point is in `http`, answers in `response`, blocking work in
 //! `work` and query parsing in `query`.
 mod api_calls;
 mod artifacts;
+mod backend_maps;
 mod events;
 mod flow;
 mod http;
@@ -318,9 +320,7 @@ pub struct App {
     package_io: Arc<Semaphore>,
     /// Streamed request exports, which run for as long as their client reads.
     exports: Arc<Semaphore>,
-    /// Recent backend maps by their read's tag, so a repeated read of an
-    /// unchanged session does not walk every row again.
-    backend_maps: Arc<crate::result_cache::Cache<String, Value>>,
+    backend_maps: backend_maps::BackendMaps,
     /// The one VM analysis of the stores, on a thread of its own.
     vm_analysis: crate::vm::service::Service,
     /// Cursors of the current cross-reference selection; one entry only.
@@ -455,7 +455,7 @@ impl App {
             api_calls: Arc::default(),
             package_io: Arc::new(Semaphore::new(2)),
             exports: Arc::new(Semaphore::new(EXPORT_PLACES)),
-            backend_maps: Arc::default(),
+            backend_maps: backend_maps::BackendMaps::default(),
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),

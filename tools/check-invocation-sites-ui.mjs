@@ -278,6 +278,18 @@ const resolution = extra => ({format: 'reb-js-invocation-site-resolution-v1', st
   const app = await readResearchUiApp(root);
   const rule = app.slice(app.indexOf('function invocationSitePositionProblem()'), app.indexOf('function invocationSitePosition()'));
   assert.match(rule, /state\.sourceWasm \|\| state\.sourceDeobfuscated \|\| state\.sourceFormatted/);
+  // The caret in the source text says where, else the line last moved to.
+  const moduleSource = await read('apps/research-ui/invocation_sites.js');
+  const byteOffset = moduleSource.slice(moduleSource.indexOf('function invocationSiteByteOffset('), moduleSource.indexOf('function invocationSitePlural('));
+  const start = app.indexOf('function invocationSitePosition()'), original = 'é = 1;\ncall(é);\n';
+  const positionWith = (range, problem = '') => runInNewContext(`${byteOffset}${app.slice(start, app.indexOf('function showInvocationSites()', start))};invocationSitePosition()`, {
+    TextEncoder, state: {sourceEditorView: {window: {line: 1, column: 4}, index: 'index', view: {original}}}, invocationSitePositionProblem: () => problem,
+    sourceDocumentOffset: (index, line) => [null, 0, 7][line] ?? null, getSelection: () => ({rangeCount: range ? 1 : 0, getRangeAt: () => range}),
+    sourceTextPoint: (editor, node, offset) => node === 'text' ? {line: 2, column: offset, offset: 7 + offset} : null});
+  assert.deepEqual({...positionWith({startContainer: 'text', startOffset: 5})}, {byteOffset: 13, line: 2, column: 5}, 'the caret, in UTF-8 bytes');
+  assert.deepEqual({...positionWith({startContainer: 'elsewhere', startOffset: 0})}, {byteOffset: 5, line: 1, column: 4}, 'a selection outside the text is no caret');
+  assert.deepEqual({...positionWith(null)}, {byteOffset: 5, line: 1, column: 4});
+  assert.deepEqual({...positionWith(null, 'Open the source text first.')}, {error: 'Open the source text first.'});
   // Track calls is refreshed after the editor holds the new text; refreshed
   // earlier, it described the previous source and stayed disabled.
   const renderSources = app.slice(app.indexOf('      function renderSources() {'), app.indexOf('      function renderSourcePane() {'));

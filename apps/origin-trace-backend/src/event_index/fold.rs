@@ -1,6 +1,6 @@
 //! Folding store lines into index rows: event identities, gap totals, the
 //! summary's counts and debugger threads; edges by source; profiles by root.
-use super::{Event, PROFILE_BYTES, RECORD_BYTES, edge, event, number};
+use super::{Event, PROFILE_BYTES, RECORD_BYTES, edge, event, number, refused_executions};
 use crate::{
     broker_refusal::{self, RefusalCount},
     error::Result,
@@ -207,6 +207,8 @@ impl EventFold {
         // line is damage, and must not be counted as a second span.
         if counted {
             stream_end(transaction, event, reference, start)?;
+            let (session, process) = (number(&reference.0), i64::from(reference.1));
+            refused_executions::record(transaction, event, session, process)?;
         }
         Ok(())
     }

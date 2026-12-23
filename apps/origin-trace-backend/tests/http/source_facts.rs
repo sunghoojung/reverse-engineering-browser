@@ -77,6 +77,7 @@ async fn source_facts_http_and_cli_preserve_exact_identity_and_coverage() {
         "&table=operations&binding_id=9",
         "&table=operations&name=a",
         "&table=bindings&kind=read",
+        "&table=operations&kind=reads",
         "&table=bindings&candidates_of=0",
         "&table=operations&limit=x",
         "&table=operations&offset=01",

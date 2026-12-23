@@ -69,11 +69,11 @@ const saved = (generation, items) => ({state: 'saved', generation, limit: 8, ite
 push(choose(saved(1, [{label: 'window.hsw', sourceURL: 'https://hcaptcha.test/glue.js'}, {label: hostile, sourceURL: null}])));
 assert.equal(panel.hidden, false);
 assert.equal(panel.dataset.state, 'choose');
-for (const phrase of ['Start a live research session', 'Choose the evidence boundary for this session.',
+for (const phrase of ['Start a live research session', 'Choose what this session captures.',
   'You can start another session later from the Origin Trace menu.', 'Capture mode', 'Content (default)', 'Metadata only',
   'Retains request paths, queries and bodies, every response body whole with media and fonts, request and response headers, cookies, and Canvas images.',
   'Keeps request hosts and each request body’s length, type and SHA-256, without headers, cookies or Canvas images.',
-  'Artifacts keep raw source URLs locally; only an explicitly exported redacted copy is altered.',
+  'Stored scripts and modules keep their full URLs on this Mac. Only a redacted copy you export changes them.',
   'Tracking 2 functions', 'window.hsw', 'https://hcaptcha.test/glue.js', 'Source URL not recorded',
   'Content mode can also record digests of their results, chosen below.', 'Record settled-value digests',
   'A Brave without invocation capture starts without them and says so.']) {
@@ -509,6 +509,11 @@ answer = () => ({ok: true});
   for (const [shields_lists, expected, state] of [
     [{state: 'off'}, 'Filter lists off', 'off'],
     [{state: 'loaded', default_list_version: '1.0.24557'}, 'Filter lists 1.0.24557', 'on'],
+    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 0, subscribed_lists: 0}, 'Filter lists 1.0.24557', 'on'],
+    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 1, subscribed_lists: 0}, 'Filter lists 1.0.24557 + 1 custom', 'on'],
+    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 3, subscribed_lists: 2},
+      'Filter lists 1.0.24557 + 3 custom + 2 subscribed', 'on'],
+    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: null, subscribed_lists: null}, 'Filter lists 1.0.24557', 'on'],
     [{state: 'not_confirmed', default_list_version: '1.0.24557'}, 'Filter lists not confirmed', 'unconfirmed'],
     [{state: 'loading', default_list_version: '1.0.24557'}, 'Filter lists not confirmed', 'unconfirmed'],
     [{state: 'unknown'}, null], [{state: 'toString'}, null], [undefined, null],
@@ -520,6 +525,10 @@ answer = () => ({ok: true});
     assert.equal(lists.textContent, expected);
     assert.equal(lists.dataset.state, state);
     assert(lists.getAttribute('aria-label').startsWith(`${expected}. `));
+    const {custom_filters:custom, subscribed_lists:subscribed} = shields_lists;
+    assert.equal(lists.title.includes('The browser profile adds'), custom > 0, 'the profile’s own filters are named when it has any');
+    if (custom === 1) assert.match(lists.title, /The browser profile adds 1 custom filter of its own\./);
+    if (subscribed) assert.match(lists.title, /The browser profile adds 3 custom filters and 2 subscribed lists of its own\./);
   }
   context.location.protocol = protocol;
 }

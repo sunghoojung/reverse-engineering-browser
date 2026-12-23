@@ -107,11 +107,13 @@ pub fn capture_options(options: &crate::config::Options, invocation: &Value) -> 
 /// stored configuration, so a stored session answers as the live one did. The
 /// launcher writes `loaded` only after Brave compiled the lists it was given. A
 /// session without the record, or with one the launcher does not write, is
-/// `unknown`, never `off`.
+/// `unknown`, never `off`. The filters of the profile's own are null in a record
+/// written before the launcher counted them.
 fn shields_lists(store: &Path) -> Value {
     use crate::session_completeness::files::{Record, configuration};
     let unknown = json!({"state": "unknown", "default_list_version": null,
-        "default_list_sha256": null, "components": 0});
+        "default_list_sha256": null, "components": 0,
+        "custom_filters": null, "subscribed_lists": null});
     let Record::Present(configuration) = configuration(store) else {
         return unknown;
     };
@@ -125,13 +127,17 @@ fn shields_lists(store: &Path) -> Value {
         byte.is_ascii_digit() || byte == b'.'
     });
     let digest = text("default_list_sha256", &|byte| byte.is_ascii_hexdigit());
+    let own = |name: &str| lists[name].as_u64();
+    let (custom, subscribed) = (own("custom_filters"), own("subscribed_lists"));
     let named = version.is_some() && digest.is_some_and(|digest| digest.len() == 64);
     match (lists["state"].as_str(), lists["components"].as_u64()) {
         (Some("off"), Some(0)) => json!({"state": "off", "default_list_version": null,
-            "default_list_sha256": null, "components": 0}),
+            "default_list_sha256": null, "components": 0,
+            "custom_filters": custom, "subscribed_lists": subscribed}),
         (Some(state @ ("loading" | "loaded" | "not_confirmed")), Some(count)) if named => {
             json!({"state": state, "default_list_version": version,
-                "default_list_sha256": digest, "components": count})
+                "default_list_sha256": digest, "components": count,
+                "custom_filters": custom, "subscribed_lists": subscribed})
         }
         _ => unknown,
     }
@@ -202,7 +208,7 @@ pub fn retired_debugger(instance_id: &str) -> Value {
 /// The newest Wasm modules of the whole manifest, found through the artifact
 /// lookup index, and how many more it holds; never reads artifact blobs or
 /// launches a browser. While the index catches up the inventory says how far
-/// it got. `list_artifacts` with `kind=wasm` pages the rest.
+/// it got. `get_artifacts` with `kind=wasm` pages the rest.
 pub fn artifacts(root: &Path) -> Result<Value> {
     let wasm = crate::artifact_lookup::wasm(
         root,
@@ -363,11 +369,22 @@ mod tests {
             }
             shields_lists(&store)
         };
-        let off = json!({"state":"off","default_list_version":null,"default_list_sha256":null,"components":0});
+        let off = json!({"state":"off","default_list_version":null,"default_list_sha256":null,
+            "components":0,"custom_filters":0,"subscribed_lists":0});
         let loaded = json!({"state":"loaded","default_list_version":"1.0.24557",
-            "default_list_sha256":"a".repeat(64),"components":15});
+            "default_list_sha256":"a".repeat(64),"components":15,
+            "custom_filters":3,"subscribed_lists":1});
         for lists in [&off, &loaded] {
             assert_eq!(&answer(Some(json!({"shields_lists": lists}))), lists);
+            // A record from before the profile's own filters were counted.
+            let mut earlier = lists.clone();
+            for own in ["custom_filters", "subscribed_lists"] {
+                earlier.as_object_mut().unwrap().remove(own);
+            }
+            let mut uncounted = lists.clone();
+            uncounted["custom_filters"] = Value::Null;
+            uncounted["subscribed_lists"] = Value::Null;
+            assert_eq!(answer(Some(json!({"shields_lists": earlier}))), uncounted);
         }
         assert_eq!(answer(None)["state"], "unknown");
         assert_eq!(answer(Some(json!({})))["state"], "unknown");
@@ -383,7 +400,8 @@ mod tests {
             assert_eq!(
                 answer(Some(json!({"shields_lists": changed}))),
                 json!({"state":"unknown","default_list_version":null,
-                    "default_list_sha256":null,"components":0}),
+                    "default_list_sha256":null,"components":0,
+                    "custom_filters":null,"subscribed_lists":null}),
                 "{field}"
             );
         }

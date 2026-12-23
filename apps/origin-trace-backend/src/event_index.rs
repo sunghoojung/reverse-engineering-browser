@@ -21,6 +21,7 @@
 //! request signal profile, so Traffic's Signals finds a profile of any age.
 use crate::{
     error::{Code, Error, Result},
+    event_query::StoredNames,
     index_db::{self, Indexed, Position, SqlResult, Unreadable, unreadable},
     origin_trace::{self, Reference},
     session_completeness::files::Stores,
@@ -35,6 +36,7 @@ use std::{
 
 mod ends;
 mod fold;
+pub(crate) mod refused_executions;
 mod schema;
 mod stored;
 mod totals;
@@ -43,6 +45,7 @@ mod totals;
 pub use ends::UnreportedStream;
 pub use ends::{Ends, Problem, ReportedStream, Span, ends};
 use fold::{EventFold, fold_edge, fold_profile};
+pub use refused_executions::{RefusedExecutions, told as refused_executions_told};
 pub(crate) use schema::EVENT_SCHEMA;
 use schema::{EDGE_SCHEMA, EDGES_FORMAT, EVENTS_FORMAT, PROFILE_SCHEMA, PROFILES_FORMAT};
 pub use totals::{Totals, totals};
@@ -410,6 +413,27 @@ impl Indexes {
             return Ok(None);
         }
         totals(self.events.index.sidecar().connection(), &position).map(Some)
+    }
+
+    /// Every category and type the store holds a record of, folding until
+    /// `deadline`.
+    pub fn event_names(&mut self, deadline: Instant) -> Result<StoredNames> {
+        let Some((_, position)) = self.events.refresh(deadline)? else {
+            return Ok(StoredNames::default());
+        };
+        let behind = (!position.caught_up(RECORD_BYTES as u64)).then(|| indexing(&position));
+        let names = self
+            .events
+            .index
+            .sidecar()
+            .connection()
+            .prepare_cached("SELECT category, type FROM summary_types")
+            .sql()?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .sql()?
+            .collect::<rusqlite::Result<_>>()
+            .sql()?;
+        Ok(StoredNames { names, behind })
     }
 
     /// Where the record `(session, process, sequence)` sits in an event store

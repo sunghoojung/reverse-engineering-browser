@@ -185,7 +185,110 @@ fn is_network_request_artifact(artifact: &Value) -> bool {
     )
 }
 
+/// Every kind the artifact receiver writes (`ArtifactKindName`). A manifest
+/// record of another one is malformed.
+pub const ARTIFACT_KINDS: [&str; 14] = [
+    "javascript",
+    "wasm",
+    "source_map",
+    "response_body",
+    "canvas_data_url",
+    "bytecode_buffer",
+    "wasm_guest_adapter",
+    "request_body",
+    "request_target",
+    "request_headers",
+    "response_headers",
+    "cookie_list",
+    "stack",
+    "wasm_error",
+];
+/// Every capture origin it writes (`ArtifactCaptureOriginName`).
+pub(crate) const CAPTURE_ORIGINS: [&str; 20] = [
+    "unknown",
+    "network_response",
+    "dynamic_javascript",
+    "webassembly_compile",
+    "webassembly_module",
+    "webassembly_instantiate",
+    "canvas_to_data_url",
+    "runtime_typed_array",
+    "runtime_allocating_script",
+    "native_wasm_guest",
+    "network_request",
+    "request_stack",
+    "stack_script",
+    "compiled_script",
+    "webassembly_streaming",
+    "webassembly_embedder_compile",
+    "webassembly_imported",
+    "webassembly_deserialized",
+    "webassembly_validate",
+    "shields_injected",
+];
+
+/// Whether an artifact's kind, sensitivity, capture origin and the records it
+/// names go together, as the receiver checks them. A manifest record and the
+/// metadata an evidence package makes of it are held to this one rule, so a
+/// package takes what the store takes. A record from before capture origins has
+/// a null `execution_context_id` and no other origin than `unknown`.
+pub(crate) fn consistent_provenance(artifact: &Value) -> bool {
+    let kind = artifact["kind"].as_str().unwrap_or("");
+    let origin = artifact["capture_origin"].as_str().unwrap_or("");
+    let named = |field: &str| canonical(&artifact[field], 64, true);
+    let context = named("execution_context_id");
+    let network_request = is_network_request_artifact(artifact);
+    if artifact["sensitive"]
+        != (network_request || matches!(kind, "response_body" | "canvas_data_url"))
+    {
+        return false;
+    }
+    if artifact["execution_context_id"].is_null() {
+        return origin == "unknown"
+            && !network_request
+            && !matches!(kind, "wasm_guest_adapter" | "stack" | "wasm_error");
+    }
+    if !canonical(&artifact["execution_context_id"], 64, false)
+        || !CAPTURE_ORIGINS.contains(&origin)
+    {
+        return false;
+    }
+    // Request content and header blocks are created by one browser network
+    // record (native-network-v2.md and v3), request stack frames and the
+    // sources a stack named by the stack's record (native-network-v3.md), and
+    // the error text of a refused module belongs to its record.
+    let own_origin = (kind == "stack") == (origin == "request_stack")
+        && network_request == (origin == "network_request")
+        && (kind != "wasm_guest_adapter" || origin == "native_wasm_guest")
+        && (kind != "wasm_error"
+            || (origin.starts_with("webassembly_") && named("creator_event_id")));
+    own_origin
+        && match origin {
+            "native_wasm_guest" => {
+                matches!(kind, "bytecode_buffer" | "wasm_guest_adapter")
+                    && context
+                    && ["frame_id", "parent_artifact_id", "creator_event_id"]
+                        .into_iter()
+                        .all(named)
+            }
+            "stack_script" => kind == "javascript" && context && named("creator_event_id"),
+            "dynamic_javascript"
+            | "runtime_allocating_script"
+            | "compiled_script"
+            | "shields_injected" => kind == "javascript" && context,
+            "request_stack" => context && named("creator_event_id"),
+            "canvas_to_data_url" => kind == "canvas_data_url" && !context,
+            "runtime_typed_array" => kind == "bytecode_buffer" && context,
+            "network_request" => !context && named("creator_event_id"),
+            _ if origin.starts_with("webassembly_") => {
+                matches!(kind, "wasm" | "wasm_error") && context
+            }
+            _ => true,
+        }
+}
+
 pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
+    let malformed = || Error::new(500, "The artifact manifest contains a malformed record");
     let valid = artifact["protocol_version"] == 1
         && [
             "artifact_id",
@@ -197,23 +300,7 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
         ]
         .iter()
         .all(|k| canonical(&artifact[k], 64, false))
-        && [
-            "javascript",
-            "wasm",
-            "source_map",
-            "response_body",
-            "canvas_data_url",
-            "bytecode_buffer",
-            "wasm_guest_adapter",
-            "request_body",
-            "request_target",
-            "request_headers",
-            "response_headers",
-            "cookie_list",
-            "stack",
-            "wasm_error",
-        ]
-        .contains(&artifact["kind"].as_str().unwrap_or(""))
+        && ARTIFACT_KINDS.contains(&artifact["kind"].as_str().unwrap_or(""))
         && artifact["url"].as_str().is_some_and(|s| !s.is_empty())
         && artifact["mime_type"]
             .as_str()
@@ -227,111 +314,25 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         || artifact["content_path"] != format!("blobs/{hash}.bin")
-        || artifact["sensitive"]
-            != matches!(
-                artifact["kind"].as_str(),
-                Some(
-                    "response_body"
-                        | "canvas_data_url"
-                        | "request_body"
-                        | "request_target"
-                        | "request_headers"
-                        | "response_headers"
-                        | "cookie_list"
-                )
-            )
     {
-        return Err(Error::new(
-            500,
-            "The artifact manifest contains a malformed record",
-        ));
+        return Err(malformed());
     }
-    if artifact.get("execution_context_id").is_some() || artifact.get("capture_origin").is_some() {
-        let origin = artifact["capture_origin"].as_str().unwrap_or("");
-        if !canonical(&artifact["execution_context_id"], 64, false)
-            || ![
-                "unknown",
-                "network_response",
-                "dynamic_javascript",
-                "webassembly_compile",
-                "webassembly_module",
-                "webassembly_instantiate",
-                "canvas_to_data_url",
-                "runtime_typed_array",
-                "runtime_allocating_script",
-                "native_wasm_guest",
-                "network_request",
-                "request_stack",
-                "stack_script",
-                "compiled_script",
-                "webassembly_streaming",
-                "webassembly_embedder_compile",
-                "webassembly_imported",
-                "webassembly_deserialized",
-                "webassembly_validate",
-                "shields_injected",
-            ]
-            .contains(&origin)
-            || (artifact["kind"] == "wasm_guest_adapter" && origin != "native_wasm_guest")
-            || (origin == "native_wasm_guest"
-                && (!matches!(
-                    artifact["kind"].as_str(),
-                    Some("bytecode_buffer" | "wasm_guest_adapter")
-                ) || [
-                    "frame_id",
-                    "parent_artifact_id",
-                    "creator_event_id",
-                    "execution_context_id",
-                ]
-                .iter()
-                .any(|k| !canonical(&artifact[*k], 64, true))))
-            || (matches!(
-                origin,
-                "dynamic_javascript"
-                    | "runtime_allocating_script"
-                    | "stack_script"
-                    | "compiled_script"
-                    | "shields_injected"
-            ) && (artifact["kind"] != "javascript" || artifact["execution_context_id"] == "0"))
-            // Request stack frames and the sources a stack named, native-network-v3.md.
-            || ((artifact["kind"] == "stack") != (origin == "request_stack"))
-            || (matches!(origin, "request_stack" | "stack_script")
-                && (artifact["execution_context_id"] == "0"
-                    || artifact["creator_event_id"] == "0"))
-            || (origin.starts_with("webassembly_")
-                && (!matches!(artifact["kind"].as_str(), Some("wasm" | "wasm_error"))
-                    || artifact["execution_context_id"] == "0"))
-            // The error text of a refused module belongs to its record.
-            || (artifact["kind"] == "wasm_error"
-                && (!origin.starts_with("webassembly_") || artifact["creator_event_id"] == "0"))
-            || (origin == "canvas_to_data_url"
-                && (artifact["kind"] != "canvas_data_url"
-                    || artifact["execution_context_id"] != "0"))
-            || (origin == "runtime_typed_array"
-                && (artifact["kind"] != "bytecode_buffer"
-                    || artifact["execution_context_id"] == "0"))
-            // Request content and header blocks are created by one browser
-            // network record (native-network-v2.md and v3).
-            || (is_network_request_artifact(artifact) != (origin == "network_request"))
-            || (origin == "network_request"
-                && (artifact["execution_context_id"] != "0"
-                    || artifact["creator_event_id"] == "0"))
-        {
-            return Err(Error::new(
-                500,
-                "The artifact manifest contains a malformed record",
-            ));
-        }
-    } else {
-        if artifact["kind"] == "wasm_guest_adapter"
-            || is_network_request_artifact(artifact)
-            || artifact["kind"] == "stack"
-            || artifact["kind"] == "wasm_error"
+    let recorded = |field: &str| artifact.get(field).is_some();
+    if !recorded("execution_context_id") && !recorded("capture_origin") {
+        if is_network_request_artifact(artifact)
+            || matches!(
+                artifact["kind"].as_str(),
+                Some("wasm_guest_adapter" | "stack" | "wasm_error")
+            )
         {
             return Err(Error::new(500, "Native artifact origin is missing"));
         }
         artifact["execution_context_id"] = json!("0");
         artifact["capture_origin"] = json!("unknown");
+    }
+    // A manifest record that names an origin names its context too.
+    if artifact["execution_context_id"].is_null() || !consistent_provenance(artifact) {
+        return Err(malformed());
     }
     Ok(())
 }

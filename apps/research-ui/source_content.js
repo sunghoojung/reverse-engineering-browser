@@ -396,21 +396,10 @@
         const problem = invocationSitePositionProblem();
         if (problem) return {error: problem};
         const editor = state.sourceEditorView;
-        let {line, column} = editor.window;
-        const selection = globalThis.getSelection?.();
-        const anchor = selection?.rangeCount ? selection.getRangeAt(0) : null;
-        const container = anchor?.startContainer?.nodeType === 1 ? anchor.startContainer : anchor?.startContainer?.parentElement;
-        const text = container?.closest?.('.source-text');
-        if (text && elements.sourceCode.contains(text)) {
-          const prefix = document.createRange();
-          prefix.setStart(text, 0);
-          prefix.setEnd(anchor.startContainer, anchor.startOffset);
-          const row = text.closest('.source-line');
-          line = Number(row.dataset.localLine);
-          column = Number(row.dataset.columnStart ?? 0) + prefix.toString().length;
-        }
-        const start = sourceDocumentOffset(editor.index, line);
-        const original = editor.view.original;
+        const selection = globalThis.getSelection?.(), range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+        const caret = range ? sourceTextPoint(editor, range.startContainer, range.startOffset) : null;
+        const {line, column} = caret ?? editor.window;
+        const original = editor.view.original, start = sourceDocumentOffset(editor.index, line);
         const byteOffset = start === null ? null : invocationSiteByteOffset(original, start + column, original.length);
         if (byteOffset === null) return {error: 'The current position is not a character of the retained source text.'};
         return {byteOffset, line, column};

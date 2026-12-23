@@ -238,7 +238,7 @@
   <text x="350" y="1101" class="label" text-anchor="start">Implemented capture</text>
   <text x="350" y="1125" class="sub" text-anchor="start">Disabled by default · category scope · expiration</text>
   <text x="350" y="1147" class="sub" text-anchor="start">Bounded queues · explicit drops and failures</text>
-  <text x="350" y="1169" class="sub" text-anchor="start">Metadata by default · authorized artifact capture</text>
+  <text x="350" y="1169" class="sub" text-anchor="start">Content kept by default · metadata-only sessions</text>
   <text x="350" y="1220" class="label" text-anchor="start">Future coverage and interfaces</text>
   <text x="350" y="1244" class="sub" text-anchor="start">Broader probes · origin-aware capture policy</text>
   <text x="350" y="1266" class="sub" text-anchor="start">General agent SDK · exact value provenance</text>

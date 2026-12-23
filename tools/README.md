@@ -173,8 +173,8 @@ each difference between two dumps. The result and its use are in
 
 `brave_patch_contract.py` validates patch destinations against their independent
 Git checkout owners, finds each ordered stack's applied prefix in a private
-index, and holds the per-workspace source lock that sync, bootstrap, the
-integrated build and `advance-patch` share.
+index, copies the overlay files whose bytes differ, and holds the per-workspace
+source lock that sync, bootstrap, the integrated build and `advance-patch` share.
 `check-integrated-brave-state.py` preserves pinned source receipts and the
 build intents (`begin`) that let an interrupted init, sync or preparation
 resume; its explicit `adopt` mode accepts only verified tooling or
@@ -192,6 +192,13 @@ unchanged pins/overlays/patch inventory and ordered replay before changing the
 verified destination. Private before/after backups and an audit permit checked
 recovery; unknown edits and conflicting receipts are preserved. See
 [the integrated build guide](../docs/development/integrated-brave-build.md).
+
+Its `carry` mode copies a finished, recorded workspace and prepares the copy for
+a newer commit with the same pins. `brave_carry.py` holds the parts: which source
+changes a copy can follow, the clone, the new folder name in Siso's records, the
+disk measure, and `run`, which watches the disk during a build step of a carried
+checkout and refuses one that read the previous workspace. See
+[carrying a finished build forward](../docs/development/integrated-brave-build.md#carrying-a-finished-build-forward).
 
 ## Long-session evidence fixture
 

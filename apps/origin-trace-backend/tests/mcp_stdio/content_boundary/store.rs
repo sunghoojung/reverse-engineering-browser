@@ -6,10 +6,10 @@ use base64::Engine;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub(super) const SCRIPT: &str = "10";
+pub(crate) const SCRIPT: &str = "10";
 pub(super) const DATA_SCRIPT: &str = "12";
-pub(super) const MODULE: &str = "20";
-pub(super) const REBUILT_MODULE: &str = "21";
+pub(crate) const MODULE: &str = "20";
+pub(crate) const REBUILT_MODULE: &str = "21";
 pub(super) const BYTECODE: &str = "30";
 pub(super) const REQUEST: &str = "17";
 pub(super) const COOKIE: &str = "sid";
@@ -240,7 +240,7 @@ fn sidecars(root: &std::path::Path) {
 }
 
 /// Writes the session into the stores of `server`.
-pub(super) fn plant(server: &Server) {
+pub(crate) fn plant(server: &Server) {
     let root = server._root.path();
     let artifacts = root.join("artifacts");
     std::fs::create_dir_all(artifacts.join("blobs")).unwrap();

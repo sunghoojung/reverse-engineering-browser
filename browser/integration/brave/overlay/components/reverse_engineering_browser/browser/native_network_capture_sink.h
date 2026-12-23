@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <optional>
 #include <string>
@@ -240,8 +241,15 @@ class NativeNetworkCaptureSink final {
     std::string devtools_id;
     // The hop of the latest raw request; its raw response follows on one pipe.
     std::optional<HeaderHop> raw_hop;
+    bool raw_response_due = false;
+    // The loader pipe ended the request, whose blocks can still be on the other.
+    bool ended = false;
   };
   void EndHeaderHop(TrackedHeaders& tracked, bool emitted_extra_info);
+  // The request a block the network service sent under this ID belongs to, or
+  // null. Requires header_lock_.
+  [[nodiscard]] TrackedHeaders* HeadersOf(std::string_view devtools_request_id,
+                                          NativeNetworkHeadersKind kind);
   // Measures, then serializes into an exactly reserved buffer, hashes, shares
   // or retains, and emits one header record. Requires header_lock_.
   template <class ForEach>
@@ -278,6 +286,8 @@ class NativeNetworkCaptureSink final {
   // Header blocks of this configuration; content sessions only.
   base::Lock header_lock_;
   std::unordered_map<std::uint64_t, TrackedHeaders> tracked_headers_;
+  // Those of them that ended, oldest first.
+  std::deque<std::uint64_t> ended_headers_;
   // Blocks the receiver accepted, by kind, length and digest.
   std::map<std::array<std::uint8_t, 37>, std::uint64_t> shared_header_blocks_;
   // Queued blocks awaiting an ACK, by share key; the in-flight pool bounds
@@ -285,9 +295,6 @@ class NativeNetworkCaptureSink final {
   std::map<std::uint64_t, std::array<std::uint8_t, 37>> in_flight_header_blocks_;
   std::uint32_t unattributed_header_blocks_ = 0;
   std::uint32_t unattributed_cookie_lists_ = 0;
-  // Hashed DevTools IDs of the newest finished requests, so a late block for one is counted.
-  std::array<std::size_t, 256> finished_devtools_ids_{};
-  std::size_t finished_devtools_next_ = 0;
   // Pending navigation links, newest kept.
   struct NavigationInitiator final {
     std::string devtools_id;

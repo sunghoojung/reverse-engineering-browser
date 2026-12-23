@@ -12,7 +12,7 @@ const FLOW_TIMELINE_CATEGORY = 'vm';
  * configuration, 16 br_table and 16 call_indirect samples), so a few pages
  * cover a session; the caps keep a long store from filling the page. */
 const FLOW_TIMELINE_LIMITS = Object.freeze({pageSize: 1000, pagesPerRead: 4, maxRecords: 8000, maxPageBytes: 8 * 1024 * 1024,
-  maxTracks: 64, maxSamples: 512, maxRequests: 128, maxGapMarks: 64, maxGapReasons: 6, unit: 22, gapCap: 6, labelEvery: 96});
+  maxTracks: 64, maxSamples: 512, maxRequests: 128, maxGapMarks: 64, maxGapReasons: 6, unit: 24, gapCap: 6, labelEvery: 96});
 // A complete read continues quietly when Flow redraws this long after it.
 const FLOW_TIMELINE_STALE_MS = 15000;
 // The decoded settle names its value kind (protocol/native-js-invocation-v1.md).
@@ -84,7 +84,7 @@ function flowGapMeaning(reason) {
   if (reason === 'native_js_dispatch_ids_exhausted') return 'one V8 isolate, the documents\' or one worker\'s, used every dispatch activation ID it has, so its later activations were not recorded';
   if (reason === 'native_wasm_module_backlog') return 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent; the count is records';
   if (reason.endsWith('_module_backlog')) return `the renderer artifact credit had too little room left for these records' module copies, so they were not sent; the count is ${reason.startsWith('native_guest_') ? 'guest adapter configurations' : 'sample windows'}, not records`;
-  if (samplePolicyFilterGapLabels.has(reason) || reason.includes('filtered')) return 'the sample policy excluded these executions before they took a sample slot';
+  if (isSamplePolicyReason(reason)) return 'the sample policy excluded these executions before they took a sample slot';
   if (reason.includes('limit_or_invalid') || reason.includes('module_invalid')) return 'records were refused as malformed or outside a structural bound';
   if (samplingBudgetGapLabels.has(reason)) return `the ${samplingBudgetGapLabels.get(reason)} sampling budget filled; later executions were not sampled`;
   if (/budget|limit|capped/.test(reason)) return FLOW_GAP_BUDGETS[flowGapStream(reason)];
@@ -146,7 +146,7 @@ function flowReadOverflow(event, record, owner, counts) {
   if (row !== undefined && row?.status !== 'decoded') { counts.invalid += 1; return; }
   let entry = null;
   if (!row) entry = {...record, kind, undecoded: true};
-  else if (row.kind === 'omitted' && Number.isSafeInteger(row.omitted_count) && row.omitted_count > 0) entry = {...record, kind, omitted: row.omitted_count};
+  else if (row.kind === 'omitted' && Number.isSafeInteger(row.omitted_count) && row.omitted_count > 0) entry = {...record, kind, omitted: row.omitted_count, window: String(event.monotonic_time_ns)};
   else if (row.kind === 'identity' && Number.isSafeInteger(row.function_index) && Number.isSafeInteger(row.module_byte_offset)) entry = {...record, kind, function_index: row.function_index, offset: row.module_byte_offset};
   if (!entry) { counts.invalid += 1; return; }
   counts.overflow += 1;
@@ -162,7 +162,7 @@ function flowReadSample(event, record, owner, counts) {
   const sample = {...record, kind: event.type === 'wasm_dispatch_observation' ? 'br_table' : 'call_indirect',
     artifact_id: String(event.artifact_id ?? '0'), function_index: row.function_index, offset: row.module_byte_offset,
     selector: integer(row.selector), tableCount: integer(row.table_count), sampleIndex: integer(row.sample_index), state: integer(row.js_invocation_state) ?? 0,
-    invocation: inside ? String(row.js_invocation_id) : null, callee: integer(row.callee_function_index), resolution: typeof row.resolution === 'string' ? row.resolution : null};
+    invocation: inside ? String(row.js_invocation_id) : null, table: integer(row.table_index), slot: integer(row.slot), callee: integer(row.callee_function_index), resolution: typeof row.resolution === 'string' ? row.resolution : null};
   counts.samples += 1;
   if (inside) flowTrackOf(owner, sample.invocation).samples.push(sample);
   else { owner.outside.push(sample); counts.outside += 1; }
@@ -200,32 +200,43 @@ function flowReadInvocation(event, record, owner, model) {
 }
 
 /** One process's refusals and losses, each counted: named gap reasons, queue
- * drop markers and the overflow records that name refused executions. */
+ * drop markers and the overflow records that name refused executions. What the
+ * session's own sample policy left out is `excluded` and no loss: it names
+ * whole modules and functions, so it takes nothing from a sampled site. An
+ * overflow record is the policy's when its stream names no other reason. */
 function flowGapSummary(owner) {
   const named = new Map(), overflow = {br_table: {identities: 0, omitted: 0, undecoded: 0}, call_indirect: {identities: 0, omitted: 0, undecoded: 0}};
   const streams = {calls: false, requests: false, br_table: false, call_indirect: false};
-  let dropped = 0n;
+  const policy = new Set(), windows = new Map();
+  let dropped = 0n, excluded = 0;
   for (const gap of owner.gaps) {
     if (!gap.reason) { dropped += gap.weight; continue; }
     const entry = named.get(gap.reason) ?? {reason: gap.reason, stream: flowGapStream(gap.reason), count: 0};
     entry.count += 1; named.set(gap.reason, entry);
-    if (entry.stream in streams) streams[entry.stream] = true;
+    if (isSamplePolicyReason(gap.reason)) { excluded += 1; policy.add(entry.stream); }
+    else if (entry.stream in streams) streams[entry.stream] = true;
   }
+  for (const kind of policy) if (streams[kind]) policy.delete(kind);
   for (const item of owner.overflow) {
     const tally = overflow[item.kind];
-    // Several omitted records of one budget epoch hold the same running
-    // count, so the largest is a floor, never a sum.
-    if (item.omitted) tally.omitted = Math.max(tally.omitted, item.omitted);
+    // Repeated counts of one window carry the same time and its largest
+    // stands for it; the windows add up.
+    if (item.omitted) {
+      const held = windows.get(`${item.kind}:${item.window}`) ?? 0;
+      windows.set(`${item.kind}:${item.window}`, Math.max(held, item.omitted));
+      tally.omitted += Math.max(0, item.omitted - held);
+    }
     else if (item.undecoded) tally.undecoded += 1;
     else tally.identities += 1;
-    streams[item.kind] = true;
+    if (policy.has(item.kind)) excluded += 1;
+    else streams[item.kind] = true;
   }
-  return {named: [...named.values()], dropped, overflow, streams, records: owner.gaps.length + owner.overflow.length};
+  return {named: [...named.values()], dropped, overflow, streams, policy, excluded, lost: owner.gaps.length + owner.overflow.length - excluded};
 }
 /** Plain sentences for one process's gaps, at most `maxGapReasons` reasons. */
 function flowGapNotes(gaps) {
   const limits = FLOW_TIMELINE_LIMITS;
-  if (!gaps?.records) return [];
+  if (!gaps?.lost && !gaps?.excluded) return [];
   const notes = gaps.named.slice(0, limits.maxGapReasons).map(entry => `${entry.reason} ×${entry.count} (${flowGapMeaning(entry.reason)})`);
   if (gaps.named.length > limits.maxGapReasons) notes.push(countText(gaps.named.length - limits.maxGapReasons, 'more gap reason'));
   for (const kind of ['br_table', 'call_indirect']) {
@@ -233,7 +244,7 @@ function flowGapNotes(gaps) {
     if (tally.identities) parts.push(`${flowNumber(tally.identities)} named in overflow records`);
     if (tally.omitted) parts.push(`at least ${flowNumber(tally.omitted)} more omitted`);
     if (tally.undecoded) parts.push(`${countText(tally.undecoded, 'overflow record')} this backend does not decode`);
-    if (parts.length) notes.push(`${kind} executions their sample window refused: ${parts.join(', ')}`);
+    if (parts.length) notes.push(`${kind} executions ${gaps.policy.has(kind) ? 'the sample policy left out' : 'their sample window refused'}: ${parts.join(', ')}`);
   }
   if (gaps.dropped > 0n) notes.push(`${countText(gaps.dropped, 'record')} dropped by a full queue`);
   return notes;
@@ -361,11 +372,13 @@ function flowSampleCount(sample, site) {
   const base = `sample ${sample.ordinal} of ${site?.samples.length ?? '?'} read`;
   return site?.shortfall ? `${base}, ${site.refused ? 'more refused here' : 'not every execution'}` : base;
 }
+/** The table entry a call_indirect used: its target is whatever is there. */
+const flowSampleSlot = sample => `table ${sample.table ?? 'unknown'} slot ${sample.slot ?? 'unknown'}`;
 /** A sample's value: the br_table selector, marked when it takes the
- * default arm, or the call_indirect callee. */
+ * default arm, or the call_indirect table slot and callee. */
 function flowSampleValue(sample) {
   if (sample.kind === 'br_table') return `selector ${sample.selector ?? 'unknown'}${sample.tableCount !== null && sample.selector !== null && sample.selector >= sample.tableCount ? ' (default)' : ''}`;
-  return `callee ${sample.resolution === 'resolved' && sample.callee !== null ? `func ${sample.callee}` : sample.resolution ?? 'unknown'}`;
+  return `${flowSampleSlot(sample)}, callee ${sample.resolution === 'resolved' && sample.callee !== null ? `func ${sample.callee}` : sample.resolution ?? 'unknown'}`;
 }
 /** What the CFG and Lineage say beside a picked sample's count: its call,
  * its value and its sequence. */
@@ -496,8 +509,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
         // does not move ends the read.
         const query = body.query, from = after;
         if (typeof query.next_after === 'string') after = query.next_after;
-        if (!query.limited && !query.budget_exhausted) { done = true; break; }
-        if (after === from) { done = true; break; }
+        if (after === from || !query.limited && !query.budget_exhausted) { done = true; break; }
       }
       const unchanged = collected.length === events.length && partial === !done && scanned.sequence === scan.sequence && scanned.drops === scan.drops
         && scanned.sequenceSaturated === scan.sequenceSaturated && scanned.dropsSaturated === scan.dropsSaturated;
@@ -555,7 +567,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
   function render() {
     const processes = model?.processes ?? [];
     const options = processes.map(item => {
-      const option = flowElement('option', '', `renderer ${item.process} · ${flowProcessCounts(item)}${item.gaps.records ? ' · gaps' : ''}`);
+      const option = flowElement('option', '', `renderer ${item.process} · ${flowProcessCounts(item)}${item.gaps.lost ? ' · gaps' : ''}`);
       option.value = String(item.process); return option;
     });
     processSelect.replaceChildren(...options);
@@ -566,9 +578,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     const notes = [];
     if (view && Number.isSafeInteger(asked?.process) && !processView(asked.process)) notes.push(`The records read hold no call or sample of renderer ${asked.process}, which made the chosen request; renderer ${view.process} is shown.`);
     if (partial) notes.push(`Read the first ${countText(events.length, 'record')}; later records were not read.`);
-    if (view?.hidden.tracks) notes.push(`${countText(view.hidden.tracks, 'more call')} not drawn.`);
-    if (view?.hidden.samples) notes.push(`${countText(view.hidden.samples, 'more sample')} not drawn.`);
-    if (view?.hidden.requests) notes.push(`${countText(view.hidden.requests, 'more request')} not drawn.`);
+    for (const [kind, noun] of [['tracks', 'call'], ['samples', 'sample'], ['requests', 'request']]) if (view?.hidden[kind]) notes.push(`${countText(view.hidden[kind], `more ${noun}`)} not drawn.`);
     if (counts?.undecoded) notes.push(`${countText(counts.undecoded, 'invocation record')} not decoded by this backend, so calls are grouped from Wasm samples only and have no start or settle.`);
     if (counts?.invalid) notes.push(`${countText(counts.invalid, 'malformed record')} skipped.`);
     if (counts?.conflicts) notes.push(`${countText(counts.conflicts, 'repeated start or settle record')} kept apart.`);
@@ -597,7 +607,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     const parts = [];
     const lines = flowGapNotes(view?.gaps);
     if (lines.length) parts.push(`Gaps in renderer ${view.process}: ${lines.join('; ')}.`);
-    const others = processes.filter(item => item !== view && item.gaps.records).map(item => item.process);
+    const others = processes.filter(item => item !== view && item.gaps.lost).map(item => item.process);
     if (others.length) parts.push(`${countWord(others.length, 'Renderer')} ${others.join(', ')} also ${countWord(others.length, 'has', 'have')} gaps.`);
     const counted = [];
     if (scan.sequence > 0n) counted.push(`${scan.sequence.toLocaleString('en-US')}${scan.sequenceSaturated ? ' or more' : ''} sequence ${countWord(scan.sequence, 'number')} missing`);
@@ -616,6 +626,12 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     if (top !== null) element.style.top = `${top}px`;
     if (width !== null) element.style.width = `${width}px`;
     return element;
+  }
+  /** Draws a mark that is no stop: a line, a dot or a span with a title. */
+  function mark(line, className, title, left, top, width = null) {
+    const element = place(flowElement('span', className), left, top, width);
+    element.title = title;
+    line.append(element);
   }
   /** A drawn item: one stop of the timeline's keyboard model. */
   function item(element, key, seq) {
@@ -713,50 +729,33 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     outcome.title = flowTrackOutcome(track);
     label.append(name, outcome);
     const from = track.start?.seq ?? track.first, to = track.settle?.seq ?? track.last;
-    const open = place(flowElement('span', `flow-tl-open${track.start ? '' : ' flow-tl-open-uncut'}${track.settle ? '' : ' flow-tl-open-unsettled'}`), X(from), mid - 1, Math.max(2, X(to) - X(from)));
-    open.title = track.start && track.settle ? 'Open from its start record to its settle record' : flowTrackOutcome(track);
-    line.append(open);
+    mark(line, `flow-tl-open${track.start ? '' : ' flow-tl-open-uncut'}${track.settle ? '' : ' flow-tl-open-unsettled'}`,
+      track.start && track.settle ? 'Open from its start record to its settle record' : flowTrackOutcome(track), X(from), mid - 1, Math.max(2, X(to) - X(from)));
     if (track.start && track.settle && FLOW_SYNC_VIA.has(track.settle.via)) {
-      const run = place(flowElement('span', 'flow-tl-run'), X(track.start.seq), mid - 5, Math.max(4, X(track.settle.seq) - X(track.start.seq)));
       // Records between start and settle are made while the call ran (the
       // samples and requests on this track among them), so the span is not
       // "nothing else happened".
-      run.title = 'Settled synchronously: it returned or threw without a promise, so it ran without yielding from its start record to its settle record. Samples and requests on this track were recorded inside it; other records in that range can come from other threads.';
-      line.append(run);
+      mark(line, 'flow-tl-run', 'Settled synchronously: it returned or threw without a promise, so it ran without yielding from its start record to its settle record. Samples and requests on this track were recorded inside it; other records in that range can come from other threads.',
+        X(track.start.seq), mid - 5, Math.max(4, X(track.settle.seq) - X(track.start.seq)));
     }
-    if (track.start) {
-      const mark = place(flowElement('span', 'flow-tl-start'), X(track.start.seq), mid - 12);
-      mark.title = `start · sequence ${track.start.seq.toLocaleString('en-US')}${track.start.argumentCount !== null ? ` · ${countText(track.start.argumentCount, 'argument')}` : ''}`;
-      line.append(mark);
-    }
-    if (track.settle) {
-      const mark = place(flowElement('span', `flow-tl-settle${track.settle.fulfilled ? '' : ' flow-tl-rejected'}`), X(track.settle.seq), mid - 12);
-      mark.title = `${flowTrackOutcome(track)} · sequence ${track.settle.seq.toLocaleString('en-US')}`;
-      line.append(mark);
-    }
-    for (const request of track.requests) {
-      const mark = place(flowElement('span', 'flow-tl-request-mark'), X(request.seq), mid + 6);
-      mark.title = `request #${request.request} started inside this call`;
-      line.append(mark);
-    }
-    for (const sample of track.drawnSamples) line.append(sampleButton(sample, X, mid));
+    if (track.start) mark(line, 'flow-tl-start', `start · sequence ${track.start.seq.toLocaleString('en-US')}${track.start.argumentCount !== null ? ` · ${countText(track.start.argumentCount, 'argument')}` : ''}`, X(track.start.seq), mid - 12);
+    if (track.settle) mark(line, `flow-tl-settle${track.settle.fulfilled ? '' : ' flow-tl-rejected'}`, `${flowTrackOutcome(track)} · sequence ${track.settle.seq.toLocaleString('en-US')}`, X(track.settle.seq), mid - 12);
+    for (const request of track.requests) mark(line, 'flow-tl-request-mark', `request #${request.request} started inside this call`, X(request.seq), mid + 6);
+    drawSamples(line, track.drawnSamples, X, mid);
     const hidden = track.samples.length - track.drawnSamples.length;
     if (hidden) line.append(place(flowElement('span', 'flow-tl-more', `+${hidden} not drawn`), X(track.last) + 12, mid - 8));
   }
   function drawGaps(line, label, X, mid) {
-    const {records} = view.gaps, counted = countText(records, 'record');
+    const {lost, excluded} = view.gaps, counted = countText(lost + excluded, 'record');
     const meta = flowElement('span', 'flow-tl-meta', view.hidden.gaps ? `${counted}, ${view.drawnGaps.length} drawn` : counted);
-    meta.title = `${counted} of refused or lost evidence${view.hidden.gaps ? `, ${flowNumber(view.hidden.gaps)} not drawn` : ''}`;
+    const totals = [lost ? `${countText(lost, 'record')} of refused or lost evidence` : '', excluded ? `${countText(excluded, 'record')} of what the sample policy left out` : ''];
+    meta.title = `${totals.filter(Boolean).join(', ')}${view.hidden.gaps ? `, ${flowNumber(view.hidden.gaps)} not drawn` : ''}`;
     label.append(flowElement('span', 'flow-tl-lane-name', 'Gaps'), meta);
-    for (const gap of view.drawnGaps) {
-      const mark = place(flowElement('span', 'flow-tl-gap'), X(gap.seq), mid - 9);
-      mark.title = `${flowGapMarkText(gap)} · sequence ${gap.seq.toLocaleString('en-US')}`;
-      line.append(mark);
-    }
+    for (const gap of view.drawnGaps) mark(line, 'flow-tl-gap', `${flowGapMarkText(gap)} · sequence ${gap.seq.toLocaleString('en-US')}`, X(gap.seq), mid - 9);
   }
   function drawOutside(line, label, X, mid) {
     label.append(flowElement('span', 'flow-tl-lane-name', 'Not in a tracked call'), flowElement('span', 'flow-tl-meta', 'no call, or call unknown'));
-    for (const sample of view.drawnOutside) line.append(sampleButton(sample, X, mid));
+    drawSamples(line, view.drawnOutside, X, mid);
   }
   /** The Requests lane: a chip per request started inside a call, dashed
    * when the call it was started in is unknown. */
@@ -773,11 +772,18 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
       line.append(chip);
     }
   }
-  function sampleButton(sample, X, mid) {
+  /** A lane's samples, in record order. Each value gets the room up to the
+   * nearest neighbour and is cut there: selectors run to ten digits. */
+  function drawSamples(line, samples, X, mid) {
+    const at = samples.map(sample => X(sample.seq));
+    samples.forEach((sample, i) => line.append(sampleButton(sample, at[i], mid, Math.min(at[i] - (at[i - 1] ?? -Infinity), (at[i + 1] ?? Infinity) - at[i]) - 2)));
+  }
+  function sampleButton(sample, x, mid, room) {
     const site = view.sites.get(sample.site);
     const button = item(flowButton(`flow-tl-sample flow-tl-${sample.kind}`), `sample:${sample.key}`, sample.seq);
-    place(button, X(sample.seq) - 9, mid - 21);
-    button.append(flowElement('span', 'flow-tl-tick-mark'), flowElement('span', 'flow-tl-value', sample.kind === 'br_table' ? String(sample.selector ?? '?') : 'ci'));
+    const value = flowElement('span', 'flow-tl-value', String((sample.kind === 'br_table' ? sample.selector : sample.slot) ?? '?'));
+    if (Number.isFinite(room)) value.style.maxWidth = `${room}px`;
+    place(button, x - 9, mid - 21).append(flowElement('span', 'flow-tl-tick-mark'), value);
     button.setAttribute('aria-label', flowSampleLabel(sample, site));
     button.title = flowSampleLabel(sample, site);
     button.addEventListener('click', () => choose({type: 'sample', key: `sample:${sample.key}`}));
@@ -992,7 +998,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
       if (status === 'loading') return 'reading…';
       if (status === 'error') return 'read failed';
       if (!view) return model ? 'none recorded' : '';
-      return `${flowProcessCounts(view)} · renderer ${view.process} record order${partial ? ' · partial' : ''}${view.gaps.records ? ' · gaps' : ''}`;
+      return `${flowProcessCounts(view)} · renderer ${view.process} record order${partial ? ' · partial' : ''}${view.gaps.lost ? ' · gaps' : ''}`;
     },
     /** The tracked call whose start or settle record is `record`
      * ("process:sequence"), in whichever renderer: its key for select() and

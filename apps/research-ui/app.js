@@ -148,6 +148,8 @@
         const live = state.sessionMode === 'live';
         const preview = state.sessionMode === 'preview';
         const idle = state.sessionMode === 'idle';
+        // A session opened from disk has evidence and no live capture.
+        const stored = idle && state.events.length > 0;
         const brokerOffline = live && state.broker === 'unavailable';
         const artifactOffline = live && state.artifactReceiverConfigured &&
           (!state.artifactReceiverConnected || state.artifactReceiverError);
@@ -156,18 +158,18 @@
         const ended = live && state.sessionEnded;
         const modeLabel = ended ? 'Ended session' : live ? (offline ? 'Live offline'
           : artifactOffline ? 'Live degraded' : 'Live session')
-          : idle ? 'Ready' : preview ? 'Preview' : 'Demo evidence';
+          : stored ? 'Stored session' : idle ? 'Ready' : preview ? 'Preview' : 'Demo evidence';
         const captureLabel = ended ? 'Ended' : connecting ? 'Connecting' : offline ? 'Offline' : artifactOffline ? 'Artifacts offline'
-          : live && state.captureStopped ? 'Stopped' : live ? 'Capturing' : idle ? 'No session' : preview ? 'Preview' : 'Demo';
+          : live && state.captureStopped ? 'Stopped' : live ? 'Capturing' : stored ? 'Stored' : idle ? 'No session' : preview ? 'Preview' : 'Demo';
         elements.sessionMode.textContent = modeLabel;
         elements.sessionMode.dataset.kind = ended ? 'ended' : state.sessionMode;
         elements.sessionMode.title = ended
           ? 'An ended live session opened for review. Its evidence stays in its session folder; it captures nothing more.'
           : live
             ? 'Only native broker evidence is shown; sample rows are hidden.'
-            : idle
-              ? 'No evidence is bundled. Start a live capture to populate the workspace.'
-              : preview
+            : stored
+              ? 'A stored session opened for review. Nothing is being captured.'
+              : idle || preview
                 ? 'No evidence is bundled. Start a live capture to populate the workspace.'
                 : 'Deterministic developer evidence is loaded.';
         // Sensitive capture is labeled for the whole session, not only in the
@@ -370,7 +372,9 @@
       }
 
       // Puts the keyboard in a screen that a link or a shortcut opened: on
-      // Traffic's selected row or its filter, elsewhere on the way back.
+      // Traffic's selected row or its filter, elsewhere on the way back. Sources
+      // has no way back of its own: the code takes the keyboard there when the
+      // control that had it went away with its screen.
       function focusScreen(screenName, otherwise = () => null) {
         const revision = investigationRevision;
         requestAnimationFrame(() => {
@@ -383,7 +387,8 @@
             else elements.requestFilter.focus({ preventScroll: true, focusVisible: true });
             return;
           }
-          (document.querySelector(`#screen-${screenName} .back-button`) ?? otherwise())?.focus({ preventScroll: true, focusVisible: true });
+          const held = document.activeElement, code = () => screenName === 'sources' && (!held || held === document.body || held.closest('.screen[hidden]')) ? elements.sourceCodeWrap : null;
+          (document.querySelector(`#screen-${screenName} .back-button`) ?? otherwise() ?? code())?.focus({ preventScroll: true, focusVisible: true });
         });
       }
 
@@ -840,7 +845,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           // The host and full captured path, without the scheme.
           title: `${request.method} ${String(request.path ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')}${request.urlTruncated ? '…' : ''}`,
           detail: [request.status, trafficTypeLabel(request.type), request.hostOnly ? 'host only' : '',
-            identity ? `request ${identity.request} · session ${identity.session} · process ${identity.process} · sequence ${identity.sequence}` : 'no exact retained identity'].filter(Boolean).join(' · '),
+            identity ? `request ${identity.request} · process ${identity.process} · sequence ${identity.sequence} · session ${identity.session}` : 'no exact retained identity'].filter(Boolean).join(' · '),
           run});
         let requestItems = {requests: null, items: []};
         // The requests of the newest records, matched here by text and identifiers.

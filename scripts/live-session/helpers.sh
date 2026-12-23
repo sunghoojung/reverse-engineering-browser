@@ -23,11 +23,13 @@ for _ in {1..100}; do
   if ! kill -0 "${broker_pid}" 2>/dev/null; then
     fail_live_session 1 "Event broker stopped during startup. See: ${broker_log}"
   fi
+  start_is_late && break
   sleep 0.05
 done
 if [[ ! -S "${socket_path}" ]]; then
-  fail_live_session 1 "Event broker socket did not become ready. See: ${broker_log}"
+  fail_live_session 1 "Event broker socket did not become ready. $(start_lateness "waiting for the event broker")See: ${broker_log}"
 fi
+start_took "waiting for the event broker"
 
 if ((category_mask & (512 | 1024))); then
   artifact_receiver_arguments=(
@@ -54,11 +56,13 @@ if ((category_mask & (512 | 1024))); then
     if ! kill -0 "${artifact_receiver_pid}" 2>/dev/null; then
       fail_live_session 1 "Artifact receiver stopped during startup. See: ${artifact_receiver_log}"
     fi
+    start_is_late && break
     sleep 0.05
   done
   if [[ ! -S "${artifact_socket_path}" ]]; then
-    fail_live_session 1 "Artifact receiver socket did not become ready. See: ${artifact_receiver_log}"
+    fail_live_session 1 "Artifact receiver socket did not become ready. $(start_lateness "waiting for the artifact receiver")See: ${artifact_receiver_log}"
   fi
+  start_took "waiting for the artifact receiver"
 fi
 
 # The recorder stores the page threads' recording streams (services/recorder).
@@ -103,17 +107,19 @@ start_recorder() {
       recorder_start_error="Recorder stopped during startup. See: ${recorder_log}"
       return 1
     fi
+    start_is_late && break
     sleep 0.05
   done
   kill -KILL "${recorder_pid}" 2>/dev/null || true
   wait "${recorder_pid}" 2>/dev/null || true
   recorder_pid=""
-  recorder_start_error="Recorder socket did not become ready. See: ${recorder_log}"
+  recorder_start_error="Recorder socket did not become ready. $(start_lateness "waiting for the recorder")See: ${recorder_log}"
   return 1
 }
 if [[ "${recording_mode}" != off ]] && ! start_recorder; then
   fail_live_session 1 "${recorder_start_error}"
 fi
+start_took "waiting for the recorder"
 
 analyzer_log="${session_directory}/vm-analyzer.log"
 analyze_captured_artifacts() {
@@ -165,7 +171,7 @@ ui_arguments=(
   --signal-store "${signal_store_path}" --artifacts "${artifact_store_path}" \
   --api-collection "${api_collection_store}" --local-analyst "${local_analyst_store}" \
   --js-invocation-site-store "${js_invocation_site_store}" \
-  --decoder "${decoder_binary}" --heap-snapshot "${heap_snapshot_binary}" \
+  --decoder "${decoder_binary}" \
   --socket "${socket_path}" --artifact-socket "${artifact_socket_path}" \
   --capture-session-id "${session_id}"
   --broker-pid "${broker_pid}"
@@ -276,11 +282,13 @@ for _ in {1..300}; do
   if ! kill -0 "${ui_pid}" 2>/dev/null; then
     fail_live_session 1 "Research UI stopped during startup. See: ${ui_log}"
   fi
+  start_is_late && break
   sleep 0.05
 done
 if [[ ! -s "${ui_endpoint_path}" ]]; then
-  fail_live_session 1 "Research UI endpoint did not become ready. See: ${ui_log}"
+  fail_live_session 1 "Research UI endpoint did not become ready. $(start_lateness "waiting for the evidence backend")See: ${ui_log}"
 fi
+start_took "waiting for the evidence backend"
 ui_endpoint="$(tr -d '\r\n' < "${ui_endpoint_path}")"
 readonly ui_endpoint
 # The UI labels the session from these; they describe what this launch passed
@@ -294,11 +302,12 @@ native_console_socket=""
 native_console_token=""
 native_console_binding="${native_console_directory}/binding"
 for _ in {1..400}; do
-  if [[ -f "${native_console_binding}" || -f "${native_console_directory}/binding.absent" ]]; then
+  if [[ -f "${native_console_binding}" || -f "${native_console_directory}/binding.absent" ]] || start_is_late; then
     break
   fi
   sleep 0.05
 done
+start_took "waiting for the native Console"
 if [[ -f "${native_console_binding}" ]]; then
   {
     IFS= read -r native_console_session_id || true

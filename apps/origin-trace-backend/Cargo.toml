@@ -22,6 +22,8 @@ foldhash = "0.2"
 tempfile = "3"
 libc = "0.2"
 regex = "1"
+# Names the nearest right argument or tool for a misspelled one in reb-api mcp.
+strsim = "0.11"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 jsonschema = { version = "0.33", default-features = false }
 unicode-casefold = "0.2"
@@ -44,7 +46,7 @@ stacker = "=0.1.25"
 # Disk-backed indexes of the append-only stores (src/index_db.rs), so a long
 # session is indexed whole with bounded memory. Bundled: the system library's
 # version and options differ between macOS and Linux.
-rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "functions", "collation", "cache"] }
+rusqlite = { version = "=0.43.0", default-features = false, features = ["backup", "bundled", "functions", "collation", "cache"] }
 # The parser-free token pass shared with the deobfuscation worker.
 reb-js-lexer = { path = "../js-lexer" }
 

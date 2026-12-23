@@ -188,7 +188,7 @@
       .column-menu button::before { content: ""; width: 12px; }
       .column-menu [aria-checked="true"]::before { content: "✓"; }
       .column-menu button:hover, .column-menu button:focus-visible { background: var(--panel-3); outline: 1px solid var(--accent); outline-offset: -1px; }
-      .column-menu button:disabled { color: var(--faint); }
+      .column-menu button:disabled { color: var(--disabled); }
       .column-menu [role="menuitem"] { margin-top: 3px; border-top: 1px solid var(--line-soft); border-radius: 0 0 4px 4px; }
       /* The Traffic row menu holds actions only: no check column, and one rule, above Export HAR. */
       .traffic-row-menu { min-width: 160px; }

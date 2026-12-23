@@ -45,9 +45,10 @@ close.
 | WireBrowser capability | REB status | Evidence or remaining work |
 | --- | --- | --- |
 | Browser-context scripts | Partly | [Automation Recipes v1](./automation-recipes-v1.md) was removed. The Console runs a script on demand, and its separately armed [document-start scripts](../development/console-document-start-scripts.md) run one before a new page's own code. There is no created or after-load trigger and no recipe library. |
-| Local Node-style analyst scripts | Implemented | [Local Analyst Workspace v1](./local-analyst-workspace-v1.md) adds reusable async scripts over frozen, bounded evidence snapshots, private variables, text-only logs and results, isolated helper processes, cancellation, timeout recovery, and visible limits. MCP remains deferred by project policy. |
-| Decoder chains | Implemented | [Decoder Tools v1](./decoder-tools-v1.md) adds explicit, branchable byte transformations for Base64, Base64URL, hex, URL components, HTML entities, Base36, gzip, zlib, raw deflate, and JSON, with binary-safe views and strict per-step and retained-byte caps. |
-| JWT inspection | Implemented | Decoder Tools v1 adds bounded compact-token inspection, separately initiated HS256, HS384, and HS512 verification, explicit unsigned-token creation, claim-time warnings, and clear trust labels. |
+| Local Node-style analyst scripts | Implemented | [Local Analyst Workspace v1](./local-analyst-workspace-v1.md) adds reusable async scripts over a frozen evidence snapshot, private variables, text-only logs and results, isolated helper processes, and cancellation. A run has no deadline. |
+| Decoder chains | Implemented | [Decoder Tools v1](./decoder-tools-v1.md) adds explicit, branchable byte transformations for Base64, Base64URL, hex, URL components, HTML entities, Base36, gzip, zlib, raw deflate, and JSON, with binary-safe views, no size limit, and cancellation. |
+| JWT inspection | Implemented | Decoder Tools v1 adds compact-token inspection, separately initiated HS256, HS384, and HS512 verification, explicit unsigned-token creation, claim-time warnings, and clear trust labels. |
+| MCP tools for an agent | Implemented | `reb-api mcp` serves the backend's [HTTP API](../../protocol/http-api.md) as local stdio tools at one of four permission levels ([local coding agents](../development/local-coding-agents.md)). The app has an [agent dock](../../apps/research-ui/README.md#in-app-agent) with the same levels. |
 | Scratchpad and reusable files | Implemented | Local Analyst Workspace adds a permission-restricted, atomically replaced folder and file library with stable IDs, generation conflicts, four scratchpad languages, and non-executable notes. |
 
 ## Status

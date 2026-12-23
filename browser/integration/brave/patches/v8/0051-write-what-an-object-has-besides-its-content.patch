@@ -1,0 +1,1006 @@
+diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
+index 5567060b..caa3daa9 100644
+--- a/src/execution/reb-host-inputs.cc
++++ b/src/execution/reb-host-inputs.cc
+@@ -506,7 +506,8 @@ void RebHostInputs::NoteCompiledScript(
+ 
+ // --- Identity --------------------------------------------------------------
+ 
+-RebHostInputs::Identity RebHostInputs::EntityOf(Handle<HeapObject> object) {
++RebHostInputs::Identity RebHostInputs::EntityOf(Handle<HeapObject> object,
++                                                Direction direction) {
+   // Whatever crosses may be new, so this holds for all that does: a test finds
+   // a hook that stands in the wrong place without having to bring a new object.
+   DCHECK(heap_closed() || AllowGarbageCollection::IsAllowed());
+@@ -539,7 +540,7 @@ RebHostInputs::Identity RebHostInputs::EntityOf(Handle<HeapObject> object) {
+     identity.number = packed & ((uint64_t{1} << 40) - 1);
+     return identity;
+   }
+-  identity.kind = Classify(object);
++  identity.kind = Classify(object, direction);
+   identity.number = next_entity_++;
+   identity.created = true;
+   const uint64_t packed =
+@@ -606,7 +607,8 @@ void RebHostInputs::PutInEntityTable(Handle<HeapObject> object,
+   }
+ }
+ 
+-EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
++EntityKind RebHostInputs::Classify(Handle<HeapObject> object,
++                                   Direction direction) {
+   if (IsSymbol(*object)) return EntityKind::kSymbol;
+   if (IsJSProxy(*object)) return EntityKind::kProxy;
+   if (IsJSFunction(*object)) return EntityKind::kFunction;
+@@ -660,12 +662,14 @@ EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
+   if (IsJSError(*object)) {
+     return EntityKind::kError;
+   }
+-  if (receiver->map()->instance_type() == JS_OBJECT_TYPE &&
+-      (IsNull(prototype) ||
+-       prototype.ptr() == realm->initial_object_prototype().ptr())) {
+-    return EntityKind::kObject;
+-  }
+-  return EntityKind::kOther;
++  // Of an object that crosses towards the page AddOtherPrototype says which
++  // prototype it has. The page makes the others again itself, and one with a
++  // prototype of its own stays among the other objects.
++  return receiver->map()->instance_type() == JS_OBJECT_TYPE &&
++                 (direction == Direction::kTowardsPage || IsNull(prototype) ||
++                  prototype.ptr() == realm->initial_object_prototype().ptr())
++             ? EntityKind::kObject
++             : EntityKind::kOther;
+ }
+ 
+ // --- Cells -----------------------------------------------------------------
+@@ -717,7 +721,7 @@ void RebHostInputs::AddCell(Handle<Object> value, Direction direction,
+       cells->push_back(NotKept(NotKeptReason::kBudget, 0));
+       return;
+     }
+-    const Identity identity = EntityOf(Cast<HeapObject>(value));
++    const Identity identity = EntityOf(Cast<HeapObject>(value), direction);
+     cells->push_back(reb_input::ObjectCell(identity.kind, identity.number));
+     if (identity.created) {
+       QueueEntity(Cast<HeapObject>(value), identity.number, identity.kind,
+@@ -846,17 +850,17 @@ void RebHostInputs::ClearOwnException() {
+   if (!isolate_->is_execution_terminating()) isolate_->clear_exception();
+ }
+ 
+-bool RebHostInputs::HasExtraProperties(Handle<JSReceiver> object,
+-                                       bool skip_indices, uint32_t own_beyond) {
++MaybeHandle<FixedArray> RebHostInputs::OwnKeys(Handle<JSReceiver> object,
++                                               bool skip_indices) {
+   Handle<FixedArray> keys;
+   if (!KeyAccumulator::GetKeys(isolate_, object, KeyCollectionMode::kOwnOnly,
+                                ALL_PROPERTIES, GetKeysConversion::kKeepNumbers,
+                                false, skip_indices)
+            .ToHandle(&keys)) {
+     ClearOwnException();
+-    return true;
++    return {};
+   }
+-  return keys->ulength().value() > own_beyond;
++  return keys;
+ }
+ 
+ void RebHostInputs::DefineEntity(const Item& item) {
+@@ -871,6 +875,14 @@ void RebHostInputs::DefineEntity(const Item& item) {
+   Stream stream = Stream::kNone;
+   Handle<FixedArray> keys;
+   bool readable = true;
++  // Of an object whose entity and items say what it holds: the keys of what it
++  // has of its own, for AddOwnBesidesContent.
++  Handle<FixedArray> own;
++  auto find_own = [&](Handle<JSReceiver> receiver, bool skip_indices) {
++    if (!OwnKeys(receiver, skip_indices).ToHandle(&own)) {
++      flags |= reb_input::kEntityExtraProperties;
++    }
++  };
+   switch (item.kind) {
+     case EntityKind::kSymbol: {
+       Handle<Symbol> symbol = Cast<Symbol>(object);
+@@ -972,26 +984,23 @@ void RebHostInputs::DefineEntity(const Item& item) {
+         case EntityKind::kArray:
+           size = static_cast<uint64_t>(
+               Object::NumberValue(Cast<JSArray>(*receiver)->length()));
+-          if (HasExtraProperties(receiver, /*skip_indices=*/true, 1)) {
+-            flags |= reb_input::kEntityExtraProperties;
+-          }
++          // The elements of a fast array all have the attributes that sealing
++          // or freezing the array gives them.
++          find_own(receiver,
++                   !Cast<JSArray>(*receiver)->HasDictionaryElements());
+           stream = Stream::kElements;
+           break;
+         case EntityKind::kMap: {
+           size = Cast<OrderedHashMap>(Cast<JSMap>(*receiver)->table())
+                      ->NumberOfElements();
+-          if (HasExtraProperties(receiver, false, 0)) {
+-            flags |= reb_input::kEntityExtraProperties;
+-          }
++          find_own(receiver, false);
+           stream = Stream::kMap;
+           break;
+         }
+         case EntityKind::kSet: {
+           size = Cast<OrderedHashSet>(Cast<JSSet>(*receiver)->table())
+                      ->NumberOfElements();
+-          if (HasExtraProperties(receiver, false, 0)) {
+-            flags |= reb_input::kEntityExtraProperties;
+-          }
++          find_own(receiver, false);
+           stream = Stream::kSet;
+           break;
+         }
+@@ -1006,24 +1015,22 @@ void RebHostInputs::DefineEntity(const Item& item) {
+                     &extra);
+           AddCell(handle(regexp->last_index(), isolate_),
+                   Direction::kTowardsPage, &extra);
+-          if (HasExtraProperties(receiver, true, 1)) {
+-            flags |= reb_input::kEntityExtraProperties;
+-          }
++          find_own(receiver, false);
+           break;
+         }
+         case EntityKind::kBoxed: {
+           Handle<JSPrimitiveWrapper> wrapper = Cast<JSPrimitiveWrapper>(receiver);
+           Handle<Object> value(wrapper->value(), isolate_);
+           AddCell(value, Direction::kTowardsPage, &extra);
+-          // A String wrapper has its characters and `length` of its own.
+-          if (HasExtraProperties(receiver, true, IsString(*value) ? 1 : 0)) {
+-            flags |= reb_input::kEntityExtraProperties;
+-          }
++          // The characters of a string are no elements of the object, and their
++          // attributes never change.
++          find_own(receiver, wrapper->elements()->ulength().value() == 0);
+           break;
+         }
+         case EntityKind::kOther:
+           if (IsJSDate(*receiver)) {
+             AddDouble(Cast<JSDate>(*receiver)->value(), &extra);
++            find_own(receiver, false);
+           } else if (DescribeWasm(receiver, &extra)) {
+             flags |= reb_input::kEntityNoContent;
+           } else {
+@@ -1033,14 +1040,7 @@ void RebHostInputs::DefineEntity(const Item& item) {
+           break;
+         default:
+           // Ordinary objects and errors: own data properties.
+-          if (!KeyAccumulator::GetKeys(isolate_, receiver,
+-                                       KeyCollectionMode::kOwnOnly,
+-                                       ALL_PROPERTIES,
+-                                       GetKeysConversion::kKeepNumbers)
+-                   .ToHandle(&keys)) {
+-            ClearOwnException();
+-            readable = false;
+-          }
++          readable = OwnKeys(receiver, false).ToHandle(&keys);
+           size = readable ? keys->ulength().value() : 1;
+           stream = Stream::kProperties;
+           break;
+@@ -1083,38 +1083,190 @@ void RebHostInputs::DefineEntity(const Item& item) {
+       !Cast<JSArrayBuffer>(object)->was_detached()) {
+     AddBuffer(Cast<JSArrayBuffer>(object), item.number);
+   }
+-  AddIntegrityLevel(item, object);
++  // What the page can ask of an object besides its content, as writes: a level
++  // comes last, because nothing can be put on the object after it.
++  if (item.content && IsJSObject(*object) &&
++      (stream != Stream::kNone || !own.is_null())) {
++    const int level = IntegrityLevel(Cast<JSObject>(object));
++    if (!own.is_null()) {
++      AddOwnBesidesContent(item, Cast<JSObject>(object), own, level);
++    }
++    AddOtherPrototype(item, Cast<JSObject>(object));
++    if (level != 0) {
++      writes_after_.push_back(
++          {6, {reb_input::ObjectCell(item.kind, item.number), Int(level)}});
++    }
++  }
+   AddPutBeforeCrossing(item, object);
+ }
+ 
+-// The embedder froze or sealed |object| before it handed it over, as it does
+-// with every array it keeps for an attribute. The page can ask for that, and the
+-// entity does not say it.
+-void RebHostInputs::AddIntegrityLevel(const Item& item,
+-                                      Handle<HeapObject> object) {
+-  if (!item.content || !IsJSObject(*object)) return;
+-  switch (item.kind) {
+-    case EntityKind::kObject:
+-    case EntityKind::kArray:
+-    case EntityKind::kError:
+-    case EntityKind::kMap:
+-    case EntityKind::kSet:
+-    case EntityKind::kRegExp:
+-    case EntityKind::kBoxed:
+-      break;
+-    default:
+-      return;
+-  }
+-  Handle<JSObject> js_object = Cast<JSObject>(object);
+-  if (js_object->map()->is_extensible()) return;
++// Whether the embedder froze (2) or sealed (1) |object| before it handed it
++// over, as it does with every array it keeps for an attribute. The page can ask
++// for that, and the entity does not say it.
++int RebHostInputs::IntegrityLevel(Handle<JSObject> object) {
++  if (object->map()->is_extensible()) return 0;
+   auto is = [&](PropertyAttributes level) {
+-    return JSReceiver::TestIntegrityLevel(isolate_, js_object, level)
++    return JSReceiver::TestIntegrityLevel(isolate_, object, level)
+         .FromMaybe(false);
+   };
+-  const bool frozen = is(FROZEN);
+-  if (!frozen && !is(SEALED)) return;
+-  writes_after_.push_back(
+-      {6, {reb_input::ObjectCell(item.kind, item.number), Int(frozen ? 2 : 1)}});
++  return is(FROZEN) ? 2 : is(SEALED) ? 1 : 0;
++}
++
++namespace {
++
++// The API function that puts a `stack` on an object that is no error.
++constexpr char kCaptureStackTrace[] = "Exception::CaptureStackTrace";
++
++// Whether |accessors| are the ones V8 installs as `stack` on an error, or on an
++// object Error.captureStackTrace was called with. V8 replaces the template by
++// its function when the page looks at the property's descriptor.
++bool IsErrorStackAccessor(Isolate* isolate, Tagged<Object> accessors) {
++  if (!IsAccessorPair(accessors)) return false;
++  Tagged<Object> getter = Cast<AccessorPair>(accessors)->getter();
++  if (IsJSFunction(getter)) {
++    Tagged<SharedFunctionInfo> shared = Cast<JSFunction>(getter)->shared();
++    if (!shared->IsApiFunction()) return false;
++    getter = shared->api_func_data();
++  }
++  return getter.ptr() ==
++         (*isolate->factory()->error_stack_getter_fun_template()).ptr();
++}
++
++// The flags of a host_write of kind 3 that gives a property all three.
++int64_t DefinedAttributes(PropertyAttributes attributes) {
++  int64_t flags = 1 << 6 | 1 << 7 | 1 << 8;
++  if ((attributes & READ_ONLY) == 0) flags |= 1 << 3;
++  if ((attributes & DONT_ENUM) == 0) flags |= 1 << 4;
++  if ((attributes & DONT_DELETE) == 0) flags |= 1 << 5;
++  return flags;
++}
++
++}  // namespace
++
++// An array, a collection, a regular expression, a boxed primitive or a date can
++// have properties besides what its entity and its items say. An array another
++// agent posted has the names its sender gave it: the answer of RegExp.exec has
++// `index`, `input` and `groups`.
++void RebHostInputs::AddOwnBesidesContent(const Item& item,
++                                         Handle<JSObject> object,
++                                         Handle<FixedArray> keys, int level) {
++  // What the entity says already, with the attributes V8 gives it: the indices
++  // below |items| and the property |named|.
++  double items = 0;
++  int item_attributes = NONE;
++  Tagged<Object> named = ReadOnlyRoots(isolate_).undefined_value();
++  int named_attributes = DONT_ENUM | DONT_DELETE;
++  if (item.kind == EntityKind::kArray) {
++    items = Object::NumberValue(Cast<JSArray>(*object)->length());
++    named = ReadOnlyRoots(isolate_).length_string();
++  } else if (item.kind == EntityKind::kRegExp) {
++    named = ReadOnlyRoots(isolate_).lastIndex_string();
++  } else if (item.kind == EntityKind::kBoxed &&
++             IsString(Cast<JSPrimitiveWrapper>(*object)->value())) {
++    items = static_cast<double>(
++        Cast<String>(Cast<JSPrimitiveWrapper>(*object)->value())->length());
++    item_attributes = READ_ONLY | DONT_DELETE;
++    named = ReadOnlyRoots(isolate_).length_string();
++    named_attributes |= READ_ONLY;
++  }
++  const int of_level = level == 2   ? READ_ONLY | DONT_DELETE
++                       : level == 1 ? DONT_DELETE
++                                    : NONE;
++  const uint64_t target = reb_input::ObjectCell(item.kind, item.number);
++  const uint32_t count = keys->ulength().value();
++  for (uint32_t i = 0; i < count; ++i) {
++    HandleScope scope(isolate_);
++    Handle<Object> key(keys->get(i), isolate_);
++    const bool is_index = IsNumber(*key);
++    Handle<Name> name =
++        is_index ? Handle<Name>(isolate_->factory()->NumberToString(key))
++                 : Cast<Name>(key);
++    LookupIterator it(isolate_, object, PropertyKey(isolate_, name), object,
++                      LookupIterator::OWN_SKIP_INTERCEPTOR);
++    if (!it.IsFound()) continue;
++    if (is_index ? Object::NumberValue(*key) >= items : *key != named) {
++      AddProperty(target, name, &it);
++      continue;
++    }
++    // The entity says the value, and an element that is an accessor has its
++    // mark among the elements: only other attributes are left to say.
++    const PropertyAttributes attributes = it.property_attributes();
++    if (attributes ==
++            ((is_index ? item_attributes : named_attributes) | of_level) ||
++        (is_index && it.state() != LookupIterator::DATA)) {
++      continue;
++    }
++    Words words = {target};
++    AddKey(name, &words);
++    words.insert(words.end(), 3, UndefinedCell());
++    words.push_back(Int(DefinedAttributes(attributes)));
++    writes_after_.push_back({3, std::move(words)});
++  }
++}
++
++// The prototype of |object| when it is not the one V8 gives an object of its
++// kind: the embedder makes objects with a prototype it chose, or with none.
++void RebHostInputs::AddOtherPrototype(const Item& item,
++                                      Handle<JSObject> object) {
++  Tagged<Object> usual = ReadOnlyRoots(isolate_).undefined_value();
++  if (item.kind == EntityKind::kObject) {
++    DirectHandle<NativeContext> realm;
++    if (object->GetCreationContext(isolate_).ToHandle(&realm)) {
++      usual = realm->initial_object_prototype();
++    }
++  } else if (Tagged<Object> maker = object->map()->GetConstructor();
++             IsJSFunction(maker) &&
++             Cast<JSFunction>(maker)->has_instance_prototype()) {
++    usual = Cast<JSFunction>(maker)->instance_prototype();
++  }
++  Handle<Object> prototype(object->map()->prototype(), isolate_);
++  if (*prototype == usual) return;
++  Words words = {reb_input::ObjectCell(item.kind, item.number)};
++  AddCell(prototype, Direction::kTowardsPage, &words);
++  writes_after_.push_back({5, std::move(words)});
++}
++
++// The own property |key| of the object |target| names, which |it| found, as the
++// write that would put it there.
++void RebHostInputs::AddProperty(uint64_t target, Handle<Name> key,
++                                LookupIterator* it) {
++  if (it->state() == LookupIterator::ACCESSOR &&
++      IsErrorStackAccessor(isolate_, *it->GetAccessors())) {
++    Words words;
++    AddLatin1(reinterpret_cast<const uint8_t*>(kCaptureStackTrace),
++              sizeof(kCaptureStackTrace) - 1, &words);
++    words.push_back(target);
++    AddErrorStack(handle(*it->GetHolder<JSReceiver>(), isolate_), &words);
++    writes_after_.push_back({14, std::move(words)});
++    return;
++  }
++  Words words = {target};
++  AddKey(key, &words);
++  const PropertyAttributes attributes = it->property_attributes();
++  if (it->state() == LookupIterator::ACCESSOR &&
++      IsAccessorPair(*it->GetAccessors())) {
++    DirectHandle<AccessorPair> pair = Cast<AccessorPair>(it->GetAccessors());
++    Handle<Object> getter(pair->getter(), isolate_);
++    Handle<Object> setter(pair->setter(), isolate_);
++    // A half that is still a template would have to be made here.
++    if (IsJSFunction(*getter) && (IsJSFunction(*setter) || IsNull(*setter))) {
++      AddCell(getter, Direction::kTowardsPage, &words);
++      AddCell(setter, Direction::kTowardsPage, &words);
++      words.push_back(Int(attributes & 7));
++      writes_after_.push_back({15, std::move(words)});
++      return;
++    }
++  }
++  if (it->state() == LookupIterator::DATA) {
++    AddCell(it->GetDataValue(), Direction::kTowardsPage, &words);
++  } else {
++    // Callbacks of the embedder that V8 calls as a property is read.
++    words.push_back(NotKept(NotKeptReason::kAccessor, 0));
++  }
++  words.push_back(UndefinedCell());
++  words.push_back(UndefinedCell());
++  words.push_back(Int(DefinedAttributes(attributes) | 1 << 0));
++  writes_after_.push_back({3, std::move(words)});
+ }
+ 
+ // What stands in the set of NotePutBeforeCrossing besides the names of
+@@ -1136,7 +1288,7 @@ void RebHostInputs::NotePutBeforeCrossing(uint32_t kind, Handle<Object> target,
+   // access check would run the embedder's callback.
+   if (object->map()->is_prototype_map() ||
+       object->map()->is_access_check_needed() ||
+-      Classify(object) != EntityKind::kHostObject) {
++      Classify(object, Direction::kFromPage) != EntityKind::kHostObject) {
+     return;
+   }
+   HandleScope scope(isolate_);
+@@ -1207,42 +1359,14 @@ void RebHostInputs::AddPutBeforeCrossing(const Item& item,
+       writes_after_.push_back({5, std::move(words)});
+       continue;
+     }
+-    AddKey(key, &words);
+     LookupIterator it(isolate_, host, PropertyKey(isolate_, Cast<Name>(key)),
+                       host, LookupIterator::OWN_SKIP_INTERCEPTOR);
+-    if (!it.IsFound()) {
+-      writes_after_.push_back({4, std::move(words)});
++    if (it.IsFound()) {
++      AddProperty(target, Cast<Name>(key), &it);
+       continue;
+     }
+-    const PropertyAttributes attributes = it.property_attributes();
+-    if (it.state() == LookupIterator::ACCESSOR &&
+-        IsAccessorPair(*it.GetAccessors())) {
+-      DirectHandle<AccessorPair> pair = Cast<AccessorPair>(it.GetAccessors());
+-      Handle<Object> getter(pair->getter(), isolate_);
+-      Handle<Object> setter(pair->setter(), isolate_);
+-      // A half that is still a template would have to be made here.
+-      if (IsJSFunction(*getter) && (IsJSFunction(*setter) || IsNull(*setter))) {
+-        AddCell(getter, Direction::kTowardsPage, &words);
+-        AddCell(setter, Direction::kTowardsPage, &words);
+-        words.push_back(Int(attributes & 7));
+-        writes_after_.push_back({15, std::move(words)});
+-        continue;
+-      }
+-    }
+-    int64_t flags = (1 << 0) | (1 << 6) | (1 << 7) | (1 << 8);
+-    if ((attributes & READ_ONLY) == 0) flags |= 1 << 3;
+-    if ((attributes & DONT_ENUM) == 0) flags |= 1 << 4;
+-    if ((attributes & DONT_DELETE) == 0) flags |= 1 << 5;
+-    if (it.state() == LookupIterator::DATA) {
+-      AddCell(it.GetDataValue(), Direction::kTowardsPage, &words);
+-    } else {
+-      // Callbacks of the embedder that V8 calls as a property is read.
+-      words.push_back(NotKept(NotKeptReason::kAccessor, 0));
+-    }
+-    words.push_back(UndefinedCell());
+-    words.push_back(UndefinedCell());
+-    words.push_back(Int(flags));
+-    writes_after_.push_back({3, std::move(words)});
++    AddKey(key, &words);
++    writes_after_.push_back({4, std::move(words)});
+   }
+   if (level != 0) writes_after_.push_back({6, {target, Int(level)}});
+ }
+@@ -1330,21 +1454,6 @@ void RebHostInputs::StreamElements(Handle<JSArray> array,
+ 
+ namespace {
+ 
+-// Whether |accessors| are the ones V8 installs as `stack` on an error, or on an
+-// object Error.captureStackTrace was called with. V8 replaces the template by
+-// its function when the page looks at the property's descriptor.
+-bool IsErrorStackAccessor(Isolate* isolate, Tagged<Object> accessors) {
+-  if (!IsAccessorPair(accessors)) return false;
+-  Tagged<Object> getter = Cast<AccessorPair>(accessors)->getter();
+-  if (IsJSFunction(getter)) {
+-    Tagged<SharedFunctionInfo> shared = Cast<JSFunction>(getter)->shared();
+-    if (!shared->IsApiFunction()) return false;
+-    getter = shared->api_func_data();
+-  }
+-  return getter.ptr() ==
+-         (*isolate->factory()->error_stack_getter_fun_template()).ptr();
+-}
+-
+ constexpr char kFrameSeparator[] = "\n    at ";
+ 
+ }  // namespace
+@@ -1854,7 +1963,8 @@ void RebHostInputs::NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
+   inputs->AddCell(buffer, Direction::kFromPage, &words);
+   if (!key.is_null()) inputs->AddCell(key, Direction::kTowardsPage, &words);
+   inputs->FlushGroup();
+-  inputs->detached_.insert(inputs->EntityOf(Cast<HeapObject>(buffer)).number);
++  inputs->detached_.insert(
++      inputs->EntityOf(Cast<HeapObject>(buffer), Direction::kFromPage).number);
+   inputs->Append(reb_input::kRecordWrite, 18, words);
+   inputs->busy_ = false;
+ }
+@@ -1965,7 +2075,7 @@ void RebHostInputs::CollectSpans(Handle<Object> receiver, Address* arguments,
+     if (object.is_null()) return;
+     BufferSpan span;
+     if (!SpanOf(object, &span)) return;
+-    const Identity identity = EntityOf(span.buffer);
++    const Identity identity = EntityOf(span.buffer, Direction::kFromPage);
+     if (identity.created) {
+       QueueEntity(span.buffer, identity.number, identity.kind, false);
+     }
+@@ -2457,6 +2567,10 @@ bool RebHostInputs::RecordOtherApi(bool write, const char* name,
+   // else says what the embedder did to it.
+   if (write && (target.is_null() ||
+                 (!IsEntity(target) && !IsJSArrayBuffer(*target)))) {
++    // A DOMException gets its `stack` before the page gets the DOMException.
++    if (!target.is_null() && std::strcmp(name, kCaptureStackTrace) == 0) {
++      NotePutBeforeCrossing(3, target, isolate_->factory()->stack_string(), 0);
++    }
+     return false;
+   }
+   if (!write && (a.is_null() || (!IsJSReceiver(*a) && !IsSymbol(*a)) ||
+diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
+index 5009b8f9..7c45a2f3 100644
+--- a/src/execution/reb-host-inputs.h
++++ b/src/execution/reb-host-inputs.h
+@@ -43,8 +43,10 @@ class JSArray;
+ class JSArrayBuffer;
+ class JSArrayBufferView;
+ class JSMap;
++class JSObject;
+ class JSReceiver;
+ class JSSet;
++class LookupIterator;
+ class OrderedHashSet;
+ class RebRecorder;
+ class Script;
+@@ -359,7 +361,7 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+     Handle<OrderedHashSet> put;
+   };
+ 
+-  Identity EntityOf(Handle<HeapObject> object);
++  Identity EntityOf(Handle<HeapObject> object, Direction direction);
+   // Whether |object| can be named and defined without the heap. Every object V8
+   // asks about can: it has an access check, so its record holds nothing of it.
+   bool FitsClosedHeap(Handle<HeapObject> object);
+@@ -369,10 +371,15 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   void ListEntities();
+   Handle<EphemeronHashTable> EntityTable();
+   void PutInEntityTable(Handle<HeapObject> object, Handle<Object> value);
+-  reb_input::EntityKind Classify(Handle<HeapObject> object);
++  reb_input::EntityKind Classify(Handle<HeapObject> object,
++                                 Direction direction);
+   uint64_t CallbackEntity(Address callback, uint32_t kind, Handle<Object> name);
+   void DefineEntity(const Item& item);
+-  void AddIntegrityLevel(const Item& item, Handle<HeapObject> object);
++  int IntegrityLevel(Handle<JSObject> object);
++  void AddOwnBesidesContent(const Item& item, Handle<JSObject> object,
++                            Handle<FixedArray> keys, int level);
++  void AddOtherPrototype(const Item& item, Handle<JSObject> object);
++  void AddProperty(uint64_t target, Handle<Name> key, LookupIterator* it);
+   // The embedder changed |target|, which has not crossed. The content its first
+   // crossing writes has the change, except for a host object, whose content no
+   // record holds: ImageData gets its `data` as a property of its own while its
+@@ -392,11 +399,10 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+                         bool readable, RebSlotsWriter* slots);
+   void StreamMap(Handle<JSMap> map, RebSlotsWriter* slots);
+   void StreamSet(Handle<JSSet> set, RebSlotsWriter* slots);
+-  // Whether the object has more own properties than |own_beyond| (the ones the
+-  // entity records itself), the index keys not counted when |skip_indices|.
+   void ClearOwnException();
+-  bool HasExtraProperties(Handle<JSReceiver> object, bool skip_indices,
+-                          uint32_t own_beyond);
++  // The keys of the object's own properties, but for indices when
++  // |skip_indices|. Empty when they could not be read.
++  MaybeHandle<FixedArray> OwnKeys(Handle<JSReceiver> object, bool skip_indices);
+   void QueueEntity(Handle<HeapObject> object, uint64_t number,
+                    reb_input::EntityKind kind, bool content,
+                    Handle<OrderedHashSet> put = Handle<OrderedHashSet>());
+diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
+index 165ae15a..693ff68f 100644
+--- a/src/reb-replay/replayer.cc
++++ b/src/reb-replay/replayer.cc
+@@ -485,6 +485,11 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+                ", whose content the recording does not describe",
+            definition.record);
+   }
++  if ((entity.flags & reb::kEntityExtraProperties) != 0) {
++    Refuse("the page gets an object of class " + name +
++               " with properties of its own that the recording does not hold",
++           definition.record);
++  }
+   switch (entity.kind) {
+     case EntityKind::kHostObject:
+       // A nameless one that nothing asks a name of, that no access check was
+@@ -798,6 +803,16 @@ v8::Local<v8::Value> Replayer::MakeError(const EntityRecord& entity,
+   return error;
+ }
+ 
++// The lines of the frames are what V8 captured again just now. Any other text
++// is one the embedder brought, and the accessor takes it.
++void Replayer::GiveStack(v8::Local<v8::Object> object,
++                         v8::Local<v8::String> stack) {
++  const std::string text = *v8::String::Utf8Value(isolate_, stack);
++  if (!text.empty() && text.rfind("\n    at ", 0) != 0) {
++    object->Set(Context(), Text("stack"), stack).Check();
++  }
++}
++
+ void Replayer::FillProperties(v8::Local<v8::Object> object,
+                               const Definition& definition) {
+   v8::Local<v8::Context> context = Context();
+@@ -827,12 +842,7 @@ void Replayer::FillProperties(v8::Local<v8::Object> object,
+                                            .As<v8::Name>();
+       if (is_error && name->IsString() && value->IsString() &&
+           name.As<v8::String>()->StringEquals(Text("stack"))) {
+-        // The lines of the frames are what V8 captured again just now. Any
+-        // other text is one the embedder brought, and the accessor takes it.
+-        const std::string text = *v8::String::Utf8Value(isolate_, value);
+-        if (!text.empty() && text.rfind("\n    at ", 0) != 0) {
+-          object->Set(context, name, value).Check();
+-        }
++        GiveStack(object, value.As<v8::String>());
+         continue;
+       }
+       object->DefineOwnProperty(context, name, value, attributes).Check();
+@@ -1833,7 +1843,13 @@ void Replayer::WriteOther(size_t index) {
+       return;
+     }
+   } else if (name == "Exception::CaptureStackTrace" && target->IsObject()) {
+-    (void)v8::Exception::CaptureStackTrace(context, target.As<v8::Object>());
++    v8::Local<v8::Object> object = target.As<v8::Object>();
++    (void)v8::Exception::CaptureStackTrace(context, object);
++    // The text stands here when the object had it before it crossed.
++    if (at < words.size() && !Is(words[at], Tag::kNotKept)) {
++      v8::Local<v8::Value> stack = Value(words, &at);
++      if (stack->IsString()) GiveStack(object, stack.As<v8::String>());
++    }
+     return;
+   } else if (name == "Isolate::InstallConditionalFeatures") {
+     isolate_->InstallConditionalFeatures(context);
+diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
+index 774a3299..96926d2f 100644
+--- a/src/reb-replay/replayer.h
++++ b/src/reb-replay/replayer.h
+@@ -260,6 +260,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+   v8::Local<v8::Value> Materialize(uint64_t number);
+   void Bind(uint64_t number, v8::Local<v8::Value> value);
+   void BindCell(uint64_t cell, v8::Local<v8::Value> value);
++  void GiveStack(v8::Local<v8::Object> object, v8::Local<v8::String> stack);
+   void FillProperties(v8::Local<v8::Object> object,
+                       const Definition& definition);
+   void FillElements(v8::Local<v8::Array> array, const Definition& definition);
+diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
+index 717330e8..35267c9e 100644
+--- a/test/cctest/test-reb-host-inputs.cc
++++ b/test/cctest/test-reb-host-inputs.cc
+@@ -49,6 +49,7 @@
+ #include "include/v8-script.h"
+ #include "include/v8-template.h"
+ #include "include/v8-typed-array.h"
++#include "include/v8-value-serializer.h"
+ #include "include/v8-wasm.h"
+ #include "include/libplatform/libplatform.h"
+ #include "src/init/v8.h"
+@@ -1822,6 +1823,15 @@ void HostLazy(const Info& info) {
+   info.GetReturnValue().Set(lazy);
+ }
+ 
++// As an embedder throws a DOMException.
++void HostFailure(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Object> failure = NewPixels(isolate);
++  CHECK(v8::Exception::CaptureStackTrace(isolate->GetCurrentContext(), failure)
++            .FromJust());
++  isolate->ThrowException(failure);
++}
++
+ void InstallPixels(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
+   v8::Local<v8::FunctionTemplate> pixels = v8::FunctionTemplate::New(isolate);
+   pixels->SetClassName(Str(isolate, "Pixels"));
+@@ -1830,6 +1840,7 @@ void InstallPixels(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
+        {std::pair<const char*, v8::FunctionCallback>{"hostPixels", HostPixels},
+         {"hostOwnPixels", HostOwnPixels},
+         {"hostScreen", HostScreen},
++        {"hostFailure", HostFailure},
+         {"hostLazy", HostLazy}}) {
+     global->Set(isolate, name, v8::FunctionTemplate::New(isolate, callback));
+   }
+@@ -1914,6 +1925,33 @@ std::vector<std::string> WritesOf(const Stream& stream) {
+ 
+ }  // namespace
+ 
++// The stack of a DOMException is on it before the page gets it.
++UNINITIALIZED_TEST(RebHostTheStackOfAHostObjectIsThereWhenItCrosses) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions(), InstallPixels);
++  const std::string stack = host.Run(
++      "function asks() {\n"
++      "  try { hostFailure(); } catch (failure) { return failure; }\n"
++      "}\n"
++      "var f = asks();\n"
++      "f.stack.slice(f.stack.indexOf('\\n')).replaceAll('\\n', '\\\\x0a')");
++  CHECK_EQ(0, stack.find("\\x0a    at asks ("));
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> writes =
++      OfKind(stream, reb::kRecordWrite);
++  CHECK_EQ(1, writes.size());
++  CHECK_EQ(14, writes[0]->payload & 0xff);
++  CHECK_LT(writes[0]->at, OfKind(stream, reb::kRecordReturn)[0]->at);
++  const std::vector<std::string> cells = Cells(stream, *writes[0]);
++  CHECK_EQ(3, cells.size());
++  CHECK_EQ(std::string("\"Exception::CaptureStackTrace\""), cells[0]);
++  CHECK_EQ(std::string("o1."), cells[1].substr(0, 3));
++  CHECK_EQ("\"" + stack + "\"", cells[2]);
++  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
++}
++
+ UNINITIALIZED_TEST(RebHostEveryWriteToAHostObjectIsThereWhenItCrosses) {
+   RebHost host(true, nullptr, 1 << 14);
+   CurrentHost current(&host);
+@@ -2448,12 +2486,11 @@ void HostMake(const Info& info) {
+               .ToLocalChecked());
+       break;
+     default: {
+-      // An object the stream cannot describe: not a plain object, since its
+-      // prototype is its own, and not made from a template.
+-      v8::Local<v8::Name> key = Str(isolate, "held");
+-      v8::Local<v8::Value> value = v8::Int32::New(isolate, 1);
+-      info.GetReturnValue().Set(v8::Object::New(
+-          isolate, v8::Object::New(isolate), &key, &value, 1));
++      // An object the stream cannot describe: an array that is none of
++      // Array.prototype.
++      v8::Local<v8::Array> held = v8::Array::New(isolate, 1);
++      CHECK(held->SetPrototype(context, v8::Object::New(isolate)).FromJust());
++      info.GetReturnValue().Set(held);
+       break;
+     }
+   }
+@@ -3426,6 +3463,212 @@ UNINITIALIZED_TEST(RebHostMapSetRegExpAndBoxedPrimitivesHaveContent) {
+ 
+ namespace {
+ 
++// An array another agent posted: it has the names its sender gave it.
++void HostClone(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::ValueSerializer serializer(isolate);
++  serializer.WriteHeader();
++  CHECK(serializer.WriteValue(context, info[0]).FromJust());
++  const std::pair<uint8_t*, size_t> bytes = serializer.Release();
++  v8::ValueDeserializer deserializer(isolate, bytes.first, bytes.second);
++  CHECK(deserializer.ReadHeader(context).FromJust());
++  info.GetReturnValue().Set(deserializer.ReadValue(context).ToLocalChecked());
++  std::free(bytes.first);
++}
++
++// Objects of V8's own kinds with something of their own besides their content.
++void HostBesides(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  auto text = [&](const char* value) { return Str(isolate, value); };
++  auto number = [&](int value) { return v8::Integer::New(isolate, value); };
++  v8::Local<v8::Object> result = v8::Object::New(isolate);
++  auto give = [&](const char* name, v8::Local<v8::Object> object,
++                  int level = 0) {
++    if (level != 0) {
++      CHECK(object
++                ->SetIntegrityLevel(context, level == 2
++                                                 ? v8::IntegrityLevel::kFrozen
++                                                 : v8::IntegrityLevel::kSealed)
++                .FromJust());
++    }
++    CHECK(result->Set(context, text(name), object).FromJust());
++  };
++  // An array with a value, a hidden constant, an accessor and a name that leads
++  // back to it, and one with the same name that is frozen.
++  v8::Local<v8::Array> list = v8::Array::New(isolate, 2);
++  CHECK(list->Set(context, 0, text("a")).FromJust());
++  CHECK(list->Set(context, 1, text("b")).FromJust());
++  CHECK(list->Set(context, text("index"), number(4)).FromJust());
++  CHECK(list->DefineOwnProperty(
++                context, text("input"), text("xyz"),
++                static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontEnum))
++            .FromJust());
++  list->SetAccessorProperty(
++      text("depth"), v8::Function::New(context, HostDepth).ToLocalChecked());
++  CHECK(list->Set(context, text("self"), list).FromJust());
++  give("list", list);
++  v8::Local<v8::Array> brands = v8::Array::New(isolate, 1);
++  CHECK(brands->Set(context, 0, text("brand")).FromJust());
++  CHECK(brands->Set(context, text("major"), number(9)).FromJust());
++  give("brands", brands, 2);
++  // One element that cannot be written, and a length that cannot.
++  v8::Local<v8::Array> fixed = v8::Array::New(isolate, 3);
++  CHECK(fixed->Set(context, 0, number(1)).FromJust());
++  v8::PropertyDescriptor constant(number(2), false);
++  constant.set_enumerable(true);
++  constant.set_configurable(true);
++  CHECK(fixed->DefineProperty(context, text("1"), constant).FromJust());
++  v8::PropertyDescriptor length(v8::Local<v8::Value>(), false);
++  CHECK(fixed->DefineProperty(context, text("length"), length).FromJust());
++  give("fixed", fixed);
++  // Of the two as objects, not as collections.
++  v8::Local<v8::Object> map = v8::Map::New(isolate);
++  CHECK(map->Set(context, text("kind"), text("map")).FromJust());
++  CHECK(map->Set(context, 3, text("three")).FromJust());
++  CHECK(map->SetPrototype(context, v8::Null(isolate)).FromJust());
++  give("map", map);
++  v8::Local<v8::Object> set = v8::Set::New(isolate);
++  CHECK(set->Set(context, text("kind"), text("set")).FromJust());
++  give("set", set, 1);
++  v8::Local<v8::RegExp> regexp =
++      v8::RegExp::New(context, text("a"), v8::RegExp::kNone).ToLocalChecked();
++  CHECK(regexp->Set(context, text("kind"), text("regexp")).FromJust());
++  give("regexp", regexp, 2);
++  v8::Local<v8::Object> letters =
++      v8::StringObject::New(isolate, text("ab")).As<v8::Object>();
++  CHECK(letters->Set(context, 5, text("f")).FromJust());
++  give("letters", letters);
++  v8::Local<v8::Object> date =
++      v8::Date::New(context, 86400000).ToLocalChecked().As<v8::Object>();
++  CHECK(date->Set(context, text("kind"), text("date")).FromJust());
++  give("date", date);
++  // An error of a class of its own has the prototype of that class.
++  give("error", v8::Exception::RangeError(text("far")).As<v8::Object>());
++  // Objects with a prototype the embedder chose, and with none.
++  v8::Local<v8::Name> key = text("held");
++  v8::Local<v8::Value> value = number(1);
++  v8::Local<v8::Object> base = v8::Object::New(isolate);
++  CHECK(base->Set(context, text("from"), text("base")).FromJust());
++  give("derived", v8::Object::New(isolate, base, &key, &value, 1), 1);
++  give("bare", v8::Object::New(isolate, v8::Null(isolate), &key, &value, 1));
++  info.GetReturnValue().Set(result);
++}
++
++// What the page sees of them.
++constexpr char kReadBesides[] =
++    "var b = hostBesides(); var l = b.list;\n"
++    "function has(o, k) {\n"
++    "  var d = Object.getOwnPropertyDescriptor(o, k);\n"
++    "  return d.value + ':' + [d.writable, d.enumerable, d.configurable].map("
++    "Number).join('');\n"
++    "}\n"
++    "[Object.getOwnPropertyNames(l), l.length, l.index, has(l, 'input'),"
++    " l.depth, l.self === l, has(b.brands, 'major'), Object.isFrozen(b.brands),"
++    " has(b.brands, '0'), has(b.fixed, '0'), has(b.fixed, '1'),"
++    " has(b.fixed, 'length'), b.map.kind, b.map[3],"
++    " Object.getPrototypeOf(b.map), b.set.kind, Object.isSealed(b.set),"
++    " b.regexp.kind, has(b.regexp, 'lastIndex'), b.letters[5],"
++    " has(b.letters, '1'), b.date.kind, b.date.getTime(), b.error.name, "
++    "b.derived.from,"
++    " b.derived.held, Object.isSealed(b.derived), 'toString' in b.bare,"
++    " b.bare.held].join('|')";
++constexpr char kBesides[] =
++    "0,1,length,index,input,depth,self|2|4|xyz:001|24|true|9:010|true|"
++    "brand:010|1:111|2:011|3:000|map|three||set|true|regexp|0:000|f|b:010|"
++    "date|86400000|RangeError|base|1|true|false|1";
++
++}  // namespace
++
++// Before, the entity had a flag for these and nothing more: the page read what
++// the stream did not hold.
++UNINITIALIZED_TEST(RebHostWhatAnObjectHasBesidesItsContentIsWritten) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostBesides", HostBesides});
++  functions.push_back({"hostClone", HostClone});
++  host.Open(functions);
++  CHECK_EQ(std::string(kBesides), host.Run(kReadBesides));
++  CHECK_EQ(std::string("bc,c|1|abc|c"),
++           host.Run("var m = hostClone(/b(?<last>c)/.exec('abc'));\n"
++                    "[m.join(), m.index, m.input, m.groups.last].join('|')"));
++  CHECK_EQ(std::string("1"),
++           host.Run("String(hostClone(new (class Own { x = 1 })()).x)"));
++  const Stream stream = host.Decode();
++  // One the page made has its prototype from the page: its kind is no plain
++  // object's, as before.
++  int own = 0;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
++    const EntityRecord entity = ParseEntity(stream, *record);
++    if (entity.name != "\"Own\"") continue;
++    ++own;
++    CHECK(entity.kind == reb::EntityKind::kOther);
++    CHECK_EQ(uint32_t{reb::kEntityNoContent}, uint32_t{entity.flags});
++  }
++  CHECK_EQ(1, own);
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
++    CHECK_EQ(
++        0, ParseEntity(stream, *record).flags &
++               (reb::kEntityExtraProperties | reb::kEntityUnsupportedContent));
++  }
++  // By the name the page has for each: the writes that stand before the call
++  // returned, and nothing for what the entity says itself.
++  const std::vector<const HostRecord*> returns =
++      OfKind(stream, reb::kRecordReturn);
++  const std::string answer = ParseReturn(stream, *returns[0]).result;
++  const std::vector<std::string> held =
++      SlotCells(stream, std::stoull(answer.substr(answer.find('.') + 1)));
++  std::map<std::string, std::string> names;
++  for (size_t i = 0; i + 1 < held.size(); i += 2) names[held[i + 1]] = held[i];
++  std::map<std::string, std::vector<std::string>> writes;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordWrite)) {
++    const std::vector<std::string> cells = Cells(stream, *record);
++    if (names.count(cells[0]) == 0) continue;
++    CHECK_LT(record->at, returns[0]->at);
++    const uint32_t kind = record->payload & 0xff;
++    // The prototype of `derived` is a new object, whose number does not matter.
++    writes[names[cells[0]]].push_back(
++        std::to_string(kind) + " " +
++        (kind == 5 && cells[1][0] == 'o' ? "object" : cells[1]) +
++        (kind == 3 ? " " + cells[5] : ""));
++  }
++  const int64_t all = 1 << 0 | 1 << 6 | 1 << 7 | 1 << 8;
++  auto put = [&](const char* name, int64_t attributes) {
++    return "3 \"" + std::string(name) + "\" " +
++           std::to_string(all | attributes << 3);
++  };
++  // Of a value the entity says already, its attributes.
++  auto mark = [&](const char* name, int64_t attributes) {
++    return "3 \"" + std::string(name) + "\" " +
++           std::to_string((all ^ 1) | attributes << 3);
++  };
++  const std::map<std::string, std::vector<std::string>> expected = {
++      {"\"list\"",
++       {put("index", 7), put("input", 4), "15 \"depth\"", put("self", 7)}},
++      {"\"brands\"", {put("major", 2), "6 2"}},
++      {"\"fixed\"", {mark("1", 6), mark("length", 0)}},
++      {"\"map\"", {put("3", 7), put("kind", 7), "5 null"}},
++      {"\"set\"", {put("kind", 3), "6 1"}},
++      {"\"regexp\"", {put("kind", 2), "6 2"}},
++      {"\"letters\"", {put("5", 7)}},
++      {"\"date\"", {put("kind", 7)}},
++      {"\"derived\"", {"5 object", "6 1"}},
++      {"\"bare\"", {"5 null"}}};
++  for (const auto& [name, kinds] : writes) {
++    std::string line;
++    for (const std::string& kind : kinds) line += " [" + kind + "]";
++    std::fprintf(stderr, "reb host inputs, besides, %s:%s\n", name.c_str(),
++                 line.c_str());
++  }
++  CHECK(writes == expected);
++  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
++}
++
++namespace {
++
+ // The coverage claim of a stream recorded with every flag that would break it
+ // off but |broken|, which is on.
+ bool ClaimsCoverageWith(const char* broken) {
+@@ -3981,6 +4224,8 @@ void InstallReplayed(v8::Isolate* isolate,
+   global->Set(isolate, "hostKeptPixels", Replayed(isolate, ++number));
+   global->Set(isolate, "hostPaint", Replayed(isolate, ++number));
+   global->Set(isolate, "hostOtherSite", Replayed(isolate, ++number));
++  global->Set(isolate, "hostBesides", Replayed(isolate, ++number));
++  global->Set(isolate, "hostClone", Replayed(isolate, ++number));
+ }
+ 
+ // Another site's window, of which only names can be asked: the embedder
+@@ -4122,6 +4367,8 @@ Outcome RunReal(const Scenario& scenario) {
+   functions.push_back({"hostKeptPixels", HostKeptPixels});
+   functions.push_back({"hostPaint", HostPaint});
+   functions.push_back({"hostOtherSite", HostOtherSite});
++  functions.push_back({"hostBesides", HostBesides});
++  functions.push_back({"hostClone", HostClone});
+   host.Open(functions, InstallCounter);
+   {
+     v8::Isolate::Scope isolate_scope(host.isolate());
+@@ -4435,6 +4682,12 @@ UNINITIALIZED_TEST(RebHostReplayOfHandwrittenScenarios) {
+         "outer([]); outer(['TypeError: far\\n    at away (far.js:1:2)']);\n"
+         "out.join('|')"},
+        23});
++  scenarios.push_back(
++      {"what an object has besides its content",
++       {kReadBesides,
++        "var m = hostClone(/b(?<last>c)/.exec('abc'));\n"
++        "[m.join(), m.index, m.input, m.groups.last].join('|')"},
++       27});
+ #if V8_ENABLE_WEBASSEMBLY
+   scenarios.push_back(
+       {"a compilation behind a promise",
+diff --git a/test/cctest/test-reb-replay-globals.cc b/test/cctest/test-reb-replay-globals.cc
+index 17b77373..0d78ba76 100644
+--- a/test/cctest/test-reb-replay-globals.cc
++++ b/test/cctest/test-reb-replay-globals.cc
+@@ -410,9 +410,19 @@ class LittleBrowser final {
+   static void WindowSelf(const Info& info) {
+     info.GetReturnValue().Set(info.GetIsolate()->GetCurrentContext()->Global());
+   }
++  // Of no name it throws an object as a browser throws a DOMException: with a
++  // stack that it had before the page got it.
+   static void CreateElement(const Info& info) {
+-    info.GetReturnValue().Set(
+-        g_browser->NewObject(info.GetIsolate(), kElement));
++    v8::Isolate* isolate = info.GetIsolate();
++    v8::Local<v8::Object> element = g_browser->NewObject(isolate, kElement);
++    if (info.Length() != 0) {
++      info.GetReturnValue().Set(element);
++      return;
++    }
++    CHECK(
++        v8::Exception::CaptureStackTrace(isolate->GetCurrentContext(), element)
++            .FromJust());
++    isolate->ThrowException(element);
+   }
+   static void Text(const Info& info, const char* text) {
+     info.GetReturnValue().Set(Str(info.GetIsolate(), text));
+@@ -487,6 +497,12 @@ note([document.title, document.nodeName, document.location, window.name]);
+ document.title = 'another';
+ const made = document.createElement('div');
+ note([String(made), made instanceof Element, document.contains(made)]);
++function refused() {
++  try { document.createElement(); } catch (error) { return error; }
++}
++const failure = refused();
++note(failure.stack);
++look(failure);
+ document.addEventListener('click', note);
+ try { alert.call.call(1); } catch (error) { note(error.name); }
+ const nodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName').get;

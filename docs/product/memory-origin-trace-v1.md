@@ -1,7 +1,8 @@
 # Memory Origin Trace v1
 
 > **Retired.** Memory Origin Trace sampled heap snapshots at debugger pauses.
-> It was removed with authored CDP execution in `2a52287`.
+> It was removed with authored CDP execution in `2a52287`, and its helper,
+> `reb-heap-snapshot`, is no longer built or shipped.
 > This page is kept as a historical record.
 
 ## Purpose

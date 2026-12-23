@@ -39,6 +39,23 @@ const BINDINGS: usize = 1;
 const CALLABLES: usize = 2;
 const REGIONS: usize = 3;
 const OPERATIONS: usize = 4;
+/// Every operation kind (`JavaScriptSourceOperation`).
+pub const OPERATION_KINDS: [&str; 14] = [
+    "reference",
+    "read",
+    "write",
+    "call",
+    "construct",
+    "literal",
+    "operator",
+    "return",
+    "throw",
+    "control",
+    "function-value",
+    "template",
+    "array",
+    "object",
+];
 /// Operation kinds whose admitted target can name declarations.
 const REFERENCES: [&str; 5] = ["reference", "read", "write", "call", "construct"];
 pub const PAGE_ROWS: usize = 1000;

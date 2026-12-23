@@ -14,7 +14,10 @@ from pathlib import Path
 from . import corpus, node, words
 
 CAPTURE = ("trustworthy", "not_trustworthy")
-CODE_LIMIT = 4_000          # the programs are under 700; this keeps a pasted machine out
+# For `program` only: the programs are under 700 characters, and this keeps a
+# pasted machine out. A `names` function runs on builds that were never served,
+# where a pasted machine is worth nothing, so it may be as long as it needs.
+CODE_LIMIT = 4_000
 NOT_MEASURABLE = "not measurable yet"
 
 
@@ -46,8 +49,7 @@ def load(text: str) -> dict:
             need(word is None or isinstance(word, str), f"{name}: handler {number} must be a word or null")
         for field in ("program", "names"):
             code = case.get(field)
-            need(code is None or isinstance(code, str) and len(code) <= CODE_LIMIT,
-                 f"{name}: {field} must be JavaScript source of at most {CODE_LIMIT} characters, or null")
+            need(code is None or isinstance(code, str), f"{name}: {field} must be JavaScript source, or null")
         unseen = case.get("unseen")
         need(unseen is None or isinstance(unseen, list) and len(unseen) <= 500 and all(
             isinstance(pair, list) and len(pair) == 2 and all(type(at) is int for at in pair) for pair in unseen),
@@ -61,6 +63,7 @@ class Tally:
     right: int = 0
     wrong: int = 0
     blank: int = 0
+    note: str = ""
 
     @property
     def total(self) -> int:
@@ -76,7 +79,8 @@ class Tally:
         self.blank += other.blank
 
     def __str__(self) -> str:
-        return f"{self.right}/{self.total} right, {self.wrong} wrong, {self.blank} blank, score {self.score:+.2f}"
+        return (f"{self.right}/{self.total} right, {self.wrong} wrong, {self.blank} blank, score {self.score:+.2f}"
+                + (f" ({self.note})" if self.note else ""))
 
 
 def handlers(answer: dict, given: dict) -> Tally:
@@ -127,6 +131,8 @@ def program(answer: dict, code: str | None) -> Tally:
     tests = answer["tests"]
     if not code or not code.strip():
         return Tally(blank=len(tests))
+    if len(code) > CODE_LIMIT:
+        return Tally(blank=len(tests), note=f"not run: {len(code):,} characters, the limit is {CODE_LIMIT:,}")
     tally = Tally()
     results = node.run(code, "recovered", [[test["input"], test["env"]] for test in tests])
     for test, result in zip(tests, results):

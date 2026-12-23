@@ -28,13 +28,12 @@ use super::{
     dispatch_tree,
     error::{Reason, Result, StreamError},
     js_code::{JClass, JsCode},
-    query::{FnDesc, Scan, describe, describe_with_text},
+    query::{FnDesc, Scan, Stop, describe, describe_with_text},
     reader::{Indexed, Progress, StreamReader},
     registry::Registry,
     script_text::SourceRange,
     walk::{CALLED, Flow, Frame, FuncKey, Leave, Sink, Walker},
     wasm_map::WKind,
-    words::Pos,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -194,7 +193,8 @@ pub struct Choice {
 pub struct Sequence {
     pub function: FnDesc,
     pub offset: u32,
-    pub form: &'static str,
+    /// `None` when the function is not in the index, and can still come.
+    pub form: Option<&'static str>,
     pub choices: Vec<Choice>,
     /// Choices of the whole stream that reached a handler, as the index counts
     /// them; a call that entered no recorded function is listed with a null
@@ -367,10 +367,9 @@ impl StreamReader {
         let reg = &indexed.reg;
         let ordinal_of = |offset: Option<u32>| {
             offset.ok_or_else(|| {
-                StreamError::new(
-                    Reason::Index,
-                    "a counted site is no instruction of its function",
-                )
+                indexed
+                    .index
+                    .distrust("a counted site is no instruction of its function")
             })
         };
         let sites = indexed.index.sites(key)?;
@@ -635,7 +634,7 @@ impl StreamReader {
             .plans
             .iter()
             .find(|p| places.offsets[p.root as usize] == offset)
-            .ok_or_else(|| Self::no_dispatcher(&places, offset))?;
+            .ok_or_else(|| Self::no_dispatcher(indexed, &places, offset))?;
         let mut wanted = BTreeMap::new();
         let mut wasm = 0;
         for target in places.counts(plan).into_keys() {
@@ -651,7 +650,7 @@ impl StreamReader {
         Ok((wanted.into_iter().collect(), wasm))
     }
 
-    fn no_dispatcher(places: &Places, offset: u32) -> StreamError {
+    fn no_dispatcher(indexed: &Indexed, places: &Places, offset: u32) -> StreamError {
         let offsets = Self::dispatching_offsets(places);
         let there = if offsets.is_empty() {
             "no offset of that function does".to_string()
@@ -659,9 +658,12 @@ impl StreamReader {
             let listed: Vec<String> = offsets.iter().map(u32::to_string).collect();
             format!("the offsets that do are {}", listed.join(", "))
         };
+        let so_far = if indexed.settled() { "" } else { " so far" };
         StreamError::new(
             Reason::Undefined,
-            format!("offset {offset} chooses between no handlers in that function; {there}"),
+            format!(
+                "offset {offset} chooses between no handlers in that function{so_far}; {there}"
+            ),
         )
     }
 
@@ -724,7 +726,20 @@ impl StreamReader {
         budget: Duration,
     ) -> Result<Sequence> {
         let indexed = self.indexed()?;
-        self.expect_function(&indexed, key)?;
+        if !self.defines(&indexed, key)? {
+            return Ok(Sequence {
+                function: describe(&indexed.reg, key),
+                offset,
+                form: None,
+                choices: Vec::new(),
+                total_choices: 0,
+                next_cursor: None,
+                exhausted: false,
+                budget_exhausted: false,
+                index_complete: indexed.progress.complete,
+                progress: indexed.progress,
+            });
+        }
         let places = self.places(&indexed, key)?;
         // A branch and a call never stand at one offset.
         let plan = places
@@ -746,12 +761,12 @@ impl StreamReader {
                 Some(cursor.step)
             }
         };
-        let plan = plan.ok_or_else(|| Self::no_dispatcher(&places, offset))?;
+        let plan = plan.ok_or_else(|| Self::no_dispatcher(&indexed, &places, offset))?;
         let mut sink = ChoiceSink {
             key,
             plan,
             after_step,
-            stop_at: None,
+            stop: Stop::default(),
             limit: limit.clamp(1, MAX_CHOICES),
             hits: Vec::new(),
             called: None,
@@ -769,7 +784,7 @@ impl StreamReader {
         Ok(Sequence {
             function: describe(&indexed.reg, key),
             offset,
-            form: plan.form(),
+            form: Some(plan.form()),
             total_choices: places.counts(plan).values().sum(),
             choices: sink
                 .hits
@@ -796,7 +811,7 @@ struct ChoiceSink<'p> {
     key: FuncKey,
     plan: &'p Plan,
     after_step: Option<u64>,
-    stop_at: Option<(Pos, u64)>,
+    stop: Stop,
     limit: usize,
     hits: Vec<(u64, u32, Option<Target>)>,
     /// A call of the plan that ran and has entered nothing yet: the step after
@@ -847,8 +862,8 @@ impl ChoiceSink<'_> {
 }
 
 impl Scan for ChoiceSink<'_> {
-    fn stop_at(&mut self, place: Option<(Pos, u64)>) {
-        self.stop_at = place;
+    fn stop_at(&mut self, stop: Stop) {
+        self.stop = stop;
     }
     fn full(&self) -> bool {
         self.full
@@ -860,10 +875,7 @@ impl Scan for ChoiceSink<'_> {
 
 impl Sink for ChoiceSink<'_> {
     fn boundary(&mut self, w: &Walker) -> Flow {
-        match self.stop_at {
-            Some(stop) if (w.pos(), w.step) >= stop => Flow::Stop,
-            _ => Flow::Go,
-        }
+        self.stop.flow(w)
     }
     fn run(&mut self, w: &Walker, f: &Frame, from: u32, to: u32) -> Flow {
         if self.settle(None) == Flow::Stop {

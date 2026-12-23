@@ -80,7 +80,26 @@ fn from_v8() -> Vec<u64> {
     packed(&bytes)
 }
 
-/// Writes both streams, each in one chunk, and their manifest.
+/// Writes a stream in one chunk and returns its row of the manifest.
+pub(crate) fn write_stream(folder: &std::path::Path, stream: u64, body: &[u8]) -> Value {
+    let words = body.len() as u64 / 8;
+    let mut chunk = b"REBCHNK1".to_vec();
+    chunk.extend_from_slice(&1u32.to_le_bytes());
+    chunk.extend_from_slice(&0u32.to_le_bytes());
+    for field in [stream, 0, 0, words] {
+        chunk.extend_from_slice(&field.to_le_bytes());
+    }
+    chunk.resize(64, 0);
+    chunk.extend_from_slice(body);
+    let place = folder.join(format!("streams/{stream}"));
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::write(place.join("0.rebr"), &chunk).unwrap();
+    json!({"stream": stream, "process_id": 7, "thread_id": stream, "thread_kind": 1,
+        "state": "ended", "words": words, "discarded_words": 0,
+        "chunks": [{"words": words, "sha256": hex::encode(Sha256::digest(body))}]})
+}
+
+/// Writes both streams and their manifest.
 pub(super) fn write(folder: &std::path::Path, module: &[u8]) {
     let streams = [written(module), from_v8()]
         .iter()
@@ -90,20 +109,7 @@ pub(super) fn write(folder: &std::path::Path, module: &[u8]) {
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect::<Vec<_>>();
-            let mut chunk = b"REBCHNK1".to_vec();
-            chunk.extend_from_slice(&1u32.to_le_bytes());
-            chunk.extend_from_slice(&0u32.to_le_bytes());
-            for field in [stream, 0, 0, words.len() as u64] {
-                chunk.extend_from_slice(&field.to_le_bytes());
-            }
-            chunk.resize(64, 0);
-            chunk.extend_from_slice(&body);
-            let place = folder.join(format!("streams/{stream}"));
-            std::fs::create_dir_all(&place).unwrap();
-            std::fs::write(place.join("0.rebr"), &chunk).unwrap();
-            json!({"stream": stream, "process_id": 7, "thread_id": stream, "thread_kind": 1,
-                "state": "ended", "words": words.len(), "discarded_words": 0,
-                "chunks": [{"words": words.len(), "sha256": hex::encode(Sha256::digest(&body))}]})
+            write_stream(folder, stream, &body)
         })
         .collect::<Vec<Value>>();
     let manifest = json!({"schema": "reb-recording-manifest-v1", "session_id": "1",

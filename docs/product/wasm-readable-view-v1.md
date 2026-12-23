@@ -33,6 +33,7 @@ byte order, and local writes in order with whatever can throw to a handler
 in the same function. The tests check this on generated code, and a check
 runs generated modules in V8 and compares their values with the listing. Bounds,
 fallback reasons, names and the document are defined by the
-[versioned contract](../../protocol/wasm-pseudocode-v1.md). Type recovery,
-value provenance and analyst names for functions remain outside this
+[versioned contract](../../protocol/wasm-pseudocode-v1.md). The name and
+comments you give a function show beside its title and lines, while the listing
+keeps the module's names. Type recovery remains outside this
 increment of the [WASM Laboratory](feature-list.md#webassembly-laboratory).

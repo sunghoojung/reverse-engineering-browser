@@ -203,7 +203,39 @@ fn packed_long_switch_does_not_create_a_workspace() {
     let (_, analysis, workspace) = analyze(&fixture("packed-non-vm.js"), &[]);
     assert_eq!(analysis["summary"]["likely_vm_count"], 0);
     assert_eq!(workspace["summary"]["workspace_count"], 0);
+    assert_eq!(workspace["summary"]["empty_reason"], "no-interpreter-found");
     assert_schema(&workspace);
+}
+
+#[test]
+fn an_empty_document_says_what_it_could_not_read() {
+    let (root, _, workspace) = analyze(&fixture("packed-non-vm.js"), &[]);
+    let reason = || {
+        crate::vm::store(root.path(), &root.path().join("events.jsonl")).unwrap();
+        let path = root.path().join("analysis/vm-opcode-workspace-v2.json");
+        let document: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(document["workspaces"], json!([]));
+        assert_schema(&document);
+        assert_ui_accepts(root.path());
+        document["summary"]["empty_reason"].clone()
+    };
+    assert_eq!(reason(), workspace["summary"]["empty_reason"]);
+
+    // A record of the manifest that does not parse may name a script.
+    let manifest = root.path().join("manifest.jsonl");
+    let whole = fs::read(&manifest).unwrap();
+    fs::write(&manifest, [whole.as_slice(), b"{\n"].concat()).unwrap();
+    assert_eq!(reason(), "not-analyzed");
+
+    // A script whose bytes are gone was not analyzed either.
+    fs::write(&manifest, whole).unwrap();
+    for blob in fs::read_dir(root.path().join("blobs")).unwrap() {
+        fs::remove_file(blob.unwrap().path()).unwrap();
+    }
+    assert_eq!(reason(), "not-analyzed");
+
+    fs::write(&manifest, "").unwrap();
+    assert_eq!(reason(), "nothing-recorded");
 }
 
 #[test]

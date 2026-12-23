@@ -248,7 +248,9 @@ flag falls only on Wasm.
   whose UTF-16 length equals an armed length, and for each matching script finds
   the innermost `SharedFunctionInfo` containing each armed anchor. If that
   function is compiled and its bytecode was not generated with that anchor
-  armed, the site is reported `compiled_before_arming` for that script. Inner
+  armed, the site is reported `compiled_before_arming` for that script. The
+  scan runs when the configuration arrives: `v8::JsSitesChanged` interrupts a
+  running isolate and posts a task to an idle one (V8 patch `0047`). Inner
   functions that are not compiled yet are armed when they compile. The site
   becomes observable after bytecode regeneration or a reload.
 
@@ -301,8 +303,9 @@ flushing discards optimized code together with the bytecode it was built from.
   lost a record and one thread's gap hid another's. The V8 half is checked by
   `test-reb-js-dispatch-workers`: isolates on their own threads with different
   site files and with the same script, a configuration that changes under
-  running workers, a worker terminated inside a dispatch, late arming, and a
-  code cache from an unarmed isolate.
+  running workers, a worker terminated inside a dispatch, late arming in idle,
+  running and looping workers, isolates that end while a configuration arrives,
+  and a code cache from an unarmed isolate.
 - **Expiry.** The embedder's admission predicate rechecks session, category,
   generation and expiry before any frame walk or handle. Already armed bytecode
   keeps its call after expiry and returns at that check.
@@ -390,7 +393,7 @@ optimizing an armed function, reopens this review.
 
 | Layer | Change |
 | --- | --- |
-| V8 | patch `v8/0010`: flag and implications, arming table and SHA-256 binding, generator emission for the two shapes, `Runtime_RebTraceJsDispatch`, cache refusal, cctests; patch `v8/0024` scopes the cache, streaming and position settings to armed scripts; patch `v8/0034` adds the indexed read and compare chain shapes and their cctests; patch `v8/0040` adds only the worker isolate cctests |
+| V8 | patch `v8/0010`: flag and implications, arming table and SHA-256 binding, generator emission for the two shapes, `Runtime_RebTraceJsDispatch`, cache refusal, cctests; patch `v8/0024` scopes the cache, streaming and position settings to armed scripts; patch `v8/0034` adds the indexed read and compare chain shapes and their cctests; patch `v8/0040` adds only the worker isolate cctests; patch `v8/0047` has every isolate report late sites when a configuration arrives |
 | Chromium | patch `chromium/0020`: install the V8 callbacks in `V8Initializer`, admit live local documents; patch `chromium/0073`: install them in every isolate, admit workers and worklets through `renderer/native_js_dispatch_blink.h` |
 | Overlay | wire header, site-file parsing, renderer ordinals and gaps, Mojo configuration, browser forwarding |
 | Protocol and analyzer | event `js_dispatch_observation`, C++/Rust/JavaScript validators, site-scoped JavaScript observed claims, JavaScript nesting through the parent activation, arming export |

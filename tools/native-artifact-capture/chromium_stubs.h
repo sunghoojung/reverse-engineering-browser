@@ -894,6 +894,8 @@ class NativeProbeHost {
  public:
   virtual ~NativeProbeHost() = default;
   virtual void EventsAvailable() = 0;
+  using AwaitStreamEndCallback = base::OnceCallback<void(bool)>;
+  virtual void AwaitStreamEnd(AwaitStreamEndCallback) = 0;
   virtual void CaptureWasmRecords(std::uint64_t, std::vector<NativeWasmRecordPtr>) = 0;
   virtual void CaptureNativeGuest(std::uint64_t,
                                   const std::vector<std::uint8_t>&,

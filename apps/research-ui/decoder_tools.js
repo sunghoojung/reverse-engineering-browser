@@ -178,7 +178,7 @@
           state.decoderEngineStatus = body.available ? 'ready' : 'unavailable';
           notice = body.available
             ? ['ready', 'Native C++ decoder ready. Every transform runs only when requested.']
-            : ['error', 'The native decoder executable is unavailable. Rebuild the application to restore local tools.'];
+            : ['error', 'The decoder helper is missing from this copy of Origin Trace. Install Origin Trace again to use these tools. Captured evidence can be read without it.'];
         } catch (error) {
           if (state.decoderEngineStatus !== 'ready') {
             state.decoderEngine = emptyDecoderEngine();

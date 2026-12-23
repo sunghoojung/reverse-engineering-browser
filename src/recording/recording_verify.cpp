@@ -207,6 +207,8 @@ class RecordScanner final {
   // taken for an end.
   void Finish(const bool cut_allowed) {
     verdict_.not_held = inputs_.marks();
+    verdict_.ended_in_page_code =
+        verdict_.state == StreamState::kProducerGone && inputs_.entries_open() > 0;
     if (index_ == 0) {
       Fail(3, "the stream holds no words, so there is no stream_begin");
       return;
@@ -713,16 +715,20 @@ std::string FormatReport(const VerifyReport& report) {
            ", thread " + std::to_string(verdict.thread_id) +
            "): " + StreamStateName(verdict.state) + ", " + std::to_string(verdict.words) +
            " words, " + std::to_string(verdict.records) + " records: ";
+    const char* const ended =
+        verdict.ended_in_page_code ? "    its process went away while the page's code ran\n" : "";
     if (verdict.whole()) {
-      out += "whole, conditions 1 to 4 hold\n";
+      out += std::string("whole, conditions 1 to 4 hold\n") + ended;
       continue;
     }
     if (verdict.sound() && verdict.inputs_held()) {
-      out += "light, conditions 1 to 4 hold, every input held, steps not recorded\n";
+      out += std::string("light, conditions 1 to 4 hold, every input held, steps not recorded\n") +
+             ended;
       continue;
     }
     out +=
         verdict.sound() ? "light, conditions 1 to 4 hold, NOT every input held\n" : "NOT whole\n";
+    out += ended;
     for (const std::string& failure : verdict.failures) {
       out += "    " + failure + "\n";
     }
@@ -794,7 +800,9 @@ std::string ReportToJson(const VerifyReport& report) {
              (verdict.condition[1] ? "true" : "false") + "," +
              (verdict.condition[2] ? "true" : "false") + "," +
              (verdict.condition[3] ? "true" : "false") + "," +
-             (verdict.condition[4] ? "true" : "false") + "],\"failures\":[";
+             (verdict.condition[4] ? "true" : "false") +
+             "],\"ended_in_page_code\":" + (verdict.ended_in_page_code ? "true" : "false") +
+             ",\"failures\":[";
       for (std::size_t failure = 0; failure < verdict.failures.size(); ++failure) {
         out += (failure == 0 ? "\"" : ",\"") + Escape(verdict.failures[failure]) + "\"";
       }

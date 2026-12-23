@@ -41,7 +41,7 @@ pub(super) fn memory_cache_resource(kind: u8) -> &'static str {
     }
 }
 /// Scheme class names of protocol/native-network-v3.md.
-fn scheme_name(class: u8) -> Option<&'static str> {
+pub(crate) fn scheme_name(class: u8) -> Option<&'static str> {
     Some(match class {
         1 => "http",
         2 => "https",

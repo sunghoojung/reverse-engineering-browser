@@ -143,6 +143,37 @@ def pins_at(root, commit):
     return pins
 
 
+def carried_from(root, commit, source_root):
+    """The finished builds this one was carried forward from, newest first; empty for a fresh checkout.
+
+    The guarded build records them in its completion receipt. The receipt has to
+    describe this build, or a carried browser would be published as a fresh one.
+    """
+    path = root / "build/integrated-brave-complete.json"
+    if not path.exists():
+        print("write-brave-provenance: build/integrated-brave-complete.json is missing here, so the record cannot "
+              "say whether this build was carried forward. Run this in the source checkout that built it.",
+              file=sys.stderr)
+        return []
+    receipt = json.loads(path.read_text())
+    source = receipt.get("source") if isinstance(receipt, dict) else None
+    if not isinstance(source, dict) or not isinstance(source.get("brave"), str):
+        raise ValueError(f"Malformed completion receipt: {path.name}")
+    if source.get("integration") != commit:
+        raise ValueError("The completion receipt records another build source commit")
+    if Path(source["brave"]).parent.resolve() != source_root:
+        raise ValueError("The completion receipt records another Brave checkout than --build-args")
+    names = ("integration", "state_sha256", "complete_sha256")
+    published = []
+    for entry in source.get("carried_from", []):
+        values = [str(entry.get(name)) for name in names] if isinstance(entry, dict) else [""]
+        if not re.fullmatch(r"[0-9a-f]{40} [0-9a-f]{64} [0-9a-f]{64}", " ".join(values)):
+            raise ValueError("Malformed carry record in the completion receipt")
+        published.append(dict(zip(("build_source_commit", "state_receipt_sha256", "completion_receipt_sha256"),
+                                  values)))
+    return published
+
+
 def browser_version(output, pins):
     match = re.fullmatch(r"(?:.*\s)?([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)\s*", output, re.DOTALL)
     if match is None:
@@ -171,7 +202,8 @@ def provenance(root, options):
     build_args = Path(options.build_args)
     values, imports = read_build_args(build_args, build_args.resolve().parents[2])
     pins = pins_at(root, options.source_commit)
-    return {
+    carried = carried_from(root, options.source_commit, build_args.resolve().parents[2])
+    record = {
         "schema": SCHEMA,
         "release": match.group(1),
         "artifact": archive.name,
@@ -197,6 +229,13 @@ def provenance(root, options):
         "bundled_brave_services": "Off: patch 0014 defaults, not re-enabled by the build arguments",
         "proxy_and_worker_foundations": "Dormant; live proxy routing is not implemented.",
     }
+    if carried:
+        record["build_origin"] += (
+            " Carried forward: a proven copy of the finished build at "
+            f"{carried[0]['build_source_commit']}, brought to this commit and built incrementally."
+        )
+        record["carried_from"] = carried
+    return record
 
 
 def main(argv=None):

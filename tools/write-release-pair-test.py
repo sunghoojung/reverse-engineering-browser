@@ -357,7 +357,7 @@ class RepositoryPin(unittest.TestCase):
             "browser/integration/brave/patches/0001-example.patch",
             "scripts/bootstrap-brave.sh", "scripts/brave-toolchain.sh", "scripts/build-brave-distribution.sh",
             "scripts/build-integrated-brave.sh", "scripts/package-brave-distribution.sh",
-            "scripts/sync-browser-integration.sh", "tools/brave_patch_advance.py",
+            "scripts/sync-browser-integration.sh", "tools/brave_carry.py", "tools/brave_patch_advance.py",
             "tools/brave_patch_contract.py", "tools/check-integrated-brave-state.py",
         ]
         others = [

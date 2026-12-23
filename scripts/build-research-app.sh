@@ -207,19 +207,17 @@ cp "${repo_root}/build/reb-artifact-receiver" "${macos_path}/OriginTraceArtifact
 # started from the app never depends on a build/ folder.
 cp "${repo_root}/build/reb-recorder" "${macos_path}/OriginTraceRecorder"
 cp "${repo_root}/build/reb-recording-verify" "${macos_path}/OriginTraceRecordingVerify"
-# Never retain a retired transport in an incrementally rebuilt app bundle.
-rm -f "${macos_path}/OriginTraceDebuggerTransport"
+# Never retain a retired helper in an incrementally rebuilt app bundle.
+rm -f "${macos_path}/OriginTraceDebuggerTransport" "${macos_path}/OriginTraceHeapSnapshot"
 cp "${repo_root}/build/reb-native-vm-fixture" "${macos_path}/OriginTraceOwnedVmFixture"
 chmod 755 "${macos_path}/OriginTraceOwnedVmFixture"
 cp "${repo_root}/build/reb-console" "${macos_path}/OriginTraceNativeConsole"
 chmod 755 "${macos_path}/OriginTraceNativeConsole"
-cp "${repo_root}/build/reb-heap-snapshot" "${macos_path}/OriginTraceHeapSnapshot"
 chmod 755 \
   "${macos_path}/OriginTraceEventBroker" \
   "${macos_path}/OriginTraceArtifactReceiver" \
   "${macos_path}/OriginTraceRecorder" \
-  "${macos_path}/OriginTraceRecordingVerify" \
-  "${macos_path}/OriginTraceHeapSnapshot"
+  "${macos_path}/OriginTraceRecordingVerify"
 cp "${deobfuscation_binary}" "${macos_path}/OriginTraceDeobfuscator"
 chmod 755 "${macos_path}/OriginTraceDeobfuscator"
 rm -rf "${iconset_path}"

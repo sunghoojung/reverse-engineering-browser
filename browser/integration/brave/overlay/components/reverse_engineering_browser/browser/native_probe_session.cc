@@ -385,6 +385,24 @@ void NativeProbeSession::ResetWasmSampleBudgets() noexcept {
     host->ResetWasmSampleBudgets();
 }
 
+void NativeProbeSession::CollectLastCounts(const base::TimeDelta timeout) noexcept {
+  constexpr base::TimeDelta kPollInterval = base::Milliseconds(2);
+  const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
+  for (NativeProbeHost* const host : hosts_) {
+    host->RequestLastCounts();
+  }
+  for (;;) {
+    bool waiting = false;
+    for (NativeProbeHost* const host : hosts_) {
+      waiting |= host->AwaitsLastCounts();
+    }
+    if (!waiting || base::TimeTicks::Now() >= deadline) {
+      return;
+    }
+    base::PlatformThread::Sleep(kPollInterval);
+  }
+}
+
 void NativeProbeSession::StopSession(const NativeStreamEndReason reason,
                                      const bool write_browser_end) noexcept {
   guest_adapter_json_.clear();

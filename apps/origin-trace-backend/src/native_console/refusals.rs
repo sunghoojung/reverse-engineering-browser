@@ -8,6 +8,17 @@ use serde_json::{Value, json};
 pub(super) const SESSION_CHANGED: &str = "Native console session changed: session_id does not name the open Console connection. \
      Read get_native_console for the current session_id. No command was sent.";
 
+/// A disposable Console session that cannot start: what is missing, which
+/// release has it and what works without it.
+pub(super) const HELPER_MISSING: &str = "The Console helper is missing from this copy of Origin Trace. Releases from v0.3.0 on include it, so install \
+     Origin Trace again (in a checkout, run make native-console-build). Captured evidence can be read without it.";
+pub(super) const BROWSER_MISSING: &str = "The Console needs Brave Browser Development, and this window has none. Releases from v0.3.0 on include it: start a \
+     live session from the app, or set REB_BRAVE_BINARY to it. Captured evidence can be read without it.";
+/// The pipe to the browser broke.
+pub(super) const BROWSER_LOST: &str = "The Console lost its browser: the browser or the Console helper closed. Connect again, or start a new capture if \
+     this was its live Console; what was captured is kept. A browser that ends this way at once each time has no Console: \
+     Brave Browser Development has one from v0.3.0 on.";
+
 pub(super) fn already_open(open: &Session) -> String {
     if open.live {
         format!(

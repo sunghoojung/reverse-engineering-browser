@@ -82,15 +82,15 @@
   --flow-js-ink: var(--syntax-keyword);
   --flow-wasm-ink: var(--code-text);
   --flow-eval-ink: var(--amber);
-  --flow-request-ink: var(--green);
-  --flow-navigation-ink: var(--green);
+  --flow-request-ink: var(--rp-rose);
+  --flow-navigation-ink: var(--rp-rose);
   --flow-cookie-ink: var(--red);
   --flow-edge-async: var(--amber);
-  --flow-edge-sink: var(--green);
+  --flow-edge-sink: var(--rp-rose);
   --flow-ink-call: var(--syntax-keyword);
   --flow-ink-async: var(--amber);
   --flow-ink-cross: var(--red);
-  --flow-ink-sink: var(--green);
+  --flow-ink-sink: var(--rp-rose);
   --flow-mark: var(--amber);
   --flow-viewport: var(--accent);
   --flow-tint-head: 0.08;
@@ -187,7 +187,7 @@
 .flow-graph-menu-item kbd { color: var(--faint); font: 12px var(--sans); }
 .flow-graph-menu-item:hover:not(:disabled), .flow-graph-menu-item:focus-visible { outline: none; background: var(--accent-soft); }
 .flow-graph-menu-item:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
-.flow-graph-menu-item:disabled { cursor: default; color: var(--faint); }
+.flow-graph-menu-item:disabled { cursor: default; color: var(--disabled); }
 .flow-graph-menu-rule { height: 1px; margin: 5px 6px; background: var(--line); }
 
 /* Details: opened from the status bar, the menu or I. */

@@ -40,6 +40,22 @@ await check('selected thread details show every field', async () => {
   ui.close();
 });
 
+// A 20-digit identifier would leave the name "Servic…": the row shows its end,
+// the tooltip and the details all of it.
+await check('a long identifier leaves room for the thread name', async () => {
+  const store = createStore(1);
+  store.observed = [{session_id: '1', process_id: 81527, frame_id: '3641052457852025084', last_sequence: '9', records: 9}];
+  const ui = mount({store, globals: {sourceTreeDocumentArtifact: () => true, sourceTreeUrl: () => ({identity: ['url'], origin: 'http://a.test'}),
+    state: {sessionMode: 'live', artifacts: [{session_id: '1', frame_id: '3641052457852025084', url: 'http://a.test/'}]}}});
+  ui.open();
+  await until(() => ui.rows('#debugger-threads').length > 1, 'thread rows');
+  const row = ui.rows('#debugger-threads').find(item => item.dataset.key.startsWith('F:'));
+  assert.equal(row.querySelector('.debugger-row-main').textContent, 'http://a.test');
+  assert.equal(row.querySelector('.debugger-thread-ids').textContent, 'F…025084 P81527');
+  assert.match(row.title, /frame 3641052457852025084/);
+  ui.close();
+});
+
 // The thread listing says what the event index covered.
 await check('the thread listing says what the event index covered', async () => {
   const store = createStore(1);

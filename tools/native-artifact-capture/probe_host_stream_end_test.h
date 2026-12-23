@@ -401,9 +401,59 @@ void NativeProbeHostStreamEnd() {
           "A stream with no process id to name writes no end record");
   }
 
+  // Before a capture is stopped by hand the renderer is asked for the counts it
+  // still holds while its queue is open, so they are stored in its stream.
+  {
+    events.clear();
+    auto stream = start();
+    std::vector<bool> answers;
+    const auto ask = [&] {
+      stream->host->AwaitStreamEnd(base::OnceCallback<void(bool)>(
+          [&answers](const bool write) { answers.push_back(write); }));
+    };
+    stream->host->RequestLastCounts();
+    Check(!stream->host->AwaitsLastCounts(), "A renderer that asked for nothing is not waited for");
+    ask();
+    ask();
+    Check(answers == std::vector<bool>{false}, "A newer ask replaces the one before it");
+    Check(stream->queue->TryPush(make(stream->Take())), "A record from before the stop");
+    stream->host->RequestLastCounts();
+    Check(answers == std::vector<bool>({false, true}), "The renderer is told to write its counts");
+    Check(stream->host->AwaitsLastCounts() && events.size() == 1,
+          "The wait keeps the queue drained");
+    Check(stream->queue->TryPush(make(stream->Take())), "The last count");
+    stream->queue->NoteLastCountsWritten();
+    Check(!stream->host->AwaitsLastCounts() && !stream->host->AwaitsLastCounts(),
+          "The wait ends once the counts are there");
+    stream->host->Disable(reb::NativeStreamEndReason::kBrowserShutdown);
+    Check(events.size() == 3 && IsStreamEnd(events[2], reb::NativeStreamEndReason::kBrowserShutdown,
+                                            1, 2, 0, 0, 0, 123),
+          "The last count is a stored record of the stream that ends after it");
+    Check(answers.size() == 2, "An ask is answered once");
+  }
+
+  // Every other end answers too, and asks for no counts: a stop that does not
+  // wait, a renderer that asks after its stream ended, and one that is gone.
+  {
+    events.clear();
+    auto stream = start();
+    std::vector<bool> answers;
+    const auto ask = [&] {
+      stream->host->AwaitStreamEnd(base::OnceCallback<void(bool)>(
+          [&answers](const bool write) { answers.push_back(write); }));
+    };
+    ask();
+    stream->host->Disable(reb::NativeStreamEndReason::kSessionExpired);
+    ask();
+    Check(answers == std::vector<bool>({false, false}), "A stream that ended has no more counts");
+    stream->host->RequestLastCounts();
+    Check(!stream->host->AwaitsLastCounts(), "A host without a queue waits for nothing");
+  }
+
   session.active = false;
   session.emitted = {};
   std::cout << "PASS production NativeProbeHost closes a renderer's queue: records behind a dead "
                "producer's slot recovered and counted, every number issued stored or counted, "
-               "drops reported with nothing popped, one end record per span\n";
+               "drops reported with nothing popped, the last counts taken before a stop, one end "
+               "record per span\n";
 }

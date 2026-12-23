@@ -81,6 +81,8 @@ globalThis.RebDebuggerSidebar = Object.freeze({
   // type and frame_id): its kind is listed and its row selected once a read
   // holds it. Traffic's watched requests link here.
   showObservation: record => Boolean(debuggerSidebarController?.reveal(record)),
+  // One is still being read. Its row takes the keyboard when it is there.
+  revealing: () => Boolean(debuggerSidebarController?.revealing()),
   // The Sources tree scope, while the sidebar is open and a thread allows one.
   sourceScope: () => debuggerSidebarController?.sourceScope() ?? null
 });
@@ -541,6 +543,7 @@ function createDebuggerSidebar({root, toggle, screen, hooks}) {
       if (open) read(); else setOpen(true);
       return true;
     },
+    revealing: () => Boolean(view.reveal),
     sectionsChanged: () => render(),
     sourceScope() {
       const thread = view.thread;

@@ -57,7 +57,7 @@ fn a_stack_behind_newer_traffic_is_read_from_its_requests_bytes() {
     let store = root.path().join("events.jsonl");
     let artifacts = root.path().join("artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
-    let index = Mutex::new(RequestIndex::new(&store));
+    let index = SharedIndex::new(&store);
     caught_up(&index);
     let read = |request| document(&store, &artifacts, &index, Some(9), 42, request).unwrap();
 
@@ -192,7 +192,7 @@ fn stored_frames_resolve_to_compiled_script_sources() {
     }
     std::fs::write(artifacts.join("manifest.jsonl"), manifest).unwrap();
 
-    let index = Mutex::new(RequestIndex::new(&store));
+    let index = SharedIndex::new(&store);
     caught_up(&index);
     let doc = document(&store, &artifacts, &index, Some(9), 42, 5).unwrap();
     assert_eq!(doc["frames_retained"], true, "{doc}");
@@ -225,13 +225,13 @@ fn an_identity_outside_the_scan_is_not_reported_as_missing() {
     let stack = json!({"session_id": "9"});
 
     // Before the index reaches the end, a miss is not reported as a fact.
-    let behind = Mutex::new(RequestIndex::new(&store));
+    let behind = SharedIndex::new(&store);
     let (found, known) = stored_identities(&store, &behind, &stack, 43).unwrap();
     assert!(found.is_empty());
     assert!(!known);
 
     // The caught-up index holds every identity of the session.
-    let index = Mutex::new(RequestIndex::new(&store));
+    let index = SharedIndex::new(&store);
     caught_up(&index);
     let (found, known) = stored_identities(&store, &index, &stack, 42).unwrap();
     assert_eq!(found.len(), 1);

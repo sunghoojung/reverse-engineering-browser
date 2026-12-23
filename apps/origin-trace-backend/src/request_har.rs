@@ -27,13 +27,15 @@ use crate::event_query::{self, EventFilter, RecordRange};
 use crate::gap_tally::GapTally;
 use crate::list_page::ListPage;
 use crate::request_headers::{self, Credentials, Drops};
-use crate::request_index::{self, RequestIndex};
+use crate::request_index::{self, SharedIndex};
 
 mod bodies;
+mod stored;
 #[cfg(test)]
 mod tests;
 
 use bodies::Gap;
+use stored::{Entry, bytes_within};
 
 const FORMAT: &str = "reb-request-har-v1";
 /// Rows read from the index under one lock, so a long export never holds it.
@@ -56,7 +58,7 @@ struct Hop<'a> {
 
 /// The records of `row` that `build` reads: every record of its root
 /// request. `artifacts` are the manifest records `artifacts_of` found.
-pub fn entries(
+fn entries(
     row: &Value,
     records: &[Value],
     drops: &Drops,
@@ -64,7 +66,7 @@ pub fn entries(
     root: &Path,
     credentials: Credentials,
     source_bodies: bool,
-) -> Vec<Value> {
+) -> Vec<Entry> {
     let Some((session, process, request)) = root_of(row) else {
         return vec![unlinked(row, &[], artifacts, root, source_bodies)];
     };
@@ -264,17 +266,20 @@ pub fn entries(
             let body_state = body.as_ref().map_or("no_body", |body| body.state);
             let body_artifact = body.as_ref().and_then(|body| body.artifact.clone());
             har_request["bodySize"] = body.as_ref().map_or(json!(0), |body| body.size.clone());
-            if let Some(body) = body {
+            let request_body = body.and_then(|body| {
                 if let Some(data) = body.post_data {
                     har_request["postData"] = data;
                 }
                 gaps.extend(body.gaps);
-            }
+                body.stored
+            });
+            let mut response_body = None;
             let (content, body_case, response_artifact) = if final_hop {
                 let body =
                     bodies::response_body(row, &hop_method, artifacts, root, source_bodies);
                 let content = content(row, &body);
                 gaps.extend(body.gaps);
+                response_body = body.stored;
                 (content, row["response_body"]["case"].clone(), body.artifact)
             } else {
                 // The network stack discards a redirect's body unread.
@@ -331,7 +336,11 @@ pub fn entries(
             if let Some(address) = received.and_then(|block| block["remote_address"].as_str()) {
                 entry["serverIPAddress"] = json!(address);
             }
-            entry
+            Entry {
+                document: entry,
+                request_body,
+                response_body,
+            }
         })
         .collect()
 }
@@ -396,17 +405,18 @@ fn documents(gaps: &[Gap]) -> Vec<Value> {
     gaps.iter().map(Gap::document).collect()
 }
 
-/// HAR `content` of the row's final response. With text its size is the
-/// text's own decoded length: a stopped response has no recorded one.
+/// HAR `content` of the row's final response, with an empty string where the
+/// text of its stored body goes. With text its size is the text's own decoded
+/// length: a stopped response has no recorded one.
 fn content(row: &Value, body: &bodies::ResponseBody) -> Value {
     let mut content = json!({
         "size": row["resource_size"].as_i64().unwrap_or(0),
         "mimeType": row["mime_type"].as_str().unwrap_or(""),
     });
-    if let Some((text, base64)) = &body.text {
-        content["size"] = json!(body.size);
-        content["text"] = json!(text);
-        if *base64 {
+    if let Some(stored) = &body.stored {
+        content["size"] = json!(stored.size);
+        content["text"] = json!("");
+        if stored.base64 {
             content["encoding"] = json!("base64");
         }
     }
@@ -435,7 +445,7 @@ fn unlinked(
     artifacts: &[Value],
     root: &Path,
     source_bodies: bool,
-) -> Value {
+) -> Entry {
     let start = number(&row["first_time_ns"]);
     let method = row["method"].as_str().unwrap_or("GET");
     let of = |kind: &str| own.iter().find(|event| event["type"] == kind).copied();
@@ -470,7 +480,7 @@ fn unlinked(
     if let Some(data) = request.post_data {
         har_request["postData"] = data;
     }
-    json!({
+    let document = json!({
         "startedDateTime": iso_date(start),
         "time": time,
         "request": har_request,
@@ -485,7 +495,12 @@ fn unlinked(
             "request_body": request.state, "request_body_artifact_id": request.artifact,
             "response_body": case, "response_body_artifact_id": response.artifact,
             "missing": documents(&gaps)},
-    })
+    });
+    Entry {
+        document,
+        request_body: request.stored,
+        response_body: response.stored,
+    }
 }
 
 /// The URL a row shows, with a target past 116 bytes read from the artifact
@@ -767,10 +782,25 @@ impl Sink {
         self.sender.blocking_send(Ok(chunk)).is_ok()
     }
 }
+/// For serde_json, which writes a body's text piece by piece. Its only error is
+/// a client that has gone.
+struct Writer<'a>(&'a mut Sink);
+impl std::io::Write for Writer<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.0.write(bytes) {
+            Ok(bytes.len())
+        } else {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// What one export reads: the index, the stores and the credential mode.
 pub struct Export<'a> {
-    pub requests: &'a tokio::sync::Mutex<RequestIndex>,
+    pub requests: &'a SharedIndex,
     pub gaps: &'a GapTally,
     pub store: &'a Path,
     pub artifacts: &'a Path,
@@ -788,12 +818,12 @@ pub struct Export<'a> {
 const PAGE_BYTES: usize = 116 * 1024;
 
 /// Writes the archive of `rows`, or of one page of them, in their order, with
-/// one row's records in memory at a time. The archive is valid JSON however it
-/// ends: a failure after the first byte closes it with `_reb.complete` false
-/// and the error, since the status line has already been sent. `_reb.complete`
-/// is also false when an entry misses something, counted by part and reason in
-/// `_reb.missing`, or when the index had not read the whole store or found
-/// records in it that it could not read.
+/// one row's records and one piece of a body in memory at a time. The archive
+/// is valid JSON however it ends: a failure after the first byte closes it with
+/// `_reb.complete` false and the error, since the status line has already been
+/// sent. `_reb.complete` is also false when an entry misses something, counted
+/// by part and reason in `_reb.missing`, or when the index had not read the
+/// whole store or found records in it that it could not read.
 pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     let total = rows.len();
     let rows = match export.page {
@@ -816,25 +846,22 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     let result = (|| -> Result<bool> {
         let mut drops: HashMap<String, Drops> = HashMap::new();
         for batch in rows.chunks(BATCH) {
-            let documents = export.requests.blocking_lock().export_documents(batch)?;
+            let documents = export
+                .requests
+                .with(|index| index.export_documents(batch))?;
             for row in &documents {
-                let entries = row_entries(row, &mut drops, export)?
-                    .into_iter()
-                    .map(|entry| {
-                        let bytes = serde_json::to_vec(&entry).expect("A HAR entry serializes");
-                        (entry, bytes)
-                    })
-                    .collect::<Vec<_>>();
-                taken_bytes += entries
-                    .iter()
-                    .map(|(_, bytes)| bytes.len() + 1)
-                    .sum::<usize>();
-                if export.page.is_some() && taken > 0 && taken_bytes > PAGE_BYTES {
-                    return Ok(true);
+                let entries = row_entries(row, &mut drops, export)?;
+                if export.page.is_some() {
+                    match bytes_within(&entries, PAGE_BYTES - taken_bytes) {
+                        Some(bytes) => taken_bytes += bytes,
+                        None if taken > 0 => return Ok(true),
+                        // The first row is written at any size and is alone.
+                        None => taken_bytes = PAGE_BYTES,
+                    }
                 }
-                taken += 1;
-                for (entry, bytes) in entries {
-                    let outcome = match entry["_reb"]["outcome"].as_str() {
+                for entry in entries {
+                    let labels = &entry.document["_reb"];
+                    let outcome = match labels["outcome"].as_str() {
                         Some("redirect") => "redirect",
                         Some("failed") => "failed",
                         Some("incomplete") => "incomplete",
@@ -843,7 +870,7 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
                         _ => "complete",
                     };
                     *outcomes.entry(outcome).or_default() += 1;
-                    let gaps: BTreeSet<(String, String)> = entry["_reb"]["missing"]
+                    let gaps: BTreeSet<(String, String)> = labels["missing"]
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -859,10 +886,14 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
                     }
                     let separator: &[u8] = if written == 0 { b"" } else { b"," };
                     written += 1;
-                    if !sink.write(separator) || !sink.write(&bytes) {
+                    if !sink.write(separator)
+                        || serde_json::to_writer(Writer(sink), &entry).is_err()
+                    {
                         return Ok(false);
                     }
+                    entry.check()?;
                 }
+                taken += 1;
             }
         }
         Ok(true)
@@ -910,9 +941,14 @@ pub(crate) fn visit_rows(
     let mut drops: HashMap<String, Drops> = HashMap::new();
     let mut visited = 0;
     for batch in rows.chunks(BATCH) {
-        let documents = export.requests.blocking_lock().export_documents(batch)?;
+        let documents = export
+            .requests
+            .with(|index| index.export_documents(batch))?;
         for row in &documents {
-            let entries = row_entries(row, &mut drops, export)?;
+            let entries = row_entries(row, &mut drops, export)?
+                .into_iter()
+                .map(Entry::whole)
+                .collect::<Result<Vec<_>>>()?;
             visited += 1;
             if !visit(row, &entries)? {
                 return Ok(visited);
@@ -927,7 +963,7 @@ fn row_entries(
     row: &Value,
     drops: &mut HashMap<String, Drops>,
     export: &Export,
-) -> Result<Vec<Value>> {
+) -> Result<Vec<Entry>> {
     let Some((session, _, request)) = root_of(row) else {
         return Ok(entries(
             row,

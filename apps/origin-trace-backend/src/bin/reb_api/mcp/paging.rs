@@ -131,7 +131,7 @@ impl<'a> Pages<'a> {
                             declared["name"] == parameter.as_str() && declared["in"] == "query"
                         })?;
                 let schema = client_schema(self.spec, &declared["schema"]).ok()?;
-                let validator = jsonschema::validator_for(&schema).ok()?;
+                let validator = super::schema_validator(&schema).ok()?;
                 if !validator.is_valid(&value) {
                     return None;
                 }

@@ -755,7 +755,7 @@
       "get": {
         "operationId": "get_health",
         "summary": "get health",
-        "description": "Existing local research UI operation.",
+        "description": "Backend identity, capture state, local store paths and, in api_calls, whether this backend is busy or stuck: the reader slots free now, the calls answered so far and the call that has waited longest for an answer. Read it twice: a busy backend answers more calls in between, a stuck one does not. It takes no reader slot and waits for no read, so it answers while every other call waits.",
         "tags": [
           "health"
         ],
@@ -25453,6 +25453,68 @@
               "lost"
             ],
             "description": "Live capture lifecycle, from the kernel lock the native event broker holds on its event store for its whole life. not_live: idle or demo backend. running: the broker is running. stop_requested: stop was delivered and the broker has not exited yet. stopped: the broker exited after this backend asked it to stop. ended: the broker exited through its own shutdown (session expiry, browser disconnect, or a failure in its log). lost: the broker is gone and left its socket behind, so it was killed or crashed. Exits are final for a backend."
+          },
+          "api_calls": {
+            "type": "object",
+            "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts, so a body that is still streaming is not listed, though it can hold a reader slot.",
+            "additionalProperties": false,
+            "required": [
+              "reader_slots",
+              "free_reader_slots",
+              "answered",
+              "unanswered",
+              "oldest_unanswered"
+            ],
+            "properties": {
+              "reader_slots": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many reads of the stores and artifacts run at once."
+              },
+              "free_reader_slots": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "answered": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Calls answered since the backend started, refusals and errors included."
+              },
+              "unanswered": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "oldest_unanswered": {
+                "description": "The call that has waited longest for an answer, or null. A call that waits on purpose, such as wait_for_events, counts only after the wait it asked for.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "method",
+                      "path",
+                      "waiting_ms"
+                    ],
+                    "properties": {
+                      "method": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string",
+                        "description": "The route, without its query."
+                      },
+                      "waiting_ms": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
           }
         },
         "required": [
@@ -25476,7 +25538,8 @@
           "decoder_available",
           "broker_connected",
           "capture_mode",
-          "capture_state"
+          "capture_state",
+          "api_calls"
         ]
       },
       "WasmObservationDecode": {

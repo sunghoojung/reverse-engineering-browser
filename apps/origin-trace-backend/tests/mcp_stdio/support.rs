@@ -216,6 +216,16 @@ impl Mcp {
         }
     }
 
+    /// The memory the server holds in RAM now, in megabytes.
+    pub(crate) fn resident_megabytes(&self) -> u64 {
+        let output = Command::new("ps")
+            .args(["-o", "rss=", "-p", &self.child.id().to_string()])
+            .output()
+            .unwrap();
+        let kilobytes = String::from_utf8(output.stdout).unwrap();
+        kilobytes.trim().parse::<u64>().unwrap() / 1024
+    }
+
     /// Waits for the server to exit on its own, with stdin still open.
     pub(crate) fn exit_code(&mut self) -> Option<i32> {
         let deadline = Instant::now() + Duration::from_secs(20);

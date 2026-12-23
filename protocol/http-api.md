@@ -307,7 +307,10 @@ unknown argument is named in the refusal; its value is not echoed.
 
 An operation with `x-reb-wait-parameter` waits on the server for up to that
 many milliseconds. The client adds that wait to its own `--timeout`, so the
-timeout still bounds transport time. An operation with `x-reb-filter-echo`
+timeout still bounds transport time. When that timeout ends a call, the error of
+the tool and of `reb-api call` says so, with how long the client waited, that
+the backend may still be working on the call, and that `--timeout` changes it.
+Nothing else is reported as the client's timeout. An operation with `x-reb-filter-echo`
 returns that key whenever it applied a filter. If a filtered call comes back
 without it, the backend predates filtered reads and returned unfiltered
 records; the tool reports an error and discards that result rather than let an
@@ -324,6 +327,17 @@ curl --fail-with-body "$REB_API/api/health"
 curl --fail-with-body "$REB_API/api/events?limit=50"
 curl --fail-with-body --json '{"action":"stop"}' "$REB_API/api/capture/actions"
 ```
+
+Health also says whether a slow backend is busy or stuck. `api_calls` counts the
+calls `answered` since the start and those `unanswered` now, names the
+`oldest_unanswered` one (`method`, `path` without its query, `waiting_ms`; null
+when there is none) and gives `free_reader_slots` of `reader_slots`, the reads of
+the stores and artifacts that run at once. Between two reads of health a busy
+backend answers more calls and a stuck one does not. Health takes no reader slot
+and waits for no read, so it answers while everything else waits. A call that
+waits on purpose, such as `wait_for_events`, is named only once it is past the
+wait it asked for, and an answer that streams its body counts as answered when
+the stream starts, though it can hold a slot until it ends.
 
 The last call stops capture. A server without configured live services still
 exposes stored-evidence operations and returns explicit unavailable state or 409
@@ -1866,9 +1880,10 @@ refused. With `offset` or `limit` it is an archive of those rows alone: it ends
 before the row that would pass 116 KiB, or after one row, and `log._reb.page`
 has the total and `next_offset`. The rows are fixed when
 the export starts. The archive is streamed while each batch of 64 rows and
-then each row's byte range of the event store is read, so memory holds one
-batch and one row's records however long the session is. At most two exports
-run at once; a third is refused with 429.
+then each row's byte range of the event store is read, and a body is read from
+its artifact in 96 KiB pieces while it is written. So memory holds one batch, one
+row's records and one piece of a body, however long the session and however
+large the body is. At most two exports run at once; a third is refused with 429.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
   status and `redirectURL`, the next hop's URL. A request that failed, was
@@ -1923,7 +1938,9 @@ run at once; a third is refused with 429.
   and not a calendar date, and `log.comment` says so.
 - The status line is sent before the rows are read. A failure after it closes
   the archive as valid JSON with `log._reb.complete` false and
-  `log._reb.error`, which is null when every selected row was written.
+  `log._reb.error`, which is null when every selected row was written. An
+  artifact is checked against its size and SHA-256 before its body is written;
+  one that changes between that check and the end of its body is such a failure.
 
 Through MCP it is a content read, listed only with `--allow-content`, which
 also passes `credential_values=1` and asks for 50 rows at a time. Each page is a
@@ -2324,9 +2341,15 @@ Totals cover the whole store up to `snapshot`; rows are one window at a time,
 oldest first, so a selection with hundreds of thousands of links costs the same
 memory as a small one. Pass `direction`, `offset`, `limit` and the first
 response's `snapshot` to page within one list; each list has its own
-`next_offset`, null at its last row. A store scan that exceeds its
+`next_offset`, null at its last row. The first page of a selection reads the
+whole store for its totals. Until another selection is read, its later pages
+start near their first row and stop at their last, in one read for both
+directions. Without `snapshot`, a page of a store that grew counts it again, so
+its totals include the new links. A store scan that exceeds its
 30-second deadline sets `coverage.status` to `partial` with `scan-deadline`, and
-counts cover only what was read; a malformed record is counted and skipped. The
+counts cover only what was read; a later page the deadline cut short says the
+same and can lack rows its totals count. A malformed record is counted and
+skipped. The
 `filter` is a case-insensitive substring over the names on the rows and never
 reads captured source bodies.
 

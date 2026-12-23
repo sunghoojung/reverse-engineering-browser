@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {runInNewContext} from 'node:vm';
+import {countTextSource} from './count-text-source.mjs';
 import {readResearchUiApp} from './research-ui-app.mjs';
 
 // Small inert DOM ownership model. Native activation, layout and scroll-clamping
@@ -44,7 +45,7 @@ export async function checkSourceTreeModel(root) {
   const tree=await readFile(join(root,'apps/research-ui/source_tree.js'),'utf8');
   const part=(text,start,end)=>{const from=text.indexOf(start),to=text.indexOf(end,from);assert(from>=0&&to>from,`Missing ${start}`);return text.slice(from,to);};
   // The production module and the production app.js wiring, including the Console hook.
-  const program=part(facts,'const sourceFactsFields','function sourceFactsUnavailable')+
+  const program=countTextSource+part(facts,'const sourceFactsFields','function sourceFactsUnavailable')+
     part(syntax,'      function sourceName(','      function formatByteSize(')+
     part(app,'      function sourceIdentity(','      function retireSourceAnalysis(')+
     part(app,'      function sourceDisplayName(','      function selectedSource(')+

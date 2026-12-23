@@ -1229,6 +1229,8 @@ request says that it was never asked for:
   and cleared where the target is asked for, so it says what the browser did, not
   why. The error code is the one the browser ended the request with: mostly -3,
   -2 for a `keepalive` request, -20 from Shields, -311 for a scheme.
+  With `redirect: "manual"` the loader of a `keepalive` request does go on, and
+  the network service refuses that without asking anybody, so the proxy marks it too.
 - `redirect_handoff` says it by itself: that loader never follows the redirect it
   hands over. Another loader that goes on with it has a `request_started` of its own.
 - A redirect the network service refuses itself reaches the proxy only as an

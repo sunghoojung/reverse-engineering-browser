@@ -1,5 +1,5 @@
 diff --git a/browser/net/brave_proxying_url_loader_factory.cc b/browser/net/brave_proxying_url_loader_factory.cc
-index 6943898..8130717 100644
+index 6943898..b04ef7c 100644
 --- a/browser/net/brave_proxying_url_loader_factory.cc
 +++ b/browser/net/brave_proxying_url_loader_factory.cc
 @@ -338,14 +338,29 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::FinishNativeCapture(
@@ -58,15 +58,19 @@ index 6943898..8130717 100644
      factory_->target_factory_->CreateLoaderAndStart(
          target_loader_.BindNewPipeAndPassReceiver(
              navigation_response_task_runner_),
-@@ -848,6 +866,7 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::ContinueToSendHeaders(
+@@ -848,6 +866,11 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::ContinueToSendHeaders(
            std::move(pending_follow_redirect_params_->modified_headers);
        headers_update_params.modified_cors_exempt_headers = std::move(
            pending_follow_redirect_params_->modified_cors_exempt_headers);
-+      native_redirect_target_unasked_ = false;
++      // The loader of a keepalive request goes on where the page wanted to see
++      // the redirect itself. The network service refuses that and asks nobody.
++      native_redirect_target_unasked_ =
++          request_.redirect_mode == network::mojom::RedirectMode::kManual &&
++          request_.mode != network::mojom::RequestMode::kNavigate;
        target_loader_->FollowRedirect(std::move(headers_update_params),
                                       pending_follow_redirect_params_->new_url);
      }
-@@ -955,12 +974,7 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::
+@@ -955,12 +978,7 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::
    } else {
      ctx_->set_redirect_source(request_.url);
    }

@@ -551,17 +551,19 @@ impl Said<'_> {
         let machine = self.machine;
         let path = machine.path(whole(list.place));
         if let Some((pointer, hits)) = best_pointer(search, list, slots) {
-            // A push moves the pointer and writes in one step. A tape does one or the
-            // other.
+            // A push moves the pointer and writes in one step, up in some machines and
+            // down in others. A tape does one or the other.
             let wrote: BTreeSet<usize> = slots.iter().map(|slot| slot.t).collect();
-            let (mut ups, mut both) = (0, 0);
+            let (mut moves, mut both) = ([0, 0], [0, 0]);
             for (t, pair) in pointer.at.windows(2).enumerate() {
-                if pair[1] > pair[0] && pair[0] != NOT_ONE {
-                    ups += 1;
-                    both += usize::from(wrote.contains(&t));
+                if pair[1] != pair[0] && !pair.contains(&NOT_ONE) {
+                    let up = usize::from(pair[1] > pair[0]);
+                    moves[up] += 1;
+                    both[up] += usize::from(wrote.contains(&t));
                 }
             }
-            let (name, stack) = (machine.path(pointer.cell), both * 2 >= ups);
+            let stack = (0..2).any(|way| moves[way] > 0 && both[way] * 2 >= moves[way]);
+            let name = machine.path(pointer.cell);
             let why = format!(
                 "The slot that changes is the one {name} points at, in {} writes, and {name} moves by one or two.{}",
                 of(hits, slots.len()),

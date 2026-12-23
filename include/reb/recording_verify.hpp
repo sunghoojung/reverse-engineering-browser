@@ -34,6 +34,11 @@ struct StreamVerdict final {
   // What the stream says it did not keep. Empty when it holds every input.
   NotHeldMarks not_held;
 
+  // The process went away while the browser was in the page's code on this
+  // thread: it crashed, or was ended in the middle of a task. What the stream
+  // holds up to there is judged like any other.
+  bool ended_in_page_code = false;
+
   // Conditions 1 to 4 hold for what the stream says it holds.
   [[nodiscard]] bool sound() const noexcept {
     return condition[1] && condition[2] && condition[3] && condition[4];

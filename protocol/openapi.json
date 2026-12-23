@@ -32889,6 +32889,7 @@
           "first_failure",
           "coverage",
           "frames_left",
+          "ended_in_page_code",
           "cut_at",
           "ended_at",
           "unknown_records",
@@ -33080,6 +33081,10 @@
             "type": "integer",
             "minimum": 0
           },
+          "ended_in_page_code": {
+            "type": "boolean",
+            "description": "The process went away while the page's code ran on this thread: the page crashed, was closed in the middle of a task, or the session was stopped there. get_session_completeness names those that went away before the session was stopped (rest_of_crashed_or_closed_page). What the stream holds up to there is judged like any other."
+          },
           "cut_at": {
             "anyOf": [
               {
@@ -33237,11 +33242,12 @@
           "marks_by_reason",
           "first_mark",
           "entities_not_described",
+          "own_properties_not_kept",
           "shared_buffers",
           "crossings_dropped",
           "reasons"
         ],
-        "description": "Whether every outside input of one stream is held, told apart from `whole`, which is the control flow. All inputs are held when stream_begin's coverage has bit 2, the stream has none of the contract's five marks (a `not kept` cell of any reason, an entity with flag bit 6 for content of a kind the contract does not describe, a `host_buffer` record of flag 2, a `host_read` of kind 7 where shared memory became visible to a second agent, a `host_read` of kind 11 for crossings dropped while the recorder was writing), and the stream is read to its end. Control flow can be whole while inputs are not. No value is in here.",
+        "description": "Whether every outside input of one stream is held, told apart from `whole`, which is the control flow. All inputs are held when stream_begin's coverage has bit 2, the stream has none of the contract's six marks (a `not kept` cell of any reason, an entity with flag bit 6 for content of a kind the contract does not describe, an entity with flag bit 5 for own properties the stream does not have, a `host_buffer` record of flag 2, a `host_read` of kind 7 where shared memory became visible to a second agent, a `host_read` of kind 11 for crossings dropped while the recorder was writing), and the stream is read to its end. Control flow can be whole while inputs are not. No value is in here.",
         "properties": {
           "state": {
             "enum": [
@@ -33295,6 +33301,11 @@
           "entities_not_described": {
             "type": "integer",
             "minimum": 0
+          },
+          "own_properties_not_kept": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entities of flag bit 5: an array, a `Map`, a `Set`, a regular expression or a boxed primitive with own properties of which the stream says only that they were there. A browser with V8 patch 0051 records them."
           },
           "shared_buffers": {
             "type": "integer",
@@ -48523,7 +48534,7 @@
                   "default_list_sha256",
                   "components"
                 ],
-                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled them at this start, by the version and digest named here. not_confirmed: given to Brave, which did not compile them in time, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Off unless the session was started with shields_lists, the app's Shields filter lists option or REB_BRAVE_COMPONENTS for make live. Not required: a backend from before this object omits it.",
+                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled all of them at this start, the default list by the version and digest named here. A folder or a browser profile with which Shields would not block by the default list refuses the start. not_confirmed: given to Brave, which had not compiled every one when the start went on, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Off unless the session was started with shields_lists, the app's Shields filter lists option or REB_BRAVE_COMPONENTS for make live. Not required: a backend from before this object omits it.",
                 "properties": {
                   "state": {
                     "type": "string",
@@ -48554,6 +48565,22 @@
                     "type": "integer",
                     "minimum": 0,
                     "description": "List and resource components copied into the profile."
+                  },
+                  "custom_filters": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Rules the researcher wrote in this browser profile (brave://settings/shields/filters), which Shields applies beside the lists. Only how many: no answer has their text, which can name the sites a person visits. 0 without lists, because Brave then applies none. null: not counted, as in a session from before this field. Not required: a backend from before this field omits it."
+                  },
+                  "subscribed_lists": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "description": "Lists this browser profile subscribes to by address and had downloaded before this start, which Shields applies beside the prepared ones. Only how many, never an address. 0, null and absent as in custom_filters."
                   }
                 }
               },
@@ -58259,7 +58286,7 @@
                   "items": {
                     "type": "integer"
                   },
-                  "description": "Those of without_compiled_script whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process."
+                  "description": "Those of without_compiled_script that no compiled_before_arming gap names and whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process, in a browser without V8 patch 0047."
                 },
                 "quiet_contexts": {
                   "$ref": "#/components/schemas/Uint64String"
@@ -60679,12 +60706,17 @@
               "beforeunload",
               "browser"
             ],
-            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request or a sign-in, which answer_dialog refuses."
+            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request, a sign-in or the question where to save a download, which answer_dialog refuses."
           },
           "title": {
             "type": "string",
             "maxLength": 480,
-            "description": "The dialog's own heading, which names the page or frame that opened it. Absent for beforeunload."
+            "description": "The dialog's own heading, which names the page or frame that opened it. Absent for beforeunload. The question where to save a download is titled save."
+          },
+          "holds_window": {
+            "const": true,
+            "type": "boolean",
+            "description": "Only on a box of kind browser that lies on the window and takes every click and key until it closes, such as the question where to save a download. click, type and press answer dialog_open meanwhile. press Escape cancels the box, and the download with it."
           },
           "message": {
             "x-reb-content": true,
@@ -61781,7 +61813,7 @@
             "type": "string",
             "maxLength": 64,
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-            "description": "Turn on Shields' filter lists for this session, from the prepared folder of this name: ~/.config/origin-trace/shields-lists/<name>, which the researcher makes with tools/check-brave-parity.py components --out. It is a name and never a path, so a start cannot hand Brave lists from anywhere else: the lists decide what is blocked and which of Brave's scripts run in pages. The folder must be a folder, not a link, holding Brave's catalog of lists with the default list enabled and the default list itself, one version of each. Off by default and never inherited from the environment. With lists, blocked scripts do not run and Brave changes pages and runs scripts of its own in them; capture_options.shields_lists says what the session had. Not with localhost_only."
+            "description": "Turn on Shields' filter lists for this session, from the prepared folder of this name: ~/.config/origin-trace/shields-lists/<name>, which the researcher makes with tools/check-brave-parity.py components --out. It is a name and never a path, so a start cannot hand Brave lists from anywhere else: the lists decide what is blocked and which of Brave's scripts run in pages. The folder must be a folder, not a link, holding Brave's catalog of lists with the default list enabled, the default list itself, one version of each, and every other list the browser profile turns on. A start is refused, with the cause, when the folder lacks one of them or when the browser profile turned Shields' blocking off. Off by default and never inherited from the environment. With lists, blocked scripts do not run and Brave changes pages and runs scripts of its own in them; capture_options.shields_lists says what the session had. Not with localhost_only."
           },
           "js_invocation_sites": {
             "type": "string",

@@ -396,6 +396,20 @@ fn dialog_open(kind: crate::browser_page::DialogKind) -> Error {
     .with_code(Code::DialogOpen)
 }
 
+/// The browser's own box on its window, a macOS sheet, takes every click and
+/// key: one sent to the page behind it would vanish without a sign.
+fn sheet_open(title: &str) -> Error {
+    let named = if title.is_empty() {
+        String::new()
+    } else {
+        format!(" ({title})")
+    };
+    Error::conflict(format!(
+        "The browser has a box of its own open on this window{named}, which takes every click and key until it closes, so nothing was sent. A download opens one to ask where to save its file. browser_action press Escape cancels it, and the download with it; otherwise ask the researcher to answer it."
+    ))
+    .with_code(Code::DialogOpen)
+}
+
 fn lost(message: impl Into<String>) -> Error {
     Error::conflict(message).with_code(Code::TargetUnavailable)
 }

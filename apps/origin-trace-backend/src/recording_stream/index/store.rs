@@ -17,7 +17,7 @@ use std::{
 
 /// The number after the slash is the layout: one more whenever a table, or
 /// what a row means, changes.
-const FORMAT: &str = "reb-recording-index-v1/20";
+const FORMAT: &str = "reb-recording-index-v1/21";
 
 pub(super) enum Store {
     /// The one index of a reader, which its builder writes.

@@ -45,7 +45,7 @@ operation there is none.
 
 A page process numbers its records from one counter that lives in the queue's
 own shared memory (`NativeSequenceCounter`, `NativeProbeQueue`, queue version
-5). The counter and the counts next to it sit in the queue header, and the
+6). The counter and the counts next to it sit in the queue header, and the
 browser reads them after the page process is gone, so a process killed at any
 instruction leaves its last number behind:
 
@@ -56,6 +56,7 @@ instruction leaves its last number behind:
 | `dropped_numbers` | page | numbers whose record a full or closed ring refused |
 | `refused_numbers` | page | numbers whose record the session's admission turned away before the ring |
 | `mojo_numbers` | page | numbers about to leave over the Mojo pipe instead of the ring |
+| `last_counts_written` | page, once | not a number: the page wrote the counts it still held, before a stop by hand ([below](#emission-order-and-time-at-a-quit-and-at-a-deadline)) |
 | `closed_takes` | page | records a retired queue refused a number (below) |
 | `start_hint` | browser, before it shares the queue | the number the stream's next span starts at |
 
@@ -269,19 +270,25 @@ then 250 ms of silence) is what it has.
 
 At a clean quit (`NativeProbeSocketClient::FlushAtQuit`, patch
 `0025-flush-native-capture-at-quit.patch`, last statement of
-`ChromeBrowserMainParts::PreShutdown`):
+`ChromeBrowserMainParts::PreShutdown`) or at a SIGTERM, which is how a live
+session is stopped by hand (patch
+`0028-flush-native-capture-at-session-end.patch`):
 
-1. every host closes its queue and drains it, and writes its page process's end
+1. every page process that paces its Wasm records is asked for the omitted
+   counts of its open window, and the main thread waits, polling and draining,
+   until each has queued them, for at most 250 ms
+   ([the last window](native-wasm-dispatch-v1.md#the-last-window));
+2. every host closes its queue and drains it, and writes its page process's end
    record (`browser_shutdown`) into the ring; in-flight artifact work is failed
    with a reason;
-2. the writer sends the ring and the spill, reports the spill's drops, and sends
+3. the writer sends the ring and the spill, reports the spill's drops, and sends
    the browser stream's end record last, then closes its end of the socket so
    the broker reads to the end of the stream;
-3. the main thread waits, polling, for the writer to finish and for the artifact
+4. the main thread waits, polling, for the writer to finish and for the artifact
    writer to drain.
 
 The wait is bounded by one deadline of three seconds, shared by the writer and
-the artifact drain. Step 1 adds up to 256 yields per slot a live page process
+the artifact drain, and step 1 is part of it. Step 2 adds up to 256 yields per slot a live page process
 left claimed and unpublished (a few microseconds each, none for a process that
 has exited) and is otherwise one pass over each queue. If the deadline passes
 the part gives up and the loss is written to stderr

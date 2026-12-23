@@ -248,6 +248,8 @@ def drive(run: Run) -> None:
     fx = run.fixture
     run.open("/tabs/index.html")
     run.wait(ISSUE, ["tabs:index", "tabs:parser-script"], 60)
+    # The page starts a download, and later steps click.
+    run.cancel_downloads(ISSUE)
     run.open("/tabs/shared-a.html")
     run.wait(ISSUE, ["tabs:shared-a"], 30)
     run.open("/tabs/shared-b.html")
@@ -476,5 +478,5 @@ def verify(run: Run) -> None:
     _on_tab(run, problems, "/tabs/download?r=1", index)
     report.check(ISSUE, "download", problems, f"the download is on tab {index}")
     if downloads:
-        run.notes.append("the #425 download may have saved reb-live-acceptance-download.txt to the "
-                         "research profile's download folder (macOS default: ~/Downloads)")
+        run.notes.append("where the browser does not ask where to save a download, the #425 one saved "
+                         "reb-live-acceptance-download.txt to its download folder (macOS default: ~/Downloads)")

@@ -3,6 +3,8 @@
 
 set -euo pipefail
 umask 077
+# Every wait of the start measures from here, whatever a caller exported.
+SECONDS=0
 
 # The native coordinator selects this explicit cause even when Bash or cleanup
 # writes later diagnostics. Helpers keep their detailed output in separate logs.

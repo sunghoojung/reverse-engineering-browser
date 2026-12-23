@@ -599,7 +599,9 @@ page's outside inputs are recorded and its steps are not), and
 (`not_armed`, `armed`, `browser_unsupported` or `unreadable`), `count` and
 `digests`. `shields_lists` says whether Shields blocked by filter lists
 (`state` `off`, `loading`, `loaded`, `not_confirmed` or `unknown`) and names the
-default list's version and digest. It is read from the session's stored
+default list's version and digest. `custom_filters` and `subscribed_lists` say how
+many filters of the profile's own apply beside the lists, never which. It is read
+from the session's stored
 `capture-configuration-v1.json`, so a stored session answers too, and a session
 without that record is `unknown`, never `off`
 ([filter lists](../docs/development/brave-filter-lists.md)). `run-live-session.sh` passes the backend
@@ -731,7 +733,11 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   `browser_action` but `answer_dialog` and `wait` are refused with 409
   `dialog_open`. Results name the open dialog under `dialog` with its `kind`
   and `title`; kind `browser` is one of the browser's own, such as a permission
-  request or a sign-in, which refuses nothing by itself.
+  request or a sign-in. It refuses nothing by itself, unless it has
+  `holds_window`: a box macOS puts on the window, such as the question where to
+  save a download, takes every click and key, so `click`, `type` and `press`
+  answer `dialog_open` until it closes. `press` with `Escape` cancels it, and
+  the download with it. `scroll`, `open_url` and the tab actions still work.
 
   The frameworks are loaded at run time, only in the backend process, never in
   its sandboxed analysis workers. The actions
@@ -798,7 +804,7 @@ agent session.
 | `browser_internal` | `REB_CAPTURE_BROWSER_INTERNAL=1` | Records requests of browser pages such as `brave://settings` and DevTools, which are otherwise counted and not recorded. |
 | `extension_traffic` | `REB_CAPTURE_EXTENSION_TRAFFIC=1` | Records requests of extension workers, which are otherwise counted and not recorded. |
 | `fresh_profile` | `REB_FRESH_PROFILE=1` | A new, empty browser profile for this session, in its session folder, instead of the shared agent research profile. |
-| `shields_lists` | `REB_BRAVE_COMPONENTS` | Shields' filter lists, from the folder of this name under `~/.config/origin-trace/shields-lists`. A name of 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit, never a path, so that a start can only use lists the researcher put there; the folder must not be a link. The launcher refuses one without the catalog, the default list, or a catalog that enables it. Not with `localhost_only`. With lists, blocked scripts do not run and Brave runs scripts of its own in pages ([filter lists](../docs/development/brave-filter-lists.md)). |
+| `shields_lists` | `REB_BRAVE_COMPONENTS` | Shields' filter lists, from the folder of this name under `~/.config/origin-trace/shields-lists`. A name of 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit, never a path, so that a start can only use lists the researcher put there; the folder must not be a link. The launcher refuses one without the catalog, the default list, a catalog that enables it, or a list the browser profile turns on, and a profile in which Shields would not block. Not with `localhost_only`. With lists, blocked scripts do not run and Brave runs scripts of its own in pages ([filter lists](../docs/development/brave-filter-lists.md)). |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
 | `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks and every step, and lets a page wait for room instead of dropping a record. It takes no Wasm dispatch samples, because its stream holds every branch (`wasm_sampling` is then `null`); `wasm_dispatch`, `wasm_call_indirect` or `wasm_every_record` set `true` samples as well, keeping every record. It sets `request_content` and `request_stacks`, so asking for it beside one of them `false`, beside sampling with `wasm_every_record` `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
 | `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; [a later replay](../docs/product/replay-tool-v1.md#a-light-recording) is the way to steps. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
@@ -1167,15 +1173,15 @@ plain message:
 | `js_dispatch_workers_unsupported` | Severity `warning`: this Brave was built before Chromium patch `0073`, so JavaScript dispatch sites are armed in documents only. A worker or worklet that runs one leaves no record and no gap. The launcher passes `--session-js-dispatch-workers browser-unsupported`; a stored session opened later does not have it. |
 | `js_dispatch_workers_unknown` | Severity `warning`: the launcher could not read this Brave to tell which of the two it is (`--session-js-dispatch-workers unknown`). |
 | `js_dispatch_sites_quiet` | Severity `info`: `count` execution contexts compiled a script that holds an armed JavaScript dispatch site and have neither a record nor a `compiled_before_arming` gap for it; `js_dispatch_sites.contexts` names them. Not a known loss: the site may not have run ([contract](native-js-dispatch-v1.md#quiet-sites)). |
-| `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, and no compile of it was recorded; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, where a site it ran leaves no record and may leave no gap. |
+| `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, with no recorded compile, no record and no `compiled_before_arming` gap; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, which only a Brave with V8 patch `0047` marks with a gap. |
 | `js_dispatch_sites_unreadable` | Severity `warning`: the session folder's armed site file cannot be read, so quiet contexts are not checked. |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `js_dispatch_sites` is present when the session folder holds the launcher's
 copy of the armed site file. `armed` counts its sites,
 `without_compiled_script` the sites whose text no `script_compiled` record
-matches, `stored_without_compile` lists those of them whose text the session
-stores all the same, and `quiet_contexts` counts the contexts of the
+matches, `stored_without_compile` lists those of them that no gap names and
+whose text the session stores all the same, and `quiet_contexts` counts the contexts of the
 `js_dispatch_sites_quiet` check. `contexts` names up to 256 of them
 (`contexts_omitted` counts the rest), each with its `session_id`,
 `execution_context_id`, `realm` (`document` or `worker_or_worklet`),
@@ -2213,9 +2219,10 @@ does, for [the states of a guest VM](#guest-vm-states).
   can be whole while some input values are marked as not held. `whole` and
   `complete` are the control flow. A stream's `inputs` has `state` `held`,
   `not_held` or `pending`: all its inputs are held when the coverage has bit 2
-  and the stream has none of the five marks the contract lists (a `not kept`
+  and the stream has none of the six marks the contract lists (a `not kept`
   cell of any reason, an entity with flag bit 6 for content of a kind the
-  contract does not describe, a `host_buffer` record of flag 2, a `host_read` of
+  contract does not describe, one with flag bit 5 for own properties the stream
+  does not have, a `host_buffer` record of flag 2, a `host_read` of
   kind 7 where shared memory became visible to a second agent, and a
   `host_read` of kind 11 for crossings dropped while the recorder was writing),
   and the stream is read to its end without a failure; `pending` while nothing
@@ -2224,7 +2231,8 @@ does, for [the states of a guest VM](#guest-vm-states).
   proxy, unsupported, internal, budget, unreadable, the reasons 1 to 9 of the
   contract's `not kept` cell, and not_watched, the reason 10 only a
   `host_buffer` record names), names the word and reason of the first mark, and
-  counts the entities not described, the shared buffers (`host_read` kind 7) and
+  counts the entities not described (`entities_not_described`) and those with own
+  properties not kept (`own_properties_not_kept`), the shared buffers (`host_read` kind 7) and
   the crossings dropped (`crossings_dropped`, the counts of the `host_read`
   records of kind 11 added up). A `SharedArrayBuffer` that no second agent sees
   is no mark. A record of more than 255 words is read in pieces, one `host_more`

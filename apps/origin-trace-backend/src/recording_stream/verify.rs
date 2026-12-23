@@ -130,6 +130,9 @@ pub struct Verdict {
     pub first_failure: Option<Failure>,
     pub coverage: Option<CoverageBits>,
     pub frames_left: usize,
+    /// The producer's process went away with an entry into page code open: it
+    /// crashed, or was ended in the middle of a task.
+    pub ended_in_page_code: bool,
     /// Index of a record a killed producer's stream ends inside.
     pub cut_at: Option<u64>,
     pub ended_at: Option<u64>,
@@ -144,10 +147,11 @@ pub struct Verdict {
 /// The verdict of the outside inputs of one stream. `whole` says the control
 /// flow is whole; control flow can be whole while some input values are marked
 /// as not held, so the two are told apart. All inputs are held when the
-/// coverage has bit 2 and the stream has none of the five marks the contract
+/// coverage has bit 2 and the stream has none of the six marks the contract
 /// lists: a `not kept` cell, an entity with content of a kind the contract does
-/// not describe (flag bit 6), a `host_buffer` record of flag 2, a `host_read` of
-/// kind 7 (shared memory visible to a second agent) and a `host_read` of kind 11
+/// not describe (flag bit 6), an entity with own properties the stream does not
+/// have (flag bit 5), a `host_buffer` record of flag 2, a `host_read` of kind 7
+/// (shared memory visible to a second agent) and a `host_read` of kind 11
 /// (crossings dropped while the recorder was writing).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InputsVerdict {
@@ -164,6 +168,8 @@ pub struct InputsVerdict {
     pub first_mark: Option<(u64, u8)>,
     /// Entities with content of a kind the contract does not describe.
     pub entities_not_described: u64,
+    /// Entities with own properties the stream says it does not have.
+    pub own_properties_not_kept: u64,
     /// `host_read` records of kind 7: a shared buffer became visible to a
     /// second agent.
     pub shared_buffers: u64,
@@ -207,6 +213,16 @@ fn inputs_verdict(
             plural(summary.undescribed, "entity has", "entities have")
         ));
     }
+    if summary.unread_own > 0 {
+        reasons.push(format!(
+            "{} own properties the stream does not have (flag bit 5)",
+            if summary.unread_own == 1 {
+                "1 entity has".to_owned()
+            } else {
+                format!("{} entities have", summary.unread_own)
+            }
+        ));
+    }
     if summary.shared_buffers > 0 {
         reasons.push(format!(
             "{} became visible to a second agent (host_read kind 7), whose writes the stream cannot place",
@@ -238,6 +254,7 @@ fn inputs_verdict(
         marks_by_reason: summary.by_reason,
         first_mark: summary.first_mark,
         entities_not_described: summary.undescribed,
+        own_properties_not_kept: summary.unread_own,
         shared_buffers: summary.shared_buffers,
         crossings_dropped: summary.dropped,
         reasons,
@@ -724,6 +741,9 @@ pub fn assemble(
             "pending"
         },
         whole,
+        ended_in_page_code: walk_ok
+            && state == "producer_gone"
+            && report.is_some_and(|r| r.inputs.open_crossings > 0),
         records: coverage.map(|_| {
             if light {
                 "inputs_only"

@@ -242,7 +242,9 @@ it.
   unless whoever starts it turns them on; the app keeps that choice until it
   quits and never saves it. A session records whether Brave loaded them and
   which version (`capture_options.shields_lists`), and a localhost-only session
-  refuses them. With them the browser changes what is observed: a blocked script
+  refuses them. A profile's own custom filters and subscribed lists apply beside
+  them. The session records how many there are and never their text or address,
+  which can name the sites a person visits. With them the browser changes what is observed: a blocked script
   does not run and its request is recorded as failed, and Brave edits pages and
   runs scripts of its own in them. A browser with patch `0029` names Shields on
   the request it refused and on the scripts it ran; an older one stores them like
@@ -500,7 +502,9 @@ it.
     prompt or beforeunload dialog the page has open, matched by the dialog's
     structure and the page's own address in its title. The browser's own
     dialogs, such as a permission request or a sign-in, are named and never
-    answered.
+    answered. `press` with Escape can cancel one that lies on the browser's
+    window, such as the question where to save a download, and nothing else
+    can be sent to it.
   - `navigate` and `new_tab` hand one HTTP(S) URL without credentials to the
     running capture browser through the same relay as `open_url`. Nothing
     types into the address bar or any other browser field, so no free text

@@ -344,9 +344,14 @@ reb::NativeProbeEmitStatus CaptureInvocationEvent(const NativeProbeEvent& event,
   transport.Configure(42, reb::kAllNativeProbeCategoryMask, kForever, false,
                       {&queue, sizeof(queue)}, 0, {}, {}, std::vector<std::uint8_t>{}, true);
   assert(sink.NativeJsInvocationEpoch() == 0 && Drain(queue) == 0);
+  // Every isolate is told of a revision once the sink holds it.
+  static std::uint64_t announced = 0;
+  v8::on_js_sites_changed =
+      +[] { announced = sink.NativeJsInvocationRevision(sink.NativeJsInvocationEpoch()); };
   transport.UpdateJsInvocationSites(InvocationRecords(std::span(kInvocationSites).first(2)));
   const auto epoch = sink.NativeJsInvocationEpoch();
   const auto first = sink.NativeJsInvocationRevision(epoch);
+  assert(announced == first);
   assert(epoch != 0 && first != 0 && sink.NativeJsInvocationDigests(epoch));
   assert(sink.IsNativeJsInvocationEnabled(epoch, 1) && !sink.IsNativeJsInvocationEnabled(epoch, 2));
   assert(sink.RecordNativeJsInvocationStart(epoch, 8, StartFor(0, 1)));
@@ -358,7 +363,8 @@ reb::NativeProbeEmitStatus CaptureInvocationEvent(const NativeProbeEvent& event,
   table[0].armed = false;
   transport.UpdateJsInvocationSites(InvocationRecords(table));
   const auto second = sink.NativeJsInvocationRevision(epoch);
-  assert(sink.NativeJsInvocationEpoch() == epoch && second > first);
+  assert(sink.NativeJsInvocationEpoch() == epoch && second > first && announced == second);
+  v8::on_js_sites_changed = nullptr;
   assert(!sink.IsNativeJsInvocationEnabled(epoch, 0) && sink.IsNativeJsInvocationEnabled(epoch, 2));
   InvocationSiteTable copied(kInvocationSiteCount);
   assert(sink.CopyNativeJsInvocationSites(epoch, 0, copied) == 3 && !copied[0].armed &&

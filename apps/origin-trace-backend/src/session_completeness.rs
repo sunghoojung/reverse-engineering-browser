@@ -24,6 +24,7 @@ mod broker;
 mod derived_stores;
 pub mod files;
 mod gaps;
+mod page_ended;
 mod receiver;
 pub mod recording;
 mod recording_files;

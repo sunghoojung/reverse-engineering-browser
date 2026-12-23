@@ -238,7 +238,8 @@ than restating them. With no dispatch site file the dispatch probe arms
 nothing.
 
 A function compiled before its site was armed cannot gain an entry call. When
-the arming table changes, V8 scans scripts whose length matches an armed site,
+the arming table changes, which the renderer announces to every isolate with
+`v8::JsSitesChanged`, V8 scans scripts whose length matches an armed site,
 hashes them once, finds the function literal starting at each anchor, and
 reports `native_js_invocation_site_<n>_compiled_before_arming` when it already
 has bytecode without the entry. The site becomes observable after bytecode

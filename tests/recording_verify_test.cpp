@@ -401,6 +401,9 @@ void TestLightInputs() {
   Check(marks({Header(0x30, 1, 2), std::uint64_t{10} << 56 | std::uint64_t{0x40} << 48, 0})
             .contains({NotHeld::kContentNotDescribed, 0x30}),
         "content the contract does not describe");
+  held = marks({Header(0x30, 1, 2), std::uint64_t{4} << 56 | std::uint64_t{0x20} << 48, 0});
+  Check(held.size() == 1 && held.contains({NotHeld::kOwnPropertiesNotKept, 0x30}),
+        "own properties the stream does not have");
   Check(marks({Header(0x36, std::uint64_t{2} << 42 | 1, 3), 0, 8, 10})
             .contains({NotHeld::kNotWatched, 0x36}),
         "a range of a buffer that is not watched");
@@ -473,6 +476,44 @@ void TestLightInputs() {
     std::vector<std::uint64_t> cut = LightBegin();
     Append(cut, records);
     ExpectFails(std::string("a light stream with ") + name, StreamState::kEnded, WithEnd(cut), 4);
+  }
+}
+
+// A page's process that went away inside the page's own code is told apart from
+// one that did between two tasks.
+void TestProcessGoneInPageCode() {
+  const auto judge = [](const StreamState state, const std::vector<std::uint64_t>& words) {
+    const TempDirectory directory("verify-gone");
+    WriteRecording(directory.path(), true, {}, {{1, state, words}});
+    return VerifyRecording(directory.path());
+  };
+  const std::string said = "\"ended_in_page_code\":true";
+  const std::string words = "its process went away while the page's code ran";
+  for (const bool light : {false, true}) {
+    const std::string kind = light ? "a light stream" : "a stream of steps";
+    // The browser runs a script, whose call of the embedder has not come back.
+    std::vector<std::uint64_t> inside = light ? LightBegin() : Begin(7);
+    Append(inside, {Header(0x34, 1, 3), 0, 0, 0, Header(0x35, 0, 1), 0});
+    Append(inside, {Header(0x34, 1, 3), 0, 0, 0, Header(0x32, 1, 3), 0, 0, 0});
+    VerifyReport report = judge(StreamState::kProducerGone, inside);
+    Check(report.streams[0].sound() && report.streams[0].ended_in_page_code,
+          kind + " whose process went away in a call of the page's");
+    Check(ReportToJson(report).find(said) != std::string::npos &&
+              FormatReport(report).find(words) != std::string::npos,
+          kind + ": both reports say so");
+    Check(report.complete() != light && report.inputs_only() == light,
+          kind + " is as whole as any other");
+    std::vector<std::uint64_t> between = inside;
+    Append(between, {Header(0x33, 1, 1), 0, Header(0x35, 0, 1), 0});
+    report = judge(StreamState::kProducerGone, between);
+    Check(!report.streams[0].ended_in_page_code &&
+              ReportToJson(report).find(said) == std::string::npos &&
+              FormatReport(report).find(words) == std::string::npos,
+          kind + " whose process went away between two tasks");
+    // The process of this one lives, or ended it itself.
+    Check(!judge(StreamState::kGaveUp, inside).streams[0].ended_in_page_code &&
+              !judge(StreamState::kEnded, WithEnd(inside)).streams[0].ended_in_page_code,
+          kind + " whose process did not go away");
   }
 }
 
@@ -557,6 +598,7 @@ void TestLightRecordings() {
   }
 
   TestLightInputs();
+  TestProcessGoneInPageCode();
 
   const TempDirectory directory("verify-light-exit");
   WriteRecording(directory.path(), true, {}, {{1, StreamState::kEnded, ended}});

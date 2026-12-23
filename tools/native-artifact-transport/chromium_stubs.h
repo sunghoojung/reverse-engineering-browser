@@ -95,6 +95,7 @@ class TimeDelta {
   constexpr explicit TimeDelta(std::int64_t ns) : ns_(ns) {}
   constexpr std::int64_t InNanoseconds() const { return ns_; }
   constexpr bool is_positive() const { return ns_ > 0; }
+  constexpr bool operator<(const TimeDelta other) const { return ns_ < other.ns_; }
   std::chrono::nanoseconds ToChrono() const { return std::chrono::nanoseconds(ns_); }
 
  private:
@@ -440,6 +441,12 @@ class NativeProbeSession {
   void ResetWasmSampleBudgets() noexcept {}
   // Each site file revision the writer read, on the browser sequence.
   void UpdateJsInvocationSites(const std::string& json) { site_revisions.push_back(json); }
+  // How long a quit gave the page processes for their last counts, and that
+  // the session had not stopped by then.
+  std::vector<std::int64_t> count_waits_ns;
+  void CollectLastCounts(const base::TimeDelta timeout) {
+    count_waits_ns.push_back(downstream_.load() != nullptr ? timeout.InNanoseconds() : -1);
+  }
   void StopSession(const NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop,
                    const bool write_browser_end = true) noexcept {
     stop_reason = reason;

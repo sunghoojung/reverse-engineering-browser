@@ -5,6 +5,7 @@
 #pragma once
 
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch.h"
+#include "v8/include/v8-callbacks.h"
 
 namespace {
 using reb::NativeJsDispatchObservationPayload;
@@ -257,6 +258,43 @@ reb::NativeProbeEmitStatus CaptureJsEvent(const NativeProbeEvent& event, std::ui
 std::uint64_t CountJsFrameLookup() noexcept {
   ++JsEmitter::frame_lookups;
   return 5;
+}
+
+// The renderer tells every isolate that the sites changed when a configuration
+// names some, and only when the sink answers for them: an isolate that looks at
+// that moment finds the sites and can report one. NativeJsInvocationRevisions
+// has the same for a revision.
+[[gnu::noinline]] void NativeJsSitesAreAnnounced() {
+  static NativeProbeQueue queue;
+  struct Seen {
+    std::uint64_t epoch;
+    std::size_t sites, gaps;
+  };
+  static std::vector<Seen> seen;
+  const auto look = +[] {
+    JsSiteTable sites{};
+    const auto epoch = sink.NativeJsDispatchEpoch();
+    const auto count = sink.CopyNativeJsDispatchSites(epoch, sites);
+    sink.NoteNativeJsDispatchStatus(epoch, 4,
+                                    reb::NativeJsDispatchSiteStatus::kCompiledBeforeArming);
+    seen.push_back({epoch, count, Drain(queue)});
+  };
+  transport.Disable();
+  v8::on_js_sites_changed = look;
+  Configure(queue);
+  assert(seen.empty());  // nothing to look at
+  ConfigureJs(queue);
+  assert(seen.size() == 1 && seen[0].epoch != 0 && seen[0].sites == kJsSites.size() &&
+         seen[0].gaps == 1);
+  ConfigureJs(queue);  // the next configuration arms again
+  assert(seen.size() == 2 && seen[1].epoch > seen[0].epoch && seen[1].gaps == 1);
+
+  Configure(queue);
+  assert(seen.size() == 2);
+  v8::on_js_sites_changed = nullptr;
+  transport.Disable();
+  std::cout << "PASS native JS dispatch sites are announced to every isolate once the sink holds "
+               "them, at each configuration that has some\n";
 }
 
 [[gnu::noinline]] void NativeJsDispatchAdmission() {

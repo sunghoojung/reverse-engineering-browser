@@ -123,11 +123,34 @@ pub(super) struct CompletedExchange {
     pub(super) spooled: bool,
     /// The body could not be read. `bytes` is a fixed diagnostic, not a partial response.
     pub(super) unreadable: bool,
+    /// The success body passed `MEMORY_RESPONSE_BYTES`, so none of it is kept:
+    /// an operation that pages is asked for less.
+    pub(super) too_large: bool,
+}
+/// Why a call got no whole answer. reqwest reports its own deadline as "error
+/// sending request for url", which reads as if the backend had failed.
+/// `waited` is the part of the limit that the call asked the server to wait.
+pub(super) fn transport_error(error: &reqwest::Error, timeout: f64, waited: f64) -> String {
+    if !error.is_timeout() {
+        return error.to_string();
+    }
+    let limit = if waited > 0.0 {
+        format!(
+            "{} s: its own --timeout of {timeout} s plus the {waited} s this call asked to wait",
+            timeout + waited
+        )
+    } else {
+        format!("{timeout} s, its own --timeout")
+    };
+    format!(
+        "reb-api stopped waiting after {limit}. The backend may still be working on the call, so check before you repeat an action. Start reb-api with a larger --timeout SECONDS (at most 3600) to wait longer. get_health shows the call that has waited longest and the free reader slots."
+    )
 }
 /// The most of a body read into memory: an error body, or a success body
 /// the MCP projection parses whole to omit content and summarize. A CLI
 /// success body is spooled instead, with no limit.
-const MEMORY_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+pub(super) const MEMORY_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const TOO_LARGE: &str = r#"{"error":"The answer exceeds the 64 MiB that is read into memory. Narrow the read with the operation's view, filter, limit or paging parameters"}"#;
 pub(super) struct ExchangeRequest<'a> {
     pub(super) method: &'a str,
     pub(super) path: &'a str,
@@ -135,6 +158,7 @@ pub(super) struct ExchangeRequest<'a> {
     pub(super) base: &'a str,
     pub(super) params: &'a BTreeMap<String, String>,
     pub(super) body: Option<Vec<u8>>,
+    /// Seconds for the transport. A wait the call asks of the server is added.
     pub(super) timeout: f64,
     pub(super) json_errors: bool,
     pub(super) missing_body: &'a str,
@@ -175,6 +199,8 @@ pub(super) async fn exchange(
         expected_instance,
         spool,
     } = request;
+    let waited = wait_allowance(definition, params);
+    let failed = |error: reqwest::Error| transport_error(&error, timeout, waited);
     let mut url = root_url(base)?;
     let mut route = path.to_owned();
     let definitions = definition["parameters"]
@@ -221,7 +247,7 @@ pub(super) async fn exchange(
     let export_package = definition["operationId"] == "export_evidence_package";
     let mut request = loopback_client()?
         .request(method.parse()?, url)
-        .timeout(Duration::from_secs_f64(timeout))
+        .timeout(Duration::from_secs_f64(timeout + waited))
         .header(
             "accept",
             if binary {
@@ -267,7 +293,7 @@ pub(super) async fn exchange(
     } else if body.is_some() {
         return Err("Operation does not accept a body".into());
     }
-    let mut response = request.send().await?;
+    let mut response = request.send().await.map_err(failed)?;
     let status = response.status();
     let response_headers = response
         .headers()
@@ -286,12 +312,13 @@ pub(super) async fn exchange(
             bytes: Vec::new(),
             spooled: false,
             unreadable: false,
+            too_large: false,
         });
     }
     let compare = definition["operationId"] == "compare_evidence_packages";
     if let Some(file) = spool.filter(|_| status.is_success() && !export_package && !compare) {
         let mut writer = std::io::BufWriter::new(&mut *file);
-        while let Some(chunk) = response.chunk().await? {
+        while let Some(chunk) = response.chunk().await.map_err(failed)? {
             writer.write_all(&chunk)?;
         }
         writer.flush()?;
@@ -309,6 +336,7 @@ pub(super) async fn exchange(
             bytes: Vec::new(),
             spooled: true,
             unreadable: false,
+            too_large: false,
         });
     }
     let mut bytes = Vec::new();
@@ -322,16 +350,17 @@ pub(super) async fn exchange(
     loop {
         let chunk = match response.chunk().await {
             Ok(chunk) => chunk,
-            Err(_) if json_errors && !status.is_success() => {
+            Err(error) if json_errors && !status.is_success() && !error.is_timeout() => {
                 return Ok(CompletedExchange {
                     status: status.as_u16(),
                     headers: response_headers,
                     bytes: br#"{"error":"API error response could not be read"}"#.to_vec(),
                     spooled: false,
                     unreadable: true,
+                    too_large: false,
                 });
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(failed(error).into()),
         };
         let Some(chunk) = chunk else {
             break;
@@ -344,14 +373,20 @@ pub(super) async fn exchange(
                     bytes: br#"{"error":"API response exceeds 64 MiB"}"#.to_vec(),
                     spooled: false,
                     unreadable: true,
+                    too_large: false,
                 });
             }
-            return Err(if status.is_success() {
-                "API response exceeds the 64 MiB a result is read into memory to omit content and summarize. Narrow the read with the operation's view, filter, limit or paging parameters"
-            } else {
-                "API response exceeds 64 MiB"
+            if status.is_success() {
+                return Ok(CompletedExchange {
+                    status: status.as_u16(),
+                    headers: response_headers,
+                    bytes: TOO_LARGE.as_bytes().to_vec(),
+                    spooled: false,
+                    unreadable: true,
+                    too_large: true,
+                });
             }
-            .into());
+            return Err("API response exceeds 64 MiB".into());
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -371,6 +406,7 @@ pub(super) async fn exchange(
         bytes,
         spooled: false,
         unreadable: false,
+        too_large: false,
     })
 }
 

@@ -144,7 +144,10 @@ function trafficTimeline(requests) {
 function trafficApplyFilter(scoped, textMatches, filter, {flags = {}, range = null, all = scoped} = {}) {
   const thirdParty = flags.thirdParty ? trafficThirdPartyIds(all) : null;
   const matches = new Map(), scope = [];
-  let hiddenInternal = 0, transferred = 0, resources = 0;
+  // A row whose size is not known is left out of that total and counted beside it.
+  const sizes = {transferred: 0, resources: 0, transferred_unknown: 0, resources_unknown: 0};
+  const addSize = (key, bytes) => { if (Number.isSafeInteger(bytes)) sizes[key] += bytes; else sizes[`${key}_unknown`] += 1; };
+  let hiddenInternal = 0;
   for (const request of scoped) {
     if ((flags.failed && !trafficRequestFailed(request)) || (thirdParty && !thirdParty.has(request.id))) continue;
     const found = textMatches.has(request.id) && trafficFilterAdmits(filter, request);
@@ -157,8 +160,8 @@ function trafficApplyFilter(scoped, textMatches, filter, {flags = {}, range = nu
     scope.push(request);
     if (!inRange) continue;
     matches.set(request.id, textMatches.get(request.id) ?? {label: 'Filter'});
-    transferred += Number.isSafeInteger(request.transferSize) ? request.transferSize : 0;
-    resources += Number.isSafeInteger(request.resourceSize) ? request.resourceSize : 0;
+    addSize('transferred', request.transferSize);
+    addSize('resources', request.resourceSize);
   }
-  return {matches, hiddenInternal, sizes: {transferred, resources}, timeline: trafficTimeline(scope)};
+  return {matches, hiddenInternal, sizes, timeline: trafficTimeline(scope)};
 }

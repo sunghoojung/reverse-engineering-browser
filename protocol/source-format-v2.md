@@ -24,7 +24,8 @@ v2 removes the size and nesting bounds of v1: `limits` no longer reports
 - `start_line` and `line_count` are optional and only valid together. They
   return formatted lines `start_line` to `start_line + line_count - 1`
   (1-based, at most 10,000 lines). `line_count` in the response always counts
-  the whole layout.
+  the whole layout, and `window.next_start_line` is the next window's start,
+  null at the last line.
 - Other parameters are refused.
 
 ## Layout

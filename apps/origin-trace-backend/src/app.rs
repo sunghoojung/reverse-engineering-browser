@@ -9,6 +9,7 @@
 //! `sources`, `invocation_sites`, `wasm_modules`, `vm_analysis` and `flow`.
 //! The HTTP entry point is in `http`, answers in `response`, blocking work in
 //! `work` and query parsing in `query`.
+mod api_calls;
 mod artifacts;
 mod events;
 mod flow;
@@ -29,6 +30,7 @@ mod sources;
 #[cfg(test)]
 mod tests;
 mod vm_analysis;
+mod vm_documents;
 mod wasm_modules;
 mod work;
 
@@ -46,8 +48,8 @@ use crate::{
     native_console::NativeConsole,
     native_debugger_pause::NativeDebuggerPause,
     owned_vm_debugger::OwnedVmDebugger,
-    request_index::{self, RequestIndex},
-    source_facts, source_format, validation, vm,
+    request_index::{self, SharedIndex},
+    source_facts, source_format, validation,
     workspace::{Kind, Store},
 };
 use axum::{
@@ -265,15 +267,6 @@ enum PackageOperation {
     Export,
     Compare,
 }
-struct VmDocumentsCache {
-    signature: String,
-    /// Shared, never copied per read: a long session's analysis lists every
-    /// artifact, so its results stay on disk and a full read streams them.
-    analysis: Arc<vm::Analysis>,
-    opcode_workspace: Result<Value>,
-    host_links: Result<Value>,
-}
-
 /// What every route reports about the capture, from one observation.
 #[derive(Clone, Copy)]
 struct CaptureView {
@@ -316,14 +309,16 @@ pub struct App {
     /// The live capture lifecycle; `capture` serializes stop and clear.
     lifecycle: Capture,
     capture: Mutex<()>,
+    /// The reader slots, `READER_SLOTS` of them.
     io: Arc<Semaphore>,
+    api_calls: api_calls::ApiCalls,
     package_io: Arc<Semaphore>,
     /// Streamed request exports, which run for as long as their client reads.
     exports: Arc<Semaphore>,
     /// Recent backend maps by their read's tag, so a repeated read of an
     /// unchanged session does not walk every row again.
     backend_maps: Arc<crate::result_cache::Cache<String, Value>>,
-    analysis: Mutex<Option<VmDocumentsCache>>,
+    vm_documents: vm_documents::VmDocuments,
     /// Cursors of the current cross-reference selection; one entry only.
     xrefs: Arc<crate::xrefs::Cursors>,
     /// The store's drop gaps, extended only over appended bytes.
@@ -340,8 +335,8 @@ pub struct App {
     /// from, so the UI's 2 s names poll costs one `stat` while nothing changed.
     analyst_etag: Arc<std::sync::Mutex<Option<(crate::wasm_names::Fingerprint, String)>>>,
     events: Arc<Mutex<event_window::EventWindowCache>>,
-    requests: Arc<Mutex<RequestIndex>>,
-    initiator_frames: Arc<std::sync::Mutex<crate::request_stack::InitiatorFrames>>,
+    requests: Arc<SharedIndex>,
+    initiator_frames: Arc<Mutex<crate::request_stack::InitiatorFrames>>,
     observation_sites: Arc<std::sync::Mutex<crate::request_stack::ObservationSites>>,
     /// Serializes artifact lookups before they take a shared reader slot, so
     /// callers waiting on the manifest index cannot hold every slot.
@@ -357,6 +352,8 @@ pub struct App {
     /// Script-text digests of immutable artifacts, by artifact SHA-256.
     text_digests: Arc<std::sync::Mutex<BTreeMap<String, String>>>,
 }
+/// How many reads of the stores and artifacts run at once.
+const READER_SLOTS: usize = 4;
 /// How often, and for how long at a time, the background indexer folds.
 const INDEX_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -430,7 +427,7 @@ impl App {
             wasm_runs: crate::wasm_run::Runs::new(options.artifacts.clone()),
             live_browser: LiveBrowser::new(&options),
             lifecycle: Capture::new(&options),
-            requests: Arc::new(Mutex::new(RequestIndex::new(&options.store))),
+            requests: Arc::new(SharedIndex::new(&options.store)),
             indexes: Arc::new(std::sync::Mutex::new(crate::event_index::Indexes::new(
                 &options.store,
                 &options.trace_store,
@@ -443,11 +440,12 @@ impl App {
             text_digests: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
             options,
             capture: Mutex::new(()),
-            io: Arc::new(Semaphore::new(4)),
+            io: Arc::new(Semaphore::new(READER_SLOTS)),
+            api_calls: api_calls::ApiCalls::default(),
             package_io: Arc::new(Semaphore::new(2)),
             exports: Arc::new(Semaphore::new(2)),
             backend_maps: Arc::default(),
-            analysis: Mutex::new(None),
+            vm_documents: vm_documents::VmDocuments::default(),
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),
@@ -508,13 +506,13 @@ impl App {
                 };
                 let index = app.requests.clone();
                 drop(app);
-                let mut index = index.lock_owned().await;
-                let behind = tokio::task::spawn_blocking(move || {
-                    let folded = index.refresh(request_index::FOLD_SLICE);
-                    folded.is_ok() && !index.is_caught_up()
-                })
-                .await
-                .unwrap_or(false);
+                let behind = index
+                    .run(|index| {
+                        index.refresh(request_index::FOLD_SLICE)?;
+                        Ok(!index.is_caught_up())
+                    })
+                    .await
+                    .unwrap_or(false);
                 if !behind {
                     tokio::time::sleep(INDEX_INTERVAL).await;
                 }
@@ -559,7 +557,7 @@ impl App {
         let mut value = match path {
             "/api/health" => {
                 let capture = self.capture_view();
-                json!({"status":"ok","instance_id":self.instance_id,"store":self.options.store,"store_exists":self.options.store.exists(),"trace_store":self.options.trace_store,"trace_store_exists":self.options.trace_store.exists(),"signal_store":self.options.signal_store,"signal_store_exists":self.options.signal_store.exists(),"artifact_store":self.options.artifacts,"artifact_store_exists":self.options.artifacts.exists(),"artifact_receiver_configured":self.options.artifact_socket.is_some(),"artifact_receiver_connected":self.receiver_connected().await,"api_collection_store":self.collection.path,"api_collection_store_exists":self.collection.path.exists(),"local_analyst_store":self.workspace.path,"local_analyst_store_exists":self.workspace.path.exists(),"local_analyst_runner_available":self.analyst.state()["available"],"decoder_available":self.decoder.state()["available"],"broker_connected":capture.source_connected(),"capture_mode":capture.mode.as_str(),"capture_state":capture.state.as_str(),"debugger_state":"unavailable"})
+                json!({"status":"ok","instance_id":self.instance_id,"store":self.options.store,"store_exists":self.options.store.exists(),"trace_store":self.options.trace_store,"trace_store_exists":self.options.trace_store.exists(),"signal_store":self.options.signal_store,"signal_store_exists":self.options.signal_store.exists(),"artifact_store":self.options.artifacts,"artifact_store_exists":self.options.artifacts.exists(),"artifact_receiver_configured":self.options.artifact_socket.is_some(),"artifact_receiver_connected":self.receiver_connected().await,"api_collection_store":self.collection.path,"api_collection_store_exists":self.collection.path.exists(),"local_analyst_store":self.workspace.path,"local_analyst_store_exists":self.workspace.path.exists(),"local_analyst_runner_available":self.analyst.state()["available"],"decoder_available":self.decoder.state()["available"],"broker_connected":capture.source_connected(),"capture_mode":capture.mode.as_str(),"capture_state":capture.state.as_str(),"debugger_state":"unavailable","api_calls":self.api_calls.document(self.io.available_permits())})
             }
             "/api/session/context" => return self.session_context_route(q, headers).await,
             "/api/browser/tabs" => {
@@ -630,9 +628,9 @@ impl App {
                 let query = request_index::RequestQuery::parse_export(
                     &q,
                     raw_query,
-                    &["credential_values"],
+                    &["credential_values", "offset", "limit"],
                 )?;
-                return self.requests_har(query, credentials).await;
+                return self.requests_har(query, credentials, q.page()?).await;
             }
             "/api/artifacts" => return self.artifacts_route(q, raw_query, headers).await,
             "/api/events/wait" => {
@@ -652,8 +650,8 @@ impl App {
             "/api/flow-graph" => return self.flow_graph_route(q).await,
             "/api/flow-graph/paths" => return self.flow_paths_route(q).await,
             "/api/xrefs" => self.xrefs_route(q).await?,
-            "/api/analysis/vm/host-links" => return self.host_links_route(headers).await,
-            "/api/analysis/vm/opcodes" => return self.opcode_workspace_route(headers).await,
+            "/api/analysis/vm/host-links" => return self.host_links_route(q, headers).await,
+            "/api/analysis/vm/opcodes" => return self.opcode_workspace_route(q, headers).await,
             "/api/artifacts/search" => self.artifact_search_route(q).await?,
             _ if path.starts_with("/api/artifacts/") && path.ends_with("/text") => {
                 self.artifact_text_route(path, q).await?
@@ -916,40 +914,40 @@ impl App {
                 })
                 .await?;
             }
-            let mut index = self.requests.clone().lock_owned().await;
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
             let indexes = self.indexes.clone();
-            self.blocking(move || {
-                // On disk before any evidence goes: a clear that cannot say it
-                // happened does not happen, and a verdict over what remains
-                // then says the session was cleared.
-                crate::session_completeness::files::journal_clear(
-                    &paths[0],
-                    &crate::session_completeness::files::clear_entry([
-                        &paths[0], &paths[1], &paths[2],
-                    ]),
-                )
-                .map_err(|error| {
-                    Error::new(
-                        500,
-                        format!("The clear was not recorded, so nothing was cleared: {error}"),
+            self.requests
+                .run(move |index| {
+                    // On disk before any evidence goes: a clear that cannot say it
+                    // happened does not happen, and a verdict over what remains
+                    // then says the session was cleared.
+                    crate::session_completeness::files::journal_clear(
+                        &paths[0],
+                        &crate::session_completeness::files::clear_entry([
+                            &paths[0], &paths[1], &paths[2],
+                        ]),
                     )
-                })?;
-                index.discard()?;
-                indexes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .discard()?;
-                gaps.reset();
-                // Kept observation sites belong to the evidence being cleared.
-                sites
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clear();
-                evidence::clear_stores(&paths)?;
-                Ok(())
-            })
-            .await?;
+                    .map_err(|error| {
+                        Error::new(
+                            500,
+                            format!("The clear was not recorded, so nothing was cleared: {error}"),
+                        )
+                    })?;
+                    index.discard()?;
+                    indexes
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .discard()?;
+                    gaps.reset();
+                    // Kept observation sites belong to the evidence being cleared.
+                    sites
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clear();
+                    evidence::clear_stores(&paths)?;
+                    Ok(())
+                })
+                .await?;
         } else {
             return Err(Error::bad("Capture action is invalid"));
         }

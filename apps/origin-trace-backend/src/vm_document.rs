@@ -6,7 +6,10 @@
 //! published and served as a stream of those bytes, and a view reads only the
 //! results it lists.
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    list_page::ListPage,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -233,6 +236,33 @@ impl Analysis {
             + self.findings.len().saturating_sub(1) as u64;
         let length = (prefix.len() + suffix.len()) as u64 + results;
         Ok((prefix, suffix, length))
+    }
+
+    /// One page of the document's results, or of its findings view's, with
+    /// every other field, reading only the results it lists.
+    pub(crate) fn page(&self, findings: bool, page: ListPage) -> Result<Value> {
+        let mut document = self.head.clone();
+        let total = if findings {
+            document["results_view"] = json!({"kind":"findings",
+                "listed_results":self.findings.len(),
+                "omitted_results":self.ranges.len() - self.findings.len()});
+            self.findings.len()
+        } else {
+            self.ranges.len()
+        };
+        let results = page
+            .range(total)
+            .map(|at| {
+                self.result(if findings {
+                    self.findings[at]
+                } else {
+                    at as u32
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        document["results"] = json!(results);
+        document["page"] = page.describe(&[("results", total)]);
+        Ok(document)
     }
 
     /// Bytes of the findings view.
@@ -490,6 +520,25 @@ mod tests {
             assert_eq!(view["results"], json!(shown));
             assert_eq!(view["results_view"]["listed_results"], shown.len());
             assert_eq!(view["document_digest"], analysis.digest());
+            // Pages of either list walk it to its last result.
+            for (findings, whole) in [(false, &document), (true, &view)] {
+                let mut walked = Vec::new();
+                let mut offset = Some(0);
+                while let Some(at) = offset {
+                    let page = ListPage {
+                        offset: at as usize,
+                        limit: 700,
+                    };
+                    let page = analysis.page(findings, page).unwrap();
+                    walked.extend(page["results"].as_array().unwrap().clone());
+                    let results = whole["results"].as_array().unwrap().len();
+                    assert_eq!(page["page"]["totals"]["results"], results);
+                    assert_eq!(page["summary"], whole["summary"]);
+                    assert_eq!(page.get("results_view"), whole.get("results_view"));
+                    offset = page["page"]["next_offset"].as_u64();
+                }
+                assert_eq!(json!(walked), whole["results"]);
+            }
         }
     }
 

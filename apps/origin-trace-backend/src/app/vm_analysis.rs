@@ -1,48 +1,76 @@
-//! The VM analysis documents: the cached analysis of the stores, its
-//! streamed document and findings, host links and the opcode workspace.
+//! The VM analysis routes: its streamed document, findings and pages, host
+//! links and the opcode workspace.
 
 use super::response::{bytes_response, etag_json, matches_etag, not_modified};
-use super::{App, Query, VmDocumentsCache};
+use super::vm_documents::{VmDocumentsCache, VmRead};
+use super::{App, Query};
 use crate::{
     error::{Error, Result},
-    evidence, request_har, vm,
+    list_page::ListPage,
+    request_har, vm,
 };
 use axum::{
     body::Body,
-    http::{HeaderMap, HeaderValue},
-    response::Response,
+    http::{HeaderMap, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
 };
-use serde_json::Value;
-use std::{path::Path, sync::Arc};
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+
+/// The longest `wait_ms`, as `wait_for_events` bounds its own.
+const MAX_WAIT_MS: u64 = 60_000;
+
+/// Documents a route answers from, and whether the stores have changed since
+/// they were read, which only a request that bounds its wait is ever given.
+struct Documents {
+    documents: Arc<VmDocumentsCache>,
+    store_changed: bool,
+}
+
+impl Documents {
+    fn mark(store_changed: bool, value: &mut Value) {
+        if store_changed {
+            value["store_changed"] = json!(true);
+        }
+    }
+
+    /// The ETag of a document with this digest and form.
+    fn etag(&self, form: &str) -> String {
+        let changed = if self.store_changed { "-changed" } else { "" };
+        format!("\"{form}{changed}\"")
+    }
+}
 
 impl App {
-    pub(super) async fn vm_documents(&self) -> Result<(Arc<vm::Analysis>, Result<Value>)> {
-        let signature = format!(
-            "{}:{}:{}",
-            analysis_input_signature(&self.options.artifacts.join("manifest.jsonl")),
-            analysis_input_signature(&self.options.store),
-            analysis_input_signature(&self.options.artifacts.join(vm::capture_mode::FILE_NAME)),
-        );
-        let mut cache = self.analysis.lock().await;
-        if !cfg!(unix)
-            || cache
-                .as_ref()
-                .is_none_or(|cached| cached.signature != signature)
-        {
-            let root = self.options.artifacts.clone();
-            let store = self.options.store.clone();
-            let documents = self
-                .blocking(move || vm::store_documents(&root, &store))
-                .await?;
-            *cache = Some(VmDocumentsCache {
-                signature,
-                analysis: Arc::new(documents.analysis),
-                opcode_workspace: documents.opcode_workspace,
-                host_links: documents.host_links,
-            });
-        }
-        let cached = cache.as_ref().expect("VM analysis cache");
-        Ok((cached.analysis.clone(), cached.opcode_workspace.clone()))
+    /// The documents a route answers from, or its answer that they are still
+    /// being computed: `wait_ms` bounds how long the request takes, and a
+    /// request without it waits until they are done.
+    async fn vm_read(&self, q: &Query) -> Result<std::result::Result<Documents, Response>> {
+        let wait = match q.one("wait_ms")? {
+            None => None,
+            Some(_) => Some(Duration::from_millis(
+                q.number("wait_ms", None, 32, false)?.min(MAX_WAIT_MS),
+            )),
+        };
+        Ok(match self.vm_documents(wait).await? {
+            VmRead::Ready {
+                documents,
+                store_changed,
+            } => Ok(Documents {
+                documents,
+                store_changed,
+            }),
+            VmRead::Running(progress) => Err((
+                StatusCode::ACCEPTED,
+                [("cache-control", "no-store")],
+                axum::Json(json!({
+                    "status": "running",
+                    "progress": progress,
+                    "next_step": "The session is still being analyzed for the first time since it changed. The analysis goes on and its answer is kept: send the same request again to wait for it.",
+                })),
+            )
+                .into_response()),
+        })
     }
     pub(super) async fn vm_analysis_route(
         &self,
@@ -77,16 +105,32 @@ impl App {
             Some("findings") => true,
             Some(_) => return Err(Error::bad("view must be findings")),
         };
-        let (analysis, _) = self.vm_documents().await?;
-        let etag = format!(
-            "\"{}-{}-{}-{}-{}{}\"",
+        let page = q.page()?;
+        let read = match self.vm_read(&q).await? {
+            Ok(read) => read,
+            Err(running) => return Ok(running),
+        };
+        let store_changed = read.store_changed;
+        let analysis = read.documents.analysis.clone();
+        let etag = read.etag(&format!(
+            "{}-{}-{}-{}-{}{}{}",
             analysis.digest(),
             request.unwrap_or("all"),
             session.unwrap_or("all"),
             process.unwrap_or("all"),
             sequence.unwrap_or("all"),
-            if findings { "-findings" } else { "" }
-        );
+            if findings { "-findings" } else { "" },
+            page.map_or(String::new(), |page| format!(
+                "-{}+{}",
+                page.offset, page.limit
+            ))
+        ));
+        // The published bytes cannot say that the stores have changed, so
+        // then the document is written out as one page of every result.
+        let page = page.or(store_changed.then_some(ListPage {
+            offset: 0,
+            limit: u32::MAX as usize,
+        }));
         if matches_etag(headers, Some(&etag)) {
             return Ok(not_modified(&etag));
         }
@@ -102,6 +146,19 @@ impl App {
                     if findings {
                         vm::document::findings_of(&mut document);
                     }
+                    if let Some(page) = page {
+                        page.cut(&mut document, &["results"]);
+                    }
+                    Documents::mark(store_changed, &mut document);
+                    Ok(serde_json::to_vec(&document)?)
+                })
+                .await?;
+            bytes_response(bytes, "application/json")
+        } else if let Some(page) = page {
+            let bytes = self
+                .blocking(move || {
+                    let mut document = analysis.page(findings, page)?;
+                    Documents::mark(store_changed, &mut document);
                     Ok(serde_json::to_vec(&document)?)
                 })
                 .await?;
@@ -128,57 +185,37 @@ impl App {
             .insert("etag", HeaderValue::from_str(&etag).unwrap());
         Ok(response)
     }
-    pub(super) async fn host_links_route(&self, headers: &HeaderMap) -> Result<Response> {
-        let etag;
-        let value = {
-            let _ = self.vm_documents().await?;
-            let value = self
-                .analysis
-                .lock()
-                .await
-                .as_ref()
-                .expect("VM analysis cache")
-                .host_links
-                .clone()?;
-            etag = Some(format!(
-                "\"{}\"",
-                value["document_digest"].as_str().unwrap()
-            ));
-            value
+    pub(super) async fn host_links_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        let read = match self.vm_read(&q).await? {
+            Ok(read) => read,
+            Err(running) => return Ok(running),
         };
-        etag_json(value, headers, etag)
+        let mut value = read.documents.host_links.clone()?;
+        let etag = read.etag(value["document_digest"].as_str().unwrap());
+        Documents::mark(read.store_changed, &mut value);
+        etag_json(value, headers, Some(etag))
     }
-    pub(super) async fn opcode_workspace_route(&self, headers: &HeaderMap) -> Result<Response> {
-        let etag;
-        let value = {
-            let (_, workspace) = self.vm_documents().await?;
-            let value = workspace.map_err(|error| {
-                Error::new(
-                    error.status,
-                    format!("VM opcode workspace is unavailable: {}", error.message),
-                )
-            })?;
-            etag = Some(format!(
-                "\"{}\"",
-                value["document_digest"]
-                    .as_str()
-                    .ok_or_else(|| Error::new(500, "VM opcode workspace is malformed"))?
-            ));
-            value
+    pub(super) async fn opcode_workspace_route(
+        &self,
+        q: Query,
+        headers: &HeaderMap,
+    ) -> Result<Response> {
+        let read = match self.vm_read(&q).await? {
+            Ok(read) => read,
+            Err(running) => return Ok(running),
         };
-        etag_json(value, headers, etag)
+        let mut value = read.documents.opcode_workspace.clone().map_err(|error| {
+            Error::new(
+                error.status,
+                format!("VM opcode workspace is unavailable: {}", error.message),
+            )
+        })?;
+        let etag = read.etag(
+            value["document_digest"]
+                .as_str()
+                .ok_or_else(|| Error::new(500, "VM opcode workspace is malformed"))?,
+        );
+        Documents::mark(read.store_changed, &mut value);
+        etag_json(value, headers, Some(etag))
     }
-}
-
-fn analysis_input_signature(path: &Path) -> String {
-    // Evidence can be restored or atomically replaced with the same length and
-    // mtime. Unix identity includes change time and a content hash so a
-    // same-size rewrite still misses the cache when ctime does not advance.
-    // The hash is not taken through a symlink. Other platforms recompute
-    // analysis rather than relying on a weaker key.
-    #[cfg(unix)]
-    let identity = evidence::observed_identity(path, false);
-    #[cfg(not(unix))]
-    let identity = String::new();
-    evidence::resource_etag(path, &identity)
 }

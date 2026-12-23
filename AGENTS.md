@@ -60,12 +60,13 @@ Effectful tools stay hidden unless `--allow-effects` is set. That flag is not
 authorization, redaction, or permission to send captured data to a model.
 `--permission read-only|ask|auto|full` names one of the in-app agent's four
 levels in place of the individual flags, as `x-reb-mcp.permission` maps them.
-Binary responses are refused before a request. JSON larger than the inline
-limit returns a structural summary, which withholds captured content.
-Smaller results withhold captured content too unless `--allow-content` (implied
-by `full`) is set: source, bytecode, module bytes, disassembly, bodies, header
-and cookie values and page text, in any form, including the numbers, digests
-and previews they can be rebuilt from (`x-reb-mcp.withheld_content`).
+Binary responses are refused before a request. No result is larger than the
+inline limit: a list operation lowers its page until it fits and names the next
+one, and any other answer is cut to its start and read on in parts. Every
+result, page and part withholds captured content unless `--allow-content`
+(implied by `full`) is set: source, bytecode, module bytes, disassembly, bodies,
+header and cookie values and page text, in any form, including the numbers,
+digests and previews they can be rebuilt from (`x-reb-mcp.withheld_content`).
 `--omit-content` states that default. Each schema in `protocol/openapi.json`
 says what its field is, so a new operation marks captured content
 `x-reb-content: true`, and text of this program or of the caller

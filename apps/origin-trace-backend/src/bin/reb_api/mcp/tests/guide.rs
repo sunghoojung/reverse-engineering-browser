@@ -89,7 +89,6 @@ fn instructions_name_only_real_tools() {
         "debugger_observation",
         "wasm_observation",
         "named_gaps",
-        "lower_to_inline",
         "stack_read",
         "browser_internal",
         "extension_traffic",
@@ -119,6 +118,8 @@ fn instructions_name_only_real_tools() {
         "active_title",
         "dependency_unavailable",
         "complete_with_named_exclusions",
+        "mcp_page",
+        "next_part",
     ];
     let full = Admission::for_level(&spec, "full").unwrap();
     let text = super::instructions(full);

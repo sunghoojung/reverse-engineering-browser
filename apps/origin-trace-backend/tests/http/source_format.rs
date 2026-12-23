@@ -27,7 +27,10 @@ async fn source_format_lays_out_verified_javascript_with_whitespace_only_changes
     let bytes = assert_contract_response(server.get(&window).await, "get", route, 200).await;
     let result: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(result["text"], "  if (!e) return null;");
-    assert_eq!(result["window"], json!({"start_line": 2, "line_count": 1}));
+    assert_eq!(
+        result["window"],
+        json!({"start_line": 2, "line_count": 1, "next_start_line": 3})
+    );
     assert_eq!(result["cached"], true);
     for query in [
         "",

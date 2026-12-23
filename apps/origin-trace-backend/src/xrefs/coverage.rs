@@ -10,6 +10,9 @@ use super::{
     row::{gap, unsigned},
 };
 
+/// The `coverage.reason` of a read that its deadline stopped.
+pub(super) const SCAN_DEADLINE_REASON: &str = "scan-deadline";
+
 pub(super) fn gaps_for(plan: &Plan, facts: &PassFacts) -> [Vec<Value>; 2] {
     let mut gaps = [Vec::new(), Vec::new()];
     match plan {
@@ -173,7 +176,7 @@ pub(super) fn coverage_document(facts: &PassFacts, snapshot: u64, unresolved_pla
         "malformed_records": facts.malformed,
     });
     if !complete {
-        coverage["reason"] = json!("scan-deadline");
+        coverage["reason"] = json!(SCAN_DEADLINE_REASON);
     }
     coverage
 }

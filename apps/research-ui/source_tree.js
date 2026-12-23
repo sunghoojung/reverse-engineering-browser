@@ -2,17 +2,12 @@
 // The node bound is counted before folder chains collapse, so it is sized for
 // the worst case of 20,000 sources: each adds at most a frame or group, an
 // origin, 16 folders and its file (19 nodes), 380,001 with the root. A session
-// of 20,000 scripts can therefore never lose a row to it; past it, the omission is shown.
-const SOURCE_TREE_LIMITS = Object.freeze({nodes: 400000, depth: 16, url: 4096, identity: 8192, filter: 512, label: 512,
+// of 20,000 scripts can therefore never reach it; past it, a file is listed under
+// its origin without its folders. Every retained source has a row: `label` and
+// `title` cut only what a row shows.
+const SOURCE_TREE_LIMITS = Object.freeze({nodes: 400000, depth: 16, filter: 512, label: 512, title: 4096,
   row: 24, overscan: 64, frameDocuments: 64});
-// Why a retained source has no row, as the notice words it. The notice names
-// the first few artifacts of each kind; every one stays in the catalog.
-const SOURCE_TREE_UNLISTED = Object.freeze({
-  url: `with a URL over ${SOURCE_TREE_LIMITS.url.toLocaleString('en-US')} characters`,
-  identity: `with an identity over ${SOURCE_TREE_LIMITS.identity.toLocaleString('en-US')} characters`,
-  nodes: `past the ${SOURCE_TREE_LIMITS.nodes.toLocaleString('en-US')} node limit`
-});
-const SOURCE_TREE_NAMED_UNLISTED = 3;
+const sourceTreeCut = (text, limit) => text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
 
 const SOURCE_TREE_GROUPS = Object.freeze([
   ['workers', 'Workers', 'worker', 'Loaded outside a frame: workers, worklets and requests no frame made'],
@@ -87,8 +82,7 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
   const rootKey = keyOf('root');
   const root = {key: rootKey, kind: 'root', icon: 'top', label: 'top', title: 'Every retained source', parent: null, depth: 0, children: [], count: 0};
   nodes.set(rootKey, root);
-  const limits = {catalog: catalogLimit, omitted: 0, unlisted: {url: [], identity: [], nodes: []}, deep: 0, ambiguous: 0, internal: 0};
-  const omit = (reason, raw) => { limits.omitted++; limits.unlisted[reason].push(String(raw.artifact_id)); };
+  const limits = {catalog: catalogLimit, deep: 0, flat: 0, ambiguous: 0, internal: 0};
   const branch = (key, fields, parent) => {
     let node = nodes.get(key);
     if (!node) {
@@ -100,11 +94,8 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
   for (let index = 0; index < catalog.length; index++) {
     const raw = catalog[index];
     if (!helpers.isSource(raw)) continue;
-    // Refuse an overlong path before URL parsing or identity serialization.
-    if (typeof raw.url !== 'string' || raw.url.length > SOURCE_TREE_LIMITS.url) {omit('url', raw); continue;}
     const source = {...helpers.reference(raw), source_type: 'artifact'};
     const identity = helpers.identity(source);
-    if (!identity || identity.length > SOURCE_TREE_LIMITS.identity) {omit('identity', raw); continue;}
     const key = keyOf('source', identity);
     // Duplicate exact identities must never become two apparent choices.
     if (files.has(key)) {files.get(key).ambiguous = true; limits.ambiguous++; continue;}
@@ -126,12 +117,12 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
     }
     const container = group ? ['group', group] : frameId;
     const containerKey = keyOf(...container);
-    const directories = url.parts.slice(0, -1), bounded = directories.slice(0, SOURCE_TREE_LIMITS.depth);
-    const originKey = keyOf('origin', container, url.identity);
-    const folderKeys = bounded.map((_, depth) => keyOf('folder', container, url.identity, bounded.slice(0, depth + 1)));
+    const directories = url.parts.slice(0, -1), originKey = keyOf('origin', container, url.identity);
+    let bounded = directories.slice(0, SOURCE_TREE_LIMITS.depth);
+    let folderKeys = bounded.map((_, depth) => keyOf('folder', container, url.identity, bounded.slice(0, depth + 1)));
     const fresh = [containerKey, originKey, ...folderKeys].filter(value => !nodes.has(value)).length;
-    if (nodes.size + fresh + 1 > SOURCE_TREE_LIMITS.nodes) {omit('nodes', raw); continue;}
-    if (directories.length > SOURCE_TREE_LIMITS.depth) limits.deep++;
+    if (bounded.length && nodes.size + fresh + 1 > SOURCE_TREE_LIMITS.nodes) {limits.flat++; bounded = []; folderKeys = [];}
+    else if (directories.length > SOURCE_TREE_LIMITS.depth) limits.deep++;
     const groupIndex = SOURCE_TREE_GROUPS.findIndex(([name]) => name === group);
     const top = group
       ? branch(containerKey, {kind: 'group', group, icon: SOURCE_TREE_GROUPS[groupIndex][2], label: SOURCE_TREE_GROUPS[groupIndex][1],
@@ -355,8 +346,8 @@ function createSourceTree(options) {
       nav.stale = false;
     }
     const candidates = model.byArtifact.get(options.selectedId()) ?? [];
-    // Selection must agree with the authoritative raw catalog, including
-    // records omitted by limits. An incomplete catalog cannot prove uniqueness.
+    // Selection must agree with the authoritative raw catalog. An incomplete
+    // catalog cannot prove uniqueness.
     nav.selected = !model.limits.catalog && candidates.length === 1 && !candidates[0].ambiguous &&
       nav.index.has(candidates[0].key) && helpers.isCurrent(candidates[0].source) ? candidates[0] : null;
     current.focus = nearest(activeKey ?? current.focus, previous) ?? nav.selected?.key ?? nav.list[0]?.key ?? null;
@@ -373,29 +364,12 @@ function createSourceTree(options) {
     }
   }
 
-  // A source the tree cannot place is still named, and opens from its name.
-  function unlistedNotice({ids, before, after}) {
-    const buttons = ids.map(id => {
-      const button = document.createElement('button');
-      button.type = 'button'; button.className = 'source-tree-unlisted'; button.dataset.artifactId = id;
-      button.textContent = `artifact ${id}`; button.title = `Open artifact ${id}`;
-      button.addEventListener('click', () => options.open(id));
-      return button;
-    });
-    return [before, ...buttons.flatMap((button, index) => index ? [', ', button] : [button]), after];
-  }
-
   function renderNotice(model, narrowed) {
     const notices = narrowed ? [narrowed.label] : [];
     if (model.limits.catalog) notices.push(`More than ${model.limits.catalog.toLocaleString()} sources are retained; later ones are not loaded. Selection markers are withheld until the whole catalog loads.`);
-    for (const [reason, ids] of Object.entries(model.limits.unlisted)) {
-      if (!ids.length) continue;
-      const one = ids.length === 1, rest = ids.length - SOURCE_TREE_NAMED_UNLISTED;
-      notices.push({ids: ids.slice(0, SOURCE_TREE_NAMED_UNLISTED), before: `${ids.length.toLocaleString()} source${one ? '' : 's'} ${SOURCE_TREE_UNLISTED[reason]} ${one ? 'is' : 'are'} not listed: `,
-        after: `${rest > 0 ? ` and ${rest.toLocaleString()} more` : ''}. Open file and Search still reach ${one ? 'it' : 'them'}.`});
-    }
     if (model.limits.ambiguous) notices.push(`${model.limits.ambiguous} duplicate source ${model.limits.ambiguous === 1 ? 'identity is' : 'identities are'} not shown twice; ambiguous sources cannot be opened.`);
     if (model.limits.deep) notices.push(`${model.limits.deep} ${model.limits.deep === 1 ? 'path is' : 'paths are'} shortened after ${SOURCE_TREE_LIMITS.depth} folders; file tooltips keep their full URLs.`);
+    if (model.limits.flat) notices.push(`${model.limits.flat.toLocaleString()} ${model.limits.flat === 1 ? 'file is' : 'files are'} listed without folders, because the tree already holds ${SOURCE_TREE_LIMITS.nodes.toLocaleString()} entries.`);
     const hidden = model.limits.internal && options.hideInternal?.();
     if (hidden) notices.push(`${model.limits.internal} browser-internal ${model.limits.internal === 1 ? 'source is' : 'sources are'} hidden.`);
     // The answer to what was just typed comes before what the list always leaves out.
@@ -408,14 +382,9 @@ function createSourceTree(options) {
       nav.notice = document.createElement('div'); nav.notice.className = 'source-tree-empty'; nav.notice.setAttribute('role', 'status');
     }
     const toggleFocused = Boolean(toggle) && document.activeElement === toggle;
-    // Rebuilt only when it says something else, so its buttons keep focus.
-    const said = JSON.stringify(notices);
-    if (nav.noticeText !== said) {
-      nav.noticeText = said;
-      const focused = nav.notice.contains(document.activeElement) ? document.activeElement.dataset.artifactId : null;
-      nav.notice.replaceChildren(...notices.flatMap((notice, index) => [...(index ? [' '] : []), ...(typeof notice === 'string' ? [notice] : unlistedNotice(notice))]));
-      if (focused) [...nav.notice.querySelectorAll('.source-tree-unlisted')].find(button => button.dataset.artifactId === focused)?.focus({preventScroll: true});
-    }
+    // Written only when it says something else, so a refresh announces nothing.
+    const said = notices.join(' ');
+    if (nav.noticeText !== said) nav.notice.textContent = nav.noticeText = said;
     // Above listed rows it is a disclosure, not the empty state, so it takes no empty-state padding.
     nav.notice.className = nav.list.length ? 'source-tree-empty source-tree-disclosure' : 'source-tree-empty';
     if (toggle) nav.notice.append(toggle);
@@ -454,7 +423,7 @@ function createSourceTree(options) {
     row.setAttribute('aria-level', String(node.depth + 1));
     row.setAttribute('aria-posinset', String(node.position)); row.setAttribute('aria-setsize', String(node.size));
     row.tabIndex = scope().focus === node.key ? 0 : -1;
-    const label = node.label.length > SOURCE_TREE_LIMITS.label ? `${node.label.slice(0, SOURCE_TREE_LIMITS.label - 1)}…` : node.label;
+    const label = sourceTreeCut(node.label, SOURCE_TREE_LIMITS.label);
     if (raw.textContent !== label) raw.textContent = label;
     if (suffix.textContent !== (node.suffix ?? '')) suffix.textContent = node.suffix ?? '';
     suffix.hidden = !node.suffix;
@@ -473,7 +442,8 @@ function createSourceTree(options) {
     const count = nav.counts?.get(node.key) ?? node.count;
     const id = file ? String(node.source.artifact_id) : '';
     detail.textContent = file ? label.endsWith(id) ? '' : id : String(count);
-    const where = file ? `${node.source.url || '(anonymous)'} · artifact ${id}` : node.title ?? label;
+    const url = file ? node.source.url || '(anonymous)' : node.title ?? label, shown = sourceTreeCut(url, SOURCE_TREE_LIMITS.title);
+    const where = `${shown}${shown === url ? '' : ` (${url.length.toLocaleString()} characters)`}${file ? ` · artifact ${id}` : ''}`;
     row.title = name ? `${name} (researcher name) · ${where}` : where;
     const described = file ? `${kind?.[1] ?? node.source.kind}, artifact ${id}` : `${count} ${count === 1 ? 'file' : 'files'}`;
     row.setAttribute('aria-label', `${name ? `${name} (researcher name), ` : ''}${label}${node.suffix ? ` ${node.suffix}` : ''}, ${described}`);

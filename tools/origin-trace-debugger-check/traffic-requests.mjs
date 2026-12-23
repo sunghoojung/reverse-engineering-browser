@@ -69,6 +69,12 @@ assert.match(details.textContent, /host only; path and query not captured/);
     "", {status: "ready", complete: true, url: "https://api.hcaptcha.test", text: "/checksiteconfig?v=1&full"});
   assert.match(bodyDetails.textContent, /https:\/\/api\.hcaptcha\.test\/checksiteconfig\?v=1&full/);
   assert.doesNotMatch(bodyDetails.textContent, /Request URL truncated/);
+  // The net error names are the list of the Chromium version the browser is
+  // built from: a new pin needs that version's net/base/net_error_list.h.
+  const pinned = (await readFile(join(root, "browser/config/chromium.rev"), "utf8")).trim();
+  const listed = /net_error_list\.h of\n\/\/ Chromium ([0-9.]+),/.exec(await readFile(join(root, "apps/research-ui/traffic_view.js"), "utf8"))?.[1];
+  assert.equal(listed, pinned, "traffic_view.js names the Chromium version its net errors come from: take the pinned version's list");
+  assert.equal(trafficUI.trafficNetError(-10004), "ens offchain lookup not selected · net::ERR_ENS_OFFCHAIN_LOOKUP_NOT_SELECTED (-10004)");
   // Why a request failed is in words with its net error, not a bare code, and
   // a stored native row does not call itself live.
   for (const [errorCode, reason] of [
@@ -83,13 +89,14 @@ assert.match(details.textContent, /host only; path and query not captured/);
     trafficUI.renderTrafficRows(row, [failed], {newIds: new Set(), onSelect() {}, onKey() {}});
     assert.equal(row.children[0].children[1].title, reason);
   }
-  // A cancelled request ends with zero lengths; its retained body says what arrived.
+  // A request stopped after its response began has no transferred length, and as its resource what arrived.
   for (const [extra, size, title] of [
-    [{responseBodyIndex: {captured_length: "899"}}, /^\D899 B$/, "Transferred: not recorded, because the request ended early.\nResource: 899 bytes arrived before it did."],
-    [{responseBody: {capturedLength: "899"}}, /^\D899 B$/, /899 bytes arrived/], [{}, /^0 B0 B$/, /Transferred: 0 bytes\./],
-    [{responseBodyIndex: {captured_length: "899"}, failed: false}, /^0 B0 B$/, /Transferred: 0 bytes\./]]) {
+    [{resourceSize: 899}, /^\D899 B$/, "Transferred: not recorded, because the request ended early.\nResource: 899 bytes arrived before it did."],
+    [{failed: false, interrupted: true, resourceSize: 1}, /^\D1 B$/, /1 byte arrived/], [{}, /^\D$/, /ended early\.\nResource: not recorded\./],
+    [{transferSize: 0, resourceSize: 0}, /^0 B0 B$/, /Transferred: 0 bytes\./],
+    [{failed: false}, /^\D$/, /Transferred: no completion record\./]]) {
     const row = new TrafficFixtureNode();
-    trafficUI.renderTrafficRows(row, [live(null, {status: "failed", failed: true, errorCode: -3, transferSize: 0, resourceSize: 0, ...extra})],
+    trafficUI.renderTrafficRows(row, [live(null, {status: "failed", failed: true, errorCode: -3, transferSize: null, resourceSize: null, ...extra})],
       {newIds: new Set(), onSelect() {}, onKey() {}});
     const cell = row.querySelector(".request-size");
     assert.match(cell.textContent, size);
@@ -378,7 +385,7 @@ const summaryInspector = runInNewContext(
     renderTrafficDetails: (_container, request) => {renderedSummaryRequest = request;}, renderTrafficPayload() {},
     renderTrafficHeaders: (container, request) => {assert.equal(container, summaryNodes.get("#headers-inspector")); renderedHeadersRequest = request;},
     renderTrafficCookies: (container, request, _rerender, context) => {assert.equal(container, summaryNodes.get("#cookies-inspector")); renderedCookiesRequest = [request, context];},
-    selectRequest: () => {}, openResolvedFrame: () => {},
+    openTrafficRow: () => {}, openResolvedFrame: () => {},
     // Body loading is outside this slice; its states are checked with traffic_view.js and check-traffic-payload-ui.mjs.
     requestBodyView: () => null, requestTargetView: () => null, requestContentViewKey: () => '', requestFullUrl: () => null,
   });

@@ -131,7 +131,7 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
     renderRequestScopes = (...args) => { stats.scopes++; return scopes(...args); };
   `;
   const added = ['selectTrafficRow', 'loadTrafficRequest', 'rebuildTrafficRequests', 'renderIndexedRequests', 'trafficIndexActive', 'createTrafficIndex',
-    'trafficIndexChanged', 'trafficIndexUnchecked', 'trafficIndexRequest', 'revealTrafficRow', 'openBackendMapRow'];
+    'trafficIndexChanged', 'trafficIndexUnchecked', 'trafficIndexRequest', 'revealTrafficRow', 'openTrafficRow'];
   // rebuildTrafficRequests is followed by requestDomain in traffic_list.js and
   // by renderShellStatus in a baseline app.js from before the split.
   const rebuild = appSource.includes('      function rebuildTrafficRequests(') ? partToNearest(appSource, '      function rebuildTrafficRequests(', '      function requestDomain(', '      function renderShellStatus(') : '';
@@ -246,13 +246,13 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
   // A citation takes the keyboard along, so the arrows go on from its row.
   t.context.showScreen = () => {};
   const cited = [...t.state.trafficSearchMatches.keys()][500];
-  await t.api.openBackendMapRow(cited);
+  await t.api.openTrafficRow(cited);
   assert.equal(t.state.selectedRequestId, cited);
   assert(inView(mountedRow(cited)), 'the cited row is in view');
   assert.equal(t.document.activeElement, mountedRow(cited), 'and has the keyboard');
   // A row the filter hides has no place in the list, and the status line says so.
   list.scrollTop = 0; t.api.renderRequests();
-  await t.api.openBackendMapRow(t.state.requests[0].id);
+  await t.api.openTrafficRow(t.state.requests[0].id);
   assert.equal(list.scrollTop, 0);
   assert.match(t.nodes.get('#request-window-status').textContent, /Selection outside filter/);
   assert.equal(t.state.trafficRevealId, null, 'and is not looked for again');
@@ -369,7 +369,7 @@ const eventsOf = (id, records) => Array.from({length: records}, (_, sequence) =>
   t.context.showScreen = () => {};
   const list = t.elements.requestRows, id = 'request-90';
   assert(!t.rows().some(row => row.dataset.requestId === id));
-  const opening = t.api.openBackendMapRow(id);
+  const opening = t.api.openTrafficRow(id);
   await quiet();
   assert.equal(t.pending.length, 1, 'one read of the store');
   t.pending[0].gate.resolve(t.answer({events: eventsOf('90', 2), query: {limited: false, budget_exhausted: false, next_after: '9'}}));

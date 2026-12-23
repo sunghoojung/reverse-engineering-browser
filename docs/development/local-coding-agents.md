@@ -15,8 +15,10 @@ read-only|ask|auto|full` sets the same four levels the in-app agent uses
 ([permission levels](#permission-levels)). The server calls only
 the selected loopback root. It does not inline binary artifact bodies. An
 unknown tool, or one this connection does not list, is rejected before any HTTP
-call; the refusal names the flag that lists it. JSON larger than the inline
-limit returns a structural summary without content or long strings. See
+call; the refusal names the flag that lists it. A list returns as many rows as
+one result holds and names the next page in `mcp_page.next`; any other large
+answer is cut to its start and read on with `part`
+([pages and parts](../../protocol/http-api.md#pages-and-parts-of-a-large-answer)). See
 [AGENTS.md](../../AGENTS.md) and the [HTTP API guide](../../protocol/http-api.md).
 For the calls behind common questions, such as whether a capture worked, which
 Wasm modules a session stored, the samples of one frame, or waiting for new

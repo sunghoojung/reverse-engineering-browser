@@ -351,7 +351,7 @@ function trafficCookieHops(request) {
 // the requests that sent it. Loaded lists read on demand, at most
 // TRAFFIC_COOKIE_PROVENANCE_LISTS distinct ones, until get_cookie_provenance answers
 // with every list and call of the session; absence names what was read.
-function trafficCookieProvenance(name, {requests = [], events = [], selectRequest, openFrame, sessionId: selectedSession = null, storeRevision = null} = {}, rerender) {
+function trafficCookieProvenance(name, {requests = [], events = [], openRequest, openFrame, sessionId: selectedSession = null, storeRevision = null} = {}, rerender) {
   const section = trafficNode('section', 'traffic-cookie-provenance');
   section.setAttribute('aria-label', `Provenance of ${name}`);
   const heading = trafficNode('div', 'traffic-cookie-provenance-head');
@@ -395,10 +395,10 @@ function trafficCookieProvenance(name, {requests = [], events = [], selectReques
   }
   const entry = (text, request) => {
     const item = trafficNode('li', '', text);
-    if (request && selectRequest) {
+    if (request && openRequest) {
       const open = trafficNode('button', 'traffic-cookie-request', 'Show request');
       open.type = 'button';
-      open.addEventListener('click', () => selectRequest(request.id));
+      open.addEventListener('click', () => openRequest(request.id));
       item.append(' ', open);
     }
     return item;

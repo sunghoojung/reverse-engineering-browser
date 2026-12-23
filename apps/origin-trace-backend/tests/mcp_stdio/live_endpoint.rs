@@ -477,7 +477,7 @@ async fn instance_precondition_rejects_duplicate_headers_before_body_dispatch() 
 fn live_backend_publishes_the_canonical_alias_without_idle_takeover() {
     let root = tempfile::tempdir().unwrap();
     let canonical = root.path().join("canonical.endpoint");
-    let live = Server::start_config(0, Some(&canonical), None);
+    let live = Server::start_config(0, Some(&canonical), &[]);
     assert_eq!(
         std::fs::read_to_string(&canonical).unwrap().trim(),
         live.url

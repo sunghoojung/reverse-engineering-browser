@@ -296,6 +296,7 @@ async function checkPaletteProviders(root) {
     integerText: (value, field) => String(value[field]),
     showScreen: name => { calls.push(['showScreen', name]); screen = name; },
     selectRequest: id => { calls.push(['selectRequest', id]); context.state.selectedRequestId = id; },
+    revealTrafficRow: id => calls.push(['reveal', id]),
     selectArtifact: id => calls.push(['selectArtifact', id]),
     requestAnimationFrame: callback => calls.push(['frame', callback]),
     capturedSources: () => [{artifact_id: '300', session_id: '1', sha256: 'a'.repeat(64), byte_size: 396, kind: 'javascript', url: 'https://checkout.acme.test/assets/cart.js', mime_type: 'text/javascript'},
@@ -346,11 +347,12 @@ async function checkPaletteProviders(root) {
   assert.deepEqual(plain(calls), [['openInvestigation', {kind: 'request', identity: {type: 'captured-request', session: '11', process: '17', sequence: '9', request: '91'}}]]);
   const frame = () => { const index = calls.findIndex(call => call[0] === 'frame'); assert(index >= 0, 'Focus waits for the next frame'); calls.splice(index, 1)[0][1](); };
   calls.length = 0; rows[1].run(); frame();
-  assert.deepEqual(plain(calls), [['showScreen', 'traffic'], ['selectRequest', 'demo-1'], ['focus', 'request-filter']], 'A row outside the window leaves focus on the filter, as Traffic does');
+  assert.deepEqual(plain(calls), [['showScreen', 'traffic'], ['selectRequest', 'demo-1'], ['reveal', 'demo-1'], ['focus', 'request-filter']],
+    'The list scrolls to the row; one the filter hides leaves focus on the filter, as Traffic does');
   requestRows.push({dataset: {requestId: 'demo-1'}, focus() { calls.push(['row focus', 'demo-1']); }});
   screen = 'traffic'; controls['#console-experiment-traffic'].hidden = false;
   calls.length = 0; rows[1].run(); frame();
-  assert.deepEqual(plain(calls), [['record'], ['showScreen', 'traffic'], ['click', 'console-traffic-back'], ['selectRequest', 'demo-1'], ['row focus', 'demo-1']],
+  assert.deepEqual(plain(calls), [['record'], ['showScreen', 'traffic'], ['click', 'console-traffic-back'], ['selectRequest', 'demo-1'], ['reveal', 'demo-1'], ['row focus', 'demo-1']],
     'Within Traffic the previous selection becomes a Back stop; a Console activity view gives way through its own Back button; the row takes focus');
   screen = 'vm';
   context.state.requests = [live, demo, {...demo}];

@@ -496,6 +496,7 @@ export async function checkNamesApp(root) {
     function sourceDisplayName() {return 'loader.js';}
     function capturedSources() {return state.artifacts;}
     function selectRequest(id) {record('selectRequest', id); state.selectedRequestId = id;}
+    const revealTrafficRow = id => record('revealTrafficRow', id);
     function focusRequestRow(id) {record('focusRequestRow', id);}
     function showScreen(name) {record('showScreen', name);}
     function openInvestigation(target) {record('openInvestigation', target); return true;}
@@ -550,7 +551,7 @@ ${app.slice(mountAt, mountEnd)}
   const run = query => {const results = provider.search(query); assert.equal(results.length, 1, query); calls.splice(0); results[0].run(); return copy(calls.splice(0));};
   assert.deepEqual(run('session token'), [['openInvestigation', {kind: 'request', identity: {type: 'captured-request', session: '1', process: '10', sequence: '9', request: '90'},
     relation: 'Opened by its researcher name. The name is your interpretation; the evidence is the exact retained record.'}]]);
-  assert.deepEqual(run('demo mint'), [['showScreen', 'traffic'], ['selectRequest', 'demo-row'], ['focusRequestRow', 'demo-row']]);
+  assert.deepEqual(run('demo mint'), [['showScreen', 'traffic'], ['selectRequest', 'demo-row'], ['revealTrafficRow', 'demo-row'], ['focusRequestRow', 'demo-row']]);
   assert.deepEqual(run('obfuscated')[0].slice(0, 2), ['openInvestigation', {kind: 'artifact', identity: {type: 'captured-artifact', session: '1', artifact: '302', sha256: sha('a'), bytes: 488},
     relation: 'Opened by its researcher name. The name is your interpretation; the evidence is the exact retained record.'}]);
   const symbol = document.createElement('button'); symbol.dataset.vmSymbolKey = '0::213'; symbol.click = () => calls.push(['symbol-click', '0::213']);

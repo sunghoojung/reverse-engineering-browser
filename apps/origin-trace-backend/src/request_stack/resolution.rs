@@ -477,9 +477,16 @@ pub struct InitiatorFrames(pub(super) HashMap<String, Value>);
 
 impl InitiatorFrames {
     const KEPT: usize = 4096;
-    /// How long one answer reads sources for its rows. It holds the request
-    /// index meanwhile, and a page can name hundreds of scripts.
+    /// How long one answer reads sources for its rows. A page can name hundreds
+    /// of scripts, and the next answer waits for this one.
     const BUDGET: Duration = Duration::from_secs(1);
+
+    /// Whether any row of `document` has a frame to resolve.
+    pub fn wanted(document: &Value) -> bool {
+        document["requests"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| !row["initiator_frame"].is_null()))
+    }
 
     /// False when rows were left for a later answer. Each of them says so.
     pub fn resolve(&mut self, document: &mut Value, artifacts_root: &Path) -> bool {

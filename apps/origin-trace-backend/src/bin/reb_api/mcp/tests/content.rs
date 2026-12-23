@@ -206,12 +206,11 @@ fn image_results_are_checked_before_they_become_image_blocks() {
     assert!(super::image_policy(&spec, "get_artifact_content").is_none());
     let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
     let result = |media_type: &str, data: String| {
-        serde_json::to_vec(&json!({"ok": true, "action": "screenshot", "url": "https://demo.example/",
-            "image": {"media_type": media_type, "width": 2, "height": 1, "bytes": 4, "base64": data}}))
-        .unwrap()
+        json!({"ok": true, "action": "screenshot", "url": "https://demo.example/",
+            "image": {"media_type": media_type, "width": 2, "height": 1, "bytes": 4, "base64": data}})
     };
     let jpeg = encode(&[0xff, 0xd8, 0xff, 0xe0, 1, 2]);
-    let projected = super::project_image(&result("image/jpeg", jpeg.clone()), &policy, 131_072);
+    let projected = super::project_image(result("image/jpeg", jpeg.clone()), &policy, 131_072);
     assert_eq!(projected["isError"], false);
     assert_eq!(
         projected["content"][0],
@@ -226,7 +225,7 @@ fn image_results_are_checked_before_they_become_image_blocks() {
     );
     let png = encode(b"\x89PNG\r\n\x1a\n....");
     assert_eq!(
-        super::project_image(&result("image/png", png), &policy, 131_072)["isError"],
+        super::project_image(result("image/png", png), &policy, 131_072)["isError"],
         false
     );
     let oversized = encode(&[0xff; 1024 * 1024 + 1]);
@@ -236,10 +235,10 @@ fn image_results_are_checked_before_they_become_image_blocks() {
         result("image/jpeg", "not base64!".into()),
         result("image/jpeg", String::new()),
         result("image/jpeg", oversized),
-        b"not json".to_vec(),
-        serde_json::to_vec(&json!({"ok": true})).unwrap(),
+        json!("not an object"),
+        json!({"ok": true}),
     ] {
-        let projected = super::project_image(&refused, &policy, 131_072);
+        let projected = super::project_image(refused, &policy, 131_072);
         assert_eq!(projected["isError"], true, "{projected}");
         assert_eq!(projected["content"].as_array().unwrap().len(), 1);
         assert_eq!(projected["content"][0]["type"], "text");

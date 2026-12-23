@@ -593,7 +593,7 @@ fn rows_follow_the_traffic_model() {
             &redirected["status"],
             &redirected["time"]
         ),
-        (&json!("wasm"), &json!(200), &json!("pending"))
+        (&json!("doc"), &json!(200), &json!("pending"))
     );
     assert_eq!(rows[2]["status"], "failed");
     assert_eq!(rows[3]["status"], "incomplete");

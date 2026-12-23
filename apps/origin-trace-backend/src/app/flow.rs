@@ -172,7 +172,7 @@ impl App {
         // or publishes one.
         let handler = match query.vm_target() {
             Some((artifact, sha256, byte_offset, byte_size)) => {
-                let cache = self.analysis.lock().await;
+                let cache = self.vm_documents.last();
                 Some(match cache.as_ref().map(|c| c.opcode_workspace.as_ref()) {
                     Some(Ok(document)) => crate::xrefs::vm_handler_input(
                         document,

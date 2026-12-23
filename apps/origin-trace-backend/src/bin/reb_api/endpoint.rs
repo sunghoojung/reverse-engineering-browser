@@ -194,6 +194,12 @@ pub(super) async fn probe_mcp_health(
         .await
     {
         Ok(response) => response,
+        Err(error) if error.is_timeout() => {
+            return Err(format!(
+                "Selected loopback API {base} did not answer /api/health within {timeout} s, reb-api's own --timeout. It is stuck or the machine is very busy: health waits for no other call. Pass a larger --timeout SECONDS (at most 3600), or restart that session. No tool request was sent."
+            )
+            .into());
+        }
         Err(error) => {
             return Err(format!(
                 "Selected loopback API {base} did not respond at /api/health ({error}). Reconnect after starting the intended session. No tool request was sent."

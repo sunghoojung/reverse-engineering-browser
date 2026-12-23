@@ -78,7 +78,7 @@ fn observation_sites_resolve_when_the_stack_holds_no_script() {
         "byte_size":source.len(),"sha256":sha,"sensitive":false,
         "content_path":format!("blobs/{sha}.bin")});
     std::fs::write(artifacts.join("manifest.jsonl"), format!("{entry}\n")).unwrap();
-    let index = Mutex::new(RequestIndex::new(&store));
+    let index = SharedIndex::new(&store);
     caught_up(&index);
     let events = event_indexes(&store);
     let read = |sequence| {
@@ -276,7 +276,7 @@ fn an_observation_behind_more_than_a_scan_budget_is_found_by_identity() {
     let artifacts = root.path().join("artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
     std::fs::write(artifacts.join("manifest.jsonl"), "").unwrap();
-    let index = Mutex::new(RequestIndex::new(&store));
+    let index = SharedIndex::new(&store);
     caught_up(&index);
     let events = event_indexes(&store);
     let read = |sequence| {
@@ -335,7 +335,7 @@ fn pending_sites_are_read_again_only_after_the_manifest_or_index_moves() {
             ),
         );
     }
-    let index = Mutex::new(RequestIndex::new(&store));
+    let index = SharedIndex::new(&store);
     caught_up(&index);
     let sites = std::sync::Mutex::new(ObservationSites::default());
     let read = || {
@@ -430,7 +430,7 @@ fn an_identity_missing_from_a_long_index_costs_no_store_scan() {
     events.push(listener_record(20_000, 7, 100));
     write_store(&store, &events);
     std::fs::create_dir_all(&artifacts).unwrap();
-    let index = Mutex::new(RequestIndex::new(&store));
+    let index = SharedIndex::new(&store);
     caught_up(&index);
     let sites = std::sync::Mutex::new(ObservationSites::default());
     let read = || {

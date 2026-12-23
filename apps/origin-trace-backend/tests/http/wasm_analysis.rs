@@ -430,7 +430,56 @@ async fn wasm_pseudocode_route_lifts_one_function_in_windows_and_refuses_bad_inp
     assert_eq!(page["window"]["lines"], 2);
     assert_eq!(page["window"]["next_line_offset"], 3);
     assert_eq!(page["lines"][0], lift["lines"][1]);
+    // The text view is the same listing without what describes its lines.
+    let read = async |query: String| -> Value {
+        let response = server
+            .get(&format!("/api/wasm/pseudocode?artifact_id=1&{query}"))
+            .await;
+        let route = "/api/wasm/pseudocode";
+        serde_json::from_slice(&assert_contract_response(response, "get", route, 200).await)
+            .unwrap()
+    };
+    let plain = read("function=1&view=text".into()).await;
+    assert_eq!(plain["schema"], "wasm-pseudocode-text-v1");
+    for field in ["text", "line_count", "status", "name", "window", "sha256"] {
+        assert_eq!(plain[field], lift[field], "{field}");
+    }
+    assert!(plain.get("lines").is_none() && plain.get("callees").is_none());
+    // Every byte a line covers finds that line of that function.
+    let mut found = 0;
+    for (line, row) in lift["lines"].as_array().unwrap().iter().enumerate() {
+        for range in row[3].as_array().unwrap() {
+            let (start, end) = (range[0].as_u64().unwrap(), range[1].as_u64().unwrap());
+            for byte in [start, end - 1] {
+                let at = read(format!("byte_offset={byte}&line_limit=1&view=text")).await;
+                assert_eq!(at["function_index"], 1);
+                assert_eq!(at["window"]["byte_line"], line, "byte {byte}");
+                assert_eq!(at["window"]["line_offset"], line);
+                let text = at["text"].as_str().unwrap().trim_end_matches('\n');
+                assert_eq!(
+                    text,
+                    lift["text"].as_str().unwrap().lines().nth(line).unwrap()
+                );
+                found += 1;
+            }
+        }
+    }
+    assert!(found >= 6, "{found}");
     for (path, expected) in [
+        ("/api/wasm/pseudocode?artifact_id=1&byte_offset=0", 404),
+        ("/api/wasm/pseudocode?artifact_id=1&byte_offset=99999", 404),
+        (
+            "/api/wasm/pseudocode?artifact_id=1&function=1&byte_offset=60",
+            400,
+        ),
+        (
+            "/api/wasm/pseudocode?artifact_id=1&byte_offset=60&line_offset=1",
+            400,
+        ),
+        (
+            "/api/wasm/pseudocode?artifact_id=1&function=1&view=all",
+            400,
+        ),
         ("/api/wasm/pseudocode?artifact_id=1", 400),
         ("/api/wasm/pseudocode?artifact_id=1&function=abc", 400),
         ("/api/wasm/pseudocode?artifact_id=1&function=1&extra=1", 400),

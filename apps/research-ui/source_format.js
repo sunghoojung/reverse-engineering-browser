@@ -142,13 +142,16 @@ function createSourceFormatClient({request = (...args) => fetch(...args), onChan
         Object.assign(entry, {status: 'unavailable', notice: SOURCE_FORMAT_REASONS[payload.reason] ?? 'the Oxc layout is unavailable'});
         return;
       }
-      const lines = payload.line_count, anchors = payload.anchors?.source_utf16;
+      const lines = payload.line_count;
+      let anchors = payload.anchors?.source_utf16;
       if (!Number.isSafeInteger(lines) || lines < 1 || payload.anchors?.lines !== stride || !Array.isArray(anchors) ||
           anchors.length !== Math.ceil(lines / stride) || anchors.some((at, rank) => !Number.isSafeInteger(at) || at > original.length || (rank && at < anchors[rank - 1])) ||
           (entry.lineCount !== undefined && (entry.lineCount !== lines || entry.anchors.join() !== anchors.join())) ||
           payload.window?.start_line !== block * stride + 1 || payload.window.line_count !== Math.min(stride, lines - block * stride)) {
         throw new Error('Formatter window does not match its layout');
       }
+      // Every page of one layout holds the same anchors, so it is known by them.
+      anchors = entry.anchors ?? anchors;
       Object.assign(entry, {lineCount: lines, anchors});
       const base = anchors[block], input = original.slice(base, anchors[block + 1] ?? original.length);
       const checked = await layouts.run({op: 'map', original: input, formatted: payload.text});

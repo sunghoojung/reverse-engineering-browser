@@ -1671,9 +1671,9 @@ void NativeRequestStackWalk::DescribeScript(const NativeStackScriptSource& scrip
   // session's failure counts.
   if ((payload.flags & kNativeScriptIdentitySourceBacklog) != 0 &&
       state.source_backlog_generation != generation_ &&
-      sink.RecordRuntimeBufferEvent(NativeProbeType::kArtifactCaptureFailed, frame_id_,
-                                    "stack_script_source_backlog", generation_,
-                                    NativeProbeCategory::kArtifact) != 0) {
+      sink.RecordReasonOnce(NativeProbeType::kArtifactCaptureFailed, frame_id_,
+                            "stack_script_source_backlog", generation_,
+                            NativeProbeCategory::kArtifact) != NativeProbeSink::RecordFate::kLost) {
     state.source_backlog_generation = generation_;
   }
   if (!queue) {

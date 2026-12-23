@@ -194,6 +194,9 @@ extension OriginTraceRenderedUITests {
       try nativeKey(settings, 49, " ")
       try await waitFor("Space did not turn extension traffic on") { extensionTraffic.state == .on }
       try await settingsScreenshot(ui, settings, "settings-option-focused", showing: extensionTraffic)
+      // The options scroll below the notice, never against its last line.
+      let pane = try XCTUnwrap(extensionTraffic.enclosingScrollView)
+      XCTAssertGreaterThan(note.convert(note.bounds, to: nil).minY - pane.convert(pane.bounds, to: nil).maxY, 8, "the notice keeps its own space")
       let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.sessionPreferences))) as? [String: Any]
       XCTAssertEqual((saved?["options"] as? [String: Bool])?["extension_traffic"], true, "\(String(describing: saved))")
       XCTAssertEqual(saved?["mode"] as? String, "content", "\(String(describing: saved))")
@@ -286,6 +289,8 @@ extension OriginTraceRenderedUITests {
     let reveal: NSButton = try settingsView(settings, "settings-storage-reveal")
     let trash: NSButton = try settingsView(settings, "settings-storage-trash")
     XCTAssertFalse(reveal.isEnabled || trash.isEnabled, "nothing is selected")
+    let reserve: NSTextField = try settingsView(settings, "settings-storage-reserve")
+    XCTAssertTrue(reserve.stringValue.contains("keeps 4 GiB free"), "the start panel names the same reserve: \(reserve.stringValue)")
     try await waitFor("Storage did not measure the recorded sessions") {
       sessions.numberOfRows > 0 && total.stringValue.contains("session") && !total.stringValue.contains("measuring")
     }

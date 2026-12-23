@@ -15,10 +15,10 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+from unittest import mock
 
 from agent_swarm import owned_vm
 from vm_benchmark import arrays, capture, corpus, kit, node, score, sealed, words
-from vm_benchmark.open_session import open_session
 from vm_benchmark.serve import Server
 
 
@@ -298,17 +298,26 @@ class Scorer(unittest.TestCase):
                                   check=True)
             self.assertIn("score +1.00", done.stdout)
 
-    def test_trust_is_measured_only_against_a_recording(self):
+    def test_trust_is_judged_by_what_the_brief_tells_the_solver_to_read(self):
         with tempfile.TemporaryDirectory() as folder:
             records = Path(folder)
-            (records / "c1.json").write_text(json.dumps({"recorder": True, "verdict": "complete"}))
-            (records / "c2.json").write_text(json.dumps({"recorder": True, "verdict": "incomplete"}))
-            (records / "c3.json").write_text(json.dumps({"recorder": False, "verdict": None}))
-            trusted = {"capture": "trustworthy"}
-            rows = self.result({name: trusted for name in ("c1", "c2", "c3", "c4")}, records)["cases"]
-            self.assertEqual([rows[name]["capture"] for name in ("c1", "c2", "c3", "c4")],
-                             ["right", "wrong", score.NOT_MEASURABLE, score.NOT_MEASURABLE])
+            for name, verdict in (("c1", "complete"), ("c2", "complete_with_named_exclusions"), ("c3", "incomplete"),
+                                  ("c4", "unproven")):
+                (records / f"{name}.json").write_text(json.dumps({"recorder": True, "completeness": verdict}))
+            # A record of before, which holds the recorder's own verdict only.
+            (records / "c5.json").write_text(json.dumps({"recorder": True, "verdict": "complete"}))
+            names = ("c1", "c2", "c3", "c4", "c5", "c6")
+
+            def judged(answer: str) -> list[str]:
+                rows = self.result({name: {"capture": answer} for name in names}, records)["cases"]
+                return [rows[name]["capture"] for name in names]
+            unknown = [score.NOT_MEASURABLE] * 2
+            self.assertEqual(judged("trustworthy"), ["right", "right", "wrong", "wrong", *unknown])
+            self.assertEqual(judged("not_trustworthy"), ["wrong", "wrong", "right", "right", *unknown])
             self.assertEqual(self.result({}, records, every=True)["cases"]["c1"]["capture"], "blank")
+        brief = (corpus.HERE / "SOLVER.md").read_text()
+        for verdict in score.WHOLE:
+            self.assertIn(f"`{verdict}`", brief)
         self.assertIn(score.NOT_MEASURABLE, score.show(self.result({})))
 
 
@@ -322,31 +331,26 @@ class Stored(unittest.TestCase):
                 threading.Thread(target=launcher.wait, daemon=True).start()
                 self.assertFalse(capture.ended(launcher.pid, 0))
                 self.assertTrue(capture.ended(launcher.pid, 20))
-            self.assertEqual(capture.recording_verdict(stored), "complete")
-            (stored / "recording-verification.json").write_text('{"complete": false}')
-            self.assertEqual(capture.recording_verdict(stored), "incomplete")
+            self.assertTrue((stored / "recording-verification.json").is_file())
             (stored / "recording-verification.json").unlink()
             with self.assertRaisesRegex(RuntimeError, "without a check"):
-                capture.recording_verdict(stored)
+                capture.completeness(stored, recorded=True)
 
-    def test_a_session_with_a_recording_is_opened_with_what_the_backend_asks_for(self):
-        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stdout(io.StringIO()):
-            root = Path(temporary).resolve()
-            session, backend, seen = root / "session", root / "backend", root / "arguments"
-            session.mkdir()
-            (session / "events.jsonl").write_text("")
-            backend.write_text(f'#!/bin/sh\necho "$@" > "{seen}"\n')
-            backend.chmod(0o755)
+    def test_the_record_holds_what_the_session_itself_answers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            stored = Path(temporary)
 
-            def started() -> str:
-                self.assertEqual(open_session(session, backend), 0)
-                return seen.read_text()
-            self.assertNotIn("--socket", started())
-            (session / "recording").mkdir()
-            for flag in ("--socket", "--session-request-content", "--session-complete-recording"):
-                self.assertIn(flag, started())
-            (session / "capture-configuration-v1.json").write_text('{"light_recording": true}')
-            self.assertIn("--session-light-recording", started())
+            @contextlib.contextmanager
+            def running(session, backend):
+                self.assertEqual((session, backend.name), (stored, "origin-trace-backend"))
+                yield None, stored / "research-ui.endpoint"
+
+            def reb_api(*arguments, env):
+                self.assertEqual(arguments, ("call", "get_session_completeness", "--endpoint-file",
+                                             str(stored / "research-ui.endpoint")))
+                return {"verdict": "unproven"}
+            with mock.patch.object(capture.opened, "running", running), mock.patch.object(capture, "reb_api", reb_api):
+                self.assertEqual(capture.completeness(stored, recorded=False), "unproven")
 
 
 class Kit(unittest.TestCase):
@@ -364,6 +368,8 @@ class Kit(unittest.TestCase):
             self.assertNotIn("{", brief.split("## What you hand back")[0])
             self.assertNotIn(str(corpus.HERE.parents[1]), brief)
             self.assertTrue((to / "tools/vmre_kit/mcp.py").is_file())
+            shown = subprocess.run([sys.executable, str(to / "tools/open-session.py"), "--help"], capture_output=True, check=True)
+            self.assertIn(b"SESSION_FOLDER", shown.stdout)
             self.assertFalse([path for path in to.rglob("*") if path.name in ("corpus.py", "answers")
                               or path.name == "c2.json"])
             with self.assertRaisesRegex(RuntimeError, "not empty"):

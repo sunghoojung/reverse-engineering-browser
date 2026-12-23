@@ -76,7 +76,8 @@ function sourceTreeFileIcon(source) {
 }
 
 // helpers: isSource, identity, reference, name (plain file label).
-function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null, catalogLimit = 0, hideInternal = false} = {}) {
+// `frameTabs` maps a frame ID to the browser tab its requests came from.
+function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null, catalogLimit = 0, hideInternal = false, frameTabs = null} = {}) {
   const nodes = new Map(), files = new Map(), byArtifact = new Map(), frames = new Map();
   const keyOf = (...parts) => JSON.stringify([collection, ...parts]);
   const rootKey = keyOf('root');
@@ -107,11 +108,11 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
     }
     const frameId = ['frame', String(source.session_id), String(source.frame_id)];
     if (frameId[2] !== '0') {
-      const frame = frames.get(frameId.join(':')) ?? {first: index, documents: new Set(), documentOrigin: null, firstOrigin: null};
+      const frame = frames.get(frameId.join(':')) ?? {first: index, documents: new Set(), document: null, firstOrigin: null};
       frames.set(frameId.join(':'), frame);
       if (url.identity[0] === 'url') frame.firstOrigin ??= url.origin;
       if (sourceTreeDocumentArtifact(source) && url.identity[0] === 'url') {
-        frame.documentOrigin ??= url.origin;
+        frame.document ??= {url: source.url, ...url};
         if (frame.documents.size < SOURCE_TREE_LIMITS.frameDocuments) frame.documents.add(source.url);
       }
     }
@@ -139,37 +140,49 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
       ancestors.push(parent);
     });
     const node = {key, identity, kind: 'file', icon: sourceTreeFileIcon(source), label: helpers.name(source), source,
-      search: url.search, parent: parent.key, children: null};
+      search: url.search, tab: frameTabs?.get(frameId[2]) ?? null, parent: parent.key, children: null};
     nodes.set(key, node); files.set(key, node); parent.children.push(key);
     if (!byArtifact.has(source.artifact_id)) byArtifact.set(source.artifact_id, []);
     byArtifact.get(source.artifact_id).push(node);
     for (const ancestor of ancestors) ancestor.count++;
   }
-  sourceTreeFrames(nodes, root, frames, consoleDocuments);
+  sourceTreeFrames(nodes, root, frames, consoleDocuments, frameTabs);
   sourceTreeCompact(nodes, root);
   sourceTreeArrange(nodes, root);
   return {collection, rootKey, nodes, files, byArtifact, limits};
 }
 
-// A frame is named by its Console document URL, else the origin of its first document artifact.
-// With neither, the origin of its first source is marked as such, because it may not be the frame's own.
-function sourceTreeFrames(nodes, root, frames, consoleDocuments) {
-  const shortUrl = value => {
-    try { const url = new URL(value); return sourceTreeOriginLabel(`${sourceTreeUrl(value).origin}${url.origin === 'null' ? '' : url.pathname}`); } catch { return value; }
-  };
+// A frame is named by its page: the Console's document URL, else its first retained document, since a later
+// one may be HTML a script fetched. As Traffic names its tabs, frames of one host are named by what follows it.
+// With no document, the origin of its first source is marked as such, because it may not be the frame's own.
+function sourceTreeFrames(nodes, root, frames, consoleDocuments, frameTabs) {
+  const pages = [], hosts = new Map(), names = new Map();
   let earliest = null;
   for (const key of root.children) {
     const node = nodes.get(key);
     if (node.kind !== 'frame') continue;
     const frame = frames.get(node.frameKey);
     const match = Array.isArray(consoleDocuments) ? consoleDocuments.find(item => typeof item?.url === 'string' && frame.documents.has(item.url)) : null;
-    node.label = match ? shortUrl(match.url) : frame.documentOrigin ? sourceTreeOriginLabel(frame.documentOrigin)
-      : frame.firstOrigin ? `frame · ${sourceTreeOriginLabel(frame.firstOrigin)}` : `frame ${node.frameId}`;
+    const page = match ? {url: match.url, ...sourceTreeUrl(match.url)} : frame.document;
     node.top = Boolean(match?.main_frame);
     node.first = frame.first;
-    node.documentOrigin = frame.documentOrigin;
-    node.title = `${match ? match.url : frame.documentOrigin ?? `No document URL recorded${frame.firstOrigin ? `; first source from ${frame.firstOrigin}` : ''}`} · frame ${node.frameId} · session ${node.session}${node.top ? ' · top-level document' : ''}`;
+    node.documentOrigin = frame.document?.origin ?? null;
+    node.tab = frameTabs?.get(node.frameId) ?? null;
+    if (page) {
+      const host = page.host || page.origin, path = `${page.parts.length ? `/${page.parts.join('/')}` : ''}${page.search}`;
+      const file = `${page.parts.at(-1) ?? ''}${page.search}`, full = `${host}${path}`;
+      pages.push({node, host, path, file, full});
+      hosts.set(host, (hosts.get(host) ?? 0) + 1);
+      for (const name of [file, path]) names.set(name, (names.get(name) ?? new Set()).add(full));
+    } else node.label = frame.firstOrigin ? `frame · ${frame.firstOrigin.replace(/^https?:\/\//, '')}` : `frame ${node.frameId}`;
+    const others = frame.documents.size - 1;
+    node.title = [page ? page.url : `No document URL recorded${frame.firstOrigin ? `; first source from ${frame.firstOrigin}` : ''}`,
+      page && others > 0 ? `${others} more ${others === 1 ? 'document' : 'documents'}` : '', node.tab ? `tab ${node.tab}` : '',
+      `frame ${node.frameId}`, `session ${node.session}`, node.top ? 'top-level document' : ''].filter(Boolean).join(' · ');
     if (!earliest || node.first < earliest.first) earliest = node;
+  }
+  for (const {node, host, path, file, full} of pages) {
+    node.label = hosts.get(host) === 1 || path === '/' ? full : [file, path].find(name => name && names.get(name).size === 1) ?? full;
   }
   // Without a Console listing the frame seen first is listed first.
   const anyTop = root.children.some(key => nodes.get(key).top);
@@ -202,7 +215,8 @@ function sourceTreeCompact(nodes, root) {
 function sourceTreeArrange(nodes, root) {
   const order = {frame: 0, group: 1, origin: 2, folder: 3, file: 4};
   const compare = (left, right) => order[left.kind] - order[right.kind] || (left.rank ?? 0) - (right.rank ?? 0) ||
-    sourceTreeCollate(left.label, right.label) || (left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
+    sourceTreeCollate(left.label, right.label) || (left.source ? sourceTreeCollate(left.source.artifact_id, right.source.artifact_id) : 0) ||
+    (left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
   root.depth = 0; root.position = 1; root.size = 1;
   const stack = [root];
   while (stack.length) {
@@ -219,7 +233,8 @@ function sourceTreeArrange(nodes, root) {
   }
 }
 
-// Same-named siblings get a muted query, session or frame suffix; the artifact ID separates any that still match.
+// Same-named siblings get a muted query, session, tab or frame suffix; the artifact ID separates any that still match.
+// A tab number is short and is what Traffic calls the page by, so it comes before the frame's when it tells them apart.
 function sourceTreeSuffixes(children) {
   const groups = new Map();
   for (const child of children) {
@@ -231,15 +246,21 @@ function sourceTreeSuffixes(children) {
   for (const members of groups.values()) {
     if (members.length < 2) continue;
     const sessions = new Set(members.map(member => member.session ?? member.source.session_id));
+    const frame = member => member.frameId ?? member.source.frame_id;
+    const frames = new Set(members.map(frame));
+    // The tab names a frame only while no other of these frames is in that tab.
+    const tabFrames = new Map();
+    for (const member of members) if (member.tab) tabFrames.set(member.tab, (tabFrames.get(member.tab) ?? new Set()).add(frame(member)));
+    const place = member => sessions.size > 1 ? `session ${member.session ?? member.source.session_id}` : frames.size < 2 ? ''
+      : tabFrames.get(member.tab)?.size === 1 ? `tab ${member.tab}` : `frame ${frame(member)}`;
     if (members[0].kind === 'frame') {
-      for (const member of members) member.suffix = sessions.size > 1 ? `session ${member.session}` : `frame ${member.frameId}`;
+      for (const member of members) member.suffix = place(member);
       continue;
     }
-    const queries = new Set(members.map(member => member.search)), frames = new Set(members.map(member => member.source.frame_id));
+    const queries = new Set(members.map(member => member.search));
     for (const member of members) {
       const query = member.search.length > 64 ? `${member.search.slice(0, 63)}…` : member.search;
-      member.suffix = queries.size > 1 ? query || '(no query)' : sessions.size > 1 ? `session ${member.source.session_id}`
-        : frames.size > 1 ? `frame ${member.source.frame_id}` : '';
+      member.suffix = queries.size > 1 ? query || '(no query)' : place(member);
     }
     const uses = new Map();
     for (const member of members) uses.set(member.suffix, (uses.get(member.suffix) ?? 0) + 1);
@@ -300,15 +321,16 @@ function createSourceTree(options) {
   function catalogChanged() {
     const list = options.catalog(), refs = nav.refs;
     return !refs || refs.docs !== options.consoleDocuments() || refs.limit !== options.catalogLimit() ||
-      refs.hide !== Boolean(options.hideInternal?.()) ||
+      refs.hide !== Boolean(options.hideInternal?.()) || refs.tabs !== (options.frameTabs?.() ?? null) ||
       refs.items.length !== list.length || list.some((item, index) => item !== refs.items[index]);
   }
 
   function rebuild() {
     const collection = options.collection(), list = options.catalog(), docs = options.consoleDocuments(), limit = options.catalogLimit();
     const hide = Boolean(options.hideInternal?.());
-    nav.refs = {docs, limit, hide, items: list.slice()};
-    nav.model = sourceTreeModel(collection, list, helpers, {consoleDocuments: docs, catalogLimit: limit, hideInternal: hide});
+    const tabs = options.frameTabs?.() ?? null;
+    nav.refs = {docs, limit, hide, tabs, items: list.slice()};
+    nav.model = sourceTreeModel(collection, list, helpers, {consoleDocuments: docs, catalogLimit: limit, hideInternal: hide, frameTabs: tabs});
     const open = scopeOf(collection).open;
     // Deleted branches cannot grow an unbounded preference history.
     for (const key of open.keys()) if (!nav.model.nodes.get(key)?.children) open.delete(key);
@@ -428,7 +450,7 @@ function createSourceTree(options) {
     if (suffix.textContent !== (node.suffix ?? '')) suffix.textContent = node.suffix ?? '';
     suffix.hidden = !node.suffix;
     // An ID keeps its width, and a longer number its last digits: neighbors differ there.
-    suffix.dataset.differs = /^#\d+$/.test(node.suffix) ? 'id' : /^(?:frame|session) \d+$/.test(node.suffix) ? 'end' : '';
+    suffix.dataset.differs = /^#\d+$/.test(node.suffix) ? 'id' : /^(?:frame|session|tab) \d+$/.test(node.suffix) ? 'end' : '';
     const name = file ? options.researcherName(node.source) : null;
     if (researcher.textContent !== (name ?? '')) researcher.textContent = name ?? '';
     researcher.hidden = !name;
@@ -441,7 +463,8 @@ function createSourceTree(options) {
     icon.title = file ? kind?.[1] ?? node.source.kind : '';
     const count = nav.counts?.get(node.key) ?? node.count;
     const id = file ? String(node.source.artifact_id) : '';
-    detail.textContent = file ? label.endsWith(id) ? '' : id : String(count);
+    // A folder's number counts its files; a file's is its artifact ID, so it is written as one, once.
+    detail.textContent = !file ? String(count) : label.endsWith(id) || node.suffix?.endsWith(`#${id}`) ? '' : `#${id}`;
     const url = file ? node.source.url || '(anonymous)' : node.title ?? label, shown = sourceTreeCut(url, SOURCE_TREE_LIMITS.title);
     const where = `${shown}${shown === url ? '' : ` (${countText(url.length, 'character')})`}${file ? ` · artifact ${id}` : ''}`;
     row.title = name ? `${name} (researcher name) · ${where}` : where;

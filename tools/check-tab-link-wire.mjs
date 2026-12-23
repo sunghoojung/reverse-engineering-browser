@@ -182,6 +182,8 @@ assert.deepEqual(labels([{page: 'https://a.test/'}, {page: 'https://a.test/one'}
 assert.deepEqual(labels([{page: 'https://a.test/one'}, {page: 'https://a.test/one'}, {page: null}]), ['1 · one', '2 · one', '3 · a.test'],
   'two tabs on one page, and one without a document, keep their tab ID');
 assert.deepEqual(labels([{page: null, domains: ['unknown']}, {page: null, domains: []}]), ['Tab 1', 'Tab 2']);
+assert.deepEqual(labels([{id: '90', page: null, domains: []}, {id: '91', page: null, domains: []}]), ['Tab 90', 'Tab 91'],
+  'a tab without a host is named by its ID, as its menu entry is');
 assert.deepEqual(labels([{page: 'https://a.test/one', title: 'T'.repeat(50)}, {id: `extension:${'a'.repeat(32)}`}, {page: 'https://a.test/one'}])[0].length, 42);
 assert.deepEqual(names([{page: 'https://a.test/one'}, {page: 'https://a.test/one'}]).map(name => name.menu), ['a.test/one · tab 1', 'a.test/one · tab 2']);
 assert(names([{page: `https://a.test/${'p'.repeat(200)}`}])[0].menu.length < 110, 'a long page is cut in the menu only');

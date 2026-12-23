@@ -44,6 +44,12 @@ For native shell, bundle, icon, or packaging work, verify that the packaged app
 loads bundled assets at runtime rather than source-tree paths. Run the app build
 and strict code-signature checks from `AGENTS.md`.
 
+After a change to layout, run `make webkit-layout-check` first. It opens the
+same fixture in an offscreen WebKit view, without a window, focus or the app
+build, and finds clipped, covered and stale boxes in minutes. A browser of
+another engine does not show them all. It sends no native input and draws no
+focus rings, so it does not replace the packaged-app path.
+
 `make rendered-ui-check` is the repeatable packaged-app path: a hosted XCTest
 drives the real window and WKWebView with native keyboard and pointer events at
 normal and narrow sizes against bounded synthetic evidence, then writes

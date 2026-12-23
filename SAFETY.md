@@ -231,6 +231,17 @@ it.
   bytes, the start of the data itself. Every reuse is recorded; those in pages
   that are not ordinary, such as an SVG image's own document, are counted
   ([Native network v3](protocol/native-network-v3.md#memory-cache-reuse)).
+- With Network capture on, every WebSocket a page or one of its workers opens is
+  recorded: its host, how it opened and ended and which side ended it, and the
+  number, direction, kind, size and time of every message, sent and received.
+  What the messages say, the whole address with its query, and the headers and
+  cookies of the handshake are sensitive capture, kept only with
+  `REB_CAPTURE_REQUEST_CONTENT=1`, whole at any length. Such a session holds what
+  people write in a chat and what an application sends about them, in both
+  directions, and any token either side sends. The browser process takes the
+  messages on their way between the page and the network; no script in the page
+  does. WebTransport sessions and WebRTC peer connections are counted and never
+  recorded. See [Native WebSocket records](protocol/native-websocket-v1.md).
 - Browser-internal pages (WebUI, DevTools) and extension background workers are
   counted, not recorded. `REB_CAPTURE_BROWSER_INTERNAL=1` and
   `REB_CAPTURE_EXTENSION_TRAFFIC=1` record them, extension traffic under its
@@ -267,8 +278,8 @@ it.
 
 - Sensitive capture requires an enabled, visibly labeled session. Content mode
   is the default for captures the packaged app starts: for its bounded session
-  it turns on retention of request paths, queries and bodies and of response
-  bodies, whole, of request and response headers, including `Cookie`, `Set-Cookie` and
+  it turns on retention of request paths, queries and bodies, of response
+  bodies and of WebSocket messages, whole, of request and response headers, including `Cookie`, `Set-Cookie` and
   `Authorization`, of the cookies each request sent and received and the
   cookie names and value digests page script used, and of Canvas images, and
   the titlebar labels that session "Content capture". **Metadata

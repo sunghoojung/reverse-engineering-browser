@@ -188,13 +188,10 @@ std::string OriginOf(const GURL& url, const NativeRequestTarget& target) {
 }
 
 // The whole URL, which fits an artifact URL as every URL Chromium carries
-// does, else the origin; empty unless HTTP(S).
+// does, else the origin; empty unless HTTP(S) or WS(S).
 std::string ArtifactUrlOf(const GURL& url, const NativeRequestTarget& target) {
-  if (target.scheme != NativeRequestScheme::kHttp && target.scheme != NativeRequestScheme::kHttps) {
-    return {};
-  }
   std::string spec = OriginOf(url, target);
-  if (spec.size() + target.target_length <= kNativeArtifactMaxUrlBytes) {
+  if (!spec.empty() && spec.size() + target.target_length <= kNativeArtifactMaxUrlBytes) {
     spec.append(url.path());
     if (url.has_query()) {
       spec.append("?").append(url.query());
@@ -905,7 +902,7 @@ bool NativeNetworkCaptureSink::WaitForBodyRead(const std::uint64_t request_id,
   return true;
 }
 
-void NativeNetworkCaptureSink::RecordRequestStarted(
+NativeProbeHeader NativeNetworkCaptureSink::RecordRequestStarted(
     const std::uint64_t request_id,
     const std::int32_t initiator_request_id,
     const std::uint32_t initiator_process_id,
@@ -918,14 +915,14 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
     const NativeBrowserRequestOwner& owner) noexcept {
   const NativeProbeEmitter emitter = emitter_.load(std::memory_order_acquire);
   if (!emitter) [[likely]] {
-    return;
+    return {};
   }
   const std::uint64_t monotonic_time_ns =
       static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
   if ((category_mask_.load(std::memory_order_relaxed) &
        NativeProbeCategoryMask(NativeProbeCategory::kNetwork)) == 0 ||
       monotonic_time_ns >= expires_at_monotonic_ns_.load(std::memory_order_relaxed)) {
-    return;
+    return {};
   }
   // A previous start whose body was never handed over is recorded unread.
   if (unread_body_) {
@@ -979,7 +976,7 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
   }
   EmitRequestBody(emitter, event.header, request, capture_content, owner);
   if (!capture_content) {
-    return;
+    return event.header;
   }
   // Provisional: the headers the page and browser set, before the network
   // stack adds Cookie, Host and the rest.
@@ -1013,6 +1010,12 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
     tracked = TrackedHeaders();
     tracked.open = HeaderHop{event.header, 0, std::move(url)};
   }
+  return event.header;
+}
+
+std::string NativeNetworkCaptureSink::ArtifactUrl(const GURL& url, const bool whole) {
+  const NativeRequestTarget target = TargetOf(url);
+  return whole ? ArtifactUrlOf(url, target) : OriginOf(url, target);
 }
 
 bool NativeNetworkCaptureSink::NoteNavigationInitiator(
@@ -1237,7 +1240,8 @@ std::uint64_t NativeNetworkCaptureSink::RecordResponseStarted(
     const std::uint64_t browser_context_id_low,
     const network::mojom::URLResponseHead& response_head,
     const bool synthetic,
-    const net::HttpResponseHeaders* const network_headers) noexcept {
+    const net::HttpResponseHeaders* const network_headers,
+    const bool has_body) noexcept {
   const NativeProbeEmitter emitter = emitter_.load(std::memory_order_acquire);
   if (!emitter) [[likely]] {
     return 0;
@@ -1275,7 +1279,9 @@ std::uint64_t NativeNetworkCaptureSink::RecordResponseStarted(
     return sequence_number;
   }
   auto& bodies = NativeResponseBodyCapture::Get();
-  if (bodies.IsEnabled() && NativeArtifactCaptureSink::Get().IsEnabled()) {
+  if (!has_body) {
+    // A WebSocket handshake: what follows it is the connection's messages.
+  } else if (bodies.IsEnabled() && NativeArtifactCaptureSink::Get().IsEnabled()) {
     bodies.NoteResponseStarted(event.header);
   } else {
     EmitResponseBody(emitter, event.header, response_head,

@@ -79,22 +79,42 @@ var {key: value} = o, e = Foo.prototype, m = module.exports; o = {x: 1}; label: 
   limited.coloredTokens = model.SOURCE_HIGHLIGHT_TOKEN_LIMIT;
   assert.deepEqual(Array.from(model.sourceSyntaxTokens('a + b', limited), token => token.type), ['plain'], 'The colored-token bound still applies');
 
-  // The stylesheets: every kind resolves to the theme's published color and style.
+  // The stylesheets: every kind takes one accent of the theme, and every color is readable.
   const css = await readResearchUiStylesheets(join(root, 'apps/research-ui'));
   const block = selector => css.slice(css.indexOf(`${selector} {`), css.indexOf('}', css.indexOf(`${selector} {`)));
-  const value = (text, name) => text.match(new RegExp(`${name}:\\s*(#[0-9a-f]+)`, 'i'))?.[1];
-  const palettes = {
-    ':root': {comment: '#6e6a86', punctuation: '#908caa', keyword: '#3e8fb0', string: '#f6c177', number: '#ea9a97', type: '#9ccfd8', 'support-function': '#eb6f92', parameter: '#c4a7e7',
-      'bracket-1': '#eb6f9280', 'bracket-2': '#3e8fb080', 'bracket-3': '#f6c17780', 'bracket-4': '#9ccfd880', 'bracket-5': '#ea9a9780', 'bracket-6': '#c4a7e780', bg: '#232136', text: '#e0def4', 'line-number': '#908caa', 'line-highlight': '#817c9c14', selection: '#817c9c26', 'indent-guide': '#817c9c4d'},
-    ':root[data-theme="light"]': {comment: '#9893a5', punctuation: '#797593', keyword: '#286983', string: '#ea9d34', number: '#d7827e', type: '#56949f', 'support-function': '#b4637a', parameter: '#907aa9',
-      'bracket-1': '#b4637a80', 'bracket-2': '#28698380', 'bracket-3': '#ea9d3480', 'bracket-4': '#56949f80', 'bracket-5': '#d7827e80', 'bracket-6': '#907aa980', bg: '#faf4ed', text: '#575279', 'line-number': '#797593', 'line-highlight': '#6e6a860d', selection: '#6e6a8614', 'indent-guide': '#6e6a8626'}
+  const themes = {dark: [block('      :root')], light: [block('      :root[data-theme="light"]'), block('      :root')]};
+  const token = (theme, name) => {
+    const value = themes[theme].map(text => text.match(new RegExp(`\\s--${name}:\\s*([^;]+);`))?.[1]).find(Boolean);
+    assert(value, `${theme} --${name}`);
+    const other = value.match(/^var\(--([a-z0-9-]+)\)$/)?.[1];
+    return other ? token(theme, other) : value;
   };
-  for (const [selector, palette] of Object.entries(palettes)) {
-    const text = block(`      ${selector}`);
-    for (const [name, color] of Object.entries(palette)) {
-      const variable = ['bg', 'text', 'line-number', 'line-highlight', 'selection', 'indent-guide'].includes(name) ? `--code-${name}` : `--syntax-${name}`;
-      assert.equal(value(text, variable), color, `${selector} ${variable}`);
+  const code = {
+    dark: {bg: '#232136', text: '#e0def4', 'line-number': '#908caa', 'line-highlight': '#817c9c14', selection: '#817c9c26', 'indent-guide': '#817c9c4d'},
+    light: {bg: '#faf4ed', text: '#575279', 'line-number': '#6a6682', 'line-highlight': '#6e6a860d', selection: '#6e6a8614', 'indent-guide': '#6e6a8626'}
+  };
+  const accents = {keyword: 'pine-ink', string: 'gold', number: 'rose', type: 'foam', 'support-function': 'love', parameter: 'iris',
+    'bracket-1': 'love', 'bracket-2': 'pine-ink', 'bracket-3': 'gold', 'bracket-4': 'foam', 'bracket-5': 'rose', 'bracket-6': 'iris'};
+  const channels = (hex, under = null) => {
+    const [red, green, blue, alpha = 255] = hex.match(/[0-9a-f]{2}/gi).map(part => parseInt(part, 16));
+    return [red, green, blue].map((part, at) => under ? (part * alpha + under[at] * (255 - alpha)) / 255 : part);
+  };
+  const luminance = rgb => rgb.map(part => part / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4)
+    .reduce((sum, part, at) => sum + part * [.2126, .7152, .0722][at], 0);
+  const ratio = (one, two) => { const [low, high] = [luminance(one), luminance(two)].sort((x, y) => x - y); return (high + .05) / (low + .05); };
+  for (const theme of ['dark', 'light']) {
+    for (const [name, color] of Object.entries(code[theme])) assert.equal(token(theme, `code-${name}`), color, `${theme} --code-${name}`);
+    for (const [name, accent] of Object.entries(accents)) assert.equal(token(theme, `syntax-${name}`), token(theme, `rp-${accent}`), `${theme} --syntax-${name} is ${accent}`);
+    // Code lies on the editor, on its current line and, in Traffic and the agent panel, on a panel.
+    const editor = channels(code[theme].bg);
+    const surfaces = {editor, 'current line': channels(code[theme]['line-highlight'], editor), panel: channels(token(theme, 'panel'))};
+    for (const name of ['code-text', 'syntax-comment', 'syntax-punctuation', 'syntax-tag-mark', ...Object.keys(accents).map(name => `syntax-${name}`)]) {
+      for (const [surface, background] of Object.entries(surfaces)) {
+        const seen = ratio(channels(token(theme, name), background), background);
+        assert(seen >= 4.5, `${theme}: --${name} is ${seen.toFixed(2)}:1 on the ${surface}`);
+      }
     }
+    assert(ratio(channels(token(theme, 'code-line-number')), editor) >= 4.5, `${theme}: line numbers`);
   }
   const rule = kind => css.match(new RegExp(`[^}]*\\.syntax-${kind}(?![\\w-])[^{]*\\{([^}]*)\\}`))?.[1] ?? '';
   for (const [kind, variable, italic] of [
@@ -109,7 +129,7 @@ var {key: value} = o, e = Foo.prototype, m = module.exports; o = {x: 1}; label: 
     assert.equal(rule(kind).includes('italic'), Boolean(italic), `.syntax-${kind} font style`);
   }
   const contrast = css.slice(css.indexOf('@media (prefers-contrast: more)'));
-  assert(/--syntax-comment: #908caa; --syntax-keyword: #4fa0c1/.test(contrast), 'Increase Contrast brightens Moon comments and keywords');
+  assert(/:root, :root\[data-theme="light"\] \{ --syntax-comment: var\(--muted\); --syntax-punctuation: var\(--code-text\); \}/.test(contrast), 'Increase Contrast lifts comments and punctuation in both themes');
   assert(/font: 12px\/18px var\(--code-font\)/.test(block('      .source-code')) && css.includes('--code-font: Menlo, Monaco, "Courier New", monospace;'), 'VS Code macOS editor font');
   // The textarea stays transparent over its color mirror. The form-control rule sets an opaque
   // background and another font at (1,2,1), so this selector must outrank it.
@@ -336,7 +356,7 @@ a b c {
   assert.equal(JSON.stringify(viewRows.map(row => [row.line, row.columnStart, row.text.length])), '[[0,0,1],[1,0,4095],[1,4095,3],[2,0,0]]');
 
   assert(timers.every(timer => timer.delay === 180000), 'Each request has a deadline');
-  console.log('PASS source format UI: TextMate-scope token kinds for JavaScript, JSON, CSS and HTML fixtures, Rosé Pine Moon/Dawn values and Increase Contrast in the stylesheets, exact whitespace-only map in any lookup order and raw ranges, layout worker reply/fallback/entry, client pending/formatted/fallback/retry, body languages and whole bodies of any size, paged layouts checked per page against their anchors with the last page kept while another loads, absolute page lines, page-to-original mapping and inverse walk, a page seeded with the original lexer state, shared code view rows (shipped modules, not rendered QA)');
+  console.log('PASS source format UI: TextMate-scope token kinds for JavaScript, JSON, CSS and HTML fixtures, one theme accent per kind at 4.5:1 or better on the editor, its current line and a panel in both themes, Increase Contrast, exact whitespace-only map in any lookup order and raw ranges, layout worker reply/fallback/entry, client pending/formatted/fallback/retry, body languages and whole bodies of any size, paged layouts checked per page against their anchors with the last page kept while another loads, absolute page lines, page-to-original mapping and inverse walk, a page seeded with the original lexer state, shared code view rows (shipped modules, not rendered QA)');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await checkSourceFormatUI(fileURLToPath(new URL('..', import.meta.url)));

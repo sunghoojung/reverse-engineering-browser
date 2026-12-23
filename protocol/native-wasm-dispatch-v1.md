@@ -55,7 +55,8 @@ has passed. From the next paired Brave build, once the gap of its scope is
 stored, a worker's or worklet's later executions of that stream are
 [skipped](#cost-of-an-execution-that-is-not-kept) for the rest of the session.
 A scope notice that does arrive is still recorded; the budget gap
-does not consume the scope slot. A full ring does not mark the scope gap sent.
+does not consume the scope slot. A scope gap that a full ring refuses is
+[held](native-stream-end-v1.md#the-last-counts) and written later.
 
 Jitless on this desktop pin does not execute Wasm. `--jitless` does not imply
 `wasm_jitless` except on tvOS, where DrumBrake exists. Without DrumBrake,
@@ -462,8 +463,9 @@ is `native_wasm_indirect_function_budget_incomplete` and a per-call-site
 refusal is `native_wasm_indirect_site_budget_incomplete`, both in the
 renderer. None of those disable the stream. The renderer coalesces input and
 budget losses into one gap per window: `native_wasm_indirect_input_unavailable`
-or `native_wasm_indirect_budget_incomplete`. A full ring does not mark a gap as
-sent, so it is retried. A record the transport refuses gives its window count
+or `native_wasm_indirect_budget_incomplete`. A gap that a full ring refuses is
+[held](native-stream-end-v1.md#the-last-counts) and written later. A record the
+transport refuses gives its window count
 back and fills the sequence slot it took with
 `native_wasm_indirect_transport_unavailable`, as `br_table` does with
 `native_wasm_dispatch_transport_unavailable`. Its ordinal stays used. The
@@ -765,8 +767,9 @@ Skips are held per group of isolates: the document's, those of dedicated, shared
 and service workers, and those of worklets. A worker execution is never an observation, only the
 cause of one scope gap for the process and configuration. Once that gap is
 stored, V8 skips every later execution of the stream in the process's workers
-until the configuration changes. If a full queue refuses the gap, the next
-execution calls again and tries again. Worklets are the same with their own gap.
+until the configuration changes. If a full queue refuses the gap, it is held, and
+the next execution calls again and tries to write it. Worklets are the same with
+their own gap.
 Nobody counts the skipped worker executions, as nobody did before: the gap says
 that the scope is not observed at all.
 
@@ -978,8 +981,9 @@ thread, never replaces a later window's scope, so it cannot reset that
 window's count; its own execution stays uncounted. A probe queue that cannot take the coalesced budget gap does not also
 push the identity; that execution is one queue drop, and it does not consume
 a ring slot. A probe queue that cannot take an identity does not consume a
-ring slot either; that loss stays a queue drop. A probe queue that cannot
-take the omitted record when the epoch closes leaves the count unpublished.
+ring slot either; that loss stays a queue drop. An omitted record that the probe
+queue cannot take when the epoch closes is
+[held](native-stream-end-v1.md#the-last-counts) and written later.
 A crash before that close loses the omitted count; the budget gap and any
 identities already enqueued remain. A late increment after the snapshot is
 read and before the emitter is cleared can be missed.

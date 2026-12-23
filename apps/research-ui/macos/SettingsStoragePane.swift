@@ -228,9 +228,9 @@ final class SettingsStoragePane: SettingsPane, NSTableViewDataSource, NSTableVie
 
   private func update() {
     let free = SessionStorage.freeBytes(at: root)
-    freeValue.stringValue = free.map(Self.bytes) ?? "Unknown"
+    freeValue.stringValue = free.map(SessionStorage.sizeText) ?? "Unknown"
     reserveValue.stringValue = SessionStorage.reserveBytes(environment: settings.store.environment).map { reserve in
-      "Capture keeps \(Self.bytes(reserve)) free and names each body it does not store."
+      "Capture keeps \(SessionStorage.sizeText(reserve)) free and names each body it does not store."
         + (free.map { $0 < reserve } ?? false ? " The disk is below that now." : "")
     } ?? "REB_ARTIFACT_DISK_RESERVE_MIB is not a whole number, so capture will not start."
 
@@ -242,7 +242,7 @@ final class SettingsStoragePane: SettingsPane, NSTableViewDataSource, NSTableVie
     } else if let problem = listProblem {
       totalValue.stringValue = "The sessions folder could not be read: \(problem)"
     } else {
-      var text = "\(partial ? "At least " : "")\(Self.bytes(total)) in \(Self.count(sessions.count, "session"))"
+      var text = "\(partial ? "At least " : "")\(SessionStorage.sizeText(total)) in \(Self.count(sessions.count, "session"))"
       if others > 0 { text += ", including \(Self.count(others, "other item")) not listed" }
       if measuring { text += " (measuring \(measured.count) of \(sessions.count))" }
       totalValue.stringValue = text
@@ -266,10 +266,6 @@ final class SettingsStoragePane: SettingsPane, NSTableViewDataSource, NSTableVie
     if !outcome.isEmpty { lines.append(outcome) }
     status.stringValue = lines.joined(separator: "\n")
     status.isHidden = lines.isEmpty
-  }
-
-  private static func bytes(_ count: Int64) -> String {
-    ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
   }
 
   private static func count(_ count: Int, _ noun: String) -> String {
@@ -298,7 +294,7 @@ final class SettingsStoragePane: SettingsPane, NSTableViewDataSource, NSTableVie
     switch column.identifier.rawValue {
     case "started": text = Self.date(session.started)
     case "page": text = found.map { $0.page ?? "Not known" } ?? "…"
-    case "size": text = sizes[session.folder.path].map { ($0.partial ? "≥ " : "") + Self.bytes($0.bytes) } ?? "…"
+    case "size": text = sizes[session.folder.path].map { ($0.partial ? "≥ " : "") + SessionStorage.sizeText($0.bytes) } ?? "…"
     case "mode": text = found?.mode ?? "…"
     default: text = Self.statusText(session, found)
     }
@@ -356,7 +352,7 @@ final class SettingsStoragePane: SettingsPane, NSTableViewDataSource, NSTableVie
     let movable = selection.filter { $0.state == .ended }
     guard !movable.isEmpty, let window = view.window else { return }
     let measured = movable.compactMap { sizes[$0.folder.path] }
-    let size = (measured.contains(where: \.partial) ? "at least " : "") + Self.bytes(measured.reduce(0) { $0 + $1.bytes })
+    let size = (measured.contains(where: \.partial) ? "at least " : "") + SessionStorage.sizeText(measured.reduce(0) { $0 + $1.bytes })
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = "Move \(Self.count(movable.count, "session")) (\(size)) to the Trash?"

@@ -77,7 +77,7 @@ size. Native tests assert that the two definitions remain ABI-identical.
 | 0 | 4 | `magic` | `0x41424552` |
 | 4 | 2 | `protocol_version` | `1` |
 | 6 | 2 | `header_size` | `128` |
-| 8 | 2 | `kind` | JavaScript, WASM, source map, response body, Canvas data URL, bytecode buffer, guest adapter, request body, request target, request headers, response headers, cookie list, stack, Wasm error ([numbering](../../protocol/native-network-v3.md)) |
+| 8 | 2 | `kind` | JavaScript, WASM, source map, response body, Canvas data URL, bytecode buffer, guest adapter, request body, request target, request headers, response headers, cookie list, stack, Wasm error ([numbering](../../protocol/native-network-v3.md)), WebSocket messages ([15](../../protocol/native-websocket-v1.md)) |
 | 10 | 2 | `flags` | bit 0 marks sensitive content |
 | 12 | 4 | `reserved0` | zero |
 | 16 | 48 | correlation IDs | six unsigned 64-bit values |
@@ -104,7 +104,8 @@ acknowledgment to the queued artifact.
 ## Streamed artifacts (version 2)
 
 Network bodies are streamed so the browser never holds a whole body: script and
-Wasm responses, response bodies and request bodies. Version 1 whole frames stay
+Wasm responses, response bodies and request bodies. So are the message logs of
+WebSockets. Version 1 whole frames stay
 valid on the same connection for everything else.
 
 A stream starts with the 128-byte header above with `protocol_version` 2,
@@ -282,7 +283,12 @@ turn them off. A `request_body` or `request_target`
 artifact must use the `network_request` origin, name its creator record and
 carry no execution context; see [Native network v2](../../protocol/native-network-v2.md). A
 `response_body` artifact uses the `network_response` origin and is created by
-its `response_started` record. JavaScript,
+its `response_started` record. A `websocket_messages` artifact uses the
+`websocket` origin and is sensitive when its log holds what the messages say. A
+session without request content stores the same log without them, and that one is
+not marked, so a receiver without the policy keeps it
+([native WebSocket records](../../protocol/native-websocket-v1.md#the-message-log)).
+JavaScript,
 WASM, and source maps cannot be mislabeled as sensitive content. Header blocks
 and cookie lists hold credentials as the browser sent them: the store is not
 masked ([network v3](../../protocol/native-network-v3.md)).

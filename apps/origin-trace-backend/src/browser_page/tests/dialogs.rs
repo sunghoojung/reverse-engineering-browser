@@ -184,3 +184,58 @@ fn a_page_and_its_frames_give_the_hosts_a_dialog_can_name() {
     page.url = Some("http://127.0.0.1:8471/login");
     assert_eq!(page_hosts(page, None), hosts());
 }
+
+/// macOS asks about the windows of an earlier crash in an alert over the whole
+/// browser. Inputs and the reload command were sent to it, dropped, and
+/// answered as done.
+#[test]
+fn an_alert_over_the_browser_holds_every_input_and_menu_command() {
+    let input = |body: Value| {
+        native_input::parse_on(&body, native_input::Surface::Browser).expect("a valid input")
+    };
+    let click = input(json!({"action": "click", "ref": "e1"}));
+    let wheel = input(json!({"action": "scroll", "dx": 0, "dy": 100}));
+    let escape = input(json!({"action": "press", "key": "Escape"}));
+    let held = |dialog: &Dialog<Fake>, input: Option<&native_input::Input>| {
+        native_input::held_by(dialog, input, true).map(|error| error.to_string())
+    };
+
+    let question = "The last time you opened Demo, it unexpectedly quit while reopening windows.";
+    let mut alert = with(
+        "AXWindow",
+        Some("AXDialog"),
+        vec![
+            node("AXImage", "", AREA),
+            text(question, AREA),
+            button("Reopen"),
+            button("Don\u{2019}t Reopen"),
+        ],
+    );
+    alert.name = "alert";
+    alert.modal = true;
+    let alert = read(&alert).unwrap();
+    assert_eq!(
+        alert.document(true),
+        json!({"kind": "browser", "title": "alert", "holds_browser": true, "message": question})
+    );
+    assert_eq!(
+        alert.document(false),
+        json!({"kind": "browser", "title": "alert", "holds_browser": true})
+    );
+    for work in [None, Some(&click), Some(&wheel)] {
+        let said = held(&alert, work).expect("nothing gets through the alert");
+        assert!(said.contains("so nothing was sent"), "{said}");
+    }
+    assert!(held(&alert, Some(&escape)).is_none());
+
+    // A sheet holds its own window, where only the wheel still works.
+    let sheet = with("AXSheet", None, vec![button("Cancel")]);
+    let sheet = read(&with("AXWindow", Some("AXStandardWindow"), vec![sheet])).unwrap();
+    for work in [None, Some(&click)] {
+        let said = held(&sheet, work).expect("the box takes it");
+        assert!(said.contains("Back, Forward and Reload"), "{said}");
+    }
+    for work in [Some(&wheel), Some(&escape)] {
+        assert!(held(&sheet, work).is_none());
+    }
+}

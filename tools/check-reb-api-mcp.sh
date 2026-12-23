@@ -217,6 +217,19 @@ assert_log_absent
 assert_stderr_has 'does not exist'
 assert_stderr_has 'No other session was selected'
 
+mkdir -p "${root}/12"
+: >"${root}/12/events.jsonl"
+run_launcher --session-id 12 --sessions-root "$root"
+assert_status 2
+assert_log_absent
+assert_stderr_has "has ended"
+assert_stderr_has "tools/open-session.py ${root}/12 opens a finished session again"
+rm -r "${root:?}/12"
+mkdir -p "${tmp}/none"
+run_launcher --list --sessions-root "${tmp}/none"
+assert_status 2
+assert_stderr_has 'tools/open-session.py SESSION_FOLDER opens a finished session again'
+
 ln -s "${root}/2" "${root}/3"
 run_launcher --session-id 3 --sessions-root "$root"
 assert_status 2

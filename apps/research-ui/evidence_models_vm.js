@@ -470,13 +470,18 @@
           .sort((left, right) => Number(right.samples.guest) - Number(left.samples.guest) || right.samples.total - left.samples.total);
       }
 
+      // The artifacts a runtime probe watched dispatch.
+      function vmSampledArtifacts(document) {
+        return new Set((document?.workspaces ?? []).filter(workspace => vmRuntimeSamples(workspace).total > 0)
+          .map(workspace => workspace.interpreter_artifact_id));
+      }
+
       // Findings with guest samples first, then those with any runtime sample,
       // then the rest; each group keeps its score order. The first is the
       // default selection, so an instance that never ran is not shown first
       // while the same bytes have samples under another artifact.
       function vmFindingsBySamples(findings, document) {
-        const sampled = new Set((document?.workspaces ?? []).filter(workspace => vmRuntimeSamples(workspace).total > 0)
-          .map(workspace => workspace.interpreter_artifact_id));
+        const sampled = vmSampledArtifacts(document);
         if (sampled.size === 0) return findings;
         const rank = finding => {
           if (!sampled.has(finding.sourceArtifactId)) return 2;
@@ -484,6 +489,39 @@
           return samples.guest ? 0 : samples.total > 0 ? 1 : 2;
         };
         return findings.map(finding => [rank(finding), finding]).sort((left, right) => left[0] - right[0]).map(([, finding]) => finding);
+      }
+
+      // Findings in the same bytes: a script loaded a hundred times is one
+      // finding with a hundred copies. A finding without a digest stands alone.
+      function vmFindingCopies(findings, finding) {
+        const sha256 = finding?.analysis?.artifact_sha256;
+        return sha256 ? findings.filter(other => other.analysis?.artifact_sha256 === sha256) : finding ? [finding] : [];
+      }
+
+      // One group per distinct file, best copy first, in the order given. A
+      // strong one the analyzer calls a likely VM, a probe watched dispatch, or
+      // the browser reported itself. The others only share some features with a
+      // VM, which most larger scripts do.
+      function vmFindingGroups(findings, document) {
+        const sampled = vmSampledArtifacts(document), groups = new Map();
+        for (const finding of findings) {
+          const key = finding.analysis?.artifact_sha256 ?? finding.findingId;
+          if (!groups.has(key)) groups.set(key, {strong: false, findings: []});
+          const group = groups.get(key);
+          group.findings.push(finding);
+          group.strong ||= !finding.analysis || finding.confidence === 'likely-vm' || sampled.has(finding.sourceArtifactId);
+        }
+        const all = [...groups.values()];
+        return {strong: all.filter(group => group.strong), weak: all.filter(group => !group.strong)};
+      }
+
+      // What keeps an analyzed finding under "likely VM", by the analyzer's own bar.
+      function vmWeakReason(result) {
+        const score = result.vm_score ?? 0, needed = result.vm_threshold ?? 60;
+        const families = result.evidence_families?.length ?? 0, required = result.required_family_count ?? 3;
+        if (score < needed) return `score ${score}, and a likely VM needs ${needed}`;
+        if (families < required) return `it shows ${countText(families, 'kind')} of evidence, and a likely VM needs ${required}`;
+        return result.evidence_families?.includes('dispatch') ? 'no opcode handlers were found' : 'no dispatch loop was found';
       }
 
       function vmStaticSampleNoticeText(workspace) {

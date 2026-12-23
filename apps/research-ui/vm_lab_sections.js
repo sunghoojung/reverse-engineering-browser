@@ -345,7 +345,7 @@
           message = 'Loading opcode workspace.';
         } else if (!workspace) {
           kind = 'empty';
-          message = 'This finding has no opcode workspace. Its detection evidence is still listed.';
+          message = 'No opcode handlers were mapped for this file. What put it on the list is below.';
         }
         if (!message) return null;
         notice.dataset.kind = kind;
@@ -427,6 +427,7 @@
         section.append(textElement('h4', '', 'Dispatch structure'));
         const classification = workspace.dispatch_classification;
         if (!classification) {
+          section.dataset.vmEmpty = 'true';
           section.append(textElement('p', '', 'No structural dispatch classification is retained in this document.'));
           return section;
         }
@@ -464,6 +465,7 @@
         section.append(textElement('h4', '', 'Handler tables'));
         const tables = Array.isArray(workspace.handler_tables) ? workspace.handler_tables : [];
         if (!tables.length) {
+          section.dataset.vmEmpty = 'true';
           section.append(textElement('p', '', 'No clustered handler table is retained. Static arms are not a guest opcode ISA.'));
           return section;
         }
@@ -683,7 +685,9 @@
         return section;
       }
 
+      // Nothing to page draws nothing: the panel's own line says why it is empty.
       function appendVmPagedRows(target, items, label, renderRow, pageSize = 32) {
+        if (!items.length) return;
         const controls = document.createElement('div'); controls.className = 'vm-evidence-pager';
         controls.setAttribute('role', 'group'); controls.setAttribute('aria-label', `${label} pages`);
         const previous = textElement('button', 'secondary-button', `Previous ${label}`); previous.type = 'button';
@@ -734,6 +738,7 @@
             if (handler.effects.length > 1 && !vmUniqueWorkspaceEffect(handler)) row.append(textElement('p', 'vm-workspace-notice', 'Conflicting declarations. None is selected for traversal.'));
             return row;
         });
+        if (effects.length === 0) section.dataset.vmEmpty = 'true';
         if (effects.length === 0) section.append(textElement('div', 'vm-workspace-empty', 'No source-bound declarative effects are available. Observed changed cells do not establish reads or causes.'));
         return section;
       }
@@ -745,6 +750,7 @@
         const heading = document.createElement('div'); heading.className = 'vm-workspace-heading';
         heading.append(textElement('h4', '', 'Reachable instructions'), textElement('span', '', `${countText(traversal.instructions.length, 'position')} · ${traversal.complete ? 'walk complete' : 'frontier remains'}`));
         section.append(heading);
+        if (!traversal.instructions.length) section.dataset.vmEmpty = 'true';
         section.append(textElement('div', 'vm-effect-detail', 'Declared static possibilities. Both branch edges are followed without executing captured source or modules.'));
         const rows = document.createElement('div'); rows.className = 'vm-reachable-list';
         const outgoing = new Map();
@@ -778,6 +784,7 @@
         if (workspace.captured_module_preview) previews.push({...workspace.captured_module_preview, origin: 'captured-module'});
         const selector = document.createElement('select'); selector.className = 'vm-snapshot-selector'; selector.setAttribute('aria-label', 'Retained byte evidence');
         previews.forEach((snapshot, index) => { const option = document.createElement('option'); option.value = String(index); option.textContent = `Artifact ${snapshot.artifact_id} · ${snapshot.origin === 'captured-module' ? `dispatch at byte ${snapshot.byte_offset} · ` : ''}${countText(snapshot.byte_count, 'byte')}`; selector.append(option); });
+        if (!previews.some(snapshot => snapshot.preview_hex)) section.dataset.vmEmpty = 'true';
         if (!previews.length) selector.append(Object.assign(textElement('option', '', 'No retained byte evidence'), {value: '0'}));
         const initial = Math.max(0, previews.findIndex(snapshot => snapshot.artifact_id === workspace.bytecode_artifact_id));
         selector.value = String(initial); selector.disabled = previews.length === 0;

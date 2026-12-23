@@ -346,7 +346,7 @@ process.stdout.write(JSON.stringify({{
         result = self.run_evidence_model(
             """
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.textContent = ''; }
+  constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.dataset = {}; this.textContent = ''; }
   append(...items) { this.children.push(...items); }
   setAttribute(key, value) { this.attributes[key] = value; }
 }
@@ -387,7 +387,7 @@ process.stdout.write(JSON.stringify({{
             result = self.run_evidence_model(
                 """
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.textContent = ''; }
+  constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.dataset = {}; this.textContent = ''; }
   append(...items) { this.children.push(...items); }
   setAttribute(key, value) { this.attributes[key] = value; }
 }

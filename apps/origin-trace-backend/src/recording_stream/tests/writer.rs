@@ -141,6 +141,12 @@ impl Writer {
     /// A module: its bytes as a blob, then its record. Returns its number.
     pub fn module(&mut self, bytes: &[u8]) -> u32 {
         let blob = self.blob(3, bytes);
+        self.module_record(bytes, blob)
+    }
+
+    /// The record of a module alone. Blob 0 leaves the bytes out, as a light
+    /// stream may.
+    pub fn module_record(&mut self, bytes: &[u8], blob: u64) -> u32 {
         self.modules += 1;
         let digest: [u8; 32] = Sha256::digest(bytes).into();
         let mut words = Vec::new();

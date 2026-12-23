@@ -248,9 +248,17 @@ differences:
   `light: true` and an empty `not_held`; the verifier's exit status is 3.
   `COMPLETE` is a finding here. A stream with a value that was not kept reads
   `NOT every input held`, with what and where, and the exit status is 1. The
-  `wasm-vm` page below is one: the browser settles the promise of an asynchronous
-  compile with a `WebAssembly.Module` or `Instance` (`content_not_described` in
-  `host_entity`);
+  `wasm-vm` page below is one in a browser without V8 patch `0044` (v0.6.1): the
+  browser settles the promise of an asynchronous compile with a
+  `WebAssembly.Module` or `Instance`, and that V8 cannot say which
+  (`content_not_described` in `host_entity`). With the patch the page must hold
+  every input;
+- in a browser with `0044`, also record owned pages that do these, each of which
+  must read `inputs_complete`: `WebAssembly.compile` and `instantiate` of fetched
+  bytes, `compileStreaming` and `instantiateStreaming`, a compile of bad bytes and
+  of a failed fetch, and a module the page posts to a worker, whose own stream the
+  same holds for. `xxd -s 64 -l 8` of a stream's `0.rebr` starts with `03`, the
+  version;
 - `list_recording_streams` answers `inputs_complete`, or names the first value
   that was not kept, and `get_recording_steps` answers 409;
 - `get_session_completeness` answers `complete_with_named_exclusions` at best;

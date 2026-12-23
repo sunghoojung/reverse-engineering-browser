@@ -612,14 +612,18 @@ impl<'a> Walker<'a> {
                 // that a `host_more` could still continue. The end of the
                 // words does not: more may still be written.
                 if item != Item::End {
-                    if self.reg.begin.is_some_and(|b| b.light) {
+                    if self.reg.begin.is_some_and(|b| b.light()) {
                         return Err(self.step_in_light_stream("a decision or an entry"));
                     }
                     self.inputs.interrupt(self.cursor.pos().word)?;
                 }
                 return Ok(Prog::Go);
             };
-            if self.reg.begin.is_some_and(|b| b.light) && !in_light_stream(h.kind) {
+            if self
+                .reg
+                .begin
+                .is_some_and(|b| b.light() && !in_light_stream(h.kind, b.names_wasm()))
+            {
                 return Err(self.step_in_light_stream(kind_name(h.kind)));
             }
             if !is_annotation(h.kind) {
@@ -718,7 +722,7 @@ impl<'a> Walker<'a> {
                     ));
                 }
             }
-            kind::HOST_PLACE if !self.reg.begin.is_some_and(|b| b.light) => {
+            kind::HOST_PLACE if !self.reg.begin.is_some_and(|b| b.light()) => {
                 self.skipped.records += 1;
                 self.skipped.first.get_or_insert((index, k, None));
             }
@@ -787,12 +791,14 @@ impl<'a> Walker<'a> {
 }
 
 /// The kinds a light stream may hold: what every stream has beside its steps,
-/// the texts of scripts and the outside inputs. A kind this reader does not
-/// know is stepped over and reported, as in any stream.
-pub fn in_light_stream(k: u8) -> bool {
+/// the texts of scripts, the outside inputs and, from version 3, the Wasm
+/// modules those name. A kind this reader does not know is stepped over and
+/// reported, as in any stream.
+pub fn in_light_stream(k: u8, names_wasm: bool) -> bool {
     !matches!(k, kind::TASK_BEGIN | kind::TASK_END)
         && !(kind::JS_FUNCTION..=kind::JS_UNCOVERED).contains(&k)
-        && !(kind::WASM_MODULE..=kind::WASM_RESUME).contains(&k)
+        && (names_wasm && k == kind::WASM_MODULE
+            || !(kind::WASM_MODULE..=kind::WASM_RESUME).contains(&k))
 }
 
 /// Records that stand between instructions and say nothing about control.

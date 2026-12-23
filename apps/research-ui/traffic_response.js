@@ -10,7 +10,7 @@ const TRAFFIC_RESPONSE_RETRY_MS = 2000;
 // capture keeps every body whole.
 const TRAFFIC_RESPONSE_CAPTURE_BYTES = 16n * 1024n * 1024n;
 // Bytes of a cut, partial or stopped body can end inside a character.
-const TRAFFIC_RESPONSE_OPEN_ENDED = new Set(['captured_truncated', 'partial', 'aborted', 'cancelled']);
+const TRAFFIC_RESPONSE_OPEN_ENDED = new Set(['captured_truncated', 'partial', 'aborted', 'cancelled', 'unobserved']);
 
 const TRAFFIC_RESPONSE_CODINGS = Object.freeze({gzip: 'gzip', deflate: 'deflate', br: 'br', zstd: 'zstd',
   dcb: 'dcb (shared dictionary)', dcz: 'dcz (shared dictionary)', compress: 'compress', other: 'unrecognized'});
@@ -22,7 +22,13 @@ function trafficResponseBytes(value) {
 
 const TRAFFIC_RESPONSE_STATES = new Set(['captured', 'captured_truncated', 'partial', 'aborted', 'cancelled', 'empty',
   'not_modified', 'redirected', 'not_captured_type', 'not_captured_artifact_unavailable', 'not_captured_transfer_refused',
-  'not_captured_session_budget', 'not_captured_disk_reserve', 'blocked_by_orb']);
+  'not_captured_session_budget', 'not_captured_disk_reserve', 'blocked_by_orb', 'unobserved']);
+
+// A record of a whole or an empty body whose end the browser did not see says
+// only what arrived.
+function trafficResponseState(record) {
+  return record?.completionUnobserved && ['captured', 'empty'].includes(record.state) ? 'unobserved' : record?.state;
+}
 
 // The request index read the whole session, so it decides when the loaded
 // records lack the final response or its body record: a live row's
@@ -41,9 +47,9 @@ function trafficResponseIndexWins(request) {
 function trafficIndexRecord(body) {
   if (!body || (!TRAFFIC_RESPONSE_STATES.has(body.case) && body.case !== 'malformed')) return null;
   if (body.case === 'malformed') return {malformed: true};
-  const started = body.response_started;
-  return {state: body.case, shared: body.shared === true, fromCache: false, serviceWorker: false, stillEncoded: false,
-    codingsOmitted: false, completionUnobserved: false, snapshotsWithheld: body.snapshots_withheld === true, contentType: null, codings: [], bodyLength: body.body_length ?? '0',
+  const started = body.response_started, unobserved = body.case === 'unobserved';
+  return {state: !unobserved ? body.case : body.artifact_id ? 'captured' : 'empty', shared: body.shared === true, fromCache: false, serviceWorker: false, stillEncoded: false,
+    codingsOmitted: false, completionUnobserved: unobserved, snapshotsWithheld: body.snapshots_withheld === true, contentType: null, codings: [], bodyLength: body.body_length ?? '0',
     capturedLength: body.captured_length ?? '0', partialIndex: body.partial_index ?? 0, sha256: body.sha256 ?? null,
     artifactId: body.artifact_id ?? '0', sequenceNumber: body.record_sequence, parentEventId: started?.sequence_number,
     sessionId: started?.session_id, processId: started?.process_id, monotonicTimeNs: body.record_time_ns, fromIndex: true};
@@ -86,7 +92,7 @@ function responseBodyCase(request) {
   // A row with neither records nor an index answer cannot be decided.
   if (request.rank === undefined && !request.responseBody && !request.responseStarted) return 'unknown';
   const record = request.responseBody;
-  if (record) return record.malformed ? 'malformed' : record.state;
+  if (record) return record.malformed ? 'malformed' : trafficResponseState(record);
   if (request.responseStarted) return request.initiator === 'preflight' ? 'preflight' : ['js', 'wasm'].includes(request.type) ? 'source_artifact' : 'no_record';
   if (request.memoryCache) return 'memory_cache';
   if (request.fromServiceWorker && !request.failed && !request.interrupted && request.rank >= 5) return 'service_worker';
@@ -169,6 +175,8 @@ function trafficResponseCapture(request, contentSession) {
       : `Aborted: the network failed mid-body. The ${trafficResponseBytes(record.capturedLength)} that arrived are retained.`,
     cancelled: record.capturedLength === '0' ? 'Cancelled: the page or browser stopped the request before any byte arrived.'
       : `Cancelled: the page or browser stopped reading. The ${trafficResponseBytes(record.capturedLength)} that arrived are retained.`,
+    unobserved: record.capturedLength === '0' ? 'Not known to be whole: no byte had arrived, and the end was not seen.'
+      : `Not known to be whole: the end was not seen. The ${trafficResponseBytes(record.capturedLength)} that arrived are retained.`,
     empty: 'Empty body (0 bytes).',
     blocked_by_orb: `Blocked by the browser: another origin sent this body, and Opaque Response Blocking (ORB) gave the page an empty one instead. ${record.bodyLength === '0' ? 'The server announced no size.' : `The server announced ${trafficResponseBytes(record.bodyLength)}.`} The body is not recorded.`,
     not_modified: 'Not modified (304): the server sent no body.',
@@ -178,7 +186,7 @@ function trafficResponseCapture(request, contentSession) {
     not_captured_transfer_refused: 'Not retained: the bounded in-flight memory or artifact transfer queue refused it. Older browsers also gave this reason for the text of a data: document.',
     not_captured_session_budget: 'Not retained: it arrived after the response body budget was used, a limit of the browser that recorded this session. Current capture keeps every body whole.',
     not_captured_disk_reserve: 'Not retained: storing it would have left less free disk than the artifact receiver\'s reserve. Free disk space to keep later bodies.'
-  }[record.state] ?? 'Unknown capture state.';
+  }[trafficResponseState(record)] ?? 'Unknown capture state.';
 }
 
 // The server's own number for a body the browser blocked, else what was decoded.
@@ -203,7 +211,7 @@ function trafficResponseRows(record) {
   }
   const codings = record.codings.map(coding => TRAFFIC_RESPONSE_CODINGS[coding] ?? coding).join(', ');
   const notes = [record.fromCache && 'served from the HTTP cache', record.serviceWorker && 'served by a service worker',
-    record.completionUnobserved && 'the loader reported no completion, so the end is unconfirmed'].filter(Boolean);
+    trafficResponseState(record) === 'captured_truncated' && record.completionUnobserved && 'the loader reported no completion, so the end is unconfirmed'].filter(Boolean);
   return [
     ['Content type', record.contentType ?? 'Not a bounded media type; not recorded', record.contentType ? 'value' : 'prose'],
     ['Content encoding', codings ? `${codings}${record.codingsOmitted ? ', more not recorded' : ''} · ${record.stillEncoded
@@ -313,6 +321,7 @@ function trafficSourceState(source, reuse) {
     partial: `Partial: snapshot ${body.partial_index ?? '?'} holds ${bytes(body.captured_length)} of the ${bytes(body.body_length)} that had arrived${when}. Blink reused the whole resource.`,
     aborted: `Aborted mid-body: ${bytes(body.captured_length)} of ${bytes(body.body_length)} are retained.`,
     cancelled: `Cancelled mid-body: ${bytes(body.captured_length)} of ${bytes(body.body_length)} are retained.`,
+    unobserved: `Not known to be whole: its end was not seen. ${bytes(body.captured_length)} are retained.`,
     source_artifact: 'Retained as a script or Wasm source artifact.'
   }[body.case] ?? `Not retained: ${trafficResponseCaseMeaning(body.case)}.`;
 }
@@ -339,7 +348,7 @@ function trafficResponseCaseMeaning(kind) {
   return {
     captured: 'retained in full', captured_truncated: 'retained up to the 16 MiB limit of the browser that recorded it',
     partial: 'still arriving; its newest snapshot is retained', aborted: 'the network failed mid-body; what arrived is retained',
-    cancelled: 'stopped mid-body; what arrived is retained', empty: 'an empty body', not_modified: 'HTTP 304, no body',
+    cancelled: 'stopped mid-body; what arrived is retained', unobserved: 'its end was not seen; what arrived is retained', empty: 'an empty body', not_modified: 'HTTP 304, no body',
     redirected: 'redirected, then ended with no other response', not_captured_type: 'media or a font the recording browser skipped',
     not_captured_artifact_unavailable: 'the artifact channel was unavailable', not_captured_transfer_refused: 'refused by the bounded transfer',
     not_captured_session_budget: 'past the recording browser\'s response body budget',
@@ -460,7 +469,8 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     const unconfirmed = (getEvents() ?? []).some(event => event.type === 'artifact_captured' && event.artifact_id === artifact.artifact_id &&
       event.session_id === artifact.session_id && decodePayload(event) === 'completion_unobserved');
     if (unconfirmed) return 'unobserved';
-    return request.failed ? request.errorCode === -3 ? 'cancelled' : 'aborted' : null;
+    if (request.failed) return request.errorCode === -3 ? 'cancelled' : 'aborted';
+    return request.interrupted || request.time === 'pending' ? 'unobserved' : null;
   }
 
   // Past the catalog's cap, or not in it yet: read the artifact by ID.
@@ -513,7 +523,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     return holder;
   }
 
-  function preview(artifact, view, record) {
+  function preview(artifact, view, record, cut) {
     const bytes = view.bytes;
     const image = trafficImageType(bytes, artifact.mime_type);
     if (image) {
@@ -530,7 +540,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
       figure.append(img, caption);
       return [figure];
     }
-    const decoded = trafficResponseText(bytes, TRAFFIC_RESPONSE_OPEN_ENDED.has(record?.state));
+    const decoded = trafficResponseText(bytes, cut || TRAFFIC_RESPONSE_OPEN_ENDED.has(trafficResponseState(record)));
     if (decoded === null) return [trafficNode('p', 'traffic-body-note', 'Binary body: no preview. The Response tab shows it as hex.')];
     const {text, lossy} = decoded;
     const lossyNote = lossy ? [trafficNode('p', 'traffic-body-note', 'Not valid UTF-8; shown with replacement characters. The Response tab shows the bytes as hex.')] : [];
@@ -725,10 +735,11 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     if (view?.status === 'loading' && view.controller) control('cancel', 'Cancel', () => cancel(view.key));
     if (view?.status === 'cancelled') control('read', 'Read the body', () => readAgain(view.key));
     if (view?.status === 'ready') {
-      nodes.push(...(tab === 'preview' ? preview(artifact, view, shownRecord) : body.nodes(container, artifact, view, TRAFFIC_RESPONSE_OPEN_ENDED.has(shownFrom?.responseBody?.state))));
+      nodes.push(...(tab === 'preview' ? preview(artifact, view, shownRecord, Boolean(cut)) : body.nodes(container, artifact, view,
+        Boolean(cut) || TRAFFIC_RESPONSE_OPEN_ENDED.has(trafficResponseState(shownFrom?.responseBody)))));
     }
     container.replaceChildren(...nodes);
-    container.dataset.state = record?.malformed ? 'malformed' : record?.state ?? (own ? 'source_artifact' : kind);
+    container.dataset.state = record?.malformed ? 'malformed' : trafficResponseState(record) ?? (own ? 'source_artifact' : kind);
     const code = scroll && container.querySelector('.traffic-response-code');
     if (code) {
       code.scrollTop = scroll.top;

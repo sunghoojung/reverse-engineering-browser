@@ -230,7 +230,8 @@ fn entries(
                 "redirect"
             } else if row["status"] == "incomplete" {
                 "incomplete"
-            } else if row["status"] == "pending" {
+            // One that began to answer has its status, and still no end.
+            } else if row["status"] == "pending" || row["duration_ns"].is_null() {
                 "pending"
             } else {
                 "complete"

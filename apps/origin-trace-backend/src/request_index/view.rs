@@ -142,6 +142,9 @@ const BODY_STATES: [&str; 14] = [
     "not_captured_disk_reserve",
     BLOCKED_BY_ORB,
 ];
+/// What a body record of the first or sixth state says of a body whose end the
+/// browser did not see (flag bit 5): what arrived may be only its start.
+const UNOBSERVED: &str = "unobserved";
 /// Why a row's response body is or is not retained: its final response's
 /// newest `response_body` record, else why there is none. Port of
 /// `responseBodyCase` (protocol/native-network-v3.md "Bodies the proxy never
@@ -157,7 +160,11 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
         .and_then(|response| row.bodies.iter().find(|body| body.parent == *response));
     if let Some(body) = body {
         let case = body.record.as_ref().map_or("malformed", |record| {
-            BODY_STATES[usize::from(record.state) - 1]
+            if matches!(record.state, 1 | 6) && record.flags & 0x20 != 0 {
+                UNOBSERVED
+            } else {
+                BODY_STATES[usize::from(record.state) - 1]
+            }
         });
         return (case, Some(body));
     }

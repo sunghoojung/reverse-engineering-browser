@@ -2133,8 +2133,9 @@ had arrived, when, and, in a session an older browser recorded, whether it was
 sealed at that browser's 16 MiB limit, and a body whose snapshot a byte bound
 withheld says so. Text that is
 not valid UTF-8 shows with replacement characters and a notice, and a cut,
-partial, aborted or cancelled body may end inside a character without reading
-as binary. Preview shows the
+partial, aborted or cancelled body, or half a script, may end inside a character
+without reading as binary. A body whose end the browser did not see says that it
+is not known to be whole. Preview shows the
 same JSON tree as Payload, opening 100 children or ranges at a time, a raster image whose signature matches its bytes, or text;
 HTML and SVG stay source and are never rendered. Script and Wasm responses show
 their Sources artifact in any session. A request with no body record names its

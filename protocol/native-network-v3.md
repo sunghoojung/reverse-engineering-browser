@@ -1367,7 +1367,8 @@ to `browser/native_response_body_capture.cc`:
 - The source pipe closing does not prove a whole body. The loader's completion
   status decides: an error is `aborted`, `net::ERR_ABORTED` or the page closing
   its pipe is `cancelled`. A body whose completion never arrives is kept after
-  10 s and flagged.
+  10 s and flagged (bit 5), as when the network service stopped: every answer
+  then calls it `unobserved`, and never whole.
 - Bytes stream to the receiver as they arrive
   ([artifact channel v2](../docs/architecture/artifact-transfer-channel.md#streamed-artifacts-version-2)).
   A body still arriving is published as `partial` on the schedule in
@@ -1404,9 +1405,9 @@ the session summary carry `completion`; the HAR export lists the body in
 its error when the module does not decode.
 
 Browsers up to v0.6.1 stored half a script with nothing on it. There only the
-request says it, by its failure after `response_started`; Traffic and the HAR
-export read that. They dropped the cut answer of a service worker, which reads
-as `artifact_capture_failed` with `body_incomplete`.
+request says it, by its failure after `response_started` or by having no end;
+Traffic and the HAR export read that. They dropped the cut answer of a service
+worker, which reads as `artifact_capture_failed` with `body_incomplete`.
 
 ### Partial bodies
 
@@ -1511,12 +1512,12 @@ time is when the body ended or was snapshotted. Little endian:
 
 | State | Meaning |
 | ---: | --- |
-| 1 `captured` | The whole body is the named artifact |
+| 1 `captured` | The whole body is the named artifact, or with bit 5 all of it that arrived |
 | 2 `captured_truncated` | Before version 3 only: the first 16 MiB are the named artifact |
 | 3 `partial` | The body is still open; the artifact is what arrived so far |
 | 4 `aborted` | The network failed before the end; any bytes that arrived are the artifact |
 | 5 `cancelled` | The page or browser stopped the request; any bytes that arrived are the artifact |
-| 6 `empty` | The body ended with zero bytes, or the loader sent no body |
+| 6 `empty` | The body ended with zero bytes, or the loader sent no body; with bit 5 none had arrived |
 | 7 `not_modified` | HTTP 304; no body |
 | 8 `redirected` | A redirect hop; Chromium discards its body |
 | 9 `not_captured_type` | Before version 3 only: media or a font, not asked for |
@@ -1530,10 +1531,10 @@ Flags: bit 0 `shared`, identical bytes were already retained in this
 configuration and `artifact_id` names that earlier artifact; bit 1 served from
 the HTTP cache; bit 2 served by a service worker; bit 3 bytes still encoded
 (client-side decoding); bit 4 more than four codings, the rest not recorded;
-bit 5 completion not observed; bit 6 content type present; bit 7, from
-version 2, a snapshot the schedule's spacing allowed was withheld by a byte
-bound ([partial bodies](#partial-bodies)). Version 1 records stay valid without
-it.
+bit 5 completion not observed, so what arrived may be only the start; bit 6
+content type present; bit 7, from version 2, a snapshot the schedule's spacing
+allowed was withheld by a byte bound ([partial bodies](#partial-bodies)).
+Version 1 records stay valid without it.
 
 Codings: 1 `gzip` (and `x-gzip`), 2 `deflate`, 3 `br`, 4 `zstd`, 5 `dcb`,
 6 `dcz`, 7 `compress`, 15 any other token. `identity` is not a coding.
@@ -1638,8 +1639,9 @@ Some requests have no browser `response_started`, so they have no
 `response_body` record. Each request instead has one body case, which Traffic's
 `responseBodyCase` and the request index decide alike
 ([request index v2](request-index-v2.md)): the state of the newest
-`response_body` record of its final `response_started`, or `malformed`, else in
-this order:
+`response_body` record of its final `response_started`, or `malformed`, or
+`unobserved` for state 1 or 6 with flag bit 5, whose end the browser did not
+see; else in this order:
 
 | Case | The request |
 | --- | --- |

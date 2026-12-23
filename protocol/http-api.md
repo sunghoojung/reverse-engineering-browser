@@ -1399,7 +1399,7 @@ the file.
 `response_bodies` counts every request's response body case from the request
 index's rows ([request index v2](request-index-v2.md)): `cases` lists each case
 with its `count` and `meaning`, such as `captured`, `partial`, `not_modified`,
-`redirected`, `aborted`, `cancelled`, `empty`, `service_worker`, `memory_cache`,
+`redirected`, `aborted`, `cancelled`, `unobserved`, `empty`, `service_worker`, `memory_cache`,
 `failed_before_response`, `cancelled_before_response` and `blocked_by_orb`
 ([native network v3](native-network-v3.md#bodies-the-proxy-never-sees)).
 A refused or malformed body can still name an earlier snapshot of the same
@@ -2240,11 +2240,12 @@ transfer ends as HTTP ends one is whole.
   [nothing followed](native-network-v3.md#redirects-that-are-not-followed) has
   no next hop: its entry is the last, `redirectURL` still names the target, from
   its record or the `location` header, and `_reb.redirect_not_followed` is true.
-  A request that failed, was
-  interrupted or is still open keeps its entry with status 0. `_reb.outcome`
-  says which: `redirect`, `failed`, `incomplete`, `pending`, `complete`, or
-  `unlinked` for a row with no request start to join hops to, such as a
-  memory-cache reuse. `_reb.shields` is `blocked` or `replaced` on the final hop
+  A request that failed or was interrupted keeps its entry with status 0, and
+  so does one still open that had no answer yet; one that had begun to answer
+  has the status of that answer. `_reb.outcome` says which: `redirect`,
+  `failed`, `incomplete`, `pending` for a request with no recorded end, also
+  when the session ended before it did, `complete`, or `unlinked` for a row with
+  no request start to join hops to, such as a memory-cache reuse. `_reb.shields` is `blocked` or `replaced` on the final hop
   of a request Brave Shields refused or answered themselves. `_reb.blocked_reason`
   is why the page's renderer refused a request before it was sent (the row's
   field); such an entry is `unlinked` and misses no headers, since none were on
@@ -2327,9 +2328,8 @@ transfer ends as HTTP ends one is whole.
   `credential_values_withheld`; or, for headers, a block's state or
   `network_block_<reason>` when the network service never reported a block that
   may have been sent, so the browser's provisional one stands. A body that
-  stopped early (`partial`, `aborted`, `cancelled`, or `unobserved` for a script
-  or module whose end was not seen) is written as far as it came and is listed
-  too. `content.comment`, `postData.comment` and
+  stopped early (`partial`, `aborted`, `cancelled`, or `unobserved` when its end
+  was not seen) is written as far as it came and is listed too. `content.comment`, `postData.comment` and
   `request.comment` repeat it for readers that skip `_reb`.
 - `log._reb.missing` counts those entries by part and reason, and
   `incomplete_entries` the entries that miss anything. `log._reb.complete` is

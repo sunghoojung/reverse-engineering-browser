@@ -29289,7 +29289,8 @@
                   "pending",
                   "complete",
                   "unlinked"
-                ]
+                ],
+                "description": "How the entry's request ended. pending is one with no recorded end: it was still running when the session ended, or still is. Its response.status is that of an answer that had begun, or 0."
               },
               "monotonic_time_ns": {
                 "$ref": "#/components/schemas/Uint64String"
@@ -57022,8 +57023,10 @@
                 "pending",
                 "renderer_answered",
                 "no_response",
-                "websocket"
-              ]
+                "websocket",
+                "unobserved"
+              ],
+              "description": "unobserved: what arrived is retained, and the browser did not see the end of the body, so it may be only the start of it."
             },
             "artifact_id": {
               "type": [
@@ -58256,7 +58259,8 @@
                           "pending",
                           "renderer_answered",
                           "no_response",
-                          "websocket"
+                          "websocket",
+                          "unobserved"
                         ]
                       },
                       "count": {

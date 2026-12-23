@@ -107,7 +107,9 @@ fn comment(gaps: &[Gap], written: bool) -> Option<String> {
     let reasons: Vec<&str> = gaps.iter().map(|gap| gap.reason.as_str()).collect();
     let artifact = gaps.iter().find_map(|gap| gap.artifact.as_deref());
     (!gaps.is_empty()).then(|| {
-        let mut text = if written {
+        let mut text = if written && reasons[0] == "unobserved" {
+            "The end of this body was not seen (unobserved): this is what arrived.".to_owned()
+        } else if written {
             format!("Body cut short ({}): this is what arrived.", reasons[0])
         } else {
             format!("Body not written: {}.", reasons.join(", "))
@@ -273,8 +275,8 @@ pub(super) fn response_body(
                 }
             }
         }
-        "captured" | "partial" | "aborted" | "cancelled" => {
-            // The last three stopped before the response did.
+        "captured" | "unobserved" | "partial" | "aborted" | "cancelled" => {
+            // All but the first may be only the start of the response.
             if case != "captured" {
                 gap(case);
             }
@@ -347,6 +349,7 @@ fn source_stopped(row: &Value, artifact: &Value) -> Option<&'static str> {
         .or_else(|| match (&row["failed"], &row["error_code"]) {
             (Value::Bool(true), code) if *code == -3 => Some("cancelled"),
             (Value::Bool(true), _) => Some("aborted"),
+            _ if row["interrupted"] == true || row["duration_ns"].is_null() => Some("unobserved"),
             _ => None,
         })
 }

@@ -16,6 +16,7 @@ ISSUE = "#425"
 NAME = "tabs"
 MANY_TABS = 30
 LINK_REGISTRANT, LINK_LAST_CLIENTS, LINK_CLIENTS = 5, 4, 3
+DOWNLOAD, DOWNLOADED = "reb-live-acceptance-download.txt", b"REB live acceptance download\n"
 
 INDEX = document("tabs", """<link rel=stylesheet href="/tabs/style.css?r=parser">
 <script src="/tabs/parser.js?r=parser"></script>
@@ -235,8 +236,7 @@ def install(fx: Fixture, _options: Options) -> None:
     fx.route("/tabs/redirect", _redirect)
     fx.route("/tabs/slow-frame", _slow_frame)
     fx.route("/tabs/download", lambda _r: bytes_response(
-        b"REB live acceptance download\n", "text/plain",
-        [("Content-Disposition", 'attachment; filename="reb-live-acceptance-download.txt"')]))
+        DOWNLOADED, "text/plain", [("Content-Disposition", f'attachment; filename="{DOWNLOAD}"')]))
     for path in ("/tabs/fetch", "/tabs/xhr", "/tabs/worker-fetch", "/tabs/nested-fetch",
                  "/tabs/shared-fetch", "/tabs/unload-beacon", "/tabs/unload-keepalive",
                  "/tabs/sw/passthrough", "/tabs/sw/respond-fetch", "/tabs/sw/cached",
@@ -248,8 +248,7 @@ def drive(run: Run) -> None:
     fx = run.fixture
     run.open("/tabs/index.html")
     run.wait(ISSUE, ["tabs:index", "tabs:parser-script"], 60)
-    # The page starts a download, and later steps click.
-    run.cancel_downloads(ISSUE)
+    run.saved_download(ISSUE, DOWNLOAD, DOWNLOADED)
     run.open("/tabs/shared-a.html")
     run.wait(ISSUE, ["tabs:shared-a"], 30)
     run.open("/tabs/shared-b.html")
@@ -267,7 +266,7 @@ def drive(run: Run) -> None:
     run.wait(ISSUE, ["tabs:popup-ready"], 30)
     time.sleep(1)
     if run.click(ISSUE, "window.open", role="button", name="Open the controlled popup"):
-        run.wait(ISSUE, ["tabs:last-client-popup"], 30)
+        run.wait(ISSUE, ["tabs:last-client-popup"], 30, run.in_the_way)
     else:
         run.open("/tabs/sw/last.html?r=nav")
         run.wait(ISSUE, ["tabs:last-client-nav", "tabs:after-sw"], 30)
@@ -472,11 +471,7 @@ def verify(run: Run) -> None:
     report.check(ISSUE, "redirect chains", problems, "a navigation and a fetch through two redirects are on their tabs")
 
     problems = []
-    downloads = find_rows(rows, target="/tabs/download?r=1")
     if not fx.receipts("/tabs/download"):
         problems.append("the download never reached the server")
     _on_tab(run, problems, "/tabs/download?r=1", index)
     report.check(ISSUE, "download", problems, f"the download is on tab {index}")
-    if downloads:
-        run.notes.append("where the browser does not ask where to save a download, the #425 one saved "
-                         "reb-live-acceptance-download.txt to its download folder (macOS default: ~/Downloads)")

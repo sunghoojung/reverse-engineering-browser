@@ -64,6 +64,7 @@ const ROLES: [(&str, Option<&str>, &str); 20] = [
 pub(crate) const OPTION: &str = "option";
 
 const ESCAPE: u16 = 53;
+const SPACE: u16 = 49;
 
 /// Named keys for `press`, with their macOS virtual key codes.
 pub const KEYS: [(&str, u16); 13] = [
@@ -71,7 +72,7 @@ pub const KEYS: [(&str, u16); 13] = [
     ("Tab", 48),
     ("Escape", ESCAPE),
     ("Backspace", 51),
-    ("Space", 49),
+    ("Space", SPACE),
     ("ArrowLeft", 123),
     ("ArrowRight", 124),
     ("ArrowDown", 125),
@@ -168,6 +169,13 @@ pub trait Node: Sized {
     }
     /// `AXValue` when it is a number: a slider, or 1 for a selected tab.
     fn value_number(&self) -> Option<f64> {
+        None
+    }
+    /// The largest number it takes, and its value as the page words it.
+    fn limit(&self) -> Option<f64> {
+        None
+    }
+    fn value_shown(&self) -> Option<String> {
         None
     }
     /// A heading's level, from 1.
@@ -406,7 +414,7 @@ mod parse;
 mod readback;
 mod state;
 
-pub(crate) use fill::{FieldKind, hex};
+pub(crate) use fill::{FieldKind, hex, moment};
 pub use grant::*;
 pub use parse::*;
 pub use state::*;

@@ -4,6 +4,7 @@
 use super::aim::Mark;
 use super::dialog::{await_dialog, covers, name_dialog, open_dialog};
 use super::snapshot::{known, named_ref};
+use super::typing::settles;
 use super::watch::{Effect, choose};
 use super::*;
 use crate::browser_page::{Own, add_note, ref_name};
@@ -225,7 +226,11 @@ impl Scene {
                 _ => {}
             }
         }
-        let point = self.aim(&mut mark, until).map_err(unsent)?;
+        let point = match self.aim(&mut mark, until) {
+            Ok(point) => point,
+            Err(_) if mark.unseen && count == 1 => return self.tick(&mark, result, until),
+            Err(error) => return Err(unsent(error)),
+        };
         let control = if by_point {
             hit(point).and_then(|node| Control::around(&node))
         } else {
@@ -233,7 +238,7 @@ impl Scene {
         };
         let idle = self.busy() == Some(false);
         place(&mut result, point, self.viewport().map_err(unsent)?);
-        self.hands.click(point, count);
+        self.hands.click(point, count, mark.held());
         let (seen, state, took) = self.watch(control.as_ref(), count, idle);
         result["ok"] = json!(took);
         if let Some(state) = state {
@@ -243,6 +248,33 @@ impl Scene {
         if let Some(note) = mark.note() {
             add_note(&mut result, note);
         }
+        Ok(result)
+    }
+
+    /// Changes a hidden box the way the keyboard does. Pages hide the box and
+    /// draw their own, and some labels are left out of the accessibility tree.
+    fn tick(&mut self, mark: &Mark, mut result: Value, until: Instant) -> Result<Value> {
+        let control = Control::of(&mark.node);
+        mark.node.set_true("AXFocused");
+        if !settles(until, || {
+            self.focus().is_some_and(|focus| focus.same(&mark.node))
+        }) {
+            return Err(unsent(lost(format!(
+                "{} is a hidden box: no label of it that shows was found, and it does not take the keyboard focus. Click what the page shows for it, by x and y from a screenshot.",
+                mark.it()
+            ))));
+        }
+        let idle = self.busy() == Some(false);
+        let place_of = center(&frame_of(&mark.node));
+        place(&mut result, place_of, self.viewport().map_err(unsent)?);
+        self.hands.key(SPACE, &[]);
+        let (seen, state, took) = self.watch(control.as_ref(), 1, idle);
+        result["ok"] = json!(took);
+        if let Some(state) = state {
+            state.write(&mut result);
+        }
+        report(&mut result, seen);
+        add_note(&mut result, mark.note().unwrap_or_default());
         Ok(result)
     }
 

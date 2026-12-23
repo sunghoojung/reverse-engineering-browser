@@ -1108,17 +1108,24 @@ get_events {"category": "network", "after": "<events_after>", "limit": 50}
 `focused`, and where they apply `checked`, `mixed`, `selected`, `expanded` and
 `disabled`) and frame (`frame_depth`) with a `ref` and a viewport rectangle; at
 Full access they also carry headings (`level`), text and field `value`s, and a
-password field is only `masked`. `visible` false means outside the viewport or
-a frame: `click`, `type` and `scroll` with that `ref` bring it into view. A ref
-stays with its element across snapshots, so take a new snapshot after the page
-changes and keep the refs that still apply. `truncated` with `truncation`
+password field is only `masked`. A button that is only an icon has no `name`;
+`dom_id`, `dom_class` and `image` then say what the page calls it. `visible`
+false means outside the viewport or a frame: `click`, `type` and `scroll` with
+that `ref` bring it into view. A ref stays with its element across snapshots, so
+take a new snapshot after the page changes and keep the refs that still apply. `truncated` with `truncation`
 says a page was too large for one snapshot; `next_offset` with the same
 `snapshot_id` reads more. The screenshot comes back as an image with the
 clickable refs drawn on it, each number beside its box.
 
 Read `ok`, `confirmed` and `unconfirmed` of every action as in recipe 17. `type`
 with `clear` empties the field and then types; `submit` presses Enter only
-when the field holds the text, and `submitted` says whether it did.
+when the field was read back and holds the text, and `submitted` says whether it
+did. A date or time field takes `2026-12-23`, `09:30`, `2026-12` or `2026-W52`,
+whatever order it shows its parts in.
+
+The `wait` after a click on a link waits for the next page, even while a slow
+server keeps the old one on the screen: `navigation_pending` true says that it
+has not answered yet, and `url` names the page the answer is about.
 
 To choose from a select, click it, take a new snapshot and click the option:
 
@@ -1130,6 +1137,14 @@ browser_action {"body": {"action": "click", "ref": "<ref of the option>"}}
 
 The options are `menuitem` nodes with a `name`, and `selected` or `disabled`.
 Those of a list box are `option` nodes that are always there.
+
+A menu that opens under the pointer needs `hover`. It answers `appeared`, the
+links and controls that came, with refs to click:
+
+```text
+browser_action {"body": {"action": "hover", "ref": "<ref of the menu title>"}}
+browser_action {"body": {"action": "click", "ref": "<ref of the link that appeared>"}}
+```
 
 When the page opens an alert, a confirm, a prompt or the question before
 leaving, the result that saw it has `dialog` with its `kind` and `title`, and
@@ -1147,22 +1162,29 @@ browser_action {"body": {"action": "answer_dialog", "accept": true, "text": "Ada
 `accept` true presses OK (or Leave, or Reload) and `text` answers a prompt.
 Read the message before you accept: a confirm may delete something. After a
 `navigate`, `close_tab` or `reload` that left the page where it was, look for
-`dialog` with kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
-permission request or a sign-in; ask the researcher to answer that one. A
-download asks where to save its file: that box has `holds_window`. Clicks, keys,
-`back`, `forward` and `reload` answer `dialog_open` while it is open, and `press`
-with `Escape` cancels it, and the download with it. What had arrived by then
-stays recorded.
+`dialog` with kind `beforeunload`.
+
+Kind `browser` is the browser's own dialog, and its `note` says what it is and
+what to do. `blocks_input` false, as for a permission request, means the page
+goes on under it: so do you, or ask the researcher to answer it. `blocks_input`
+true means clicks and keys answer `dialog_open` until it closes. `answer_dialog`
+with `accept` false cancels the question where to save a download, and the
+download with it, the print preview, and a sign-in, after which the page the
+server shows without one comes. What had arrived by then stays recorded. Nothing
+of the browser's own is ever accepted.
 An alert of macOS over the whole browser has `holds_browser`: every input and
 `back`, `forward` and `reload` answer `dialog_open` until it closes.
+
+A session with `fresh_profile` true does not ask where to save. Its downloads are
+in the `downloads` folder of `session_dir`, and nothing opens them.
 
 Every `browser_action` result has `events_after`, the store position before
 it. Pass it as `after` to `get_events` or `wait_for_events` to see the
 requests, scripts and Wasm samples stored since it started, and nothing
 earlier. Other tabs, timers, polling and late records of earlier actions can
 be among them, so read a record's frame, tab and request before tying it to
-the action. `wait` returns `settled` false when
-`timeout_ms` passed first; that is an answer, not an error.
+the action. `wait` returns `settled` false when `timeout_ms` passed first, or
+when waiting changes nothing, as `note` says; that is an answer, not an error.
 
 Tabs and navigation:
 
@@ -1179,7 +1201,9 @@ browser_action {"body": {"action": "close_tab", "index": "<index>"}}
 new page has no back history; `previous_tab_kept` names why the old tab
 stayed, if it did. Both ways to open a page say in `page_state` what its tab
 shows: `loaded`, `loading`, `network_error` (then `ok` is false: check the
-address and that its server is up), `crashed` or `browser_page`. Each action
+address and that its server is up), `crashed`, `sign_in` (the server asks for a
+user name and a password), `blank` (the server answered without a page) or
+`browser_page`. `press` with `Escape` stops a tab that keeps loading. Each action
 says which tab is in front after it (`active_index`, `active_title`), so do not
 guess after `close_tab`: indexes after a closed tab move down by one. `back`,
 `forward` and `reload` press the browser's own menu items, and `confirmed` says
@@ -1199,7 +1223,9 @@ browser_action {"body": {"action": "close_tab", "index": "<index of the popup>"}
 ```
 
 `switch_tab` goes back to the opener and leaves the popup open; `close_tab`
-closes it like a tab. `navigate` replaces what is in front, so a popup too.
+closes it like a tab. `navigate` replaces what is in front, so a popup too. When
+no popup came, look for `browser_marks` in the click's answer: it has the
+browser's own words for a popup it blocked.
 
 When someone closes the capture browser by hand, the session ends and its
 evidence stays. The next call says so with the session's folder, and
@@ -1207,7 +1233,9 @@ evidence stays. The next call says so with the session's folder, and
 
 `dependency_unavailable` names the app that needs Accessibility (and,
 for the screenshot, Screen Recording); `state_conflict` on a ref means its
-element left the page, so take a new snapshot. Only act on the authorized
+element left the page and nothing there is certain to be the same, so take a new
+snapshot. `target_unavailable` on a click says what is in the way: a window of
+another app, a box of the browser's own, or another element with its ref. Only act on the authorized
 target: these are real clicks and keys.
 
 ## 34. Record a page completely (experiment)

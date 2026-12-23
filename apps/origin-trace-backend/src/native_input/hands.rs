@@ -125,10 +125,11 @@ impl<S: Screen> Hands<S> {
         self.screen.pause(18);
     }
 
-    pub fn click(&mut self, point: (f64, f64), count: u8) {
+    /// Clicks, and holds the button for `held` milliseconds each time.
+    pub fn click(&mut self, point: (f64, f64), count: u8, held: u64) {
         for click in 1..=i64::from(count) {
             let button = |down| What::Button { down, point, click };
-            self.hold(button(true), button(false), 70);
+            self.hold(button(true), button(false), held);
             self.screen.pause(90);
         }
     }
@@ -246,7 +247,7 @@ mod tests {
         }
         hands.key(0, &[116]);
         hands.move_to((0.0, 0.0), (50.0, 50.0));
-        hands.click((50.0, 50.0), 2);
+        hands.click((50.0, 50.0), 2, 70);
         hands.wheel(0, 200);
     }
 

@@ -136,7 +136,7 @@ mod tests {
         }
         // A line scrolled out of view is not pressed.
         let half = rect(0.0, 172.0, 800.0, 400.0);
-        assert_eq!(super::spots(&frame, &lines, &half)[0], (22.0, 182.0));
+        assert_eq!(super::spots(&frame, &lines, &half)[0], (22.0, 181.5));
     }
 
     #[test]

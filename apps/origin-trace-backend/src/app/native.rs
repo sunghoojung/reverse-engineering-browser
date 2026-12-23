@@ -12,8 +12,9 @@ use serde_json::{Value, json};
 fn held_by(dialog: &Value) -> String {
     let kind = dialog["kind"].as_str().unwrap_or("browser");
     if kind == "browser" {
-        return " A dialog of the browser itself is open, which only the researcher can answer."
-            .to_owned();
+        let note = dialog["note"].as_str();
+        let note = note.unwrap_or("Only the researcher can answer it.");
+        return format!(" A dialog of the browser itself is open. {note}");
     }
     format!(
         " The page has a dialog open ({kind}): answer it (browser_action answer_dialog), and the Console answers again."

@@ -68,11 +68,13 @@ class Run:
             self.report.failed("setup", f"open {path}", str(error))
             return False
 
-    def wait(self, issue: str, names: list[str], timeout: float = 60) -> bool:
-        """Wait for page beacons; one FAIL names any that never arrived."""
+    def wait(self, issue: str, names: list[str], timeout: float = 60,
+             why: Callable[[], str] | None = None) -> bool:
+        """Wait for page beacons; one FAIL names any that never arrived, and what `why` says of it."""
         missing = self.fixture.wait_beacons(names, timeout)
         if missing:
-            self.report.failed(issue, "page", "beacon never arrived: " + ", ".join(sorted(missing)))
+            self.report.failed(issue, "page", "beacon never arrived: " + ", ".join(sorted(missing))
+                               + (f". {why()}" if why else ""))
         return not missing
 
     def result(self, name: str) -> tuple[bool, object]:
@@ -124,44 +126,43 @@ class Run:
             self.notes.append(f"{issue} {case}: trusted click failed: {error}")
             return False
 
-    def holding_box(self) -> dict | None:
-        """The browser's own box that lies on its window now, when one is open."""
-        dialog = self.api.get("/api/browser/tabs").get("dialog") or {}
-        return dialog if dialog.get("holds_window") else None
+    def open_box(self) -> dict | None:
+        """The dialog or box that is open in the browser now."""
+        return self.api.get("/api/browser/tabs").get("dialog")
 
-    def cancel_downloads(self, issue: str) -> None:
-        """Close the boxes that ask where to save the downloads so far.
-
-        macOS puts such a box on the browser's window, where it takes every click
-        and key. A click must be refused with its name, and Escape must close it.
-        Each download asks for itself, one after the other."""
-        case = "a download's save question"
-        if self.click_unavailable:
-            return
+    def in_the_way(self) -> str:
+        """What keeps a click from working, for a page that did not get one."""
         try:
-            deadline = time.monotonic() + 15
-            while not (box := self.holding_box()) and time.monotonic() < deadline:
-                time.sleep(0.5)
-            if not box:
-                self.notes.append(f"{issue} {case}: none opened")
-                return
-            problems = []
-            try:
-                self.api.action({"action": "click", "role": "button", "name": "Behind the save question"})
-                problems.append("a click behind it was not refused")
-            except ApiError as error:
-                if error.code != "dialog_open":
-                    problems.append(f"a click behind it answered {error.code}: {error}")
-            closed = 0
-            while box and closed < 8:
-                self.api.action({"action": "press", "key": "Escape"})
-                closed += 1
-                time.sleep(1)
-                box = self.holding_box()
-            if box:
-                problems.append(f"Escape did not close it: {box}")
-            self.report.check(issue, case, problems, f"a click is refused while it is open; Escape closed {closed}")
+            tabs = self.api.get("/api/browser/tabs")
+        except (ApiError, OSError) as error:
+            return f"the browser's tabs could not be read: {error}"
+        box = tabs.get("dialog")
+        found = [f"a dialog of kind {box['kind']} is open ({box.get('title', 'no title')}): {box.get('note', '')}"] if box else []
+        if tabs.get("browser_marks"):
+            found.append(f"the browser marks {tabs['browser_marks']}")
+        return "; ".join(found) or "no dialog is open and the browser marks no blocked popup"
+
+    def saved_download(self, issue: str, name: str, content: bytes) -> None:
+        """A download of a fresh profile lands in the session folder without a question.
+
+        Every session here has a fresh profile. In another one macOS puts the question where to save
+        on the browser's window, where it takes every click and key until it is answered."""
+        saved = Path(self.session.document["session_dir"]) / "downloads" / name
+
+        def arrived() -> bool:
+            return saved.is_file() and saved.read_bytes() == content
+
+        deadline = time.monotonic() + 15
+        while not arrived() and time.monotonic() < deadline:
+            time.sleep(0.5)
+        problems = [] if arrived() else [f"{name} is not in the session's downloads folder"]
+        try:
+            box = self.open_box()
+            if box and box.get("blocks_input"):
+                problems.append(f"the browser asks: {box}")
+                # Later steps click, so it must not stay.
+                self.api.post("/api/browser/actions", {"action": "answer_dialog", "accept": False})
         except ApiError as error:
-            if error.code == "dependency_unavailable" or error.status == 501:
-                self.click_unavailable = str(error)
-            self.notes.append(f"{issue} {case}: {error}")
+            self.notes.append(f"{issue} a download's save question: {error}")
+        self.report.check(issue, "a download in a fresh profile", problems,
+                          "saved in the session's downloads folder, and the browser asked nothing")

@@ -367,6 +367,9 @@ fn describe<N: Node>(
                     item.value = node.value_number().map(|value| format!("{value}"));
                 }
                 "color" => item.value = node.value_text().map(|value| native_input::hex(&value)),
+                "datefield" | "timefield" => {
+                    item.value = native_input::moment(node).map(|value| text(value, &mut item));
+                }
                 role if FieldKind::of(role).is_some() => {
                     let value = node
                         .value_text()
@@ -514,16 +517,19 @@ pub fn again(old: &[PageNode], at: usize, new: &[PageNode]) -> Option<usize> {
         (None, None) => true,
         _ => false,
     };
-    let between = now
-        .iter()
-        .copied()
-        .filter(|index| {
-            let [over, under] = beside(new, *index);
-            alike(&above, &over) && alike(&below, &under)
-        })
-        .collect::<Vec<_>>();
-    if let [only] = between[..] {
-        return Some(only);
+    let between = |nodes: &[PageNode], found: &[usize]| {
+        found
+            .iter()
+            .copied()
+            .filter(|index| {
+                let [over, under] = beside(nodes, *index);
+                alike(&above, &over) && alike(&below, &under)
+            })
+            .collect::<Vec<_>>()
+    };
+    // Neighbours that several had before tell none of them from another.
+    if let ([_], [only]) = (&between(old, &before)[..], &between(new, &now)[..]) {
+        return Some(*only);
     }
     // A list of rows that all read alike, redrawn as it was.
     let nth = before.iter().position(|index| *index == at)?;

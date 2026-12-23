@@ -13,8 +13,10 @@ const MOVING: Duration = Duration::from_secs(10);
 const ARRIVAL: Duration = Duration::from_millis(140);
 /// How long something else may be at a place of a control that does not move.
 const PATIENCE: Duration = Duration::from_millis(700);
-/// How long an element has to come into view, from when it last moved.
-const START: Duration = Duration::from_millis(1300);
+/// How long an element has to come into view, from when it last moved. While a
+/// long page scrolls smoothly the browser can keep the old place for over a
+/// second.
+const START: Duration = Duration::from_millis(3000);
 /// The browser reports a place that changes every half second.
 const REST: Duration = Duration::from_millis(650);
 /// Characters of a text whose lines are looked for.
@@ -30,6 +32,8 @@ pub(super) struct Mark {
     /// What stands for a box that is hidden.
     label: Option<Label>,
     redrawn: bool,
+    /// A box too small to see, with no label that the browser tells of.
+    pub unseen: bool,
 }
 
 enum Again {
@@ -62,6 +66,7 @@ impl Mark {
             again,
             label: None,
             redrawn: false,
+            unseen: false,
         }
     }
     /// Whether what was found at a place is this, or a part of it.
@@ -73,16 +78,26 @@ impl Mark {
                 .flat_map(|label| &label.parts)
                 .any(|part| found.within(part))
     }
-    fn it(&self) -> String {
+    pub fn it(&self) -> String {
         match self.again {
             Again::Ref(number) => ref_name(number),
             Again::Named(_) => "that control".to_owned(),
             Again::Never(what) => what.to_owned(),
         }
     }
+    /// How many milliseconds the button is held on it. A control made anew
+    /// between the press and the release gets no click, so one that the page
+    /// keeps making anew is clicked faster.
+    pub fn held(&self) -> u64 {
+        if self.redrawn { 25 } else { 70 }
+    }
     /// What the caller should know of how it was reached.
     pub fn note(&self) -> Option<&'static str> {
-        if self.label.is_some() {
+        if self.unseen {
+            Some(
+                "The control itself is hidden, and the browser does not say where its label is, so it was changed with the Space key instead of a click.",
+            )
+        } else if self.label.is_some() {
             Some("The control itself is hidden, so its label was used.")
         } else if self.redrawn {
             Some(
@@ -470,6 +485,13 @@ impl Scene {
                     given_up = 0;
                     continue;
                 }
+                let frame = frame_of(&mark.node);
+                mark.unseen = is_box(&mark.node)
+                    && mark
+                        .label
+                        .as_ref()
+                        .is_none_or(|label| label.places.is_empty())
+                    && (frame.width <= 2.0 || frame.height <= 2.0);
                 return Err(self.covered(mark, instead.as_ref()));
             };
             let from = pointer();

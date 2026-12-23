@@ -92,20 +92,47 @@ fn controls_report_checked_selected_expanded_and_disabled() {
 }
 
 #[test]
-fn fields_of_numbers_dates_and_colours_have_refs_and_values() {
+fn fields_of_numbers_dates_and_colors_have_refs_and_values() {
     let area = (110.0, 200.0, 120.0, 20.0);
     let field = |role, name, value| Fake {
         value: Some(value),
         ..node(role, name, area)
     };
-    // The parts of a date are its value, and its button is a control.
-    let mut date = field("AXDateField", "Birthday", "2026-12-05");
-    let mut parts = node("AXGroup", "", area);
-    parts.children = vec![
-        node("AXIncrementor", "Month", area),
-        node("AXIncrementor", "Day", area),
+    // The parts of a date are its value, whatever the field itself still says,
+    // and its button is a control.
+    let parts = |parts: &[(f64, f64, &'static str)]| {
+        let mut group = node("AXGroup", "", area);
+        let part = |(limit, number, shown): &(f64, f64, &'static str)| Fake {
+            limit: Some(*limit),
+            number: Some(*number),
+            shown: Some(*shown),
+            ..node("AXIncrementor", "Part", area)
+        };
+        group.children = parts.iter().map(part).collect();
+        group
+    };
+    let mut date = field("AXDateField", "Birthday", "1999-01-01");
+    date.children = vec![
+        parts(&[
+            (12.0, 12.0, "12"),
+            (31.0, 5.0, "05"),
+            (275_760.0, 2026.0, "2026"),
+        ]),
+        node("AXPopUpButton", "Show date picker", area),
     ];
-    date.children = vec![parts, node("AXPopUpButton", "Show date picker", area)];
+    // Minutes of 0 are a number, and a part that shows one digit is empty.
+    let mut noon = field("AXTimeField", "Opens", "");
+    noon.children = vec![parts(&[
+        (12.0, 12.0, "12"),
+        (59.0, 0.0, "00"),
+        (2.0, 2.0, "PM"),
+    ])];
+    let mut partly = field("AXTimeField", "Closes", "");
+    partly.children = vec![parts(&[
+        (12.0, 6.0, "06"),
+        (59.0, 0.0, "0"),
+        (2.0, 2.0, "PM"),
+    ])];
     let stepper = Fake {
         number: Some(7.0),
         ..node("AXIncrementor", "Seats", area)
@@ -116,6 +143,8 @@ fn fields_of_numbers_dates_and_colours_have_refs_and_values() {
         stepper,
         date,
         field("AXTimeField", "Starts", "09:30"),
+        noon,
+        partly,
         field("AXColorWell", "Tint", "rgb 1.00000 0.00000 0.00000 1"),
     ];
     let (snapshot, _) = snapshot(page, None).unwrap();
@@ -132,6 +161,8 @@ fn fields_of_numbers_dates_and_colours_have_refs_and_values() {
             ("datefield", "Birthday", Some("2026-12-05")),
             ("popup", "Show date picker", None),
             ("timefield", "Starts", Some("09:30")),
+            ("timefield", "Opens", Some("12:00")),
+            ("timefield", "Closes", Some("")),
             ("color", "Tint", Some("#ff0000")),
         ]
     );

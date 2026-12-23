@@ -60,9 +60,15 @@ pub(super) fn name_dialog(error: Error, app: &Ax, window: &Ax) -> Error {
             ))
             .with_code(Code::DialogOpen);
     }
-    error.with_note(&format!(
-        " The browser itself has a dialog open ({kind}{title})."
-    ))
+    match dialog.own {
+        // An error of a tab that waits for a sign-in explains it already.
+        Some(own @ (Own::Sheet { .. } | Own::Alert | Own::Print)) => error
+            .with_note(&format!(" {}", own.explained()))
+            .with_code(Code::DialogOpen),
+        _ => error.with_note(&format!(
+            " The browser itself has a dialog open ({kind}{title})."
+        )),
+    }
 }
 
 pub fn dialog(pid: i32) -> Result<Option<Value>> {

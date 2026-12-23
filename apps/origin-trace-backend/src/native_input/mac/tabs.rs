@@ -43,6 +43,16 @@ pub(super) fn busy(app: &Ax, deadline: Instant) -> Option<bool> {
     enabled
 }
 
+/// A window seen earlier that is still open while macOS names none: a page in
+/// full screen has a Space of its own, and the last window outside it closed.
+pub(super) fn elsewhere(pid: i32) -> Option<Ax> {
+    let known = held(&WINDOWS);
+    let open = |window: &&Ax| window.lives() && window.boolean("AXMinimized") != Some(true);
+    (known.0 == pid)
+        .then(|| known.1.iter().find(open).map(Ax::retain))
+        .flatten()
+}
+
 /// The tabs and popups now, or `None` when `deadline` cut the read short, so
 /// that a part of the list never says what is gone.
 fn read(pid: i32, app: &Ax, front: &Ax, deadline: Instant) -> Option<Tabs> {
@@ -460,7 +470,12 @@ pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
         ))
         .with_code(Code::DependencyUnavailable));
     };
-    // A disabled item can take the press, and then nothing happens.
+    // A disabled item can take the press, and then nothing happens. The browser
+    // brings its menu up to date up to a second after it changed pages.
+    let patience = Instant::now() + left(until, Duration::from_millis(1500));
+    while item.enabled() == Some(false) && Instant::now() < patience {
+        sleep(Duration::from_millis(100));
+    }
     if item.enabled() == Some(false) {
         return Err(lost(format!(
             "The browser's {} command is disabled{}, so nothing was pressed.",

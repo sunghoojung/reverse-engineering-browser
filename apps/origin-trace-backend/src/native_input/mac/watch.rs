@@ -16,12 +16,7 @@ const SETTLE: Duration = Duration::from_millis(1000);
 /// What a key can change at the keyboard focus: where the focus is, and the
 /// state, text, value and caret of what has it.
 pub(super) struct Look {
-    at: (
-        Option<Spot>,
-        Option<State>,
-        Option<Reading>,
-        Option<(CFIndex, CFIndex)>,
-    ),
+    at: At,
     /// Whether the tab loads something.
     pub busy: Option<bool>,
 }
@@ -36,6 +31,13 @@ impl Look {
                 _ => false,
             }
     }
+}
+#[derive(PartialEq)]
+struct At {
+    focus: Option<Spot>,
+    state: Option<State>,
+    text: Option<Reading>,
+    caret: Option<(CFIndex, CFIndex)>,
 }
 /// An element, equal to another handle of the same one.
 struct Spot(Ax);
@@ -77,12 +79,17 @@ impl Scene {
         let focus = self.focus();
         let node = focus.as_ref();
         let state = node.and_then(Control::of).map(|control| control.state);
-        let reading = node.map(reading);
+        let text = node.map(reading);
         let caret = node
             .and_then(Ax::selection)
             .map(|range| (range.location, range.length));
         Look {
-            at: (focus.map(Spot), state, reading, caret),
+            at: At {
+                state,
+                text,
+                caret,
+                focus: focus.map(Spot),
+            },
             busy: self.busy(),
         }
     }
@@ -204,7 +211,7 @@ impl Scene {
                 ("The control is disabled, and nothing changed.", false)
             } else if control.is_some() && now.is_none() {
                 (
-                    "The click was sent. The page has removed the control since or made it anew, so its state after the click could not be read. Take a new snapshot.",
+                    "The click was sent. The page has removed the control since or made it anew, so its state after the click could not be read. If that was between the press and the release, the page got no click. Take a new snapshot.",
                     true,
                 )
             } else if stateful {

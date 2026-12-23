@@ -6,11 +6,8 @@ use super::input::{DIALOG_WAIT, Scene, Seen, report, takes_text};
 use super::*;
 use crate::browser_page::{add_note, ref_name};
 use crate::count_text::plural;
-use crate::native_input::fill::{self, Part};
+use crate::native_input::fill::{self, Part, Shown, segments};
 use crate::native_input::readback::Reading;
-
-/// The parts of a date field are found this far below it.
-const PART_NODES: usize = 60;
 
 fn is_date(node: &Ax) -> bool {
     matches!(node.role().as_deref(), Some("AXDateField" | "AXTimeField"))
@@ -20,6 +17,13 @@ fn is_date(node: &Ax) -> bool {
 pub(super) fn reading(field: &Ax) -> Reading {
     let role = field.role().unwrap_or_default();
     let counted = matches!(role.as_str(), "AXIncrementor" | "AXSlider");
+    if is_date(field) {
+        return Reading {
+            text: fill::moment(field).unwrap_or_default(),
+            masked: false,
+            number: None,
+        };
+    }
     let text = field
         .attribute("AXValue")
         .and_then(|value| string_of(value.0, FIELD_UNITS))
@@ -38,7 +42,7 @@ pub(super) fn reading(field: &Ax) -> Reading {
 
 /// Whether `done` holds within a second and a half: the browser reports a
 /// change to a field a moment after the page has it.
-fn settles(until: Instant, done: impl Fn() -> bool) -> bool {
+pub(super) fn settles(until: Instant, done: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + left(until, Duration::from_millis(1500));
     loop {
         if done() {
@@ -51,31 +55,13 @@ fn settles(until: Instant, done: impl Fn() -> bool) -> bool {
     }
 }
 
-/// The parts of a date or time field, in the order it shows them.
-fn segments(field: &Ax) -> Vec<Ax> {
-    let mut stack = field.children();
-    stack.reverse();
-    let mut found = Vec::new();
-    for _ in 0..PART_NODES {
-        let Some(node) = stack.pop() else { break };
-        if node.role().as_deref() == Some("AXIncrementor") {
-            found.push(node);
-            continue;
-        }
-        let mut children = node.children();
-        children.reverse();
-        stack.extend(children);
-    }
-    found
-}
-
 /// What to type into each part of `field`, or why its text is refused before
 /// anything is sent. `None` for a field that takes plain text.
 fn split(field: &Ax, text: &str) -> Result<Option<Vec<Part>>> {
     let role = field.role();
     if role.as_deref() == Some("AXColorWell") {
         return Err(lost(
-            "A colour field takes no text: it opens the browser's own colour picker, which these tools do not drive. Ask the researcher to choose the colour. Nothing was sent.",
+            "A color field takes no text: it opens the browser's own color picker, which these tools do not drive. Ask the researcher to choose the color. Nothing was sent.",
         ));
     }
     if !is_date(field) {
@@ -83,11 +69,9 @@ fn split(field: &Ax, text: &str) -> Result<Option<Vec<Part>>> {
     }
     let most = segments(field)
         .iter()
-        .map(|part| part.number("AXMaxValue").unwrap_or_default() as u32)
+        .map(|part| Shown::read(part).most)
         .collect::<Vec<_>>();
-    fill::parts(&most, text)
-        .map(Some)
-        .map_err(|reason| Error::bad(reason))
+    fill::parts(&most, text).map(Some).map_err(Error::bad)
 }
 
 /// Whether `label`, a text or a group of the page, is what names `field`.
@@ -160,7 +144,7 @@ impl Scene {
         let parts = split(&mark.node, text)?;
         let before = self.focus();
         let point = self.aim(&mut mark, until).map_err(unsent)?;
-        self.hands.click(point, 1);
+        self.hands.click(point, 1, mark.held());
         sleep(Duration::from_millis(150));
         // A widget may give the focus to a field of its own, but a click
         // that moved no focus would type into some other field.
@@ -179,16 +163,10 @@ impl Scene {
     }
 
     /// Types the digits of each part of a date or time field into it.
-    fn type_parts(
-        &mut self,
-        field: &Ax,
-        parts: &[Part],
-        text: &str,
-        until: Instant,
-    ) -> Result<Seen> {
+    fn type_parts(&mut self, field: &Ax, parts: &[Part], until: Instant) -> Result<Seen> {
         let segments = segments(field);
         for (done, (segment, part)) in segments.iter().zip(parts).enumerate() {
-            let shows = || segment.value_number() == Some(part.value);
+            let shows = || Shown::read(segment).value == Some(part.value);
             if shows() {
                 continue;
             }
@@ -221,7 +199,11 @@ impl Scene {
                 ));
             }
         }
-        let holds = || fill::same(&field.value_text().unwrap_or_default(), text);
+        // The page can change what one part holds once another has its number.
+        let holds = || {
+            let mut both = segments.iter().zip(parts);
+            both.all(|(segment, part)| Shown::read(segment).value == Some(part.value))
+        };
         Ok(if settles(until, holds) {
             Ok(())
         } else {
@@ -303,7 +285,7 @@ impl Scene {
         }
         let mut seen = match (&field, parts) {
             (Some(field), Some(parts)) => {
-                let seen = self.type_parts(field, &parts, text, until)?;
+                let seen = self.type_parts(field, &parts, until)?;
                 result["field_characters"] = json!(reading(field).characters());
                 seen
             }

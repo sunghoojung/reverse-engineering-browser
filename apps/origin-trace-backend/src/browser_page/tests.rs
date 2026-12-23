@@ -12,6 +12,8 @@ struct Fake {
     name: &'static str,
     value: Option<&'static str>,
     number: Option<f64>,
+    limit: Option<f64>,
+    shown: Option<&'static str>,
     url: Option<&'static str>,
     frame: Option<Rect>,
     level: Option<u32>,
@@ -60,6 +62,12 @@ impl Node for Fake {
     }
     fn value_number(&self) -> Option<f64> {
         self.number
+    }
+    fn limit(&self) -> Option<f64> {
+        self.limit
+    }
+    fn value_shown(&self) -> Option<String> {
+        self.shown.map(str::to_owned)
     }
     fn level(&self) -> Option<u32> {
         self.level

@@ -533,6 +533,12 @@ impl Node for Ax {
                 .map(|value| if value { 1.0 } else { 0.0 })
         })
     }
+    fn limit(&self) -> Option<f64> {
+        self.number("AXMaxValue")
+    }
+    fn value_shown(&self) -> Option<String> {
+        self.text("AXValueDescription")
+    }
     /// Chromium exposes a heading's level as the 0-based disclosure level.
     fn level(&self) -> Option<u32> {
         self.number("AXDisclosureLevel")
@@ -694,7 +700,9 @@ fn browser(pid: i32) -> Result<(Ax, Ax)> {
     } else {
         app.element("AXMainWindow").or(focused)
     };
-    let window = window.ok_or_else(|| lost("The capture browser has no open window."))?;
+    let window = window
+        .or_else(|| tabs::elsewhere(pid))
+        .ok_or_else(|| lost("The capture browser has no open window."))?;
     Ok((app, window))
 }
 

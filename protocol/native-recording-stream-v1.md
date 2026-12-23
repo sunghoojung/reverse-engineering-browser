@@ -1425,8 +1425,8 @@ processor's caches. `test/cctest/test-reb-recording-cost.cc` prints it for objec
 embedder makes the way a browser makes its elements, all as clones of one: about 0.4 µs
 a call with one of 100 or 2,000 of them, 0.5 µs with one of 40,000. Before patch `0049`
 the clones shared the identity hash of their source and with it one chain in the table
-of entities, so the 40,000 `div`s of a page made every call with one of them a hundred
-times slower. What a page in a real browser pays is in
+of entities, so among 40,000 `div`s a read of `id` took 85 µs, and takes 1 µs with the
+patch. What a page in a real browser pays is in
 [twin runs](../tools/twin_runs/README.md#measure-what-a-call-into-the-browser-costs).
 
 **The page may wait.** A thread of a light recording waits for room as a thread

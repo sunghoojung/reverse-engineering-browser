@@ -270,14 +270,19 @@
         "get_origin_trace": "6c5a4106c9c9",
         "get_recording_dispatchers": "438afb53bbed",
         "get_recording_dispatchers.replay": "9ff482f1ab7d",
+        "get_recording_dispatchers.wait_ms": "196a2adfdd65",
         "get_recording_function_source": "ce46cf68d08b",
         "get_recording_function_source.replay": "9ff482f1ab7d",
+        "get_recording_function_source.wait_ms": "196a2adfdd65",
         "get_recording_functions": "e7b7059469c1",
         "get_recording_functions.replay": "9ff482f1ab7d",
+        "get_recording_functions.wait_ms": "196a2adfdd65",
         "get_recording_site_executions": "cd7bb4b339a2",
         "get_recording_site_executions.replay": "9ff482f1ab7d",
+        "get_recording_site_executions.wait_ms": "196a2adfdd65",
         "get_recording_steps": "70440fdbbb56",
         "get_recording_steps.replay": "9ff482f1ab7d",
+        "get_recording_values.wait_ms": "196a2adfdd65",
         "get_request_cookies": "e899ed198df0",
         "get_request_headers": "9723c358e1c9",
         "get_request_stack": "f5341fbe3616",
@@ -303,7 +308,9 @@
         "inspect_wasm": "5545c37e4ec9",
         "list_recording_streams": "bd7f2e2b7421",
         "list_recording_streams.replay": "9ff482f1ab7d",
+        "list_recording_streams.wait_ms": "196a2adfdd65",
         "locate_recording_event": "55a542f4a080",
+        "locate_recording_event.wait_ms": "196a2adfdd65",
         "post_graph_layout": "5466cd662825",
         "run_wasm_function": "c161fd19e872",
         "search_artifact_text": "c1c1e9873f94",
@@ -403,22 +410,27 @@
       },
       "fields": {
         "list_recording_streams": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_functions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_steps": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ."
         },
         "get_recording_site_executions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_dispatchers": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_function_source": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "start_live_session": {
           "wasm_dispatch": "Sample Wasm br_table dispatch, at most 1,024 full records a second in each renderer. The wasm_samples and filter options pace it.",
@@ -464,6 +476,12 @@
           "session_id": "With request_id: its session.",
           "root_process_id": "With request_id: the process of its root event.",
           "root_sequence_number": "With request_id: the sequence number of its root event."
+        },
+        "get_recording_values": {
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
+        },
+        "locate_recording_event": {
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         }
       }
     }

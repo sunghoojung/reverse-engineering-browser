@@ -66,19 +66,16 @@ std::string Thrown(const base::DictValue& error) {
   return text.substr(0, text.find("\n    at "));
 }
 
-// One of the causes V8 gives for a stop, with the data it adds to it. A stop
-// with several is "ambiguous" and lists them.
-struct Cause final {
-  bool found = false;
-  const base::DictValue* data = nullptr;
-};
-
-Cause FindCause(const base::DictValue& params,
-                const std::initializer_list<std::string_view> words) {
+// The data V8 adds to one of the causes of a stop, null when it adds none, and
+// nothing when the stop has another cause. A stop with several is "ambiguous"
+// and lists them.
+std::optional<const base::DictValue*> FindCause(
+    const base::DictValue& params,
+    const std::initializer_list<std::string_view> words) {
   const std::string reason = NativeDebuggerWord(params, "reason");
   const base::DictValue* data = params.FindDict("data");
   if (std::ranges::find(words, reason) != words.end()) {
-    return {true, data};
+    return data;
   }
   const base::ListValue* reasons =
       reason == "ambiguous" && data ? data->FindList("reasons") : nullptr;
@@ -86,11 +83,11 @@ Cause FindCause(const base::DictValue& params,
     for (const base::Value& entry : *reasons) {
       const base::DictValue* cause = entry.GetIfDict();
       if (cause && std::ranges::find(words, NativeDebuggerWord(*cause, "reason")) != words.end()) {
-        return {true, cause->FindDict("auxData")};
+        return cause->FindDict("auxData");
       }
     }
   }
-  return {};
+  return std::nullopt;
 }
 
 }  // namespace
@@ -178,12 +175,13 @@ NativeDebuggerStop NativeDebuggerValues::ReadStop(const base::DictValue* params,
       }
     }
   }
-  const Cause thrown = FindCause(*params, {"exception", "promiseRejection"});
-  if (thrown.found) {
+  const std::optional<const base::DictValue*> thrown =
+      FindCause(*params, {"exception", "promiseRejection"});
+  if (thrown) {
     stop.reason = kNativeDebuggerPauseReasonException;
-  } else if (FindCause(*params, {"step"}).found) {
+  } else if (FindCause(*params, {"step"})) {
     stop.reason = kNativeDebuggerPauseReasonStep;
-  } else if (FindCause(*params, {"other"}).found) {
+  } else if (FindCause(*params, {"other"})) {
     // V8's word for a pause this session asked for, for a page's own
     // `debugger;`, and for a breakpoint, which the caller knows by `hits`.
     // Quiet mode makes the second unreachable.
@@ -194,9 +192,9 @@ NativeDebuggerStop NativeDebuggerValues::ReadStop(const base::DictValue* params,
         "V8 stopped the page for a reason this debugger has no word for: " +
         NativeShowMarked(NativeDebuggerWord(*params, "reason"), kNativeDebuggerPauseNameBytes).text;
   }
-  if (thrown.data) {
-    base::DictValue value = Value(*thrown.data, true);
-    value.Set("uncaught", thrown.data->FindBool("uncaught").value_or(false));
+  if (const base::DictValue* data = thrown.value_or(nullptr)) {
+    base::DictValue value = Value(*data, true);
+    value.Set("uncaught", data->FindBool("uncaught").value_or(false));
     stop.exception = base::Value(std::move(value));
   }
 

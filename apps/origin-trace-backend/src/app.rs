@@ -625,9 +625,9 @@ impl App {
                 let query = request_index::RequestQuery::parse_export(
                     &q,
                     raw_query,
-                    &["credential_values"],
+                    &["credential_values", "offset", "limit"],
                 )?;
-                return self.requests_har(query, credentials).await;
+                return self.requests_har(query, credentials, q.page()?).await;
             }
             "/api/artifacts" => return self.artifacts_route(q, raw_query, headers).await,
             "/api/events/wait" => {

@@ -10,7 +10,7 @@ use super::{
     Runtime,
     identity::{IdSet, Identity, id, identity},
     input::{Cursor, Lines, Omissions},
-    progress::Progress,
+    progress::{Phase, Progress},
 };
 use crate::{
     error::Result,
@@ -155,7 +155,7 @@ impl Store {
             });
         };
         let stamp = Stamp::of(&file.metadata()?);
-        progress.reading(stamp.bytes);
+        progress.start(Phase::Events, stamp.bytes);
         let mut store = match previous {
             Some(store) if store.armed == digests && store.goes_on(&mut file, stamp)? => store,
             _ => Self {
@@ -164,7 +164,7 @@ impl Store {
             },
         };
         let repeats = store.fold_from(path, armed, stamp, progress)?;
-        if store.compare(path, stamp.bytes, repeats)? {
+        if store.compare(path, stamp.bytes, repeats, progress)? {
             // A record folded before its conflict arrived is taken back out
             // by folding the store again without it.
             store = Self {
@@ -173,6 +173,7 @@ impl Store {
                 conflicts: store.conflicts,
                 ..Self::default()
             };
+            progress.start(Phase::ConflictingEvents, stamp.bytes);
             store.fold_from(path, armed, stamp, progress)?;
         }
         Ok(store)
@@ -212,7 +213,7 @@ impl Store {
         )?;
         let mut repeats = Vec::new();
         while let Some(line) = lines.next()? {
-            progress.read_to(line.end)?;
+            progress.reach(line.end)?;
             let Some(bytes) = line.bytes else {
                 self.omissions
                     .add("event-line-byte-limit", Some(line.number));
@@ -317,10 +318,17 @@ impl Store {
     /// Compares each repeated line with the first line of its identity.
     /// Identical redelivery is idempotent; a different line makes both no
     /// evidence. Answers whether a line folded as evidence turned out so.
-    fn compare(&mut self, path: &Path, length: u64, repeats: Vec<Repeat>) -> Result<bool> {
+    fn compare(
+        &mut self,
+        path: &Path,
+        length: u64,
+        repeats: Vec<Repeat>,
+        progress: &Progress,
+    ) -> Result<bool> {
         if repeats.is_empty() {
             return Ok(false);
         }
+        progress.start(Phase::ConflictingEvents, length);
         // The lines each identity has, first line first, in one more pass.
         let wanted = repeats
             .iter()
@@ -333,6 +341,7 @@ impl Store {
             if line.number > last {
                 break;
             }
+            progress.reach(line.end)?;
             let Some((bytes, event)) = line
                 .bytes
                 .and_then(|bytes| Some((bytes, serde_json::from_slice::<Value>(bytes).ok()?)))

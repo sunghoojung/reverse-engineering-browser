@@ -9,7 +9,7 @@ use super::{
     current_producer, current_profile, digest, finding, finish_classification,
     identity::id,
     input,
-    progress::Progress,
+    progress::{Phase, Progress},
     vm_store::Store,
 };
 use crate::{
@@ -35,14 +35,14 @@ pub(super) fn build_documents(
 ) -> Result<Documents> {
     let capture_provenance = capture_mode::Provenance::read(root)?;
     let manifest_path = root.join("manifest.jsonl");
-    let manifest = input::manifest(&manifest_path, &capture_provenance)?;
+    let manifest = input::manifest(&manifest_path, &capture_provenance, progress)?;
     // An unreadable site file is the session summary's to report.
     let armed = js_dispatch_quiet::Armed::load(event_store, root)
         .ok()
         .flatten();
     let store = Store::read(kept.store.take(), event_store, armed.as_ref(), progress)?;
     let store = &*kept.store.insert(store);
-    progress.analyzing(manifest.analyzed);
+    progress.start(Phase::Artifacts, manifest.analyzed);
     let quiet = armed.map(|armed| {
         let report = js_dispatch_quiet::report(&armed, &store.quiet);
         (armed, report)
@@ -82,7 +82,7 @@ pub(super) fn build_documents(
     let contents = &mut kept.contents;
     store.again(event_store, |again| {
         input::analyzed_artifacts(&manifest_path, manifest.length, |artifact| {
-            progress.analyzed()?;
+            progress.advance()?;
             if !["javascript", "wasm"].contains(&artifact["kind"].as_str().unwrap_or("")) {
                 return Ok(());
             }
@@ -211,15 +211,19 @@ pub(super) fn build_documents(
             mixed.push(json!({"finding_id":finding(&format!("{}:{}",js["artifact_sha256"].as_str().unwrap(),wasm["artifact_sha256"].as_str().unwrap()),&rules),"runtime":"mixed","tier":if js["tier"]=="likely-vm" || wasm["tier"]=="likely-vm" {"likely-vm"} else {"candidate"},"artifact_ids":[parent,wasm["artifact_id"]],"vm_score":js["vm_score"].as_u64().unwrap()+wasm["vm_score"].as_u64().unwrap(),"anti_bot_score":js["anti_bot_score"],"evidence_families":js["evidence_families"].as_array().unwrap().iter().chain(wasm["evidence_families"].as_array().unwrap()).map(|v|v.as_str().unwrap()).collect::<BTreeSet<_>>(),"boundary":{"state":"observed","reason":"The WASM artifact manifest names the JavaScript artifact as its creator."}}));
         }
     }
+    progress.start(Phase::Documents, 3);
     let document = json!({"contract_version":1,"document_kind":"vm-analysis","producer":current_producer(),"profile_digest":digest(&profile)?,"profile":profile,"inputs":{"artifact_manifest_digest":manifest.digest,"event_store_digest":store.digest,"capture_provenance_digest":capture_provenance.digest},"capture_mode":capture_mode,"input_coverage":{"complete":omissions.is_empty(),"omissions":omissions},"summary":{"analyzed_artifacts":results.analyzed,"candidate_count":results.candidates,"likely_vm_count":results.likely_vm,"failed_count":results.failed,"mixed_count":mixed.len()},"mixed_findings":mixed});
     let document = results.spool.finish(document)?;
+    progress.advance()?;
     let opcode_workspace = vm_opcode::document(document.head(), opcode_workspaces);
+    progress.advance()?;
     let host_links = opcode_workspace
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|workspace| {
             crate::vm_host_links::document(workspace, &artifacts, &store.hosts, &store.runtime)
         });
+    progress.advance()?;
     Ok(Documents {
         analysis: document,
         opcode_workspace,

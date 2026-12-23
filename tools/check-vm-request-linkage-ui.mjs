@@ -605,9 +605,7 @@ async function checkCacheAndRaces(create) {
   }
 }
 
-const progressDocument = (progress = {}) => ({contract_version: 1, document_kind: 'vm-analysis-progress',
-  incomplete: 'The VM analysis is still running. Ask again, or wait longer with wait_ms.',
-  progress: {event_store_bytes_read: 30, event_store_bytes: 120, artifacts_analyzed: 0, artifacts: 0, ...progress}});
+const runningAnswer = progress => response({status: 'running', progress, next_step: 'Send the same request again.'}, 202);
 
 // The page asks for the analysis only while something shows it, never faster
 // than its size allows, and says for which part of the session it holds.
@@ -659,6 +657,24 @@ async function checkFollowingTheSession(create) {
   await poll(growing); growing.state.vmAnalysisRestUntil = 0; await poll(growing);
   assert.equal(vmCalls(growing).length, 3, 'After the rest the next poll reads again');
 
+  // An answer marked `store_changed` is of an earlier state. It is never
+  // called whole, and its own time is the one given.
+  const outrun = create(), label = () => outrun.elements.vmAnalysisScope;
+  const upTo = new Date(2026, 0, 2, 3, 4, 5), upToText = `Analyzed up to ${upTo.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'})}`;
+  let marked = {...separate('b'), store_changed: true, analyzed_up_to_ms: upTo.getTime(), results: []};
+  outrun.reply = url => url.startsWith('/api/analysis/vm?') ? response(marked, 200, `tag-${marked.document_digest.slice(0, 1)}-${marked.store_changed}`) : f.reply(url);
+  show(outrun, 'vm'); await poll(outrun);
+  assert.equal(label().textContent, upToText);
+  assert.match(label().title, /^Records stored since then are not in these findings yet/);
+  assert.match(outrun.elements.vmNotice.textContent, /^No VM findings yet\. The newest records are still being analyzed\./);
+  marked = separate('c'); await outrun.followVmAnalysis(true);
+  assert.equal(label().textContent, 'Whole session analyzed');
+  marked = {...separate('c'), store_changed: true, analyzed_up_to_ms: upTo.getTime()}; await outrun.followVmAnalysis(true);
+  assert.equal(label().textContent, upToText, 'An analysis that was whole before is named by its own time');
+  outrun.reply = (url, options) => url.startsWith('/api/analysis/vm?') && options.headers['If-None-Match'] ? response(null, 304) : f.reply(url);
+  await outrun.followVmAnalysis(true);
+  assert.equal(label().textContent, upToText, 'An unchanged marked answer stays one of an earlier state');
+
   // A running analysis says how far it is. The page asks again until it is
   // there, a poll meanwhile joins that read, and a record that arrived during
   // it leaves the label at the time of the question.
@@ -670,13 +686,13 @@ async function checkFollowingTheSession(create) {
   };
   show(running, 'vm');
   const reading = poll(running); await drain();
-  answers.shift().resolve(response(progressDocument())); await drain();
+  answers.shift().resolve(runningAnswer({phase: 'events', done: 30, total: 120})); await drain();
   assert.match(notice(), /^Analyzing the stored session: 25% of the event store read\. /);
   assert.equal(answers.length, 1, 'An answer without the document is asked for again');
   running.state.evidenceRevision += 1;
   const joined = running.followVmAnalysis(); await drain();
   assert.equal(answers.length, 1, 'A poll joins the read in flight');
-  answers.shift().resolve(response(progressDocument({event_store_bytes_read: 120, artifacts_analyzed: 1200, artifacts: 3400}))); await drain();
+  answers.shift().resolve(runningAnswer({phase: 'artifacts', done: 1200, total: 3400})); await drain();
   assert.match(notice(), /: 1,200 of 3,400 artifacts analyzed\. /);
   answers.shift().resolve(response(separate())); await Promise.all([reading, joined]);
   assert.equal(running.state.vmAnalysisStatus, 'ready');
@@ -687,7 +703,7 @@ async function checkFollowingTheSession(create) {
   running.state.vmAnalysisRestUntil = 0;
   const left = poll(running); await drain();
   show(running, 'traffic');
-  answers.shift().resolve(response(progressDocument())); await left;
+  answers.shift().resolve(runningAnswer({phase: 'events', done: 30, total: 120})); await left;
   assert.equal(answers.length, 0, 'Nobody shows the analysis, so nobody asks for it again');
   assert.equal(running.state.vmAnalysisStatus, 'ready');
   assert(running.state.vmFindings.length > 0);

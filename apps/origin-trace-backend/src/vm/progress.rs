@@ -1,33 +1,53 @@
 //! How far one analysis is, for the callers that wait for it, and the word
 //! that it is no longer wanted.
 use crate::error::{Error, Result};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
 
+/// The parts of an analysis, in the order it does them.
+#[derive(Clone, Copy)]
+pub(super) enum Phase {
+    ArtifactManifest,
+    Events,
+    /// The event store read again, because records of one identity disagree.
+    ConflictingEvents,
+    Artifacts,
+    Documents,
+}
+
+const PHASES: [(&str, &str); 5] = [
+    ("artifact_manifest", "bytes"),
+    ("events", "bytes"),
+    ("conflicting_events", "bytes"),
+    ("artifacts", "artifacts"),
+    ("documents", "documents"),
+];
+
+/// Written by the one thread that analyzes, read by any other. The fields are
+/// independent counts, so a read can pair a new phase with the last one's.
 #[derive(Default)]
 pub(crate) struct Progress {
-    bytes: AtomicU64,
-    of_bytes: AtomicU64,
-    artifacts: AtomicU64,
-    of_artifacts: AtomicU64,
+    phase: AtomicU8,
+    done: AtomicU64,
+    total: AtomicU64,
     stopped: AtomicBool,
 }
 
 impl Progress {
-    pub(super) fn reading(&self, bytes: u64) {
-        self.of_bytes.store(bytes, Relaxed);
+    pub(super) fn start(&self, phase: Phase, total: u64) {
+        self.done.store(0, Relaxed);
+        self.total.store(total, Relaxed);
+        self.phase.store(phase as u8, Relaxed);
     }
 
-    pub(super) fn read_to(&self, offset: u64) -> Result<()> {
-        self.bytes.store(offset, Relaxed);
+    /// The part has come to `done`. An error when the analysis is to end here.
+    pub(super) fn reach(&self, done: u64) -> Result<()> {
+        self.done.store(done, Relaxed);
         self.wanted()
     }
 
-    pub(super) fn analyzing(&self, artifacts: u64) {
-        self.of_artifacts.store(artifacts, Relaxed);
-    }
-
-    pub(super) fn analyzed(&self) -> Result<()> {
-        self.artifacts.fetch_add(1, Relaxed);
+    pub(super) fn advance(&self) -> Result<()> {
+        self.done.fetch_add(1, Relaxed);
         self.wanted()
     }
 
@@ -47,21 +67,14 @@ impl Progress {
         self.stopped.load(Relaxed)
     }
 
-    /// Bytes of the event store read, of the length it had when the run began.
-    pub(super) fn bytes(&self) -> u64 {
-        self.bytes.load(Relaxed)
-    }
-
-    pub(super) fn of_bytes(&self) -> u64 {
-        self.of_bytes.load(Relaxed)
-    }
-
-    /// Artifacts looked at. Their number is 0 until the store is read.
-    pub(super) fn artifacts(&self) -> u64 {
-        self.artifacts.load(Relaxed)
-    }
-
-    pub(super) fn of_artifacts(&self) -> u64 {
-        self.of_artifacts.load(Relaxed)
+    pub(super) fn value(&self) -> Value {
+        let (phase, unit) = PHASES[usize::from(self.phase.load(Relaxed))];
+        json!({
+            "phase": phase,
+            "phases": PHASES.map(|(name, _)| name),
+            "unit": unit,
+            "done": self.done.load(Relaxed),
+            "total": self.total.load(Relaxed),
+        })
     }
 }

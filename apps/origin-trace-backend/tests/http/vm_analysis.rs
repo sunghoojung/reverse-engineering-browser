@@ -494,3 +494,114 @@ fn response_event_for_vm_test(root: &Value) -> Value {
     response["type"] = json!("response_started");
     response
 }
+
+/// A caller whose wait runs out is told how far the analysis is. The analysis
+/// belongs to the backend, so it goes on without that caller and the next one
+/// gets its answer, which says when the stores have changed since it read them.
+#[tokio::test]
+async fn a_bounded_wait_reports_progress_and_the_next_one_collects_the_analysis() {
+    let server = Server::start().await;
+    let artifacts = server.root.path().join("artifacts");
+    let source = b"function run(code) { let pc=0, stack=[]; while (pc<code.length) { switch(code[pc++]) { case 1: stack.push(1); break; default: return; } } }";
+    let first = vm_artifact(&artifacts, source, "3");
+    let manifest = (1..=5)
+        .map(|id| {
+            let mut artifact = first.clone();
+            artifact["artifact_id"] = json!(id.to_string());
+            artifact
+        })
+        .collect::<Vec<_>>();
+    server.file("artifacts/manifest.jsonl", &jsonl(&manifest));
+    let mut events = (1..=20_000)
+        .map(|sequence| vm_event("canvas", sequence, 10, "0"))
+        .collect::<Vec<_>>();
+    server.file("events.jsonl", &jsonl(&events));
+    let route = "/api/analysis/vm";
+    let get = async |route: &str, query: &str| -> (u16, Value) {
+        let response = server.get(&format!("{route}?{query}")).await;
+        let status = response.status().as_u16();
+        let bytes = assert_contract_response(response, "get", route, status).await;
+        (status, serde_json::from_slice(&bytes).unwrap())
+    };
+    let collect = async |query: &str| -> Value {
+        for _ in 0..1_200 {
+            let (status, answer) = get(route, query).await;
+            if status == 200 {
+                return answer;
+            }
+            assert_eq!((status, &answer["status"]), (202, &json!("running")));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the analysis never ended");
+    };
+    let (status, running) = get(route, "wait_ms=0").await;
+    assert_eq!(status, 202, "{running}");
+    let progress = &running["progress"];
+    assert!(
+        progress["phases"]
+            .as_array()
+            .unwrap()
+            .contains(&progress["phase"]),
+        "{running}"
+    );
+    assert!(progress["done"].as_u64() <= progress["total"].as_u64());
+    // The stores grow once that analysis is done. A read that does not wait for
+    // the next one gets it, marked, and the next one is on its way.
+    collect("wait_ms=0").await;
+    events.push(vm_event("canvas", 20_001, 10, "0"));
+    server.file("events.jsonl", &jsonl(&events));
+    let earlier = collect("wait_ms=0&limit=2").await;
+    assert_eq!(earlier["store_changed"], true, "{earlier}");
+    assert!(earlier["analyzed_up_to_ms"].is_u64(), "{earlier}");
+    assert_eq!(earlier["page"]["totals"]["results"], 5);
+    let current = collect("wait_ms=60000").await;
+    for mark in ["store_changed", "analyzed_up_to_ms"] {
+        assert!(current.get(mark).is_none(), "{current}");
+    }
+    assert_ne!(
+        earlier["inputs"]["event_store_digest"],
+        current["inputs"]["event_store_digest"]
+    );
+    // Pages hold every result once, and a wait changes nothing in the answer.
+    let (_, whole) = get(route, "").await;
+    assert_eq!(whole, current);
+    let mut walked = Vec::new();
+    for (offset, next) in [(0, json!(2)), (2, json!(4)), (4, json!(null))] {
+        let (_, page) = get(route, &format!("offset={offset}&limit=2")).await;
+        assert_eq!(page["page"]["totals"]["results"], 5);
+        assert_eq!(page["page"]["next_offset"], next);
+        walked.extend(page["results"].as_array().unwrap().clone());
+    }
+    assert_eq!(json!(walked), whole["results"]);
+    for route in ["/api/analysis/vm/opcodes", "/api/analysis/vm/host-links"] {
+        let waited = get(route, "wait_ms=60000").await;
+        assert_eq!(waited.0, 200);
+        assert_eq!(waited, get(route, "").await, "{route}");
+    }
+}
+
+/// A session that grows between the calls of a reader that cannot wait still
+/// gets answers, and each later one holds more of it.
+#[tokio::test]
+async fn a_session_that_outgrows_every_wait_still_gets_answers() {
+    let server = Server::start().await;
+    let mut events = Vec::new();
+    let mut digests = std::collections::BTreeSet::new();
+    let route = "/api/analysis/vm/opcodes";
+    for sequence in 1..=1_200 {
+        events.extend(jsonl(&[vm_event("canvas", sequence, 10, "0")]));
+        server.file("events.jsonl", &events);
+        let response = server.get(&format!("{route}?wait_ms=0")).await;
+        let status = response.status().as_u16();
+        let bytes = assert_contract_response(response, "get", route, status).await;
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        if status == 200 {
+            digests.insert(answer["inputs"]["event_store_digest"].to_string());
+            if digests.len() == 3 {
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("{} different answers", digests.len());
+}

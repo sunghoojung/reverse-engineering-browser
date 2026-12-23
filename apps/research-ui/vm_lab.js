@@ -234,7 +234,8 @@
           const omitted = state.vmAnalysisDocument?.results_view?.omitted_results ?? 0;
           const plain = omitted > 0 ? ` ${omitted.toLocaleString('en-US')} analyzed ${omitted === 1 ? 'artifact shows' : 'artifacts show'} no VM structure.` : '';
           const failed = failures ? ` ${failures}` : '';
-          const empty = state.vmAnalysisSelection ? `No VM candidates are linked to this exact captured response body.${plain}${failed} Unlinked, legacy and session-wide findings are not shown.` : `No VM findings yet.${plain}${failed} The lab waits for observed or explicitly inferred evidence.`;
+          const later = state.vmAnalysisDocument?.store_changed ? ' The newest records are still being analyzed.' : '';
+          const empty = state.vmAnalysisSelection ? `No VM candidates are linked to this exact captured response body.${later}${plain}${failed} Unlinked, legacy and session-wide findings are not shown.` : `No VM findings yet.${later}${plain}${failed} The lab waits for observed or explicitly inferred evidence.`;
           if (vmNamed.length) setVmChipNotice('gap', empty, vmNamed);
           else setVmNotice(failures ? 'gap' : 'empty', empty);
         } else if (vmClasses.length && !captureNoticeDismissed('vm', vmClasses.map(gapClass => gapClass.key))) {

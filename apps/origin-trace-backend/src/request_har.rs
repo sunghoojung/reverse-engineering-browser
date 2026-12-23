@@ -25,6 +25,7 @@ use crate::artifact_lookup;
 use crate::error::{Error, Result};
 use crate::event_query::{self, EventFilter, RecordRange};
 use crate::gap_tally::GapTally;
+use crate::list_page::ListPage;
 use crate::request_headers::{self, Credentials, Drops};
 use crate::request_index::{self, RequestIndex};
 
@@ -774,19 +775,31 @@ pub struct Export<'a> {
     pub store: &'a Path,
     pub artifacts: &'a Path,
     pub credentials: Credentials,
+    /// The rows an answer in pages holds; every row without one.
+    pub page: Option<ListPage>,
     /// Whether a script or Wasm response is read from its source artifact. The
     /// backend map reads each distinct script itself, once.
     pub source_bodies: bool,
 }
 
-/// Writes the whole archive of `rows`, in their order, with one row's records
-/// in memory at a time. The archive is valid JSON however it ends: a failure
-/// after the first byte closes it with `_reb.complete` false and the error,
-/// since the status line has already been sent. `_reb.complete` is also false
-/// when an entry misses something, counted by part and reason in
+/// A page ends before the row that would take its entries past this, unless
+/// that is its first row: rows differ by their bodies from hundreds of bytes
+/// to megabytes, so a row count alone does not bound an answer.
+const PAGE_BYTES: usize = 116 * 1024;
+
+/// Writes the archive of `rows`, or of one page of them, in their order, with
+/// one row's records in memory at a time. The archive is valid JSON however it
+/// ends: a failure after the first byte closes it with `_reb.complete` false
+/// and the error, since the status line has already been sent. `_reb.complete`
+/// is also false when an entry misses something, counted by part and reason in
 /// `_reb.missing`, or when the index had not read the whole store or found
 /// records in it that it could not read.
 pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
+    let total = rows.len();
+    let rows = match export.page {
+        Some(page) => &rows[page.range(total)],
+        None => rows,
+    };
     let header = json!({"name": "Origin Trace", "version": env!("CARGO_PKG_VERSION")});
     let opening = format!(
         "{{\"log\":{{\"version\":\"1.2\",\"creator\":{header},\"comment\":{},\"pages\":[],\"entries\":[",
@@ -796,6 +809,7 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
         return;
     }
     let mut written = 0u64;
+    let (mut taken, mut taken_bytes) = (0usize, 0usize);
     let mut outcomes: HashMap<&'static str, u64> = HashMap::new();
     let mut missing: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut incomplete = 0u64;
@@ -804,7 +818,22 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
         for batch in rows.chunks(BATCH) {
             let documents = export.requests.blocking_lock().export_documents(batch)?;
             for row in &documents {
-                for entry in row_entries(row, &mut drops, export)? {
+                let entries = row_entries(row, &mut drops, export)?
+                    .into_iter()
+                    .map(|entry| {
+                        let bytes = serde_json::to_vec(&entry).expect("A HAR entry serializes");
+                        (entry, bytes)
+                    })
+                    .collect::<Vec<_>>();
+                taken_bytes += entries
+                    .iter()
+                    .map(|(_, bytes)| bytes.len() + 1)
+                    .sum::<usize>();
+                if export.page.is_some() && taken > 0 && taken_bytes > PAGE_BYTES {
+                    return Ok(true);
+                }
+                taken += 1;
+                for (entry, bytes) in entries {
                     let outcome = match entry["_reb"]["outcome"].as_str() {
                         Some("redirect") => "redirect",
                         Some("failed") => "failed",
@@ -829,7 +858,6 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
                         *missing.entry(gap).or_default() += 1;
                     }
                     let separator: &[u8] = if written == 0 { b"" } else { b"," };
-                    let bytes = serde_json::to_vec(&entry).expect("A HAR entry serializes");
                     written += 1;
                     if !sink.write(separator) || !sink.write(&bytes) {
                         return Ok(false);
@@ -852,12 +880,20 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
             |((part, reason), entries)| json!({"part": part, "reason": reason, "entries": entries}),
         )
         .collect();
-    let closing = json!({
-        "format": FORMAT, "complete": complete, "error": error, "rows": rows.len(),
+    let mut closing = json!({
+        "format": FORMAT, "complete": complete, "error": error,
+        "rows": if export.page.is_some() { taken } else { rows.len() },
         "entries": written, "outcomes": outcomes, "index": index,
         "incomplete_entries": incomplete, "missing": missing,
         "credential_values": export.credentials.name(),
     });
+    if let Some(page) = export.page {
+        // A row that failed is named by the error, so the next page is past it.
+        // An archive that only misses parts is not complete either, and has no
+        // error: all of its rows are here.
+        let next = page.offset + taken + usize::from(closing["error"].is_string());
+        closing["page"] = page.describe_to(next, &[("rows", total)]);
+    }
     if sink.write(format!("],\"_reb\":{closing}}}}}").as_bytes()) {
         sink.flush();
     }

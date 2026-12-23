@@ -8,18 +8,24 @@
 //! the next call: a client that gave up asks again, and stopping would make
 //! each of its calls start from nothing. The next run goes on from where this
 //! one stopped, so finishing costs a later caller nothing.
+//!
+//! A session can grow between the calls of one that waits less long than a
+//! run takes, so that no run it waits for would ever be done in time. When a
+//! wait runs out, the last analysis published answers, named as one of an
+//! earlier state, and only without one the caller is told how far the run is.
 use super::{Kept, Progress, analyze_again, capture_mode, document::Analysis};
 use crate::{
     error::{Code, Error, Result},
     evidence,
     file_stamp::Stamp,
+    validation::now_ms,
 };
 use serde_json::{Value, json};
 use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::watch;
 
@@ -37,14 +43,19 @@ pub(crate) struct Published {
 
 pub(crate) enum Answer {
     Ready(Arc<Published>),
-    /// The wait ran out first.
+    /// The wait ran out first. These are of an earlier state of the stores, and
+    /// hold every record stored before this time in Unix milliseconds.
+    Earlier(Arc<Published>, u64),
+    /// The wait ran out first, and nothing has been published yet.
     Running(Waiting),
 }
 
 /// How far the analysis was when a wait for it ran out.
 pub(crate) struct Waiting {
     progress: Arc<Progress>,
-    /// The running analysis is of an earlier state; the caller's is next.
+    /// How long that analysis has been running.
+    elapsed: Duration,
+    /// It is of an earlier state; the caller's is next.
     next: bool,
 }
 
@@ -63,13 +74,22 @@ struct Inputs {
 struct Run {
     /// None until the run has looked at the stores.
     inputs: Option<Inputs>,
+    started: Instant,
     progress: Arc<Progress>,
 }
 
 struct Latest {
     run: u64,
     inputs: Inputs,
+    /// When the stores were last seen in this state, in Unix milliseconds.
+    seen_ms: u64,
     documents: Arc<Published>,
+}
+
+struct Failed {
+    error: Error,
+    /// A caller has heard of it.
+    told: bool,
 }
 
 #[derive(Default)]
@@ -80,8 +100,8 @@ struct State {
     /// A caller waits for a run that has not begun.
     wanted: bool,
     latest: Option<Latest>,
-    /// The last run that failed. Only the callers of that run hear of it.
-    failed: Option<(u64, Error)>,
+    /// The last run that failed, until one is published.
+    failed: Option<Failed>,
     /// The evidence was cleared: what the worker keeps of it goes too.
     forget: bool,
     closed: bool,
@@ -97,7 +117,7 @@ struct Shared {
     finished: watch::Sender<u64>,
     /// Holds a run that has looked at the stores until a test lets it go on.
     #[cfg(test)]
-    gate: Arc<tokio::sync::Mutex<()>>,
+    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 pub(crate) struct Service(Arc<Shared>);
@@ -143,20 +163,23 @@ impl Service {
             wake: Condvar::new(),
             finished: watch::Sender::new(0),
             #[cfg(test)]
-            gate: Arc::default(),
+            gate: Mutex::default(),
         }))
     }
 
-    /// Holds every run from here on until the guard is dropped.
+    /// Holds every run from here on until the sender is dropped.
     #[cfg(test)]
-    pub(crate) async fn hold(&self) -> tokio::sync::OwnedMutexGuard<()> {
-        self.0.gate.clone().lock_owned().await
+    pub(crate) fn hold(&self) -> std::sync::mpsc::Sender<()> {
+        let (held, gate) = std::sync::mpsc::channel();
+        *self.0.gate.lock().unwrap() = Some(gate);
+        held
     }
 
     /// The documents of the stores as they are at the time of the call, or
     /// how far their analysis is after `wait`.
     pub(crate) async fn documents(&self, wait: Duration) -> Result<Answer> {
         let shared = self.0.clone();
+        let seen_ms = now_ms();
         let inputs = tokio::task::spawn_blocking(move || Inputs::of(&shared.root, &shared.store))
             .await
             .map_err(|error| Error::new(500, error.to_string()))?;
@@ -165,9 +188,10 @@ impl Service {
             if state.closed {
                 return Err(closed());
             }
-            if let Some(latest) = &state.latest
+            if let Some(latest) = &mut state.latest
                 && latest.inputs.same(&inputs)
             {
+                latest.seen_ms = latest.seen_ms.max(seen_ms);
                 return Ok(Answer::Ready(latest.documents.clone()));
             }
             let joins = state
@@ -182,21 +206,32 @@ impl Service {
             (run, self.0.finished.subscribe())
         };
         let ended = tokio::time::timeout(wait, finished.wait_for(|ended| *ended >= run)).await;
-        let state = self.0.lock();
+        let mut state = self.0.lock();
+        let state = &mut *state;
         if ended.is_err() && *self.0.finished.borrow() < run {
+            // The callers of a run that failed may all have left before it did.
+            if let Some(failed) = &mut state.failed
+                && !std::mem::replace(&mut failed.told, true)
+            {
+                return Err(failed.error.clone());
+            }
+            if let Some(latest) = &state.latest {
+                return Ok(Answer::Earlier(latest.documents.clone(), latest.seen_ms));
+            }
+            let running = state.running.as_ref();
             return Ok(Answer::Running(Waiting {
                 next: state.begun < run,
-                progress: state
-                    .running
-                    .as_ref()
-                    .map(|run| run.progress.clone())
-                    .unwrap_or_default(),
+                elapsed: running.map_or(Duration::ZERO, |run| run.started.elapsed()),
+                progress: running.map(|run| run.progress.clone()).unwrap_or_default(),
             }));
         }
-        match (&state.latest, &state.failed) {
+        match (&state.latest, &mut state.failed) {
             _ if state.closed => Err(closed()),
             (Some(latest), _) if latest.run >= run => Ok(Answer::Ready(latest.documents.clone())),
-            (_, Some((_, error))) => Err(error.clone()),
+            (_, Some(failed)) => {
+                failed.told = true;
+                Err(failed.error.clone())
+            }
             _ => Err(closed()),
         }
     }
@@ -212,6 +247,9 @@ impl Service {
     pub(crate) fn reset(&self) {
         let mut state = self.0.lock();
         state.latest = None;
+        if let Some(failed) = &mut state.failed {
+            failed.told = true;
+        }
         state.forget = true;
         if let Some(run) = &state.running {
             run.progress.stop();
@@ -264,6 +302,7 @@ impl Shared {
     fn work(&self) {
         let mut kept = Kept::default();
         while let Some(progress) = self.begin(&mut kept) {
+            let seen_ms = now_ms();
             let inputs = Inputs::of(&self.root, &self.store);
             {
                 let mut state = self.lock();
@@ -274,6 +313,7 @@ impl Shared {
                     // Two callers of one state came before its run looked at
                     // the stores; the second one's run is the first one's.
                     latest.run = run;
+                    latest.seen_ms = latest.seen_ms.max(seen_ms);
                     self.end(state);
                     continue;
                 }
@@ -282,7 +322,9 @@ impl Shared {
                 }
             }
             #[cfg(test)]
-            drop(self.gate.blocking_lock());
+            if let Some(held) = &*self.gate.lock().unwrap() {
+                held.recv().unwrap_err();
+            }
             let analyzed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 analyze_again(&mut kept, &self.root, &self.store, &progress)
             }))
@@ -300,17 +342,21 @@ impl Shared {
             }
             let run = state.begun;
             let replaced = match analyzed {
-                Ok(documents) => state.latest.replace(Latest {
-                    run,
-                    inputs,
-                    documents: Arc::new(Published {
-                        analysis: Arc::new(documents.analysis),
-                        opcode_workspace: documents.opcode_workspace,
-                        host_links: documents.host_links,
-                    }),
-                }),
+                Ok(documents) => {
+                    state.failed = None;
+                    state.latest.replace(Latest {
+                        run,
+                        inputs,
+                        seen_ms,
+                        documents: Arc::new(Published {
+                            analysis: Arc::new(documents.analysis),
+                            opcode_workspace: documents.opcode_workspace,
+                            host_links: documents.host_links,
+                        }),
+                    })
+                }
                 Err(error) => {
-                    state.failed = Some((run, error));
+                    state.failed = Some(Failed { error, told: false });
                     None
                 }
             };
@@ -342,6 +388,7 @@ impl Shared {
         state.begun += 1;
         state.running = Some(Run {
             inputs: None,
+            started: Instant::now(),
             progress: progress.clone(),
         });
         Some(progress)
@@ -358,40 +405,19 @@ impl Shared {
 
 impl Waiting {
     /// What a caller whose wait ran out is told: that the analysis runs, how
-    /// far it is, and how to wait for it.
+    /// far it is, and to ask again.
     pub(crate) fn document(&self) -> Value {
+        let mut progress = self.progress.value();
+        progress["elapsed_ms"] = json!(self.elapsed.as_millis() as u64);
         json!({
-            "contract_version": 1,
-            "document_kind": "vm-analysis-progress",
-            "incomplete": format!("{} Ask again with wait_ms.", self.sentence()),
-            "progress": {
-                "state": if self.next { "next" } else { "running" },
-                "event_store_bytes_read": self.progress.bytes(),
-                "event_store_bytes": self.progress.of_bytes(),
-                "artifacts_analyzed": self.progress.artifacts(),
-                "artifacts": self.progress.of_artifacts(),
+            "status": "running",
+            "progress": progress,
+            "next_step": if self.next {
+                "An analysis of an earlier state of the session is running, and one of its state now runs next. Both go on without this request: send it again to wait for the answer."
+            } else {
+                "The session is being analyzed. The analysis goes on without this request and its answer is kept: send the same request again to wait for it."
             },
         })
-    }
-
-    pub(crate) fn sentence(&self) -> String {
-        let (artifacts, of_artifacts) = (self.progress.artifacts(), self.progress.of_artifacts());
-        let far = if of_artifacts > 0 {
-            format!("{artifacts} of {of_artifacts} artifacts analyzed")
-        } else {
-            let percent = match (self.progress.bytes(), self.progress.of_bytes()) {
-                (_, 0) => 0,
-                (bytes, of_bytes) => u128::from(bytes) * 100 / u128::from(of_bytes),
-            };
-            format!("{percent}% of the event store read")
-        };
-        if self.next {
-            format!(
-                "An earlier VM analysis is running ({far}); the one of the session as it is now is next."
-            )
-        } else {
-            format!("The VM analysis is still running: {far}.")
-        }
     }
 }
 

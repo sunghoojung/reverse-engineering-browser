@@ -39,9 +39,9 @@
         return state.vmAnalysisReading ?? (resting ? null : refreshVmAnalysis());
       }
 
-      // Whether the store has records the analysis on screen was not asked about.
+      // Whether the store has records the analysis on screen does not hold.
       function noteVmAnalysisScope() {
-        state.vmAnalysisBehind = state.vmAnalysisRevision !== state.evidenceRevision;
+        state.vmAnalysisBehind = state.vmAnalysisDocument?.store_changed === true || state.vmAnalysisRevision !== state.evidenceRevision;
         renderVmAnalysisScope();
       }
 
@@ -49,18 +49,22 @@
       function renderVmAnalysisScope() {
         const label = elements.vmAnalysisScope;
         if (!label) return;
+        const time = state.vmAnalysisTime;
         label.hidden = !state.vmAnalysisDocument;
-        label.textContent = state.vmAnalysisBehind ? `Analyzed up to ${state.vmAnalysisTime}` : 'Whole session analyzed';
+        label.textContent = state.vmAnalysisBehind ? `Analyzed up to ${time}` : 'Whole session analyzed';
         label.title = state.vmAnalysisBehind
           ? 'Records stored since then are not in these findings yet. The analysis follows while this screen is open.'
-          : `These findings hold every record stored up to ${state.vmAnalysisTime}. None has been stored since.`;
+          : `These findings hold every record stored up to ${time}. None has been stored since.`;
       }
 
       // How far a running analysis is, as its last answer said.
       function vmAnalysisProgressText(progress) {
         if (!progress) return '';
-        if (progress.artifacts > 0) return `${progress.artifacts_analyzed.toLocaleString('en-US')} of ${progress.artifacts.toLocaleString('en-US')} artifacts analyzed`;
-        return `${progress.event_store_bytes > 0 ? Math.floor(progress.event_store_bytes_read / progress.event_store_bytes * 100) : 0}% of the event store read`;
+        const {phase, done, total} = progress;
+        if (phase === 'artifacts') return `${done.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} artifacts analyzed`;
+        if (phase === 'documents') return 'the results are being written';
+        const share = phase === 'artifact_manifest' || !(total > 0) ? 0 : Math.floor(done / total * 100);
+        return `${share}% of the event store read${phase === 'conflicting_events' ? ' again' : ''}`;
       }
 
       // One document of the analysis. While the analysis runs the answer says
@@ -73,7 +77,7 @@
           if (response.status === 304 || !response.ok) return {response, document: null};
           const body = await response.json();
           if (!current()) return null;
-          if (body?.document_kind !== 'vm-analysis-progress') {
+          if (response.status !== 202) {
             state.vmAnalysisProgress = null;
             return {response, document: body};
           }
@@ -256,10 +260,13 @@
         }
       }
 
+      // `store_changed` marks an analysis of an earlier state, sent because the
+      // one of this state outlasted the read, and says up to when it holds.
       function noteVmAnalysisCovers(revision, time) {
+        const {store_changed: changed, analyzed_up_to_ms: upTo} = state.vmAnalysisDocument ?? {};
         state.vmAnalysisRevision = revision;
-        state.vmAnalysisTime = time.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
-        state.vmAnalysisBehind = revision !== state.evidenceRevision;
+        state.vmAnalysisTime = (changed ? new Date(upTo) : time).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+        noteVmAnalysisScope();
       }
 
       function vmField(label, value) {

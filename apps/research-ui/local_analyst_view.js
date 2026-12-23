@@ -277,7 +277,9 @@
         const includeEvents = analystElements.includeEvents.checked;
         const includeVm = analystElements.includeVm.checked;
         // The script gets the analysis of what is stored now, whatever the page
-        // last showed of it, and whether or not this screen stays open.
+        // last showed of it, and whether or not this screen stays open. Of a
+        // session that grows faster than it is analyzed it gets the last one,
+        // marked `store_changed`.
         if (includeVm) {
           await refreshVmAnalysis(undefined, () => {
             progress(`VM analysis, ${vmAnalysisProgressText(state.vmAnalysisProgress)}`);
@@ -289,6 +291,7 @@
           status: state.vmAnalysisStatus,
           request_id: state.vmAnalysisRequestId,
           selection: state.vmAnalysisSelection,
+          store_changed: state.vmAnalysisDocument?.store_changed === true,
           findings: state.vmFindings,
           malformed_findings: state.malformedVmFindings
         } : null;

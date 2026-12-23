@@ -4,6 +4,7 @@
 
 use super::http::handle;
 use super::*;
+use crate::validation::now_ms;
 use axum::{
     body::{Body, to_bytes},
     extract::State,
@@ -49,7 +50,7 @@ async fn json_of(response: Response) -> Value {
 async fn reads_of_a_running_analysis_leave_every_reader_free() {
     let root = tempfile::tempdir().unwrap();
     let app = backend(&root).await;
-    let held = app.vm_analysis.hold().await;
+    let held = app.vm_analysis.hold();
     // More than the eight waits the event and request reads share.
     let mut reads = ROUTES
         .iter()
@@ -75,11 +76,11 @@ async fn reads_of_a_running_analysis_leave_every_reader_free() {
         let response = get(&app, &format!("{route}?wait_ms=0"), Some("\"old\""))
             .await
             .unwrap();
-        assert_eq!(response.status(), 200);
+        assert_eq!(response.status(), 202);
         assert!(response.headers().get("etag").is_none());
         let document = json_of(response).await;
-        assert_eq!(document["document_kind"], "vm-analysis-progress");
-        assert!(document["incomplete"].is_string(), "{document}");
+        assert_eq!(document["status"], "running", "{document}");
+        assert!(document["next_step"].is_string(), "{document}");
     }
     drop(held);
     for read in reads {
@@ -87,7 +88,7 @@ async fn reads_of_a_running_analysis_leave_every_reader_free() {
         assert_eq!(response.status(), 200);
         assert!(response.headers().get("etag").is_some());
         let document = json_of(response).await;
-        assert!(document.get("incomplete").is_none(), "{document}");
+        assert!(document.get("store_changed").is_none(), "{document}");
         assert!(document["document_digest"].is_string(), "{document}");
     }
     for route in ROUTES {
@@ -109,6 +110,64 @@ async fn reads_of_a_running_analysis_leave_every_reader_free() {
     app.stop().await;
 }
 
+/// The word that an analysis is of an earlier state is part of the answer and
+/// of its tag, and of nothing the analysis published.
+#[tokio::test]
+async fn an_answer_of_an_earlier_state_says_so_in_every_form() {
+    let root = tempfile::tempdir().unwrap();
+    let app = backend(&root).await;
+    let forms = [
+        "/api/analysis/vm?wait_ms=0",
+        "/api/analysis/vm?wait_ms=0&view=findings",
+        "/api/analysis/vm?wait_ms=0&limit=5",
+        "/api/analysis/vm?wait_ms=0&request_id=1&session_id=1&root_process_id=1&root_sequence_number=1",
+        "/api/analysis/vm/opcodes?wait_ms=0",
+        "/api/analysis/vm/host-links?wait_ms=0",
+    ];
+    get(&app, "/api/analysis/vm", None).await.unwrap();
+    let started = now_ms();
+    let mut current = Vec::new();
+    for form in forms {
+        let response = get(&app, form, None).await.unwrap();
+        let tag = response.headers()["etag"].to_str().unwrap().to_owned();
+        current.push((tag, json_of(response).await));
+    }
+    let changed_at = now_ms();
+    std::fs::write(root.path().join("events.jsonl"), "{}\n").unwrap();
+    let held = app.vm_analysis.hold();
+    for (form, (tag, mut document)) in forms.into_iter().zip(current) {
+        let response = get(&app, form, Some(&tag)).await.unwrap();
+        assert_eq!(response.status(), 200, "{form}");
+        let changed = response.headers()["etag"].to_str().unwrap().to_owned();
+        let length = response
+            .headers()
+            .get("content-length")
+            .map(|length| length.to_str().unwrap().parse::<usize>().unwrap());
+        let bytes = to_bytes(response.into_body(), 1 << 24).await.unwrap();
+        assert!(length.is_none_or(|length| length == bytes.len()), "{form}");
+        let marked: Value = serde_json::from_slice(&bytes).unwrap();
+        // The last time the stores were seen as this analysis read them.
+        let up_to = marked["analyzed_up_to_ms"].as_u64().unwrap();
+        assert!((started..=changed_at).contains(&up_to), "{form}: {up_to}");
+        document["store_changed"] = json!(true);
+        document["analyzed_up_to_ms"] = json!(up_to);
+        assert_eq!(marked, document, "{form}");
+        assert_eq!(
+            get(&app, form, Some(&changed)).await.unwrap().status(),
+            304,
+            "{form}"
+        );
+    }
+    let error = app
+        .experiment_workspace(Duration::ZERO)
+        .await
+        .err()
+        .expect("only an earlier workspace");
+    assert_eq!(error.status, 503);
+    drop(held);
+    app.stop().await;
+}
+
 #[tokio::test]
 async fn documents_derived_from_an_analysis_come_from_its_run() {
     let root = tempfile::tempdir().unwrap();
@@ -117,7 +176,7 @@ async fn documents_derived_from_an_analysis_come_from_its_run() {
     let digest = analysis["document_digest"].as_str().unwrap().to_owned();
     std::fs::write(root.path().join("events.jsonl"), "{}\n").unwrap();
     // The analysis of what was stored since is held: none of these wait for it.
-    let held = app.vm_analysis.hold().await;
+    let held = app.vm_analysis.hold();
     let named = |route: &str| format!("{route}?wait_ms=0&analysis_digest={digest}");
     let workspace = json_of(get(&app, &named(ROUTES[1]), None).await.unwrap()).await;
     assert_eq!(workspace["analysis_digest"], *digest);
@@ -143,7 +202,7 @@ async fn documents_derived_from_an_analysis_come_from_its_run() {
 async fn an_experiment_without_its_workspace_says_that_nothing_was_run() {
     let root = tempfile::tempdir().unwrap();
     let app = backend(&root).await;
-    let held = app.vm_analysis.hold().await;
+    let held = app.vm_analysis.hold();
     let error = app
         .experiment_workspace(Duration::from_millis(50))
         .await

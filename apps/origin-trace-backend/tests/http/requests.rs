@@ -341,6 +341,21 @@ async fn request_har_exports_redirect_and_failed_hops_with_their_headers() {
         failed_only["log"]["entries"][0]["_reb"]["outcome"],
         "failed"
     );
+    // Pages of rows hold the same entries, each row with every hop, and say
+    // the total and where the next one starts.
+    let mut paged = Vec::new();
+    for (offset, next) in [(0, json!(1)), (1, json!(null))] {
+        let page = read(&format!("offset={offset}&limit=1")).await;
+        let marks = &page["log"]["_reb"];
+        assert_eq!(marks["rows"], 1);
+        assert_eq!(
+            marks["page"],
+            json!({"offset": offset, "limit": 1, "totals": {"rows": 2}, "next_offset": next})
+        );
+        paged.extend(page["log"]["entries"].as_array().unwrap().clone());
+    }
+    assert_eq!(&paged, entries);
+    assert!(log["_reb"].get("page").is_none());
     // Traffic's selection: the exact rows, in the order named.
     let ids = [&third, &first].map(|entry| entry["_reb"]["row_id"].as_str().unwrap().to_owned());
     let selected = read(&format!("rows={}", ids.join(","))).await;
@@ -349,7 +364,8 @@ async fn request_har_exports_redirect_and_failed_hops_with_their_headers() {
     assert_eq!(selected[0]["_reb"]["outcome"], "failed");
     assert_eq!(selected[1]["_reb"]["hop"], 0);
     for (query, status) in [
-        ("limit=1", 400),
+        ("limit=0", 400),
+        ("since=1", 400),
         ("rows=nope", 404),
         ("rows=a&failed=1", 400),
     ] {

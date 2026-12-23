@@ -2,6 +2,7 @@
 
 use crate::{
     error::{Error, Result},
+    list_page::{DEFAULT_ROWS, ListPage},
     request_headers, validation,
 };
 use serde_json::json;
@@ -82,6 +83,17 @@ impl Query {
             ))),
             None => Ok(()),
         }
+    }
+    /// The page `offset` and `limit` ask for of an answer that is whole
+    /// without either.
+    pub(crate) fn page(&self) -> Result<Option<ListPage>> {
+        if !self.any(&["offset", "limit"]) {
+            return Ok(None);
+        }
+        Ok(Some(ListPage {
+            offset: self.number("offset", Some("0"), 32, false)? as usize,
+            limit: self.number("limit", Some(&DEFAULT_ROWS.to_string()), 32, true)? as usize,
+        }))
     }
     pub(super) fn any(&self, keys: &[&str]) -> bool {
         keys.iter().any(|key| self.0.contains_key(*key))

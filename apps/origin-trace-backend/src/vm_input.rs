@@ -8,6 +8,7 @@
 use super::{
     capture_mode::Provenance,
     identity::{Place, id, place},
+    progress::{Phase, Progress},
     runtime_rule,
 };
 use crate::{error::Result, evidence};
@@ -328,7 +329,11 @@ fn manifest_record(mut artifact: Value) -> Record {
     }
 }
 
-pub(super) fn manifest(path: &Path, provenance: &Provenance) -> Result<Manifest> {
+pub(super) fn manifest(
+    path: &Path,
+    provenance: &Provenance,
+    progress: &Progress,
+) -> Result<Manifest> {
     let mut manifest = Manifest {
         failures: Vec::new(),
         snapshot_artifacts: Vec::new(),
@@ -343,8 +348,10 @@ pub(super) fn manifest(path: &Path, provenance: &Provenance) -> Result<Manifest>
     let Some((file, length)) = opened(path)? else {
         return Ok(manifest);
     };
+    progress.start(Phase::ArtifactManifest, length);
     let mut lines = Lines::hashed(file, Cursor::default(), *MANIFEST_LINE_BYTES, length)?;
     while let Some(line) = lines.next()? {
+        progress.reach(line.end)?;
         let Some(bytes) = line.bytes else {
             manifest
                 .omissions

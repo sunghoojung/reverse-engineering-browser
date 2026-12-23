@@ -272,7 +272,9 @@ fn document(
                         .collect();
                     result["window"] = json!({
                         "start_line": window.start_line,
-                        "line_count": lines.len()
+                        "line_count": lines.len(),
+                        "next_start_line": Some(window.start_line + lines.len() as u64)
+                            .filter(|next| *next <= laid.line_count)
                     });
                     result["text"] = json!(lines.join("\n"));
                 }
@@ -529,7 +531,10 @@ mod tests {
             .unwrap();
         assert_eq!(again["cached"], true);
         assert_eq!(again["text"], "  return e + t");
-        assert_eq!(again["window"], json!({"start_line": 2, "line_count": 1}));
+        assert_eq!(
+            again["window"],
+            json!({"start_line": 2, "line_count": 1, "next_start_line": 3})
+        );
         assert_eq!(
             again["anchors"],
             json!({"lines": 1000, "source_utf16": [0]})

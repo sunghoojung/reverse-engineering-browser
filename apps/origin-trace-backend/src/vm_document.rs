@@ -6,7 +6,10 @@
 //! published and served as a stream of those bytes, and a view reads only the
 //! results it lists.
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    list_page::ListPage,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -235,6 +238,33 @@ impl Analysis {
         Ok((prefix, suffix, length))
     }
 
+    /// One page of the document's results, or of its findings view's, with
+    /// every other field, reading only the results it lists.
+    pub(crate) fn page(&self, findings: bool, page: ListPage) -> Result<Value> {
+        let mut document = self.head.clone();
+        let total = if findings {
+            document["results_view"] = json!({"kind":"findings",
+                "listed_results":self.findings.len(),
+                "omitted_results":self.ranges.len() - self.findings.len()});
+            self.findings.len()
+        } else {
+            self.ranges.len()
+        };
+        let results = page
+            .range(total)
+            .map(|at| {
+                self.result(if findings {
+                    self.findings[at]
+                } else {
+                    at as u32
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        document["results"] = json!(results);
+        document["page"] = page.describe(&[("results", total)]);
+        Ok(document)
+    }
+
     /// Bytes of the findings view.
     pub(crate) fn findings_length(&self) -> Result<u64> {
         Ok(self.findings_view()?.2)
@@ -295,18 +325,48 @@ pub(crate) fn findings_of(document: &mut Value) {
         json!({"kind":"findings","listed_results":listed,"omitted_results":total - listed});
 }
 
+/// What a document that is of an earlier state of the stores starts with: that
+/// it is, and the time in Unix milliseconds up to which it holds every record.
+/// It is said outside the published bytes and their digest.
+#[derive(Clone, Default)]
+pub(crate) struct Mark(String);
+
+impl Mark {
+    pub(crate) fn earlier(up_to_ms: u64) -> Self {
+        Self(format!(
+            r#"{{"store_changed":true,"analyzed_up_to_ms":{up_to_ms},"#
+        ))
+    }
+
+    /// How many bytes it adds to a document.
+    pub(crate) fn added(&self) -> u64 {
+        (self.0.len() as u64).saturating_sub(1)
+    }
+
+    /// The bytes of a document with it.
+    pub(crate) fn on(self, mut document: impl Read) -> impl Read {
+        let mut start = Vec::new();
+        // In place of the opening brace. A read that fails here fails again below.
+        if !self.0.is_empty() && document.read_exact(&mut [0]).is_ok() {
+            start = self.0.into_bytes();
+        }
+        io::Cursor::new(start).chain(document)
+    }
+}
+
 /// Streams the canonical document, or its findings view, in chunks until it
 /// ends or the receiver has gone.
 pub(crate) fn stream(
     analysis: std::sync::Arc<Analysis>,
     findings: bool,
+    mark: Mark,
     sender: tokio::sync::mpsc::Sender<io::Result<Vec<u8>>>,
 ) {
     if !findings {
-        return send(analysis.reader(), &sender);
+        return send(mark.on(analysis.reader()), &sender);
     }
     match analysis.findings() {
-        Ok(view) => send(view, &sender),
+        Ok(view) => send(mark.on(view), &sender),
         Err(error) => {
             let _ = sender.blocking_send(Err(io::Error::other(error.message)));
         }
@@ -490,6 +550,25 @@ mod tests {
             assert_eq!(view["results"], json!(shown));
             assert_eq!(view["results_view"]["listed_results"], shown.len());
             assert_eq!(view["document_digest"], analysis.digest());
+            // Pages of either list walk it to its last result.
+            for (findings, whole) in [(false, &document), (true, &view)] {
+                let mut walked = Vec::new();
+                let mut offset = Some(0);
+                while let Some(at) = offset {
+                    let page = ListPage {
+                        offset: at as usize,
+                        limit: 700,
+                    };
+                    let page = analysis.page(findings, page).unwrap();
+                    walked.extend(page["results"].as_array().unwrap().clone());
+                    let results = whole["results"].as_array().unwrap().len();
+                    assert_eq!(page["page"]["totals"]["results"], results);
+                    assert_eq!(page["summary"], whole["summary"]);
+                    assert_eq!(page.get("results_view"), whole.get("results_view"));
+                    offset = page["page"]["next_offset"].as_u64();
+                }
+                assert_eq!(json!(walked), whole["results"]);
+            }
         }
     }
 

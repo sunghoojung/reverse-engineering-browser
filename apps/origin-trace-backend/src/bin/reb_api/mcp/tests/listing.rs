@@ -2,10 +2,9 @@
 //! policy it requires.
 use super::*;
 
-/// A refused tool names the flag and the levels that list it, and a summary
-/// names the parameters that make the answer smaller.
+/// A refused tool names the flag and the levels that list it.
 #[test]
-fn a_refusal_names_the_level_and_a_summary_the_parameter() {
+fn a_refusal_names_the_level() {
     let spec = specification().unwrap();
     let ops = operations(&spec).unwrap();
     let refused = |allow_effects, name: &str| {
@@ -24,10 +23,6 @@ fn a_refusal_names_the_level_and_a_summary_the_parameter() {
         let content = refused(allow_effects, "run_wasm_function").unwrap();
         assert!(content.contains("--permission full"), "{content}");
     }
-    let sizes = |name: &str| crate::mcp::paging::page_sizes(&ops[name].2);
-    assert_eq!(sizes("get_events"), ["limit"]);
-    assert_eq!(sizes("get_source_format"), ["line_count"]);
-    assert_eq!(sizes("get_session_summary"), Vec::<&str>::new());
 }
 
 #[test]

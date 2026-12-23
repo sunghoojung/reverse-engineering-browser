@@ -1,6 +1,7 @@
 //! The analysis worker: one run for one state of the stores, shared by its
 //! callers, published when they left, and none of it left after a clear. A
 //! test holds a run that has begun, so it decides when the run ends.
+use super::super::progress::Phase;
 use super::*;
 use std::io::Write;
 
@@ -66,6 +67,7 @@ impl Fixture {
 fn ready(answer: Result<Answer>) -> Arc<Published> {
     match answer {
         Ok(Answer::Ready(documents)) => documents,
+        Ok(Answer::Earlier(..)) => panic!("of an earlier state"),
         Ok(Answer::Running(waiting)) => panic!("{}", waiting.document()),
         Err(error) => panic!("{error}"),
     }
@@ -73,7 +75,15 @@ fn ready(answer: Result<Answer>) -> Arc<Published> {
 fn waiting(answer: Result<Answer>) -> Value {
     match answer {
         Ok(Answer::Running(waiting)) => waiting.document(),
+        Ok(Answer::Ready(_) | Answer::Earlier(..)) => panic!("the run was held"),
+        Err(error) => panic!("{error}"),
+    }
+}
+fn earlier(answer: Result<Answer>) -> Arc<Published> {
+    match answer {
+        Ok(Answer::Earlier(documents, _)) => documents,
         Ok(Answer::Ready(_)) => panic!("the run was held"),
+        Ok(Answer::Running(waiting)) => panic!("{}", waiting.document()),
         Err(error) => panic!("{error}"),
     }
 }
@@ -87,7 +97,7 @@ fn events_of(documents: &Published) -> String {
 #[tokio::test]
 async fn callers_of_one_state_share_one_run() {
     let fixture = Fixture::new();
-    let held = fixture.service.hold().await;
+    let held = fixture.service.hold();
     let first = fixture.call(LONG);
     fixture.running().await;
     let others = (0..12).map(|_| fixture.call(LONG)).collect::<Vec<_>>();
@@ -107,16 +117,18 @@ async fn callers_of_one_state_share_one_run() {
 #[tokio::test]
 async fn a_run_every_caller_left_is_published_for_the_next_call() {
     let fixture = Fixture::new();
-    let held = fixture.service.hold().await;
+    let held = fixture.service.hold();
     // One caller gives up on its own, one asks for less than the run takes.
     let gone = fixture.call(LONG);
     fixture.running().await;
     gone.abort();
     let document = waiting(fixture.call(SHORT).await.unwrap());
-    assert_eq!(document["document_kind"], "vm-analysis-progress");
-    assert_eq!(document["progress"]["state"], "running");
-    let sentence = document["incomplete"].as_str().unwrap();
-    assert!(sentence.contains("still running"), "{sentence}");
+    assert_eq!(document["status"], "running");
+    let sentence = document["next_step"].as_str().unwrap();
+    assert!(
+        sentence.starts_with("The session is being analyzed"),
+        "{sentence}"
+    );
     drop(held);
     let mut finished = fixture.service.0.finished.subscribe();
     tokio::time::timeout(LONG, finished.wait_for(|ended| *ended == 1))
@@ -130,14 +142,13 @@ async fn a_run_every_caller_left_is_published_for_the_next_call() {
 #[tokio::test]
 async fn callers_of_a_later_state_share_the_next_run() {
     let fixture = Fixture::new();
-    let held = fixture.service.hold().await;
+    let held = fixture.service.hold();
     let earlier = fixture.call(LONG);
     fixture.running().await;
     fixture.append();
     let document = waiting(fixture.call(SHORT).await.unwrap());
-    assert_eq!(document["progress"]["state"], "next");
-    let sentence = document["incomplete"].as_str().unwrap();
-    assert!(sentence.contains("is next"), "{sentence}");
+    let sentence = document["next_step"].as_str().unwrap();
+    assert!(sentence.contains("runs next"), "{sentence}");
     let later = (0..8).map(|_| fixture.call(LONG)).collect::<Vec<_>>();
     tokio::time::sleep(SHORT).await;
     drop(held);
@@ -151,6 +162,57 @@ async fn callers_of_a_later_state_share_the_next_run() {
         assert_eq!(events_of(&later), events);
     }
     assert_eq!(fixture.runs(), 2);
+}
+
+/// Each of these calls waits less long than a run takes and finds the store
+/// grown since the last one, so no run is ever done in time for it.
+#[tokio::test]
+async fn a_caller_a_growing_session_outruns_gets_the_last_analysis() {
+    let fixture = Fixture::new();
+    let mut finished = fixture.service.0.finished.subscribe();
+    let mut held = fixture.service.hold();
+    waiting(fixture.call(Duration::ZERO).await.unwrap());
+    for run in 1..4 {
+        fixture.running().await;
+        drop(held);
+        tokio::time::timeout(LONG, finished.wait_for(|ended| *ended == run))
+            .await
+            .unwrap()
+            .unwrap();
+        held = fixture.service.hold();
+        let events = fixture.events_digest();
+        fixture.append();
+        // Every such caller gets it, not only the first.
+        for _ in 0..2 {
+            let documents = earlier(fixture.call(Duration::ZERO).await.unwrap());
+            assert_eq!(events_of(&documents), events);
+        }
+    }
+    drop(held);
+    let documents = ready(fixture.call(LONG).await.unwrap());
+    assert_eq!(events_of(&documents), fixture.events_digest());
+}
+
+#[tokio::test]
+async fn a_run_that_failed_after_its_callers_left_is_told_once() {
+    let fixture = Fixture::new();
+    ready(fixture.call(LONG).await.unwrap());
+    let store = fixture.root.path().join("events.jsonl");
+    std::fs::remove_file(&store).unwrap();
+    std::os::unix::fs::symlink(fixture.root.path().join("manifest.jsonl"), &store).unwrap();
+    let held = fixture.service.hold();
+    earlier(fixture.call(Duration::ZERO).await.unwrap());
+    fixture.running().await;
+    drop(held);
+    let mut finished = fixture.service.0.finished.subscribe();
+    tokio::time::timeout(LONG, finished.wait_for(|ended| *ended == 2))
+        .await
+        .unwrap()
+        .unwrap();
+    let _held = fixture.service.hold();
+    let error = fixture.call(Duration::ZERO).await.unwrap().err();
+    assert_eq!(error.expect("the failure").status, 500);
+    earlier(fixture.call(Duration::ZERO).await.unwrap());
 }
 
 #[tokio::test]
@@ -176,7 +238,7 @@ async fn a_clear_leaves_nothing_of_the_evidence_and_no_caller_without_an_answer(
     fixture.append();
     ready(fixture.call(LONG).await.unwrap());
     fixture.append();
-    let held = fixture.service.hold().await;
+    let held = fixture.service.hold();
     let caller = fixture.call(LONG);
     fixture.running().await;
     std::fs::write(fixture.root.path().join("events.jsonl"), "").unwrap();
@@ -191,7 +253,7 @@ async fn a_clear_leaves_nothing_of_the_evidence_and_no_caller_without_an_answer(
 #[tokio::test]
 async fn a_backend_that_stops_answers_who_waits() {
     let fixture = Fixture::new();
-    let _held = fixture.service.hold().await;
+    let _held = fixture.service.hold();
     let caller = fixture.call(Duration::from_secs(60));
     fixture.running().await;
     fixture.service.close();
@@ -208,24 +270,33 @@ async fn a_backend_that_stops_answers_who_waits() {
 #[test]
 fn a_wait_that_ran_out_says_how_far_the_analysis_is() {
     let progress = Arc::new(Progress::default());
-    let told = |next| {
-        let document = Waiting {
+    let told = || {
+        let mut document = Waiting {
             progress: progress.clone(),
-            next,
+            elapsed: Duration::from_millis(1500),
+            next: false,
         }
         .document();
-        let sentence = document["incomplete"].as_str().unwrap().to_owned();
-        // A longer string is left out of the MCP projection of an answer.
-        assert!(sentence.len() <= 160, "{sentence}");
-        assert!(sentence.contains("wait_ms"), "{sentence}");
-        sentence
+        document["progress"]
+            .as_object_mut()
+            .unwrap()
+            .remove("phases");
+        document["progress"].take()
     };
-    assert!(told(false).contains("0% of the event store read"));
-    progress.reading(u64::MAX);
-    progress.read_to(u64::MAX / 4 * 3).unwrap();
-    assert!(told(false).contains("74% of the event store read"));
-    progress.analyzing(9_999_999);
-    progress.analyzed().unwrap();
-    assert!(told(false).contains("1 of 9999999 artifacts analyzed"));
-    assert!(told(true).contains("now is next"));
+    assert_eq!(
+        told(),
+        json!({"phase": "artifact_manifest", "unit": "bytes", "done": 0, "total": 0, "elapsed_ms": 1500})
+    );
+    progress.start(Phase::Events, 900);
+    progress.reach(300).unwrap();
+    assert_eq!(
+        told(),
+        json!({"phase": "events", "unit": "bytes", "done": 300, "total": 900, "elapsed_ms": 1500})
+    );
+    progress.start(Phase::Artifacts, 7);
+    progress.advance().unwrap();
+    assert_eq!(
+        told(),
+        json!({"phase": "artifacts", "unit": "artifacts", "done": 1, "total": 7, "elapsed_ms": 1500})
+    );
 }

@@ -49,7 +49,7 @@ const RebVmStatesValues = (() => {
       if (role.role === 'unknown') return el('span');
       const own = machine.position === role.id && role.role === 'position' || machine.program === role.id && role.role === 'program';
       const sure = own ? 'you' : role.sure, node = el('span', 'vs-sure', model.SURE[sure]);
-      node.dataset.sure = sure; node.prepend(el('i'));
+      node.dataset.sure = sure; node.title = `How sure this is: ${model.SURE[sure]}`; node.prepend(el('i'));
       return node;
     }
     function item(id, name, role, sure) {
@@ -114,11 +114,20 @@ const RebVmStatesValues = (() => {
       if (kind === 'program') does.append(button('Read the program', 'secondary-button', () => actions.openProgram()));
       if (holds === 'value' && kind !== 'position') does.append(button('This is the position', 'secondary-button', () => actions.choose({position: chosen})));
       if (holds === 'list' && !wasm && kind !== 'program') does.append(button('This is the program', 'secondary-button', () => actions.choose({program: chosen})));
+      if (kind === 'program' && typeof machine.info.operation_offset === 'number') does.append(operationAt(machine.info.operation_offset));
       nodes.push(does, canvas, axis);
       canvas.dataset.click = 'false'; axis.textContent = '';
       example_.replaceChildren(); nodes.push(example_);
       detail.replaceChildren(...nodes); detail.scrollTop = 0;
       void readDetail(kind, ++serial);
+    }
+    /** Which number of an instruction is its operation, for whoever knows better. */
+    function operationAt(offset) {
+      const label = el('label', 'vs-offset', 'Operation'), choice = el('select', 'vs-picker'), all = [...new Set([-3, -2, -1, 0, 1, 2, 3, offset])].sort((a, b) => a - b);
+      for (const one of all) { const node = el('option', '', model.offsetWords(one)); node.value = String(one); choice.append(node); }
+      choice.value = String(offset); choice.addEventListener('change', () => actions.choose({offset: Number(choice.value)}));
+      label.append(choice);
+      return label;
     }
     async function readDetail(kind, asked) {
       reading?.abort(); reading = new AbortController();
@@ -173,7 +182,7 @@ const RebVmStatesValues = (() => {
     const line = (name, nodes) => { const node = el('div', 'vs-line'), values = el('div', 'vs-line-values'); values.append(...[nodes].flat()); node.append(el('span', 'vs-line-name', name), values); return node; };
     const instruction = row => {
       const nodes = [];
-      if (row.at !== null) nodes.push(el('span', 'vs-place', `at ${row.at}`));
+      if (row.at !== null) nodes.push(el('span', 'vs-place', `at ${machine.placeWords(row)}`));
       if (row.op !== null) nodes.push(el('span', 'vs-op', row.op));
       nodes.push(el('span', 'vs-does', row.does ?? 'It changed nothing that is known'));
       return nodes;

@@ -11,21 +11,22 @@ const RebVmStates = (() => {
     root.classList.add('vs-root');
     const top = el('header', 'vs-top'), picker = el('select', 'vs-picker'), facts = el('span', 'vs-facts'), blank = el('div', 'vs-blank');
     const views = choice('View', VIEWS, key => show(key)), again = button('Find again', 'secondary-button', () => { asking = 'find'; draw(); });
-    const trust = el('span', 'vs-trust'), verdict = el('p', 'vs-verdict'), strip = el('div', 'vs-strip'), notice = el('p', 'vs-notice');
+    const trust = el('span', 'vs-trust'), verdict = el('p', 'vs-verdict'), ended = el('div', 'vs-ended'), strip = el('div', 'vs-strip'), notice = el('p', 'vs-notice');
     picker.setAttribute('aria-label', 'Guest VM');
-    verdict.setAttribute('role', 'status'); notice.setAttribute('role', 'alert'); notice.hidden = true;
+    verdict.setAttribute('role', 'status'); ended.setAttribute('role', 'status'); notice.setAttribute('role', 'alert'); notice.hidden = true;
     blank.setAttribute('role', 'region'); blank.setAttribute('aria-label', 'Finding the VMs');
     top.append(picker, facts, trust, views.root, again);
     const panels = Object.fromEntries(VIEWS.map(([key, name]) => { const one = el('div', 'vs-view'); one.setAttribute('role', 'region'); one.setAttribute('aria-label', name); one.hidden = true; return [key, one]; }));
-    root.replaceChildren(top, verdict, strip, notice, blank, ...Object.values(panels));
+    root.replaceChildren(top, ended, verdict, strip, notice, blank, ...Object.values(panels));
 
-    let visible = false, states = null, machines = [], machine = null, view = 'values', asking = null, following = null, choosing = 0, loading = false, picked = null;
+    let visible = false, states = null, machines = [], machine = null, view = 'values', asking = null, following = null, choosing = 0, loading = false, picked = null, hidden = null;
     const failed = error => { notice.textContent = error?.message ?? String(error); notice.hidden = false; };
     const actions = {
       failed,
-      choose: chosen => void open(machine.one, {position: chosen.position ?? machine.position, program: chosen.program ?? (chosen.position ? null : machine.program)}),
+      // Another position or program has its operation elsewhere.
+      choose: chosen => void open(machine.one, {position: chosen.position ?? machine.position, program: chosen.program ?? (chosen.position ? null : machine.program), offset: chosen.offset ?? null}),
       openSteps: (step, id) => { show('steps'); parts.steps.go(step, id, id ? machine.role(id)?.name : undefined); },
-      openProgram: at => { show('program'); if (at !== undefined) void parts.program.show(at); },
+      openProgram: (at, code) => { show('program'); if (at !== undefined) void parts.program.show(at, code); },
     };
     const parts = {values: RebVmStatesValues.mount(panels.values, actions), program: RebVmStatesProgram.mount(panels.program, actions), steps: RebVmStatesSteps.mount(panels.steps, actions)};
     const opened = new Set();
@@ -50,13 +51,13 @@ const RebVmStates = (() => {
       } catch (error) { if (asked === choosing && error.name !== 'AbortError') { failed(error); if (!machine) draw(); } }
     }
 
-    /** Reads which replays there are and what the job does. */
-    async function refresh(wait) {
-      const next = await model.list(wait);
-      const before = states; states = next; machines = model.machinesOf(next);
+    /** Reads which replays there are and what the job does. `ended` says that a job was
+     * followed to its end just now. */
+    async function refresh(ended = false) {
+      const next = await model.list();
+      states = next; machines = model.machinesOf(next);
       const running = next.job?.running === true;
       if (running) { void follow(); draw(); return; }
-      const ended = before?.job?.running === true && !running;
       if (ended && next.job?.outcome === 'followed') picked = null;
       const wanted = machines.find(other => other.key === picked) ?? model.firstOf(machines, next.job);
       if (machine && (!wanted || wanted.key !== machine.one.key)) { choosing++; machine.close(); machine = null; opened.clear(); }
@@ -71,12 +72,12 @@ const RebVmStates = (() => {
           if (!visible) break;
           try { states = await model.list(); tries = 0; drawJob(); } catch (error) { if (++tries > 5) { failed(error); break; } }
         }
-      })().finally(() => { following = null; if (visible && states && !states.job?.running) { asking = null; void refresh().catch(failed); } });
+      })().finally(() => { following = null; if (visible && states && !states.job?.running) { asking = null; void refresh(true).catch(failed); } });
       return following;
     }
     async function start(more) {
       notice.hidden = true; loading = true; draw();
-      try { const answer = await model.start(more); states = {...states, job: answer.job}; machine?.close(); machine = null; choosing++; opened.clear(); asking = null; }
+      try { const answer = await model.start(more); states = {...states, job: answer.job}; if (machine) picked = machine.one.key; machine?.close(); machine = null; choosing++; opened.clear(); asking = null; }
       catch (error) { failed(error); }
       loading = false; draw();
       if (states?.job?.running) void follow();
@@ -86,7 +87,7 @@ const RebVmStates = (() => {
       const running = states?.job?.running === true, there = machine !== null && !running && asking === null;
       top.hidden = !there;
       drawPicker();
-      blank.hidden = there; if (!there) verdict.hidden = strip.hidden = true;
+      blank.hidden = there; if (!there) verdict.hidden = strip.hidden = ended.hidden = true;
       if (there) drawMachine(); else drawBlank();
       show(view);
     }
@@ -97,7 +98,22 @@ const RebVmStates = (() => {
       if (other.length) { const group = el('optgroup'); group.label = 'Looked at, no VM'; group.append(...other.map(option)); nodes.push(group); }
       picker.replaceChildren(...nodes); if (machine) picker.value = machine.one.key;
     }
+    /** Follows every step of one place, whatever a search says of it. */
+    const followPlace = (stream, d) => void start({...(stream === null ? {} : {stream}), dispatcher: {kind: d.kind, id: d.id, offset: d.offset, ...(d.function === null ? {} : {function: d.function})}});
+    const keepAll = () => { const {stream, dispatcher} = machine.one; return dispatcher ? [button('Keep every step', 'vs-link', () => followPlace(stream, dispatcher))] : []; };
+    /** How the last job ended, when that is not the VM that is shown. */
+    function drawEnded() {
+      const {job} = states, own = job?.replay === machine.one.replay;
+      const said = job && job.id !== hidden ? model.outcomeOf(job, own) : null;
+      ended.hidden = !said; if (!said) return false;
+      const nodes = [el('p', '', [said, ...(own ? [] : model.unsearched(job))].join(' '))];
+      if (own) nodes.push(...keepAll()); else if (job.looked_at.length) nodes.push(button('What it looked at', 'vs-link', () => { asking = 'looked'; draw(); }));
+      nodes.push(button('Hide', 'vs-link', () => { hidden = job.id; draw(); picker.focus({preventScroll: true}); }));
+      ended.replaceChildren(...nodes);
+      return own;
+    }
     function drawMachine() {
+      const said = drawEnded(), {one} = machine;
       const {info} = machine, of = model.verdictOf(info.replay);
       facts.replaceChildren(el('span', '', countText(info.steps, 'step')));
       if (info.verdict !== 'none') facts.append(el('span', 'vs-facts-more', `, ${model.number(info.operations.known)} of ${countText(info.operations.total, 'instruction')} worked out`));
@@ -107,14 +123,22 @@ const RebVmStates = (() => {
       verdict.hidden = good; verdict.replaceChildren(el('strong', '', of.title), el('span', '', of.text));
       const notes = [];
       if (info.verdict === 'none') notes.push(el('span', '', `This does not look like a VM. ${info.note ?? ''}`));
-      else if (info.note) notes.push(el('span', '', info.note));
+      else if (info.note) {
+        const note = el('span', '', info.note), other = info.other_offset ?? null;
+        if (other !== null) note.append(' ', button('Read it the other way', 'vs-link', () => actions.choose({offset: other})));
+        notes.push(note);
+      }
       if (info.sealed) notes.push(el('span', '', 'The program cannot be read in the memory, so instructions are numbered by the handler that ran.'));
-      if (!info.whole) notes.push(el('span', '', 'The replay was stopped before its end, so the last steps are missing.'));
+      if (one.cut) {
+        if (!said) { const cut = el('span', '', `Only its first ${countText(info.steps, 'step')} are here.`); cut.append(' ', ...keepAll()); notes.push(cut); }
+      } else if (!info.whole) notes.push(el('span', '', 'The replay was stopped before its end, so the last steps are missing.'));
+      if (info.passed_over) notes.push(el('span', '', `${countText(info.passed_over.places, 'place')} of a kind this version does not know ${countWord(info.passed_over.places, 'was', 'were')} passed over, with ${countText(info.passed_over.changes, 'change')}.`));
+      if (states.job?.replay === one.replay && states.job.outcome === 'followed') notes.push(...model.unsearched(states.job).map(text => el('span', '', text)));
       if (info.left_out) notes.push(el('span', '', `${countText(info.left_out, 'time')} something was too much to keep at one step.`));
       if (info.operations.steps_unread && info.verdict !== 'none') notes.push(el('span', '', `${countText(info.operations.steps_unread, 'step')} could not be read.`));
-      if (machine.position || machine.program) {
+      if (machine.position || machine.program || machine.offset !== null) {
         const name = id => machine.role(id)?.name ?? info.constants.find(one => one.id === id)?.name ?? id;
-        const parts = [machine.position && `${name(machine.position)} is the position`, machine.program && `${name(machine.program)} is the program`].filter(Boolean).join(' and ');
+        const parts = [machine.position && `${name(machine.position)} is the position`, machine.program && `${name(machine.program)} is the program`, machine.offset !== null && `the operation stands ${model.offsetWords(machine.offset)}`].filter(Boolean).join(' and ');
         const own = el('span', '', `You said that ${parts}. Everything else was worked out from that.`);
         own.append(' ', button('Undo', 'vs-link', () => void open(machine.one))); notes.push(own);
       }
@@ -131,9 +155,12 @@ const RebVmStates = (() => {
         jobBar.setAttribute('aria-label', 'How far it is');
         nodes.push(jobTitle, jobBar, jobFacts, button('Stop', 'secondary-button', () => void model.stop().catch(failed)));
       } else if (job?.outcome === 'no_machine' && asking !== 'find') {
-        nodes.push(el('h2', '', 'No guest VM was found'), el('p', '', 'These places choose between many handlers, but what they work with does not behave like the registers, the stack or the program of a VM.'), lookedAt(job), findAgain());
+        nodes.push(el('h2', '', 'No guest VM was found'), el('p', '', 'These places choose between many handlers, but what they work with does not behave like the registers, the stack or the program of a VM.'), lookedAt(job), ...model.unsearched(job).map(text => el('p', 'vs-problem', text)), findAgain(), ...goBack());
+      } else if (job?.outcome === 'not_reached' && asking !== 'find') {
+        const before = earlier(), why = job.error ?? 'The replay did not come to this place.';
+        nodes.push(el('h2', '', 'This place could not be followed'), el('p', 'vs-problem', why), ...(before ? [lookedAt(before)] : []), findAgain());
       } else if (job?.outcome === 'no_dispatcher' && asking !== 'find') {
-        nodes.push(el('h2', '', 'No guest VM was found'), el('p', '', 'No place of the recorded code chooses between many handlers, which every VM has to do at each step.'), findAgain());
+        nodes.push(el('h2', '', 'No guest VM was found'), el('p', '', 'No place of the recorded code chooses between many handlers, which every VM has to do at each step.'), ...model.unsearched(job).map(text => el('p', 'vs-problem', text)), findAgain());
       } else if (states.recording === 'none') {
         nodes.push(el('h2', '', 'This session has no recording'), el('p', '', 'To see what a VM held at each step, start a session with Light recording, use the page, and end the session. The page stays close to its own speed; the steps are worked out afterwards.'));
       } else if (states.recording === 'unfinished') {
@@ -146,7 +173,7 @@ const RebVmStates = (() => {
         if (problem) nodes.push(el('p', 'vs-problem', problem));
         const go = button('Find the VMs', 'primary-button', () => void start()); go.disabled = !ready || loading; nodes.push(go);
         if (!ready) nodes.push(el('p', 'vs-problem', states.tools.missing));
-        if (asking === 'find') nodes.push(button('Back', 'secondary-button', () => { asking = null; draw(); }));
+        nodes.push(...goBack());
       }
       blank.replaceChildren(...nodes); if (running) drawJob();
     }
@@ -157,6 +184,8 @@ const RebVmStates = (() => {
       return {outcome: 'no_machine', replay: last.replay.number, stream: last.replay.recorded_stream, not_looked_at: 0,
         looked_at: last.sites.map(({site, dispatcher, note, problem}) => ({site, dispatcher, note: note || problem || ''}))};
     }
+    /** The way back to what was shown before the question. */
+    const goBack = () => asking ? [button('Back', 'secondary-button', () => { asking = null; draw(); })] : [];
     const findAgain = () => button('Look again', 'secondary-button', () => { asking = 'find'; draw(); });
     function drawJob() {
       const {job} = states;
@@ -174,7 +203,7 @@ const RebVmStates = (() => {
         row.append(text);
         const kept = machines.find(other => other.replay === job.replay && other.site === one.site), d = one.dispatcher;
         if (kept) row.append(button('Look at its values', 'secondary-button', () => { picked = kept.key; void open(kept); }));
-        else if (d) row.append(button('Follow it anyway', 'secondary-button', () => void start({...(job.stream === null ? {} : {stream: job.stream}), dispatcher: {kind: d.kind, id: d.id, offset: d.offset, ...(d.function === null ? {} : {function: d.function})}})));
+        else if (d) row.append(button('Follow it anyway', 'secondary-button', () => followPlace(job.stream, d)));
         list.append(row);
       }
       if (job.not_looked_at) list.append(el('li', 'vs-quiet', `${countText(job.not_looked_at, 'less likely place')} ${job.not_looked_at === 1 ? 'was' : 'were'} not looked at.`));
@@ -188,7 +217,7 @@ const RebVmStates = (() => {
       try { await refresh(); } catch (error) { failed(error); }
       loading = false; if (!machine || !states) draw();
     }
-    blank.hidden = false; for (const one of [top, verdict, strip]) one.hidden = true;
+    blank.hidden = false; for (const one of [top, ended, verdict, strip]) one.hidden = true;
     return {setVisible(next) { if (visible === next) return; visible = next; if (visible) void enter(); }};
   }
   return {mount};

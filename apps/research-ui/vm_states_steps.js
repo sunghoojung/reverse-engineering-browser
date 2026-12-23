@@ -5,7 +5,7 @@ const RebVmStatesSteps = (() => {
   const model = RebVmStatesModel;
   const {stepWidth} = RebVmStatesDraw;
   const ROW = 22, TRACE = 60, VALUE = 256;
-  const ENDS = {constant: 'a number of the program', start: 'there before the first step', unknown: 'what this instruction does was not worked out', not_followed: 'not followed further'};
+  const ENDS = {constant: 'a number of the program', start: 'there before the first step', unknown: 'what this instruction does was not worked out', call: 'a call or its return put it there', not_followed: 'not followed further'};
   const LISTS = ['registers', 'variables', 'stack', 'memory', 'output', 'program'];
 
   function mount(root, actions) {
@@ -47,6 +47,8 @@ const RebVmStatesSteps = (() => {
     /** The step that what is shown is compared with: what the backend says, once it did. */
     const compared = () => step === 0 && compare !== 'pin' ? null : state?.step === step ? state.compared_with : compare === 'pin' ? pin : compare === 'here' ? null : step - 1;
 
+    /** On how many runs what a step does was found right, or that it is not certain. */
+    const checked = row => row.does === null ? [] : row.understood ? row.checks ? [`checked on ${countText(row.checks, 'run')}`] : [] : ['not all of it is understood'];
     function make(index) {
       const row = machine.step(index), node = el('div', 'vs-step');
       node.setAttribute('role', 'option'); node.id = `vs-step-${index}`;
@@ -60,8 +62,8 @@ const RebVmStatesSteps = (() => {
       // What an instruction only took off a stack goes without saying beside another.
       const there = row.wrote.filter(({value}) => value !== 'gone'), wrote = there.length ? there : row.wrote;
       const changes = wrote.length === 1 && !row.wrote_more ? wrote[0].value : wrote.slice(0, 3).map(({name, value}) => `${name} = ${value}`).join(', ');
-      node.append(el('span', 'vs-num vs-place', row.at ?? ''), does, el('span', 'vs-step-new', row.jumped === false ? 'did not jump' : changes || (row.went_to !== null ? `→ ${row.went_to}` : '')));
-      node.title = [`Step ${model.number(index)}${row.at === null ? '' : ` at ${row.at}`}: ${row.does ?? 'changed nothing that is known'}`, ...row.reads.map(({name, value}) => `read ${name} = ${value}`), ...row.wrote.map(({name, value}) => `changed ${name} to ${value}`), ...(row.wrote_more ? [`and ${row.wrote_more} more`] : [])].join('\n');
+      node.append(el('span', 'vs-num vs-place', row.at === null ? '' : machine.several ? `${row.code}:${row.at}` : row.at), does, el('span', 'vs-step-new', row.jumped === false ? 'did not jump' : changes || (row.went_to !== null ? `→ ${row.went_to}` : '')));
+      node.title = [`Step ${model.number(index)}${row.at === null ? '' : ` at ${machine.placeWords(row)}`}: ${row.does ?? 'changed nothing that is known'}`, ...checked(row), ...row.reads.map(({name, value}) => `read ${name} = ${value}`), ...row.wrote.map(({name, value}) => `changed ${name} to ${value}`), ...(row.wrote_more ? [`and ${row.wrote_more} more`] : []), ...(row.interpreter_changes ? [`and ${countText(row.interpreter_changes, 'value')} that the interpreter keeps for itself`] : [])].join('\n');
       node.addEventListener('click', () => go(index));
       return node;
     }
@@ -96,16 +98,17 @@ const RebVmStatesSteps = (() => {
     function showNow() {
       const line = (name, row, news) => {
         const nodes = [el('span', 'vs-bar-name', name)];
-        if (row.at !== null) nodes.push(button(`at ${row.at}`, 'vs-link', () => actions.openProgram(row.at)));
+        if (row.at !== null) nodes.push(button(`at ${machine.placeWords(row)}`, 'vs-link', () => actions.openProgram(row.at, row.code)));
         if (row.op !== null) nodes.push(el('span', 'vs-op', row.op));
         nodes.push(el('span', 'vs-does', row.does ?? 'changes nothing that is known'));
         if (row.jumped !== null) nodes.push(el('span', 'vs-quiet', row.jumped ? 'jumps' : 'does not jump'));
         const chips = news ? row.wrote : row.reads, shown = chips.slice(0, 2), more = chips.length - shown.length + (news ? row.wrote_more : 0);
         for (const one of shown) nodes.push(pickable(one.cell, one.name, RebVmStatesValues.chip(one.name, one.value, {was: news ? null : undefined, own: one.cell === cell})));
         if (more) nodes.push(el('span', 'vs-quiet', `and ${model.number(more)} more`));
+        nodes.push(...checked(row).map(text => { const one = el('span', 'vs-quiet vs-checked', text); one.dataset.sure = String(row.understood); return one; }));
         const node = el('div', 'vs-now-line'); node.append(...nodes); return node;
       };
-      now.replaceChildren(...(state.before ? [line('Just ran', state.before, true)] : [line('Just ran', {at: null, op: null, does: 'nothing yet: this is the first step', jumped: null, wrote: [], reads: [], wrote_more: 0}, true)]), line('Runs now', state.instruction, false));
+      now.replaceChildren(...(state.before ? [line('Just ran', state.before, true)] : [line('Just ran', {at: null, op: null, does: 'nothing yet: this is the first step', understood: true, checks: 0, jumped: null, wrote: [], reads: [], wrote_more: 0}, true)]), line('Runs now', state.instruction, false));
     }
     const pickable = (id, name, node) => { node.classList.add('vs-pickable'); node.addEventListener('click', () => select(id, name)); return node; };
 
@@ -122,6 +125,8 @@ const RebVmStatesSteps = (() => {
       sections.push(...lists.filter(row => !first(row)).map(listSection));
       const other = compared();
       held.head.replaceChildren(el('h3', '', 'What the VM held'), el('span', 'vs-quiet', other === null ? 'at the first step' : `${compare === 'here' && state.last_here === null ? 'it was not here before; ' : ''}new since step ${model.number(other)} is marked`));
+      held.head.lastChild.title = held.head.lastChild.textContent;
+      if (state.call) held.head.lastChild.prepend('in the call of ', button(`step ${model.number(Math.max(0, state.call.from - 1))}`, 'vs-link', () => go(state.call.from - 1)), '; ');
       held.body.replaceChildren(...sections); held.body.scrollTop = place;
       hereBack.disabled = state.last_here === null; hereOn.disabled = state.instruction.at === null || step >= machine.last;
       showChange();
@@ -203,7 +208,7 @@ const RebVmStatesSteps = (() => {
     async function toHere() {
       const at = state?.instruction.at, of = machine;
       if (at === null || at === undefined) return;
-      try { const next = await of.find({at}, step + 1); if (of !== machine) return; if (next) go(next.step); else hereOn.disabled = true; } catch (error) { failed(error); }
+      try { const next = await of.find({at, code: of.several ? state.instruction.code : null}, step + 1); if (of !== machine) return; if (next) go(next.step); else hereOn.disabled = true; } catch (error) { failed(error); }
     }
 
     function select(id, name) {
@@ -231,6 +236,7 @@ const RebVmStatesSteps = (() => {
         selected.head.replaceChildren(el('h3', '', cellName), el('span', 'vs-quiet', `at step ${model.number(step)}`));
         const before = /^(.+)\[-(\d+)\]$/.exec(cellName);
         const nodes = slot ? [wholeOf({kind: 'value', value: value.value}, id)] : [wholeOf(value, id)];
+        if (value.stands_at) { const {cell: there, name} = value.stands_at, same = el('p', 'vs-quiet', 'The same as '); same.append(button(name, 'vs-link', () => select(there, name)), '.'); nodes[0].prepend(same); }
         if (single) nodes.push(way(trace, why));
         if (before) nodes[0].append(el('p', 'vs-quiet', `${countText(before[2], 'place')} before ${before[1]}[0] of this step.`));
         if (slot) nodes.push(section('The memory from there', null, wholeOf(value, id)));
@@ -251,7 +257,7 @@ const RebVmStatesSteps = (() => {
         box.append(el('p', 'vs-whole-value', text));
         if (/^\d{2,}$/.test(text)) box.append(el('p', 'vs-quiet', `0x${BigInt(text).toString(16)}`));
       } else {
-        box.append(el('p', 'vs-quiet', `${first.kind === 'text' ? 'Text' : first.kind === 'bytes' ? 'Memory' : first.kind === 'object' ? 'Object' : 'List'}, ${first.total === undefined ? '' : countText(first.total, first.kind === 'text' ? 'character' : first.kind === 'bytes' ? 'byte' : 'item')}`));
+        box.append(el('p', 'vs-quiet', `${first.is ?? {text: 'Text', bytes: 'Memory', object: 'Object'}[first.kind] ?? 'List'}, ${first.total === undefined ? '' : countText(first.total, first.kind === 'text' ? 'character' : first.kind === 'bytes' ? 'byte' : 'item')}`));
         const more = next => { end?.remove(); end = null; if (next === null || next === undefined) return; end = button('Show more', 'vs-more', async () => { try { const page = await of.read('/value', {cell: id, step: asked, offset: next, limit: VALUE * 4}); if (!box.isConnected) return; add(page); more(page.next); } catch (error) { failed(error); } }); box.append(end); };
         add(first); more(first.next);
       }
@@ -277,6 +283,10 @@ const RebVmStatesSteps = (() => {
       const last = direction === 'forward' ? trace.written_over_by === null || trace.written_over_by === undefined ? '' : `Written over by step ${model.number(trace.written_over_by)}.` : trace.unfinished ? `${countText(trace.unfinished, 'value')} not followed further.` : '';
       if (!trace.rows.length) box.append(el('p', 'vs-pane-note vs-quiet', direction === 'forward' ? 'No instruction whose rule is known reads it.' : 'It was there before the first step.'));
       if (last) box.append(el('p', 'vs-pane-note vs-quiet', last));
+      if (trace.steps_unread) {
+        const more = el('p', 'vs-pane-note vs-quiet', `${countText(trace.steps_unread, 'step')} on the way could not be read and may use it too, the first at `);
+        more.append(button(model.number(trace.first_unread), 'vs-link', () => go(trace.first_unread)), '.'); box.append(more);
+      }
       return box;
     }
 
@@ -284,7 +294,7 @@ const RebVmStatesSteps = (() => {
       try {
         const full = await machine.state(step, compared(), model.MOST_ITEMS), values = {};
         for (const row of full.rows) values[row.name] = row.items ? {role: row.role, length: row.length, ...(row.items_left ? {items_left_out: row.items_left} : {}), items: Object.fromEntries(row.items.map(item => [item.name, item.value]))} : {role: row.role, ...(row.bytes === undefined ? {value: row.value} : {from: row.from, bytes: row.bytes})};
-        await navigator.clipboard.writeText(JSON.stringify({replay: machine.replay, site: machine.site, step, at: full.instruction.at, operation: full.instruction.op, does: full.instruction.does, values}, null, 2));
+        await navigator.clipboard.writeText(JSON.stringify({replay: machine.replay, site: machine.site, step, ...(machine.several ? {program: full.instruction.code} : {}), at: full.instruction.at, operation: full.instruction.op, does: full.instruction.does, values}, null, 2));
         copy.textContent = 'Copied'; setTimeout(() => { copy.textContent = 'Copy state'; }, 1500);
       } catch (error) { failed(error); }
     }

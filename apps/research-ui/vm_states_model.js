@@ -77,7 +77,7 @@ const RebVmStatesModel = (() => {
   class Machine {
     constructor(replay, site, chosen = {}) {
       this.replay = replay; this.site = site;
-      this.position = chosen.position ?? null; this.program = chosen.program ?? null;
+      this.position = chosen.position ?? null; this.program = chosen.program ?? null; this.offset = chosen.offset ?? null;
       this.info = null;
       this.pages = new Map(); this.reading = new Map(); this.states = new Map();
       this.ending = new AbortController();
@@ -87,9 +87,13 @@ const RebVmStatesModel = (() => {
     close() { this.ending.abort(); this.pages.clear(); this.states.clear(); }
     read(path, query, signal) {
       const ends = signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, this.ending.signal]) : signal ?? this.ending.signal;
-      return read(path, {replay: this.replay, site: this.site, position: this.position, program: this.program, ...query}, ends);
+      return read(path, {replay: this.replay, site: this.site, position: this.position, program: this.program, operation_offset: this.offset, ...query}, ends);
     }
     async open() { this.info ??= await this.read('/machine', {limit: 1000}); return this.info; }
+    /** Whether the interpreter ran more than one program, so that a place needs both. */
+    get several() { return (this.info?.codes?.length ?? 0) > 1; }
+    /** A place of a program, in words. */
+    placeWords(row) { return `${row.at}${this.several ? ` of program ${row.code}` : ''}`; }
     role(id) { return this.info?.roles.find(role => role.id === id) ?? null; }
 
     /** The row of a step when it is there already. */
@@ -147,7 +151,9 @@ const RebVmStatesModel = (() => {
       for (const site of sites) {
         if (!site.steps) continue;
         out.push({key: `${replay.number}:${site.site}`, replay: replay.number, site: site.site, verdict: replay.verdict, language: site.language,
-          steps: site.steps, vm: site.verdict !== 'none', sure: site.sure, note: site.note, problem: site.problem, left: site.left_out, stream: replay.recorded_stream,
+          steps: site.steps, vm: site.verdict !== 'none', sure: site.sure, note: site.note, problem: site.problem, left: site.left_out, stream: replay.recorded_stream, dispatcher: site.dispatcher ?? null,
+          // The replay was told to end after so many steps.
+          cut: typeof site.most_steps === 'number' && site.steps >= site.most_steps,
           name: `${site.language === 'webassembly' ? 'WebAssembly' : 'JavaScript'} · ${placeOf(site)}`});
       }
     }
@@ -161,12 +167,27 @@ const RebVmStatesModel = (() => {
   };
   /** The one to show first: that of the job, or the one with most steps among the surest. */
   function firstOf(machines, job) {
-    const named = job?.outcome === 'followed' ? machines.find(one => one.replay === job.replay && one.site === job.site) : null;
+    const named = job && job.site !== null ? machines.find(one => one.replay === job.replay && one.site === job.site) : null;
     if (named) return named;
     const newest = machines.filter(one => one.vm && one.replay === machines.find(other => other.vm)?.replay);
     const weight = one => (one.sure === 'strong' ? 2 : one.sure === 'likely' ? 1 : 0) * 1e12 + one.steps;
     return newest.sort((a, b) => weight(b) - weight(a))[0] ?? null;
   }
+
+  /** How a job that did not end with a new VM came out, for the line above the one that
+   * is shown: `own` says whether that one is of this job. */
+  function outcomeOf(job, own) {
+    const why = job.error ? ` ${job.error}${/[.!?]$/.test(job.error) ? '' : '.'}` : '';
+    const kept = {failed: `The replay that keeps every step failed.${why}`, stopped: 'The replay that keeps every step was stopped.'}[job.outcome];
+    if (own && kept) return `${kept} Only its first steps are here.`;
+    const said = {failed: `The new search failed.${why}`, stopped: 'The new search was stopped.', no_machine: 'The new search found no VM.',
+      no_dispatcher: 'The new search found no code that chooses between many handlers.', not_reached: `The place that was chosen could not be followed.${why}`}[job.outcome];
+    return said ? `${said} What is shown is from before.` : null;
+  }
+  /** The threads that a job could not search. A VM can still be in one of these. */
+  const unsearched = job => (job?.threads ?? []).filter(one => one.outcome === 'failed').map(one => `Thread ${one.stream} could not be searched, so a VM can still be in it: ${one.error ?? 'it is not known why'}`);
+  /** Where the operation of an instruction stands, seen from the position. */
+  const offsetWords = offset => offset === 0 ? 'at the position' : `${Math.abs(offset)} ${offset < 0 ? 'before' : 'after'} the position`;
 
   /** Bytes in words. */
   function bytes(count) {
@@ -177,6 +198,6 @@ const RebVmStatesModel = (() => {
     return `${value < 10 ? value.toFixed(1) : Math.round(value).toLocaleString('en-US')} ${units[unit]}`;
   }
 
-  return {PAGE, ITEMS, MOST_ITEMS, ROLES, GROUPS, SURE, roleName, roleText, verdictOf, ReadError, read, list, start, stop, Machine, machinesOf, placeOf, firstOf, bytes, number};
+  return {PAGE, ITEMS, MOST_ITEMS, ROLES, GROUPS, SURE, roleName, roleText, verdictOf, ReadError, read, list, start, stop, Machine, machinesOf, placeOf, firstOf, outcomeOf, unsearched, offsetWords, bytes, number};
 })();
 if (typeof module === 'object' && module?.exports) module.exports = RebVmStatesModel;

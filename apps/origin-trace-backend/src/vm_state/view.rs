@@ -104,6 +104,7 @@ impl Open {
             Verdict::No => ("none", None::<&Sure>),
         };
         let (from, steps) = self.model.looked();
+        let [offset, other] = self.model.operation_offsets();
         let listing = self.listing();
         let known = listing
             .ops
@@ -119,6 +120,7 @@ impl Open {
             "looked_at": {"from": from, "steps": steps},
             "sealed": self.model.is_sealed(),
             "position": self.model.position().map(|cell| model::id(&self.machine, cell)),
+            "operation_offset": offset, "other_offset": other,
             "roles": self.rows.iter().map(|row| self.row_answer(row)).collect::<Vec<_>>(),
             "constants": self.constants(),
             "codes": self.codes(),

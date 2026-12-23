@@ -26,9 +26,12 @@ const RebVmStatesProgram = (() => {
     const aside = el('div', 'vs-program-side'), kinds = el('section', 'vs-kinds'), times = el('section', 'vs-times');
     for (const [name, text] of [['', ''], ['vs-right', 'Ran'], ['vs-right', 'Place'], ['', 'Op'], ['', 'What it does'], ['vs-right', 'Goes to']]) head.append(el('span', name, text));
     scroller.tabIndex = 0; scroller.setAttribute('role', 'listbox'); scroller.setAttribute('aria-label', 'Instructions of the program');
+    // An interpreter can run more than one program. Each has a listing of its own.
+    const which = el('div', 'vs-codes'), picker = el('select', 'vs-picker'); picker.setAttribute('aria-label', 'Program'); which.append(picker);
+    picker.addEventListener('change', () => { chosen = -1; void turnTo(Number(picker.value)).then(showTimes); });
     const body = el('div', 'vs-listing-body'); body.append(scroller, jumpCanvas); jumpCanvas.setAttribute('aria-hidden', 'true');
-    listing.append(head, body); aside.append(times, kinds); root.append(listing, aside);
-    let machine = null, rows = [], jumps = [], total = 0, nextAt = null, loading = null, most = 1, chosen = -1, op = null, serial = 0, sorted = false;
+    listing.append(which, head, body); aside.append(times, kinds); root.append(listing, aside);
+    let machine = null, rows = [], jumps = [], total = 0, nextAt = null, loading = null, most = 1, chosen = -1, op = null, serial = 0, sorted = false, code = 0;
     const list = new LongList(scroller, {row: ROW, make, need: (from, to) => { if (to >= rows.length - 1) void more(); drawJumps(); }});
     whenShown([jumpCanvas], () => drawJumps());
 
@@ -53,18 +56,26 @@ const RebVmStatesProgram = (() => {
     /** Reads the next page of the program, unless all of it is here. */
     function more() {
       if (loading || !machine || nextAt === null && rows.length) return loading ?? Promise.resolve();
-      const now = machine;
-      loading = now.read('/program', {from: nextAt, limit: PAGE}).then(body => {
-        if (now !== machine) return;
+      const now = machine, of = code;
+      loading = now.read('/program', {code: of || null, from: nextAt, limit: PAGE}).then(body => {
+        if (now !== machine || of !== code) return;
         rows.push(...body.rows); total = body.total; nextAt = body.next_at; sorted = false;
         for (const row of body.rows) most = Math.max(most, row.runs);
         loading = null; list.set(total); drawJumps();
-      }).catch(error => { loading = null; if (error.name !== 'AbortError' && now === machine) actions.failed(error); });
+      }).catch(error => { if (of === code) loading = null; if (error.name !== 'AbortError' && now === machine) actions.failed(error); });
       return loading;
     }
-    /** Goes to a place of the program. */
-    async function show(at) {
+    /** Shows another program from its start. */
+    async function turnTo(next) {
+      code = next; picker.value = String(code); rows = []; jumps = []; total = 0; nextAt = null; loading = null; most = 1; chosen = -1; sorted = false;
+      scroller.scrollTop = 0; list.set(0);
+      await more();
+    }
+    /** Goes to a place of a program: of the one that is shown, when none is named. */
+    async function show(at, wanted = code) {
       const now = machine;
+      if (wanted !== code) await turnTo(wanted);
+      if (now !== machine) return;
       let index = rows.findIndex(row => row.at === at);
       while (index < 0 && nextAt !== null && now === machine) { const before = rows.length; await more(); if (rows.length === before) break; index = rows.findIndex(row => row.at === at); }
       if (index >= 0 && now === machine) pick(index);
@@ -115,18 +126,22 @@ const RebVmStatesProgram = (() => {
     async function first(wanted) {
       const from = Math.max(0, chosen);
       const index = rows.findIndex((row, at) => at > from && row.op === wanted), found = index >= 0 ? index : rows.findIndex(row => row.op === wanted);
-      if (found >= 0) pick(found);
+      if (found >= 0) { pick(found); return; }
+      // It stands in a part, or in a program, that is not here yet.
+      const now = machine, step = now.info.operations.rows.find(row => row.op === wanted)?.first_step;
+      if (step === undefined) return;
+      try { await now.have(step, step); const row = now.step(step); if (now === machine && row && row.at !== null) await show(row.at, row.code); } catch (error) { if (error.name !== 'AbortError') actions.failed(error); }
     }
 
     async function showTimes() {
-      const row = rows[chosen], asked = ++serial, now = machine;
+      const row = rows[chosen], asked = ++serial, now = machine, of = code;
       if (!row) { times.replaceChildren(el('p', 'vs-pane-note vs-quiet', 'Choose an instruction to see each time it ran.')); return; }
       const title = el('header', 'vs-pane-head'), table = el('div', 'vs-table');
       title.append(el('h3', '', `Place ${row.at}`), el('span', 'vs-quiet', `ran ${countText(row.runs, 'time')}`));
       times.replaceChildren(title, el('p', 'vs-times-does', row.does ?? 'What it does was not worked out.'), table);
       let from = row.first_step;
       const page = async () => {
-        const body = await now.read('/steps', {at: row.at, step: from, limit: TIMES});
+        const body = await now.read('/steps', {at: row.at, code: now.several ? of : null, step: from, limit: TIMES});
         if (asked !== serial) return;
         for (const one of body.rows) {
           const node = button('', 'vs-ran', () => actions.openSteps(one.step));
@@ -145,11 +160,18 @@ const RebVmStatesProgram = (() => {
       await page().catch(failed);
     }
 
+    function showCodes() {
+      which.hidden = !machine.several;
+      const rows = machine.several ? machine.info.codes : [];
+      picker.replaceChildren(...rows.map(one => { const node = el('option', '', `Program ${one.code}: ${countText(one.places, 'place')}, ran for ${countText(one.steps, 'step')}`); node.value = String(one.code); return node; }));
+      which.replaceChildren(picker, el('span', 'vs-quiet', `${countText(rows.length, 'program')}, numbered as they came`));
+    }
+
     async function open(next) {
-      machine = next; rows = []; jumps = []; total = 0; nextAt = null; loading = null; most = 1; chosen = -1; op = null; serial++; sorted = false;
+      machine = next; rows = []; chosen = -1; op = null; serial++;
       root.style.setProperty('--step-width', stepWidth(machine.steps));
-      list.set(0); showKinds(); void showTimes();
-      await more();
+      showKinds(); void showTimes(); showCodes();
+      await turnTo(0);
     }
     return {open, show, ask: () => { list.ask(); drawJumps(); }};
   }

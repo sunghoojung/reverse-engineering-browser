@@ -26,7 +26,7 @@ const run = (() => {
   const steps = [], held = {'2[0]': '7', '2[1]': 'false', '2[2]': 'nothing'};
   let at = 0;
   for (;;) {
-    const row = {step: steps.length, at, op: CODE[at][0], does: CODE[at][1], understood: true, wrote: [], wrote_more: 0, reads: [], went_to: null, jumped: null, depth: 0, stream_word: steps.length, stream_bits: 0};
+    const row = {step: steps.length, code: 0, at, op: CODE[at][0], does: CODE[at][1], understood: at !== 8, checks: at === 8 ? 0 : 1200, wrote: [], wrote_more: 0, interpreter_changes: 1, reads: [], went_to: null, jumped: null, depth: 0, stream_word: steps.length, stream_bits: 0};
     const before = {...held, '1': String(at)}, x = Number(held['2[0]']);
     const write = (cell, value) => { if (held[cell] !== value) row.wrote.push({cell, name: NAMES[cell], value}); held[cell] = value; };
     const read = cell => row.reads.push({cell, name: NAMES[cell], value: held[cell]});
@@ -46,19 +46,19 @@ const nextChange = (cell, step) => { for (let at = step; at < LAST; at++) if (ce
 const cellAt = (cell, step, against) => ({id: cell, name: NAMES[cell], value: run[step].before[cell], changed: (setBy(cell, step) ?? -1) >= Math.min(step, against), was: run[against].before[cell] === run[step].before[cell] ? null : run[against].before[cell], set_by: setBy(cell, step), next_change: nextChange(cell, step)});
 const REPLAY = {number: 2, recorded_stream: 1, derived: true, verdict: 'matched', agreed_to_word: 500};
 const DISPATCHER = {form: 'branch', executions: run.length, handlers: 6, kind: 'js', function: null, id: 6, module_sha256: null, offset: 41, source_position: 1200, source_range: null};
-const SITE = {site: 0, language: 'javascript', found: true, offset: 41, steps: run.length, followed: run.length, left_out: 0, problem: null, dispatcher: DISPATCHER, verdict: 'vm', sure: 'strong', note: '', sha256: 'ab'};
+const SITE = {site: 0, language: 'javascript', found: true, offset: 41, steps: run.length, followed: run.length, left_out: 0, most_steps: null, problem: null, dispatcher: DISPATCHER, verdict: 'vm', sure: 'strong', note: '', sha256: 'ab'};
 
 const server = {recording: 'ready', tools: {ready: true, missing: null, browser_global: true, worker_global: false}, job: null, replays: [], replay: REPLAY, asked: [], posted: [], fails: null, machine: {}};
 const job = more => ({id: 1, stream: 1, running: true, doing: 'Looking at the recording', done: null, states_bytes: 0, seconds: .2, outcome: null, error: null, replay: null, site: null, looked_at: [], not_looked_at: 0, threads: [], ...more});
 const pages = {
   '': () => ({schema: 'vm-states-v1', tools: server.tools, recording: server.recording, job: server.job, replays: server.replays}),
   '/machine': q => ({language: 'javascript', steps: run.length, dispatcher: {sha256: 'ab', paused_at: 7}, whole: true, left_out: 0, verdict: 'vm', sure: 'strong', note: null, looked_at: {from: 0, steps: run.length}, sealed: false,
-    position: q.get('position') ?? '1',
+    position: q.get('position') ?? '1', operation_offset: Number(q.get('operation_offset') ?? 0), other_offset: null, passed_over: null, codes: [],
     roles: [{id: '1', name: 'pc', role: q.get('position') === '3' ? 'counter' : 'position', sure: 'likely', why: 'It walks.', holds: 'value'}, {id: '0', name: 'code', role: 'program', sure: 'strong', why: 'It is walked through.', holds: 'list', length: 11},
       {id: '2', name: 'regs', role: 'registers', sure: 'strong', why: 'The instruction names the slot.', holds: 'list', length: 3}, {id: '3', name: 'tick', role: q.get('position') === '3' ? 'position' : 'counter', sure: 'unsure', why: 'It counts.', holds: 'value'}],
     constants: [{id: '4', name: 'table', length: 9}],
     operations: {total: 6, known: 5, places: 6, steps_unread: 0, rows: PLACES.map(at => ({op: CODE[at][0], does: CODE[at][1], runs: run.filter(row => row.at === at).length, places: 1, first_step: run.find(row => row.at === at).step}))}, ...server.machine}),
-  '/program': () => ({total: PLACES.length, next_at: null, rows: PLACES.map((at, nth) => ({at, op: CODE[at][0], does: CODE[at][1], runs: run.filter(row => row.at === at).length, first_step: run.find(row => row.at === at).step, next: at === 6 ? [2, 8] : PLACES[nth + 1] === undefined ? [] : [PLACES[nth + 1]], more_next: false}))}),
+  '/program': () => ({code: 0, codes: 1, total: PLACES.length, next_at: null, rows: PLACES.map((at, nth) => ({at, op: CODE[at][0], does: CODE[at][1], runs: run.filter(row => row.at === at).length, first_step: run.find(row => row.at === at).step, next: at === 6 ? [2, 8] : PLACES[nth + 1] === undefined ? [] : [PLACES[nth + 1]], more_next: false}))}),
   '/steps': q => {
     const from = Number(q.get('step') ?? 0), limit = Number(q.get('limit') ?? 100), writes = q.get('writes'), at = q.get('at');
     const fits = run.filter(row => row.step >= from && (!writes || row.wrote.some(({cell}) => cell === writes || cell.startsWith(`${writes}[`))) && (at === null || row.at === Number(at)));
@@ -67,13 +67,13 @@ const pages = {
   '/at': q => {
     const step = Number(q.get('step')), against = q.has('compare_with') ? Number(q.get('compare_with')) : Math.max(0, step - 1);
     const here = run.slice(0, step).reverse().find(row => row.at === run[step].at)?.step ?? null;
-    return {step, steps: run.length, compared_with: against, instruction: rowOf(run[step]), before: step ? rowOf(run[step - 1]) : null, last_here: here,
+    return {step, steps: run.length, compared_with: against, instruction: rowOf(run[step]), before: step ? rowOf(run[step - 1]) : null, last_here: here, call: null,
       rows: [{...cellAt('1', step, against), role: 'position'}, {id: '2', name: 'regs', role: 'registers', length: 3, items_left: 0, top: null, items: ['2[0]', '2[1]', '2[2]'].map(cell => cellAt(cell, step, against))}, {id: '0', name: 'program', role: 'program', from: 16, bytes: '4142ff'}]};
   },
   '/value': q => { const cell = q.get('cell'), step = Number(q.get('step')); return cell === '2' ? {cell, step, kind: 'list', name: 'regs', total: 3, from: 0, next: null, items: ['2[0]', '2[1]', '2[2]'].map((one, at) => ({at, cell: one, name: NAMES[one], value: run[step].before[one]}))} : {cell, step, kind: 'value', name: NAMES[cell], value: run[step].before[cell]}; },
   '/trace': q => {
     const cell = q.get('cell'), step = Number(q.get('step')), set = setBy(cell, step), of = {cell, step, name: NAMES[cell], value: run[step].before[cell]};
-    if (q.get('direction') === 'forward') return {of, direction: 'forward', rows: run.filter(row => row.step >= step && row.reads.some(one => one.cell === cell)).slice(0, 2).map(rowOf), written_over_by: nextChange(cell, step), next_step: null};
+    if (q.get('direction') === 'forward') return {of, direction: 'forward', rows: run.filter(row => row.step >= step && row.reads.some(one => one.cell === cell)).slice(0, 2).map(rowOf), written_over_by: nextChange(cell, step), next_step: null, steps_unread: 0, first_unread: null};
     return {of, direction: 'back', unfinished: 0, rows: [set === null ? {node: 0, depth: 0, step: null, at: null, cell, name: NAMES[cell], value: of.value, does: null, from: [], end: 'start'} : {node: 0, depth: 0, step: set, at: run[set].at, cell, name: NAMES[cell], value: of.value, does: run[set].does, from: [], end: 'constant'}]};
   },
   '/pictures': q => ({from: 0, to: LAST, columns: run.length, rows: q.get('cells').split(',').map(id => ({id, kind: 'line', low: run.map(row => row.at), high: run.map(row => row.at)}))}),
@@ -293,7 +293,116 @@ const ready = () => ({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE]}
   assert.equal(page.all('.vs-list')[0].getAttribute('tabindex'), null, 'an empty list takes no focus');
   page.click('Look at the steps'); await until('the steps', () => page.words('.vs-step .vs-does').length > 5);
 }
-// 10. Lists longer than a browser can lay out scroll in parts, without a jump.
+const click = (page, node) => node.dispatchEvent(new page.window.Event('click', {bubbles: true}));
+const turn = (page, node, value) => { node.value = value; node.dispatchEvent(new page.window.Event('change', {bubbles: true})); };
+const NEW = {...REPLAY, number: 3}, OTHER = {...SITE, site: 1, dispatcher: {...DISPATCHER, source_position: 9000}};
+// 10. A second search that ends well shows what it found, also after another was picked by hand.
+{
+  const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE, OTHER]}]});
+  page.view.setVisible(true); await until('the VM', () => page.words('.vs-item-name').length); await settle();
+  const shown = () => page.all('.vs-picker')[0]?.value;
+  turn(page, page.all('.vs-picker')[0], '2:1'); await until('the other', () => shown() === '2:1' && page.words('.vs-item-name').length); await settle();
+  page.click('Find again'); page.click('Find the VMs'); await until('the job', () => button(page, 'Stop'));
+  server.replays.push({replay: NEW, states_bytes: 9, sites: [SITE]}); server.job = job({running: false, outcome: 'followed', replay: 3, site: 0});
+  await until('the new VM', () => shown() === '3:0'); await settle();
+  assert.equal(page.all('.vs-ended').length, 0, 'what went well needs no words');
+}
+// 11. One that does not says so above the VM from before, which stays.
+for (const [end, said] of [
+  [{outcome: 'failed', error: 'The disk is full'}, /^The new search failed\. The disk is full\. What is shown is from before\./],
+  [{outcome: 'stopped'}, /^The new search was stopped\. What is shown is from before\./],
+  [{outcome: 'no_dispatcher'}, /found no code that chooses.*from before/],
+  [{outcome: 'not_reached', error: 'The replay did not come to this place: the script never ran'}, /^The place that was chosen could not be followed\..*the script never ran\. What is shown is from before/],
+  [{outcome: 'no_machine', replay: 3, looked_at: [{site: 0, dispatcher: DISPATCHER, note: 'A tokenizer'}], threads: [{stream: 1, outcome: 'no_machine', error: null}, {stream: 5, outcome: 'failed', error: 'It is damaged'}]}, /^The new search found no VM\..*Thread 5 could not be searched, so a VM can still be in it: It is damaged/],
+]) {
+  const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE, OTHER]}]});
+  page.view.setVisible(true); await until('the VM', () => page.words('.vs-item-name').length); await settle();
+  turn(page, page.all('.vs-picker')[0], '2:1'); await until('the other', () => page.all('.vs-picker')[0]?.value === '2:1'); await settle();
+  page.click('Find again'); page.click('Find the VMs'); await until('the job', () => button(page, 'Stop'));
+  server.job = job({id: 7, running: false, ...end});
+  await until(`how it ended: ${end.outcome}`, () => said.test(page.words('.vs-ended p')[0] ?? '')); await settle();
+  assert.equal(page.all('.vs-picker')[0].value, '2:1', 'the VM from before stays');
+  if (end.looked_at) {
+    page.click('What it looked at'); assert.match(page.words('.vs-looked li')[0], /A tokenizer/); assert.match(page.words('.vs-problem')[0], /Thread 5/);
+    page.click('Back'); assert.equal(page.all('.vs-ended').length, 1);
+  } else assert.equal(button(page, 'What it looked at'), undefined);
+  page.click('Hide'); assert.equal(page.all('.vs-ended').length, 0);
+  page.view.setVisible(false); page.view.setVisible(true); await settle(); assert.equal(page.all('.vs-ended').length, 0, 'once is enough');
+}
+// 12. The short look stays when the long replay fails, and says that it is short.
+{
+  const cut = {...SITE, most_steps: run.length}, dispatcher = {kind: 'js', id: 6, offset: 41};
+  const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [cut]}], job: job({running: false, outcome: 'failed', error: 'The disk is full', replay: 2, site: 0})});
+  page.view.setVisible(true);
+  await until('what is missing', () => /^The replay that keeps every step failed\. The disk is full\. Only its first steps are here\./.test(page.words('.vs-ended p')[0] ?? ''));
+  assert.equal(page.all('.vs-strip').length, 0, 'it is said once');
+  page.click('Hide'); assert.match(page.words('.vs-strip')[0], new RegExp(`Only its first ${run.length} steps are here`));
+  page.click('Keep every step'); await until('its job', () => server.posted.length === 1);
+  assert.deepEqual(server.posted[0], {action: 'start', confirm_offline_execution: true, stream: 1, dispatcher});
+}
+// The place that is followed can be one the replay does not come to.
+{
+  const none = {...SITE, verdict: 'none', sure: null, note: 'A tokenizer'}, looked = {site: null, dispatcher: DISPATCHER, note: 'A tokenizer'};
+  const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [none]}], job: job({running: false, outcome: 'no_machine', replay: 2, looked_at: [looked]})});
+  page.view.setVisible(true); await until('the list', () => page.words('.vs-looked li').length === 1);
+  page.click('Follow it anyway'); await until('its job', () => button(page, 'Stop'));
+  server.job = job({running: false, outcome: 'not_reached', error: 'The replay did not come to this place: the script never ran'});
+  await until('that it was not reached', () => page.words('.vs-blank h2')[0] === 'This place could not be followed');
+  assert.match(page.words('.vs-problem')[0], /the script never ran/); assert.match(page.words('.vs-looked li')[0], /A tokenizer/);
+}
+// 13. A thread that failed is named beside "no VM".
+{
+  const page = screen({job: job({running: false, outcome: 'no_machine', replay: null, looked_at: [], threads: [{stream: 1, outcome: 'no_machine', error: null}, {stream: 5, outcome: 'failed', error: 'It is damaged'}]})});
+  page.view.setVisible(true);
+  await until('the thread', () => /Thread 5 could not be searched.*It is damaged/.test(page.words('.vs-problem')[0] ?? ''));
+}
+// 14. Several programs: each has a listing of its own, and a place names its program.
+{
+  const program = pages['/program'], steps = pages['/steps'], at = pages['/at'];
+  const codes = [{code: 0, first_step: 0, steps: 20, length: 12, places: 6}, {code: 1, first_step: 20, steps: 13, length: 4, places: 1}];
+  pages['/program'] = q => q.get('code') === '1' ? {code: 1, codes: 2, total: 1, next_at: null, rows: [{at: 4, op: 'less', does: 'c = x < 9', runs: 3, first_step: 20, next: [], more_next: false}]} : program(q);
+  pages['/steps'] = q => { const page = steps(q); return {...page, rows: page.rows.map(row => ({...row, code: row.step >= 20 ? 1 : 0}))}; };
+  pages['/at'] = q => { const state = at(q), code = row => row && {...row, code: row.step >= 20 ? 1 : 0}; return {...state, instruction: code(state.instruction), before: code(state.before), call: state.step >= 5 ? {from: 5, to: null} : null}; };
+  const page = screen({...ready(), machine: {codes}});
+  page.view.setVisible(true); await until('the VM', () => page.words('.vs-item-name').length); page.click('Program');
+  await until('the first program', () => page.words('.vs-instruction .vs-does').length === 6);
+  assert.deepEqual(page.words('.vs-codes option'), ['Program 0: 6 places, ran for 20 steps', 'Program 1: 1 place, ran for 13 steps']);
+  turn(page, page.all('.vs-codes select')[0], '1');
+  await until('the second program', () => page.words('.vs-instruction .vs-does').join() === 'c = x < 9');
+  click(page, page.all('.vs-instruction')[0]); await until('its runs', () => server.asked.some(one => one.path === '/steps' && one.query.at === '4'));
+  assert.equal(server.asked.find(one => one.path === '/steps' && one.query.at === '4').query.code, '1', 'the runs are those of this program');
+  page.click('Steps'); page.all('.vs-step-input')[0].value = '6'; page.key('.vs-step-input', 'Enter');
+  await until('the place', () => page.words('.vs-now-line .vs-link')[1] === `at ${run[6].at} of program 0`);
+  await settle(); assert.equal(page.words('#vs-step-6 .vs-place')[0], `0:${run[6].at}`);
+  assert.match(page.words('.vs-pane-state .vs-pane-head')[0], /in the call of step 4; new since step 5 is marked/);
+  click(page, page.all('.vs-now-line .vs-link')[1]);
+  await until('its listing', () => page.all('.vs-codes select')[0]?.value === '0' && page.all('.vs-instruction[aria-selected="true"] .vs-place')[0]?.textContent === String(run[6].at));
+  Object.assign(pages, {'/program': program, '/steps': steps, '/at': at});
+}
+// 15. What is not certain says so: where the operation is, what a step did, and who uses a value.
+{
+  const trace = pages['/trace'], value = pages['/value'];
+  pages['/trace'] = q => ({...trace(q), ...(q.get('direction') === 'forward' ? {rows: [], steps_unread: 1204, first_unread: 9} : {})});
+  pages['/value'] = q => ({...value(q), ...(q.get('cell') === '1' ? {is: 'Map', stands_at: {cell: '2', name: 'regs'}} : {})});
+  const page = screen({...ready(), machine: {sure: 'unsure', note: 'The operation can be code[pc] or code[pc - 3].', other_offset: -3, passed_over: {places: 2, changes: 14}}});
+  page.view.setVisible(true); await until('the doubt', () => /can be code\[pc\] or code\[pc - 3\]\. Read it the other way/.test(page.words('.vs-strip')[0] ?? ''));
+  assert.match(page.words('.vs-strip')[0], /2 places of a kind this version does not know were passed over, with 14 changes/);
+  server.machine = {};
+  page.click('Read it the other way'); await until('the other reading', () => /You said that the operation stands 3 before the position/.test(page.words('.vs-strip')[0] ?? ''));
+  assert.equal(server.asked.filter(one => one.path === '/machine').at(-1).query.operation_offset, '-3');
+  click(page, page.all('.vs-item[data-id="0"]')[0]); const select = page.all('.vs-offset select')[0]; assert.equal(select.value, '-3');
+  turn(page, select, '1'); await until('one more', () => /stands 1 after the position/.test(page.words('.vs-strip')[0] ?? ''));
+  page.click('Undo'); await until('the first reading', () => page.all('.vs-strip').length === 0); await settle();
+  page.click('Steps'); page.all('.vs-step-input')[0].value = String(LAST); page.key('.vs-step-input', 'Enter');
+  await until('the last step', () => page.words('.vs-now-line')[0]?.includes('note gets')); await settle();
+  assert.equal(page.all('.vs-now-line .vs-checked')[0].textContent, 'not all of it is understood');
+  assert.match(page.all(`#vs-step-${LAST - 1}`)[0].title, /not all of it is understood.*and 1 value that the interpreter keeps for itself/s);
+  assert.match(page.all(`#vs-step-${LAST - 2}`)[0].title, /checked on 1,200 runs/);
+  page.click('Where it goes'); await until('what could not be read', () => /1,204 steps on the way could not be read and may use it too, the first at 9\./.test(page.words('.vs-way').join(' ')));
+  click(page, page.all('.vs-cell[data-id="1"] .vs-cell-name')[0]); await until('where it stands', () => /The same as regs\./.test(page.words('.vs-whole')[0] ?? ''));
+  Object.assign(pages, {'/trace': trace, '/value': value});
+}
+// 16. Lists longer than a browser can lay out scroll in parts, without a jump.
 {
   const page = screen(), {LongList} = page.part('RebVmStatesDraw'), {document} = page, holder = document.createElement('div');
   const list = new LongList(holder, {row: 20, make: index => { const node = document.createElement('i'); node.textContent = String(index); return node; }});

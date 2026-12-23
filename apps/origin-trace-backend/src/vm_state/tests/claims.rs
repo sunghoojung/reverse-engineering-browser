@@ -95,6 +95,52 @@ fn a_researcher_can_say_where_the_operation_is() {
     };
     assert_eq!(row(&read(chosen(0)), 20)["at"], json!(4 * steps[20].at));
     assert_eq!(row(&read(chosen(2)), 20)["at"], json!(4 * steps[20].at + 2));
+    let offsets = |chosen| {
+        let answer = read(chosen).overview(1);
+        [
+            answer["operation_offset"].clone(),
+            answer["other_offset"].clone(),
+        ]
+    };
+    assert_eq!(offsets(Chosen::default()), [json!(0), Json::Null]);
+    assert_eq!(offsets(chosen(2)), [json!(2), Json::Null]);
+}
+
+#[test]
+fn an_operation_that_can_be_two_numbers_is_said_to_be_unsure() {
+    // Hardly any instruction can be understood, so only how the values move is left.
+    let mut random = Random::new(9);
+    let mut below = |most| random.below(most) as i64;
+    let body: Vec<Code> = (0..60)
+        .map(|_| [20 + below(30), below(4), below(16), below(16)])
+        .collect();
+    let code = looped(20, &body, &[]);
+    let mut noise = Random::new(3);
+    let (file, _) = guest(|_, _, _, _| Val::Whole(noise.below(1 << 40) as i64)).run(&[&code]);
+    let machine = machine::read(file.0.as_slice(), 0).unwrap().unwrap();
+    let answer = Open::new(machine, Chosen::default()).overview(1);
+    let (taken, other) = (&answer["operation_offset"], &answer["other_offset"]);
+    assert_eq!(answer["sure"], "unsure", "{answer:#}");
+    assert!(taken.is_i64() && other.is_i64() && taken != other);
+    assert!([taken, other].contains(&&json!(0)), "one of them is right");
+    let note = answer["note"].as_str().unwrap();
+    assert!(
+        note.contains("The operation can be ") && note.contains(" or "),
+        "{note}"
+    );
+    // Whoever says which it is does not make the rest of it known.
+    let machine = machine::read(file.0.as_slice(), 0).unwrap().unwrap();
+    let chosen = Chosen {
+        offset: other.as_i64(),
+        ..Chosen::default()
+    };
+    let answer = Open::new(machine, chosen).overview(1);
+    assert_eq!(answer["sure"], "unsure");
+    let roles = answer["roles"].as_array().unwrap();
+    assert!(
+        roles.iter().all(|role| role["sure"] == "unsure"),
+        "{roles:#?}"
+    );
 }
 
 #[test]

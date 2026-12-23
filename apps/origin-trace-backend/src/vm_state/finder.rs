@@ -106,6 +106,8 @@ pub struct Found {
     pub verdict: Verdict,
     pub note: String,
     pub reading: Option<Reading>,
+    /// Where the operation can be as well, counted from the position.
+    pub other_offset: Option<i64>,
     pub roles: Vec<Role>,
     /// Lists that never changed and are neither of the above.
     pub constants: Vec<u32>,
@@ -138,16 +140,19 @@ pub fn find(window: &Window, chosen: Chosen) -> Found {
     let reading = best
         .filter(|_| taken || weight >= 2.0 && weight >= second * 1.5)
         .map(|best| finder.choose(&all, best));
-    let doubt = reading.as_ref().and_then(|reading| reading.1.clone());
-    let reading = reading.map(|(best, _)| all.swap_remove(best));
+    let (reading, doubt) = reading.map_or((None, None), |(best, doubt)| {
+        (Some(all.swap_remove(best)), doubt)
+    });
     let (mut verdict, mut note, reading) = finder.verdict(reading, forced);
-    if let (Some(doubt), Verdict::Vm(sure)) = (doubt, &mut verdict) {
+    let mut other_offset = None;
+    if let (Some(doubt), Some(reading), Verdict::Vm(sure)) = (doubt, &reading, &mut verdict) {
         *sure = Sure::Unsure;
         note = if note.is_empty() {
-            doubt
+            doubt.note
         } else {
-            format!("{note} {doubt}")
+            format!("{note} {}", doubt.note)
         };
+        other_offset = Some(doubt.offset).filter(|offset| *offset != reading.off);
     }
     if reading.is_none() && (chosen.position.is_some() || chosen.program.is_some()) {
         note =
@@ -161,6 +166,7 @@ pub fn find(window: &Window, chosen: Chosen) -> Found {
         verdict,
         note,
         reading,
+        other_offset,
         roles,
         constants,
         weight,

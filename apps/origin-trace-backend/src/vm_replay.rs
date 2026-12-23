@@ -184,6 +184,7 @@ pub fn list(session: &Path) -> Result<Vec<Value>> {
                 "language": if kind == "wasm" { "webassembly" } else { "javascript" },
                 "found": told["found"], "offset": told["offset"],
                 "steps": told["states"], "followed": told["followed"], "left_out": told["left_out"],
+                "most_steps": site["follow"]["most_steps"],
                 "problem": told["problem"].as_str().filter(|why| !why.is_empty()),
                 "dispatcher": known["dispatcher"], "verdict": known["verdict"], "sure": known["sure"],
                 "note": known["note"],

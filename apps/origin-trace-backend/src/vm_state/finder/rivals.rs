@@ -15,10 +15,17 @@ const BEHIND: f64 = 0.2;
 const ENOUGH: f64 = 0.2;
 const AHEAD: f64 = 1.5;
 
+/// That another number of an instruction can be its operation just as well.
+pub(super) struct Doubt {
+    pub note: String,
+    /// How far from the position that one is.
+    pub offset: i64,
+}
+
 impl Finder<'_> {
     /// The one that is taken of those that read the same program at the same position,
     /// and what to say when nothing tells which is right.
-    pub(super) fn choose(&self, all: &[Reading], best: usize) -> (usize, Option<String>) {
+    pub(super) fn choose(&self, all: &[Reading], best: usize) -> (usize, Option<Doubt>) {
         let first = &all[best];
         let mut others: Vec<usize> = (0..all.len())
             .filter(|nth| {
@@ -47,7 +54,8 @@ impl Finder<'_> {
             self.words(first),
             self.words(&all[other]),
         );
-        (best, Some(note))
+        let offset = all[other].off;
+        (best, Some(Doubt { note, offset }))
     }
 
     /// The share of the steps of the window that are understood by a reading.
@@ -61,6 +69,7 @@ impl Finder<'_> {
             verdict,
             note: String::new(),
             reading: None,
+            other_offset: None,
             roles,
             constants,
             weight: one.weight,

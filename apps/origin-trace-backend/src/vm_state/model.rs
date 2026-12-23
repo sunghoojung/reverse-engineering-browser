@@ -70,6 +70,9 @@ impl Model {
         // Then nothing says that the operation is the right number of the program.
         if told * FEW < steps {
             found.verdict = Verdict::Vm(Sure::Unsure);
+            for role in &mut found.roles {
+                role.sure = Sure::Unsure;
+            }
         }
         found.note = "What most of its instructions do was not worked out, so this rests on how the values move.".into();
     }
@@ -118,6 +121,18 @@ impl Model {
             Kind::JavaScript { found, .. } => found.reading.as_ref().map(|one| one.position),
             Kind::WebAssembly { found, .. } => found.reading.as_ref().map(|one| one.position),
             Kind::Unread => None,
+        }
+    }
+
+    /// How far from the position the operation stands, and where it can be as well when
+    /// nothing tells which is right.
+    pub fn operation_offsets(&self) -> [Option<i64>; 2] {
+        match &self.kind {
+            Kind::JavaScript { found, .. } => [
+                found.reading.as_ref().map(|one| one.off),
+                found.other_offset,
+            ],
+            _ => [None, None],
         }
     }
 

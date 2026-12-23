@@ -2,6 +2,7 @@
 //! records them.
 pub(crate) mod document;
 mod log;
+mod positions;
 pub(crate) mod read;
 pub(crate) mod records;
 pub(crate) mod scan;

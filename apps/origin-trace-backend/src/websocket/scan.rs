@@ -4,6 +4,7 @@
 //! of an open connection grows with it.
 use super::{
     log::{Entries, MESSAGE},
+    positions::Positions,
     read::{Log, NOT_IN_STORE, WHAT},
     store::Part,
 };
@@ -12,13 +13,13 @@ use regex::bytes::{Regex, RegexBuilder};
 use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash, Hasher},
-    sync::Mutex,
     sync::atomic::AtomicBool,
+    sync::{Arc, Mutex, MutexGuard},
     time::Instant,
 };
 
-/// Scans kept between calls, the ones read last. Each holds a position for
-/// every match, so a million matches cost 8 MB.
+/// Scans kept between calls, the ones read last. Matches that follow each other
+/// are one run of 16 bytes, so a million that stand alone cost 16 MB.
 const KEPT: usize = 8;
 
 /// What a list of messages is narrowed to; nothing set lists them all.
@@ -79,23 +80,31 @@ struct Scan {
     /// Parts read, and what they were.
     parts: usize,
     read: u64,
-    matches: Vec<u64>,
+    matches: Arc<Positions>,
     open: [Option<Open>; 2],
     /// Messages the filter cannot be answered for, since they are not stored.
     unjudged: u64,
-    /// A segment was not in the store and may still come, so the next call
-    /// starts over.
-    unsettled: bool,
+    waiting: Option<Waiting>,
+}
+
+/// Segments the store did not have yet when the scan passed them, and the scan
+/// as it was before the first of them. It goes on without them, and from there
+/// again once one of them has come.
+#[derive(Clone, Debug)]
+struct Waiting {
+    parts: Vec<usize>,
+    before: Arc<Scan>,
 }
 
 /// The matches so far.
 pub(crate) struct Found {
-    pub(crate) matches: Vec<u64>,
+    pub(crate) matches: Arc<Positions>,
     pub(crate) unjudged: u64,
     /// The whole log was searched.
     pub(crate) complete: bool,
-    /// Messages the search has passed.
+    /// Messages and segments the search has passed.
     pub(crate) searched: u64,
+    pub(crate) segments: usize,
 }
 
 fn identity(parts: &[Part]) -> u64 {
@@ -107,9 +116,13 @@ fn identity(parts: &[Part]) -> u64 {
 }
 
 #[derive(Default)]
-pub(crate) struct Scans(Mutex<Vec<(String, Scan)>>);
+pub(crate) struct Scans(Mutex<Vec<(String, Arc<Scan>)>>);
 
 impl Scans {
+    fn held(&self) -> MutexGuard<'_, Vec<(String, Arc<Scan>)>> {
+        self.0.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
     /// The matches of `filter` in `log`, searched until `deadline`. `store`
     /// names the index the parts are from.
     pub(crate) fn find(
@@ -121,37 +134,53 @@ impl Scans {
         cancelled: &AtomicBool,
     ) -> Result<Found> {
         let key = format!("{store}:{:?}:{filter:?}", log.connection.key);
-        let held = {
-            let mut scans = self.0.lock().unwrap_or_else(|held| held.into_inner());
-            let at = scans.iter().position(|(held, _)| *held == key);
-            at.map(|at| scans.remove(at).1)
+        let held = self.held().iter().find(|scan| scan.0 == key).cloned();
+        let held = held.map(|(_, scan)| scan);
+        let mut scan = match &held {
+            Some(scan) => scan.resumed(log)?,
+            None => Arc::default(),
         };
-        // A segment the receiver refused since, or another store: search anew.
-        let mut scan = held
-            .filter(|scan| {
-                scan.parts <= log.parts.len() && scan.read == identity(&log.parts[..scan.parts])
-            })
-            .unwrap_or_default();
-        let pattern = filter.pattern()?;
-        let ran = scan.run(log, filter, pattern.as_ref(), deadline, cancelled);
-        scan.read = identity(&log.parts[..scan.parts]);
-        let found = Found {
-            complete: scan.parts == log.parts.len(),
-            searched: log.parts[..scan.parts]
-                .last()
-                .map_or(0, |part| part.position() + part.started()),
-            ..scan.so_far(filter)
-        };
-        if !scan.unsettled {
-            let mut scans = self.0.lock().unwrap_or_else(|held| held.into_inner());
-            scans.insert(0, (key, scan));
-            scans.truncate(KEPT);
+        let mut ran = Ok(());
+        if scan.parts < log.parts.len() {
+            let pattern = filter.pattern()?;
+            let next = Arc::make_mut(&mut scan);
+            ran = next.run(log, filter, pattern.as_ref(), deadline, cancelled);
+            next.read = identity(&log.parts[..next.parts]);
         }
-        ran.map(|()| found)
+        let mut scans = self.held();
+        // Another call may have gone further meanwhile. Its scan stays then.
+        let now = scans.iter().position(|scan| scan.0 == key);
+        let now = now.map(|at| scans.remove(at).1);
+        let further = now.filter(|now| {
+            now.parts > scan.parts && !held.is_some_and(|held| Arc::ptr_eq(&held, now))
+        });
+        scans.insert(0, (key, further.unwrap_or_else(|| scan.clone())));
+        scans.truncate(KEPT);
+        drop(scans);
+        ran?;
+        Ok(scan.so_far(filter, &log.parts))
     }
 }
 
 impl Scan {
+    /// The scan to go on with in `log`: this one, the one before the first
+    /// segment that has come since or was refused, or a new one for a log that
+    /// is another by now.
+    fn resumed(self: &Arc<Self>, log: &Log<'_>) -> Result<Arc<Self>> {
+        let reads = |scan: &Arc<Self>| {
+            let same =
+                scan.parts <= log.parts.len() && scan.read == identity(&log.parts[..scan.parts]);
+            same.then(|| scan.clone())
+        };
+        let Some(waiting) = &self.waiting else {
+            return Ok(reads(self).unwrap_or_default());
+        };
+        Ok(match reads(self) {
+            Some(scan) if !log.any_stored(&waiting.parts)? => scan,
+            _ => reads(&waiting.before).unwrap_or_default(),
+        })
+    }
+
     fn run(
         &mut self,
         log: &mut Log<'_>,
@@ -169,12 +198,12 @@ impl Scan {
             }
             // The first part of a call is always read, so every call goes on.
             let part = log.parts[at].clone();
+            let absent = matches!(log.open(at)?, Err(reason) if reason == NOT_IN_STORE);
+            if absent {
+                self.wait(&log.parts, at);
+            }
             match log.open(at)? {
-                Err(reason) => {
-                    // The receiver may not have confirmed it yet.
-                    self.unsettled |= reason == NOT_IN_STORE;
-                    self.lost(&part, filter);
-                }
+                Err(_) => self.lost(&part, filter),
                 Ok(bytes) => self.stored(&part, bytes, filter, pattern),
             }
             self.parts += 1;
@@ -206,15 +235,25 @@ impl Scan {
         whole && (before || after || small || part.started() == 0)
     }
 
-    fn push(&mut self, position: u64) {
-        // A long message ends after shorter ones that started later.
-        let at = self.matches.partition_point(|held| *held < position);
-        self.matches.insert(at, position);
+    /// The receiver may not have confirmed part `at` yet.
+    fn wait(&mut self, parts: &[Part], at: usize) {
+        if let Some(waiting) = &mut self.waiting {
+            waiting.parts.push(at);
+            return;
+        }
+        let mut before = self.clone();
+        before.read = identity(&parts[..at]);
+        self.waiting = Some(Waiting {
+            parts: vec![at],
+            before: Arc::new(before),
+        });
     }
 
     fn judge(&mut self, direction: usize, message: &Open, filter: &Filter) {
         match verdict(direction, message, filter) {
-            Some(true) => self.push(message.position),
+            Some(true) => {
+                Arc::make_mut(&mut self.matches).add(message.position, message.position + 1)
+            }
             Some(false) => {}
             None => self.unjudged += 1,
         }
@@ -248,7 +287,7 @@ impl Scan {
         let first = part.position() + found[0] + found[1];
         for (direction, from) in [(0, first), (1, first + rest[0])] {
             if filter.direction.is_none_or(|wanted| wanted == direction) {
-                self.matches.extend(from..from + rest[direction]);
+                Arc::make_mut(&mut self.matches).add(from, from + rest[direction]);
             }
         }
     }
@@ -309,7 +348,7 @@ impl Scan {
     }
 
     /// The matches with what the messages still going on say so far.
-    fn so_far(&self, filter: &Filter) -> Found {
+    fn so_far(&self, filter: &Filter, parts: &[Part]) -> Found {
         let mut now = Scan {
             matches: self.matches.clone(),
             unjudged: self.unjudged,
@@ -323,8 +362,9 @@ impl Scan {
         Found {
             matches: now.matches,
             unjudged: now.unjudged,
-            complete: false,
-            searched: 0,
+            complete: self.parts == parts.len(),
+            searched: parts[..self.parts].last().map_or(0, Part::end),
+            segments: self.parts,
         }
     }
 }

@@ -13,7 +13,7 @@ use crate::{
     request_index::{Socket, SocketQuery},
     websocket::{
         document,
-        read::{Hole, Log, Message, NOT_IN_STORE},
+        read::{Hole, Item, Log, Message, NOT_IN_STORE},
         records::DIRECTIONS,
         scan::Filter,
         store,
@@ -249,20 +249,19 @@ impl App {
                     let deadline = Instant::now() + SEARCH;
                     let found =
                         scans.find(&socket.epoch, &mut log, &filter, deadline, cancelled)?;
-                    let from = usize::try_from(offset)
-                        .unwrap_or(usize::MAX)
-                        .min(found.matches.len());
-                    let taken = log.take(&found.matches[from..], limit);
-                    let end = from + taken;
+                    let from = offset.min(found.matches.len());
+                    let items = log.at(found.matches.from(from), limit, preview as usize)?;
+                    let end = from + items.iter().map(Item::count).sum::<u64>();
                     let more = end < found.matches.len() || !found.complete;
                     Page {
-                        items: log.at(&found.matches[from..end], preview as usize)?,
+                        items,
                         total,
-                        matching: found.matches.len() as u64,
-                        next: more.then_some(end as u64),
+                        matching: found.matches.len(),
+                        next: more.then_some(end),
                         search: json!({
                             "complete": found.complete,
                             "searched": found.searched,
+                            "searched_segments": found.segments,
                             "not_judged": found.unjudged,
                         }),
                         settled: found.complete,
@@ -436,7 +435,7 @@ fn after(reached: u64, message: &Message, holes: &[Hole]) -> Option<u64> {
 
 #[derive(Default)]
 struct Page {
-    items: Vec<crate::websocket::read::Item>,
+    items: Vec<Item>,
     total: u64,
     matching: u64,
     next: Option<u64>,

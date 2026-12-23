@@ -64,9 +64,14 @@ impl Item {
     pub(crate) fn end(&self) -> u64 {
         match self {
             Self::Message(message) => message.position + 1,
-            Self::Lost {
-                position, ranges, ..
-            } => position + ranges[0].1 + ranges[1].1,
+            Self::Lost { position, .. } => position + self.count(),
+        }
+    }
+    /// How many messages it stands for.
+    pub(crate) fn count(&self) -> u64 {
+        match self {
+            Self::Message(_) => 1,
+            Self::Lost { ranges, .. } => ranges[0].1 + ranges[1].1,
         }
     }
 }
@@ -149,6 +154,17 @@ impl<'a> Log<'a> {
         })
     }
 
+    /// Whether the store has the artifact of any of these parts.
+    pub(super) fn any_stored(&self, parts: &[usize]) -> Result<bool> {
+        let ids: Vec<String> = parts
+            .iter()
+            .map(|at| self.parts[*at].artifact.to_string())
+            .collect();
+        let named: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let deadline = Instant::now() + artifact_lookup::LOOKUP_DEADLINE;
+        Ok(!artifact_lookup::find_many(self.root, &named, deadline)?.is_empty())
+    }
+
     fn read(&self, at: usize) -> Result<std::result::Result<Vec<u8>, String>> {
         let part = &self.parts[at];
         if let Some(reason) = &part.lost {
@@ -178,89 +194,57 @@ impl<'a> Log<'a> {
 
     /// The part a position falls into.
     fn part_at(&self, position: u64) -> usize {
-        self.parts
-            .partition_point(|part| part.position() + part.started() <= position)
+        self.parts.partition_point(|part| part.end() <= position)
     }
 
     /// Up to `limit` items from `offset` on.
     pub(crate) fn page(&mut self, offset: u64, limit: usize, preview: usize) -> Result<Vec<Item>> {
-        let mut items = Vec::new();
-        let mut at = self.part_at(offset);
-        while at < self.parts.len() && items.len() < limit {
-            let part = &self.parts[at];
-            let (base, started) = (part.position(), part.started());
-            let skip = offset.saturating_sub(base);
-            let wanted: Vec<u64> = (skip..started).take(limit - items.len()).collect();
-            if !wanted.is_empty() {
-                self.items(at, &wanted, preview, &mut items)?;
-                // A run that is not stored is named whole, however long it is.
-                if let Some(Item::Lost {
-                    position, ranges, ..
-                }) = items.last_mut()
-                {
-                    let rest = started - (*position - base + ranges[0].1 + ranges[1].1);
-                    let sent =
-                        (self.parts[at].ranges[0].end() - ranges[0].0 - ranges[0].1).min(rest);
-                    ranges[0].1 += sent;
-                    ranges[1].1 += rest - sent;
-                }
-            }
-            at += 1;
-        }
-        self.finish(&mut items)?;
-        Ok(items)
+        self.at([(offset, self.total())], limit, preview)
     }
 
-    /// How many of the ascending `positions` a page of `limit` takes. A run of
-    /// messages that are not stored is one item, so it is taken whole.
-    pub(crate) fn take(&self, positions: &[u64], limit: usize) -> usize {
-        let mut taken = positions.len().min(limit);
-        let Some(last) = taken.checked_sub(1).map(|at| positions[at]) else {
-            return 0;
-        };
-        let Some(part) = self.parts.get(self.part_at(last)) else {
-            return taken;
-        };
-        if part.lost.is_some() {
-            let end = part.position() + part.started();
-            taken += positions[taken..]
-                .iter()
-                .zip(last + 1..end)
-                .take_while(|(position, next)| **position == *next)
-                .count();
-        }
-        taken
-    }
-
-    /// The items at these positions, which ascend.
-    pub(crate) fn at(&mut self, positions: &[u64], preview: usize) -> Result<Vec<Item>> {
+    /// Up to `limit` items at the places of `runs`, which ascend. A message is
+    /// one item, and so is each run of them that is not stored.
+    pub(crate) fn at(
+        &mut self,
+        runs: impl IntoIterator<Item = (u64, u64)>,
+        limit: usize,
+        preview: usize,
+    ) -> Result<Vec<Item>> {
         let mut items = Vec::new();
-        let mut rest = positions;
-        while let Some(first) = rest.first() {
-            let at = self.part_at(*first);
+        let mut runs = runs.into_iter();
+        let mut rest = runs.next();
+        while let Some((from, _)) = rest
+            && items.len() < limit
+        {
+            let at = self.part_at(from);
             let Some(part) = self.parts.get(at) else {
                 break;
             };
-            let (base, end) = (part.position(), part.position() + part.started());
-            let split = rest.partition_point(|position| *position < end);
-            let wanted: Vec<u64> = rest[..split]
-                .iter()
-                .map(|position| position - base)
-                .collect();
-            self.items(at, &wanted, preview, &mut items)?;
-            rest = &rest[split..];
+            let (base, end) = (part.position(), part.end());
+            // The runs in this part, their places counted from its first one.
+            let mut wanted = Vec::new();
+            while let Some(run) = rest.filter(|run| run.0 < end && wanted.len() < limit) {
+                wanted.push((run.0 - base, run.1.min(end) - base));
+                rest = if run.1 > end {
+                    Some((end, run.1))
+                } else {
+                    runs.next()
+                };
+            }
+            self.items(at, &wanted, limit, preview, &mut items)?;
         }
         self.finish(&mut items)?;
         Ok(items)
     }
 
-    /// The items of one part at `wanted`, places counted from its first
-    /// message. Messages the part should hold and does not are one item for
-    /// each run of `wanted`.
+    /// The items of one part at `wanted`, runs of places counted from its first
+    /// message, until there are `limit`. Messages the part should hold and does
+    /// not are one item for each run.
     fn items(
         &mut self,
         at: usize,
-        wanted: &[u64],
+        wanted: &[(u64, u64)],
+        limit: usize,
         preview: usize,
         items: &mut Vec<Item>,
     ) -> Result<()> {
@@ -268,7 +252,8 @@ impl<'a> Log<'a> {
         let (messages, found, reason) = match self.open(at)? {
             Err(reason) => (Vec::new(), [0; 2], reason),
             Ok(bytes) => {
-                let (messages, found) = messages(bytes, &part, wanted, preview);
+                let (messages, found) =
+                    messages(bytes, &part, wanted, limit - items.len(), preview);
                 let reason = if part.cut {
                     "captured_cut"
                 } else {
@@ -281,18 +266,16 @@ impl<'a> Log<'a> {
         // What follows the last message found: sent first, then received.
         let there = found[0] + found[1];
         let rest = [0, 1].map(|d| part.ranges[d].started.saturating_sub(found[d]));
-        let mut left = &wanted[wanted.partition_point(|place| *place < there)..];
-        while let Some(first) = left.first() {
-            let run = left
-                .iter()
-                .zip(*first..)
-                .take_while(|(place, next)| *place == next)
-                .count();
-            let (from, to) = (first - there, left[run - 1] + 1 - there);
-            let sent = (from.min(rest[0]), to.min(rest[0]));
-            let received = (from.max(rest[0]) - rest[0], to.max(rest[0]) - rest[0]);
+        for (from, end) in wanted.iter().filter(|run| run.1 > there) {
+            if items.len() == limit {
+                break;
+            }
+            let from = (*from).max(there);
+            let (first, last) = (from - there, end - there);
+            let sent = (first.min(rest[0]), last.min(rest[0]));
+            let received = (first.max(rest[0]) - rest[0], last.max(rest[0]) - rest[0]);
             items.push(Item::Lost {
-                position: part.position() + first,
+                position: part.position() + from,
                 ranges: [
                     (part.ranges[0].first + found[0] + sent.0, sent.1 - sent.0),
                     (
@@ -302,7 +285,6 @@ impl<'a> Log<'a> {
                 ],
                 reason: reason.clone(),
             });
-            left = &left[run..];
         }
         Ok(())
     }
@@ -518,7 +500,8 @@ impl<'a> Log<'a> {
             return Ok(Err(reason.into()));
         };
         let mut items = Vec::new();
-        self.items(at, &[place as u64], 0, &mut items)?;
+        let place = place as u64;
+        self.items(at, &[(place, place + 1)], 1, 0, &mut items)?;
         self.finish(&mut items)?;
         match items.pop() {
             Some(Item::Message(message)) => Ok(Ok(message)),
@@ -657,20 +640,28 @@ struct Piece {
     end_ns: Option<u64>,
 }
 
-/// The messages that start in a segment at the places `wanted`, and how many of
-/// each direction start in it at all. A message that runs on is not finished.
-fn messages(bytes: &[u8], part: &Part, wanted: &[u64], preview: usize) -> (Vec<Message>, [u64; 2]) {
-    let mut messages: Vec<Message> = Vec::with_capacity(wanted.len());
+/// The first `limit` messages that start in a segment at the places `wanted`,
+/// and how many of each direction start in it at all. A message that runs on is
+/// not finished.
+fn messages(
+    bytes: &[u8],
+    part: &Part,
+    mut wanted: &[(u64, u64)],
+    limit: usize,
+    preview: usize,
+) -> (Vec<Message>, [u64; 2]) {
+    let mut messages: Vec<Message> = Vec::new();
     let (mut found, mut current) = ([0u64; 2], [None::<usize>; 2]);
-    let mut next = 0;
     for entry in Entries::new(bytes).filter(|entry| entry.kind == MESSAGE) {
         let d = entry.direction;
         if entry.first() {
             let place = found[0] + found[1];
             found[d] += 1;
             current[d] = None;
-            if wanted.get(next) == Some(&place) {
-                next += 1;
+            while wanted.first().is_some_and(|run| run.1 <= place) {
+                wanted = &wanted[1..];
+            }
+            if messages.len() < limit && wanted.first().is_some_and(|run| run.0 <= place) {
                 current[d] = Some(messages.len());
                 messages.push(Message {
                     position: part.position() + place,

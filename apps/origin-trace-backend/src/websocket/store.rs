@@ -3,7 +3,8 @@
 //! `fold` into the same tables, so Traffic, the reads of one connection and the
 //! completeness verdict count a loss by one rule.
 use super::records::{
-    Closed, FIRST_REQUEST, LOADER_KIND, Opened, PAGE_REFUSALS, Range, Recorder, Segment, payload,
+    Closed, FIRST_REQUEST, LOADER_KIND, MOST, Opened, PAGE_REFUSALS, Range, Recorder, Segment,
+    payload,
 };
 use crate::{
     error::Result,
@@ -201,8 +202,8 @@ fn segment(
         .prepare_cached(
             "UPDATE sockets SET records = records + 1, expected = max(expected, ?4),
                  unstored = unstored + ?5, payloads = max(COALESCE(payloads, 0), ?6),
-                 sent = max(sent, ?7), sent_bytes = sent_bytes + ?8,
-                 received = max(received, ?9), received_bytes = received_bytes + ?10
+                 sent = max(sent, ?7), sent_bytes = min(sent_bytes + ?8, ?11),
+                 received = max(received, ?9), received_bytes = min(received_bytes + ?10, ?11)
              WHERE session = ?1 AND process = ?2 AND request = ?3",
         )
         .sql()?
@@ -216,7 +217,8 @@ fn segment(
             clamp(sent.end()),
             clamp(sent.bytes),
             clamp(received.end()),
-            clamp(received.bytes)
+            clamp(received.bytes),
+            clamp(MOST)
         ])
         .sql()?;
     Ok(())
@@ -419,6 +421,10 @@ impl Part {
             .started
             .saturating_add(self.ranges[1].started)
     }
+    /// The position after its last message.
+    pub(crate) fn end(&self) -> u64 {
+        self.position().saturating_add(self.started())
+    }
 }
 
 /// The log of a connection in order, with a part for every segment whose
@@ -449,15 +455,19 @@ pub(crate) fn parts(database: &Database, connection: &Connection) -> Result<Vec<
             return Err(index_db::distrust(database));
         };
         let index = u64::from(segment.index);
-        if index > next {
-            parts.push(missing(
-                next,
-                reached,
-                open,
-                segment.ranges.map(|r| r.first),
-            ));
+        // The numbers go up from part to part and leave none out, whatever the
+        // records say: one that begins before the last ended names its messages
+        // twice, and they count once.
+        let first = [0, 1].map(|d| segment.ranges[d].first.max(reached[d]));
+        if index > next || first != reached {
+            parts.push(missing(next, reached, open, first));
             open = segment.ranges.map(|r| r.finished > r.started);
         }
+        let ranges = [0, 1].map(|d| Range {
+            first: first[d],
+            started: segment.ranges[d].end().saturating_sub(first[d]),
+            ..segment.ranges[d]
+        });
         let failure = row
             .get::<_, Option<i64>>(2)
             .sql()?
@@ -467,7 +477,7 @@ pub(crate) fn parts(database: &Database, connection: &Connection) -> Result<Vec<
             || failure.is_some_and(|sequence| sequence < connection.closed_sequence);
         parts.push(Part {
             index,
-            ranges: segment.ranges,
+            ranges,
             continues: open,
             first_ns: Some(segment.first_ns),
             artifact: row.get::<_, i64>(0).sql()? as u64,
@@ -476,7 +486,7 @@ pub(crate) fn parts(database: &Database, connection: &Connection) -> Result<Vec<
             lost: refused.or(row.get(3).sql()?),
             known,
         });
-        for (direction, range) in segment.ranges.iter().enumerate() {
+        for (direction, range) in ranges.iter().enumerate() {
             let running = u64::from(open[direction]) + range.started;
             open[direction] = running > range.finished;
             reached[direction] = range.end();
@@ -633,12 +643,19 @@ pub(crate) struct Facts {
 }
 
 pub(crate) fn facts(database: &Database) -> Result<Facts> {
+    // sum() fails when it does not fit and total() cannot. It is exact up to MOST.
+    let sum = |column: &str| format!("CAST(min(total({column}), {MOST}.0) AS INTEGER)");
     let mut facts = database
         .query_row(
-            "SELECT count(*), COALESCE(sum(opened IS NOT NULL), 0), COALESCE(sum(refused IS NOT NULL), 0),
-                 COALESCE(sum(closed IS NULL AND refused IS NULL OR substr(closed, 5, 1) = x'06'), 0),
-                 COALESCE(sum(sent), 0), COALESCE(sum(received), 0), COALESCE(sum(expected), 0)
-             FROM sockets",
+            &format!(
+                "SELECT count(*), COALESCE(sum(opened IS NOT NULL), 0), COALESCE(sum(refused IS NOT NULL), 0),
+                     COALESCE(sum(closed IS NULL AND refused IS NULL OR substr(closed, 5, 1) = x'06'), 0),
+                     {}, {}, {}
+                 FROM sockets",
+                sum("sent"),
+                sum("received"),
+                sum("expected")
+            ),
             [],
             |row| {
                 let number = |at: usize| row.get::<_, i64>(at).map(|value| value as u64);

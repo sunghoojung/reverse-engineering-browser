@@ -293,12 +293,22 @@ fn matching(session: &Session, name: &str, filter: Filter) -> (Vec<u64>, u64) {
             .unwrap();
         if found.complete {
             assert!(calls <= log.parts.len().max(1));
-            let items = log.at(&found.matches, 0).unwrap();
+            let runs: Vec<(u64, u64)> = found.matches.from(0).collect();
+            let items = log.at(runs.clone(), usize::MAX, 0).unwrap();
+            assert_eq!(items.last().map(Item::end), runs.last().map(|run| run.1));
             assert_eq!(
-                items.last().map(Item::end),
-                found.matches.last().map(|last| last + 1)
+                items.iter().map(Item::count).sum::<u64>(),
+                found.matches.len()
             );
-            return (found.matches, found.unjudged);
+            let matches: Vec<u64> = runs.into_iter().flat_map(|(from, end)| from..end).collect();
+            for skip in 0..=matches.len() {
+                let rest = found
+                    .matches
+                    .from(skip as u64)
+                    .flat_map(|(from, end)| from..end);
+                assert!(rest.eq(matches[skip..].iter().copied()));
+            }
+            return (matches, found.unjudged);
         }
     }
 }
@@ -418,6 +428,237 @@ fn both_indexes_count_one_loss_and_the_same_connections() {
     }
 }
 
+/// Adds records to a session: the connection, the type and the payload of each,
+/// with 9001, 9002 and so on as their artifacts. The browser's request that
+/// starts a connection comes first.
+fn add_records(session: &Session, records: &[(u64, &str, [u8; 128])]) {
+    let path = session.root.path().join("events.jsonl");
+    let mut store = std::fs::read_to_string(&path).unwrap();
+    let events: Vec<Value> = store
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let model = |kind: &str| {
+        let of_browser = |event: &&Value| event["type"] == kind && event["process_id"] == 42;
+        events.iter().find(of_browser).unwrap().clone()
+    };
+    let mut started = HashSet::new();
+    for (at, (request, kind, payload)) in (1u64..).zip(records) {
+        let page = request - (1 << 48);
+        if started.insert(page) {
+            let mut event = model("request_started");
+            event["sequence_number"] = (200_000 + at).to_string().into();
+            event["request_id"] = request.to_string().into();
+            event["initiator_request_id"] = page.into();
+            store.push_str(&format!("{event}\n"));
+        }
+        let mut event = model("websocket_messages");
+        event["sequence_number"] = (100_000 + at).to_string().into();
+        event["artifact_id"] = (9000 + at).to_string().into();
+        event["request_id"] = request.to_string().into();
+        event["initiator_request_id"] = page.into();
+        event["type"] = (*kind).into();
+        event["payload"] = hex::encode(payload).into();
+        store.push_str(&format!("{event}\n"));
+    }
+    std::fs::write(path, store).unwrap();
+}
+
+/// A `websocket_messages` record of a stored segment that says it holds
+/// `entries`, and of the messages sent `first` and `started`.
+fn segment_record(index: u32, entries: u32, first: u64, started: u32) -> [u8; 128] {
+    let mut bytes = [0u8; 128];
+    bytes[..6].copy_from_slice(&[1, 0, 128, 0, 1, 1]);
+    bytes[8..12].copy_from_slice(&index.to_le_bytes());
+    bytes[12..16].copy_from_slice(&entries.to_le_bytes());
+    bytes[16..24].copy_from_slice(&first.to_le_bytes());
+    bytes[24..28].copy_from_slice(&started.to_le_bytes());
+    bytes[28..32].copy_from_slice(&started.to_le_bytes());
+    bytes[64..72].copy_from_slice(&(32 + 32 * u64::from(entries)).to_le_bytes());
+    bytes[72] = 9;
+    bytes[96] = 1;
+    bytes
+}
+
+/// A `websocket_closed` record that says so many messages were sent.
+fn closed_record(messages: u64) -> [u8; 128] {
+    let mut bytes = [0u8; 128];
+    bytes[..6].copy_from_slice(&[1, 0, 128, 0, 1, 1]);
+    bytes[24..32].copy_from_slice(&messages.to_le_bytes());
+    bytes
+}
+
+/// Numbers no log can have are damage. They change no count, and no read fails
+/// or runs out of memory because of them.
+#[test]
+fn a_record_with_numbers_no_log_can_have_changes_nothing() {
+    use super::records::{Closed, MOST, Segment};
+    assert!(Segment::decode(&segment_record(0, 2, 0, 2)).is_some());
+    assert!(Segment::decode(&segment_record(0, 1, 0, 4_000_000_000)).is_none());
+    assert!(Segment::decode(&segment_record(1, 1, MOST - 1, 1)).is_some());
+    assert!(Segment::decode(&segment_record(1, 1, MOST, 1)).is_none());
+    assert!(Segment::decode(&segment_record(1, 1, u64::MAX, 1)).is_none());
+    assert!(Closed::decode(&closed_record(MOST)).is_some());
+    assert!(Closed::decode(&closed_record(MOST + 1)).is_none());
+
+    let session = Session::open("content");
+    let before = session.index().connection_facts().unwrap();
+    let other = (1u64 << 48) + 100;
+    add_records(
+        &session,
+        &[
+            (other, "websocket_closed", closed_record(u64::MAX / 2)),
+            (other + 1, "websocket_closed", closed_record(u64::MAX / 2)),
+            (
+                other + 2,
+                "websocket_messages",
+                segment_record(0, 1, u64::MAX, 1),
+            ),
+        ],
+    );
+    let mut same = before.clone();
+    (same.connections, same.open) = (before.connections + 3, before.open + 3);
+    assert_eq!(session.index().connection_facts().unwrap(), same);
+    // The largest a record can say, twice, is more than an answer counts.
+    add_records(
+        &session,
+        &[
+            (other, "websocket_closed", closed_record(MOST)),
+            (other + 1, "websocket_closed", closed_record(MOST)),
+        ],
+    );
+    let facts = session.index().connection_facts().unwrap();
+    assert_eq!(
+        (facts.connections, facts.open),
+        (same.connections, before.open + 1)
+    );
+    assert_eq!(facts.messages, [MOST, before.messages[1]]);
+}
+
+/// A gap in the numbers and a segment that names messages again leave one place
+/// for each message, and a run of missing ones costs what one costs.
+#[test]
+fn a_gap_of_a_trillion_messages_is_one_item() {
+    let session = Session::open("content");
+    let other = (1u64 << 48) + 100;
+    let far = 1u64 << 40;
+    add_records(
+        &session,
+        &[
+            (other, "websocket_messages", segment_record(0, 3, 0, 3)),
+            (other, "websocket_messages", segment_record(1, 4, far, 4)),
+            (
+                other,
+                "websocket_messages",
+                segment_record(2, 4, far + 2, 4),
+            ),
+        ],
+    );
+    let socket = session
+        .index()
+        .websocket(&SocketQuery {
+            session: session.session.clone(),
+            request: other.to_string(),
+            process: None,
+        })
+        .unwrap();
+    let ranges: Vec<_> = socket.parts.iter().map(|part| part.ranges[0]).collect();
+    assert_eq!(
+        ranges
+            .iter()
+            .map(|r| (r.first, r.started))
+            .collect::<Vec<_>>(),
+        [(0, 3), (3, far - 3), (far, 4), (far + 4, 2)]
+    );
+    let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+    let mut log = Log::new(&root, socket.connection.unwrap(), socket.parts, &cancelled);
+    assert_eq!(log.total(), far + 6);
+    let listed = |items: &[Item]| -> Vec<(u64, String)> {
+        items
+            .iter()
+            .map(|item| match item {
+                Item::Lost { reason, .. } => (item.count(), reason.clone()),
+                Item::Message(_) => panic!("nothing of it is stored"),
+            })
+            .collect()
+    };
+    let missing = [
+        (3, "not_in_store".into()),
+        (far - 3, "record_missing".into()),
+        (4, "not_in_store".into()),
+        (2, "not_in_store".into()),
+    ];
+    assert_eq!(listed(&pages(&mut log, 1)), missing);
+    let sent = Filter {
+        direction: Some(0),
+        ..Filter::default()
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let found = Scans::default()
+        .find("store", &mut log, &sent, deadline, &cancelled)
+        .unwrap();
+    assert!(found.complete && found.matches.len() == far + 6);
+    assert_eq!(
+        listed(&log.at(found.matches.from(0), 10, 0).unwrap()),
+        missing
+    );
+    assert_eq!(
+        listed(&log.at(found.matches.from(far), 1, 0).unwrap()),
+        [(4, "not_in_store".into())]
+    );
+}
+
+/// A segment the store does not have, or not yet, ends no search and starts none
+/// over: each call goes on, and what comes later is searched when it is there.
+#[test]
+fn a_search_goes_on_past_a_segment_that_is_not_there_yet() {
+    let session = Session::open("content");
+    let sent = Filter {
+        direction: Some(0),
+        min_size: Some(1),
+        ..Filter::default()
+    };
+    let whole = matching(&session, "many-small", sent.clone());
+    let socket = session.socket("many-small");
+    let late = socket.parts[0].artifact.to_string();
+    let manifest = session.artifacts().join("manifest.jsonl");
+    let all = std::fs::read_to_string(&manifest).unwrap();
+    let without: String = all
+        .split_inclusive('\n')
+        .filter(|line| serde_json::from_str::<Value>(line).unwrap()["artifact_id"] != late)
+        .collect();
+    std::fs::write(&manifest, &without).unwrap();
+    for closed in [true, false] {
+        let mut connection = socket.connection.clone().unwrap();
+        connection.closed = connection.closed.filter(|_| closed);
+        let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+        let mut log = Log::new(&root, connection, socket.parts.clone(), &cancelled);
+        let scans = Scans::default();
+        // Each call has the time for one segment.
+        let mut call = || {
+            scans
+                .find("store", &mut log, &sent, Instant::now(), &cancelled)
+                .unwrap()
+        };
+        for read in 1..=socket.parts.len() {
+            let found = call();
+            assert_eq!(found.segments, read, "every call goes on");
+            assert_eq!(found.complete, read == socket.parts.len());
+            assert_eq!(found.unjudged, socket.parts[0].started());
+        }
+        std::fs::write(&manifest, &all).unwrap();
+        let found = (1..=socket.parts.len()).map(|_| call()).last().unwrap();
+        let matches: Vec<u64> = found
+            .matches
+            .from(0)
+            .flat_map(|(from, end)| from..end)
+            .collect();
+        assert!(found.complete);
+        assert_eq!((matches, found.unjudged), whole);
+        std::fs::write(&manifest, &without).unwrap();
+    }
+}
+
 /// A segment as the browser writes it, for logs a fixture cannot hold.
 struct Writer {
     bytes: Vec<u8>,
@@ -475,9 +716,8 @@ enum Made<'a> {
 }
 use Made::{Sizes, Text};
 
-/// The sizes on the wire of the messages of a log made of `segments`: when each
-/// begins, in seconds, and its entries.
-fn wire_sizes(segments: &[(u64, &[Made<'_>])]) -> Vec<Option<u64>> {
+/// A log made of `segments`: when each begins, in seconds, and its entries.
+fn made(segments: &[(u64, &[Made<'_>])]) -> (Session, store::Connection, Vec<store::Part>) {
     let session = Session::open("content");
     let socket = session.socket("chat");
     let manifest = session.artifacts().join("manifest.jsonl");
@@ -527,8 +767,48 @@ fn wire_sizes(segments: &[(u64, &[Made<'_>])]) -> Vec<Option<u64>> {
         parts.push(part);
     }
     std::fs::write(manifest, lines).unwrap();
+    (session, socket.connection.unwrap(), parts)
+}
+
+/// Two calls that search for the same at once, as the count of a list and its
+/// rows do, each go on from call to call: neither puts the search back.
+#[test]
+fn searches_that_overlap_never_go_back() {
+    let entries: Vec<[Made<'_>; 1]> = (0..60).map(|number| [Text(number)]).collect();
+    let segments: Vec<(u64, &[Made<'_>])> = entries.iter().map(|one| (1, &one[..])).collect();
+    let (session, connection, parts) = made(&segments);
+    let (root, scans) = (session.artifacts(), Scans::default());
+    let filter = Filter {
+        text: Some("TEXT".into()),
+        ..Filter::default()
+    };
+    let search = || {
+        let cancelled = AtomicBool::new(false);
+        let mut log = Log::new(&root, connection.clone(), parts.clone(), &cancelled);
+        let mut reached = 0;
+        loop {
+            let found = scans
+                .find("store", &mut log, &filter, Instant::now(), &cancelled)
+                .unwrap();
+            assert!(found.segments > reached || found.complete);
+            reached = found.segments;
+            assert_eq!(found.matches.len(), reached as u64);
+            if found.complete {
+                return;
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(search);
+        }
+    });
+}
+
+/// The sizes on the wire of the messages of a log made of `segments`.
+fn wire_sizes(segments: &[(u64, &[Made<'_>])]) -> Vec<Option<u64>> {
+    let (session, connection, parts) = made(segments);
     let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
-    let connection = socket.connection.unwrap();
     let mut log = Log::new(&root, connection.clone(), parts.clone(), &cancelled);
     let wire = |item: &Item| match item {
         Item::Message(message) => message.wire,

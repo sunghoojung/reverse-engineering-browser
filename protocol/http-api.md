@@ -1975,7 +1975,8 @@ named by its `direction` and its `number` in that direction, from 0, which never
 `position` is where it stands among both. Messages in a segment that is not
 stored are one item with `not_stored` (the range in each direction) and `missing`
 (why). A message has `complete: false` and `missing` when part of it is not
-stored, and `wire_length` null when its size on the wire is not known.
+stored, and `wire_length` null when its size on the wire was not found or not
+observed; `wire_bytes` of the connection is the exact sum, or null.
 `preview` is the start of what it held, at most `preview_bytes` (default 256, up to
 4,096); a session without content has none, and its messages say
 `missing: not_kept`.
@@ -1985,8 +1986,10 @@ stored, and `wire_length` null when its size on the wire is not known.
 finds a text in any letter case in what text and binary messages held, across the
 parts of a long one. A call searches for at most two seconds: `search.complete`
 is false when it stopped before the end, `next_offset` is then not null, and the
-next call goes on where it stopped. `search.not_judged` counts messages that
-could not be compared because their bytes are not stored.
+next call goes on where it stopped, so `search.searched_segments` goes up with
+each. A segment the store does not have yet is passed and searched once it is
+there. `search.not_judged` counts messages that could not be compared because
+their bytes are not stored.
 
 A message is read only from the segments a page of it falls into, and each
 segment is checked against its digest. `holes` names the bytes that are missing,

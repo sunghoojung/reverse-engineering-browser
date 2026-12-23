@@ -110,6 +110,10 @@ impl Opened {
     }
 }
 
+/// The most messages or bytes a record can count. A larger number is damage: no
+/// connection gets there, and up to here sums and JSON numbers stay exact.
+pub(super) const MOST: u64 = 1 << 53;
+
 /// The messages of one direction a segment holds: `first` is how many started
 /// before it, `started` and `finished` how many began and ended in it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,6 +133,9 @@ impl Range {
     fn valid(&self) -> bool {
         self.started.abs_diff(self.finished) <= 1
             && (self.finished <= self.started || self.first != 0)
+            && self.first <= MOST
+            && self.end() <= MOST
+            && self.bytes <= MOST
     }
 }
 
@@ -175,8 +182,14 @@ impl Segment {
             && segment.entries != 0
             && segment.length >= 32 + 32 * u64::from(segment.entries)
             && segment.first_ns != 0
-            && segment.ranges.iter().all(Range::valid))
+            && segment.ranges.iter().all(Range::valid)
+            // Each message that starts and each that ends is an entry.
+            && segment.total(|range| range.started) <= u64::from(segment.entries)
+            && segment.total(|range| range.finished) <= u64::from(segment.entries))
         .then_some(segment)
+    }
+    fn total(&self, of: impl Fn(&Range) -> u64) -> u64 {
+        self.ranges.iter().map(of).sum()
     }
     /// The browser gave the segment to the receiver.
     pub(crate) fn stored(&self) -> bool {
@@ -263,7 +276,11 @@ impl Closed {
             && (closed.reason_length != 0 || !closed.reason_stored)
             && closed.lost_segments <= closed.segments
             && closed.totals.iter().all(|total| {
-                total.lost <= total.messages && (closed.opened || total.messages == 0)
+                total.lost <= total.messages
+                    && (closed.opened || total.messages == 0)
+                    && [total.messages, total.bytes, total.wire_bytes]
+                        .iter()
+                        .all(|count| *count <= MOST)
             }))
         .then_some(closed)
     }

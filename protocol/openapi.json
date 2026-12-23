@@ -55098,6 +55098,7 @@
               "required": [
                 "complete",
                 "searched",
+                "searched_segments",
                 "not_judged"
               ],
               "properties": {
@@ -55109,6 +55110,11 @@
                   "type": "integer",
                   "minimum": 0,
                   "description": "Messages the search has passed."
+                },
+                "searched_segments": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Segments of the log the search has passed. A long message can fill many, so this goes up with every call that goes on."
                 },
                 "not_judged": {
                   "type": "integer",
@@ -55214,7 +55220,7 @@
                           "null"
                         ],
                         "minimum": 0,
-                        "description": "Bytes it took on the wire, without the heads of its frames. Null when that is not recorded."
+                        "description": "Bytes it took on the wire, without the heads of its frames. Null when that was not found or not observed; wire_bytes of the connection is then still the exact sum, unless it is null too."
                       },
                       "complete": {
                         "type": "boolean",
@@ -55463,7 +55469,7 @@
                     "null"
                   ],
                   "minimum": 0,
-                  "description": "Bytes it took on the wire, without the heads of its frames. Null when that is not recorded."
+                  "description": "Bytes it took on the wire, without the heads of its frames. Null when that was not found or not observed; wire_bytes of the connection is then still the exact sum, unless it is null too."
                 },
                 "complete": {
                   "type": "boolean",

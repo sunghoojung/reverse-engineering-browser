@@ -147,6 +147,14 @@ one connection have consecutive indexes and nothing is ever left out between
 them: a segment that is not stored still has its record, with its ranges, bytes
 and reason.
 
+Each message that starts and each that ends is an entry, so neither the `started`
+nor the `finished` of both directions together are more than `entries`. No count
+of messages or bytes in this record or in `websocket_closed` is above 2^53. A
+record that says otherwise is damaged and read as none: a reader must not take
+its numbers for a length to allocate. Where the numbers of two segments leave a
+gap, the messages between them are missing with their record; where they overlap,
+a message counts once.
+
 The record names the artifact before the receiver has confirmed it. When the
 transfer fails after that, an `artifact_capture_failed` names the same artifact
 and the store has the last word.
@@ -265,7 +273,11 @@ and over another pipe than the messages. So their entry can stand after or befor
 the messages it is about, also in another segment. The entries of one direction
 leave no message out and are in message order, each from where the one before
 ended, so an entry that starts after a message ends the search for its size
-forward, and one that ends before it the search backward.
+forward, and one that ends before it the search backward. Where neither stands, a
+segment that starts more than 2 s after or before the message is the last one worth
+reading. A size that is not found is not known, which does not make it the length:
+the exact sum of a direction is `wire_bytes` of `websocket_closed`, when bit 4 of
+its flags is set.
 
 To read a message, take its entries of one direction and number in order, across
 segments, from the one marked first to the one marked last, and join their bytes.

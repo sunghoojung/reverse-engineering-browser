@@ -20,6 +20,12 @@ for (const section of [debuggerThreadsSection(), debuggerWatchSection(), debugge
     // A live window polls its backend; the stored-evidence window (reb://)
     // answers from its fixed store; any other window has no backend.
     mode: () => location.protocol === 'http:' || location.protocol === 'https:' ? 'live' : location.protocol === 'reb:' ? 'stored' : 'none',
+    // A stored, ended or stopped session answers the same reads, and nothing
+    // new is coming.
+    capturing() {
+      const app = appState();
+      return !app || (app.sessionMode === 'live' && !app.sessionEnded && !app.captureStopped);
+    },
     fetch: (input, init) => fetch(input, init),
     overlays: () => getComputedStyle(root).position === 'absolute',
     closeDetails() {

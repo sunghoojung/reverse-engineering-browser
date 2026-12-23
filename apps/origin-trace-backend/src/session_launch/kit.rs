@@ -65,10 +65,6 @@ pub(super) fn kit() -> Result<Kit, String> {
                     "REB_RECORDING_VERIFY_BINARY",
                     helper("OriginTraceRecordingVerify"),
                 ),
-                (
-                    "REB_HEAP_SNAPSHOT_BINARY",
-                    helper("OriginTraceHeapSnapshot"),
-                ),
                 ("REB_DECODER_BINARY", helper("OriginTraceDecoder")),
                 ("REB_DEOBFUSCATOR_WORKER", helper("OriginTraceDeobfuscator")),
                 ("REB_ORIGIN_TRACE_BACKEND", helper("OriginTraceBackend")),

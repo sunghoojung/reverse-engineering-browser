@@ -40,8 +40,8 @@ workspaces alike (the stored-evidence window forwards its analyses to the
 bundled backend), with no deadline: a request that goes away stops it. It reads
 only the selected captured JavaScript artifact.
 
-The browser development server uses this worker when available, with an explicitly
-labelled Python lexical fallback when it is not built. Rust does not classify
+Without a built worker the backend answers 503 and says that the worker is
+unavailable; there is no fallback. The worker does not classify
 obfuscation. Unknown decoder operations remain unresolved. Modeled prototype-dependent
 coercions require the explicit standard-intrinsics assumption.
 

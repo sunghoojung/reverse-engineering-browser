@@ -1,5 +1,11 @@
 # Reverse Engineering Browser
 
+> This page is the design the project started from. Parts of it were built
+> another way, and some, such as the Experiment Lab, the Windows named pipe and
+> the `session.create` agent API, do not exist. For what is there now, read
+> [System architecture](./system-architecture.md); for what Origin Trace does,
+> the [Origin Trace reference](../product/origin-trace-reference.md).
+
 ## Purpose
 
 Reverse Engineering Browser is a Brave-based browser harness for authorized

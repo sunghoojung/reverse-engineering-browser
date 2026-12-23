@@ -60,7 +60,10 @@ let investigationRange = null;
 let investigationPendingReturn = null;
 let investigationPassiveSource = false;
 let investigationDecoderOrigin = null;
-const investigationNames = {traffic:'Traffic', evidence:'Evidence', backtrace:'Flow', sources:'Sources', tools:'Decoder', signals:'Fingerprinting', 'api-collection':'Collection', analyst:'Analyst', vm:'VM candidates'};
+// A workspace is called what its sidebar entry is called. Evidence has no entry
+// and is called what its own heading says.
+const investigationName = screen => document.querySelector(`.primary-nav .nav-button[data-screen="${screen}"]`)?.getAttribute('aria-label') ??
+  document.querySelector(`#screen-${screen} h1`)?.textContent ?? 'workspace';
 const investigationScreen = () => document.querySelector('.screen:not([hidden])')?.id.replace('screen-', '') ?? 'traffic';
 function investigationSelector(node, root = document, stableOnly = false) {
   if (!node || !root.contains(node)) return null;
@@ -104,7 +107,7 @@ function investigationSnapshot() {
     const selector = investigationSelector(node, root);
     if (selector) scroll.push({selector, top: Math.min(node.scrollTop, 1e8), left: Math.min(node.scrollLeft, 1e8)});
   }
-  return {screen, label: investigationNames[screen] ?? 'workspace', evidence: screen === 'evidence' ? evidenceWorkspace.snapshot() : null, request: requestIdentity,
+  return {screen, label: investigationName(screen), evidence: screen === 'evidence' ? evidenceWorkspace.snapshot() : null, request: requestIdentity,
     requestSelectionKind: state.selectedRequestId === null ? 'empty' : requestIdentity ? 'exact' : 'unavailable',
     artifact: investigationArtifactIdentity(source),
     consoleScope: screen === 'traffic' && root.dataset.consoleTraffic === 'true' ? {session:document.querySelector('#console-experiment-traffic').dataset.session, target:document.querySelector('#console-experiment-traffic').dataset.document} : null,
@@ -424,11 +427,17 @@ function initializeInvestigationNavigation() {
     if (count) document.querySelector('#investigation-navigation').hidden = false;
     previous.disabled = !back; next.disabled = !forward;
     previous.textContent = back ? `Back to ${back.label}` : 'Back'; next.textContent = forward ? `Forward to ${forward.label}` : 'Forward';
-    document.querySelector('#investigation-history-count').textContent = `${count}/${INVESTIGATION_HISTORY_LIMIT} in-memory stops`;
+    // The arrow beside a workspace's title runs this same step back, and opens
+    // Traffic when there is none, so its name says which.
+    for (const arrow of document.querySelectorAll('.back-button')) {
+      const name = `Back to ${back?.label ?? 'Traffic'}`;
+      arrow.setAttribute('aria-label', name); arrow.title = name;
+    }
+    document.querySelector('#investigation-history-count').textContent = `${countText(count, 'step')}, up to ${INVESTIGATION_HISTORY_LIMIT} kept`;
   }});
   document.querySelector('#investigation-back').addEventListener('click', () => investigationNavigation.back());
   document.querySelector('#investigation-forward').addEventListener('click', () => investigationNavigation.forward());
-  document.querySelector('#investigation-clear').addEventListener('click', () => {investigationNavigation.clear(); investigationNotice('Return history cleared. Workspace drafts and captured evidence are unchanged.');});
+  document.querySelector('#investigation-clear').addEventListener('click', () => {investigationNavigation.clear(); investigationNotice('History cleared. Workspace drafts and captured evidence are unchanged.');});
   document.querySelector('#investigation-decode-range').addEventListener('click', decodeInvestigationRange);
   document.querySelector('#investigation-decoder-origin button').addEventListener('click', () => {if (investigationDecoderOrigin?.route) openInvestigation(investigationDecoderOrigin.route);});
   toolsElements.input.addEventListener('input', renderInvestigationDecoder);

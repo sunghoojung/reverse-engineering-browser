@@ -11,13 +11,10 @@ the linear view, computed when selected and labeled as declared static flow.
 
 Inspection is an explicit static action. It uses the existing pinned
 `wasmparser` dependency, verifies artifact integrity, and never executes the
-module or contacts its origin. Resource bounds, partial coverage, malformed
-input, and retry behavior follow the
+module or contacts its origin. A module of any size is read a page at a time;
+partial coverage, malformed input and retry behavior follow the
 [versioned contract](../../protocol/wasm-inspection-v2.md).
 
-This completes the bounded section-inspection and disassembly increment in the
-[WASM Laboratory roadmap](feature-list.md#webassembly-laboratory). Remaining
-work includes runtime compile/instantiate/call/trap/memory-growth evidence,
-JS/WASM crossing and value relationships, complete GC layouts, higher-level
-semantic reconstruction and WASM VM hypothesis confirmation. Static inspection
-cannot establish those relationships.
+Static inspection cannot establish what ran. Runtime dispatch records, call
+stacks and the rest of the WebAssembly plan are in the
+[WASM Laboratory roadmap](feature-list.md#webassembly-laboratory).

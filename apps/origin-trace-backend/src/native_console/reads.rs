@@ -32,7 +32,7 @@ impl Inner {
         if guard.as_ref().is_some_and(|session| !session.live) || self.live_directory.is_none() {
             let id = guard.as_ref().map(|session| session.id.as_str());
             return json!({"contract_version":2,"available":self.available(),"state":if id.is_some() {"ready"} else {"idle"},
-                "session_id":id,"message":if self.available() {"Native console uses a separate disposable browser profile"} else {"Configure a rebuilt custom Brave executable using REB_BRAVE_BINARY"}});
+                "session_id":id,"message":self.missing().unwrap_or("Native console uses a separate disposable browser profile")});
         }
         // Listing again is how a connected reader sees its selected document
         // go stale. A failed listing leaves an ambiguous pipe, so it ends the

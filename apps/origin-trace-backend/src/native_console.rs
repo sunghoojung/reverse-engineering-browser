@@ -34,7 +34,10 @@ use live::{
     LIVE_CONNECTING, LOST_CLEANUP, LOST_DOCUMENT_START, LOST_EXCHANGE, LiveBridge, lost_message,
 };
 use process::OwnedProcess;
-use refusals::{SESSION_CHANGED, already_open, not_selected, stale_document, stale_message};
+use refusals::{
+    BROWSER_MISSING, HELPER_MISSING, SESSION_CHANGED, already_open, not_selected, stale_document,
+    stale_message,
+};
 use running::RunningSlot;
 use serde_json::{Value, json};
 use session::{ConsoleDir, Session};
@@ -166,8 +169,18 @@ impl Inner {
         }
     }
     fn available(&self) -> bool {
-        worker::executable(&self.helper)
-            && self.browser.as_ref().is_some_and(|p| worker::executable(p))
+        self.missing().is_none()
+    }
+    /// What a disposable Console session lacks here, where it comes from and
+    /// what works without it.
+    fn missing(&self) -> Option<&'static str> {
+        if !worker::executable(&self.helper) {
+            Some(HELPER_MISSING)
+        } else if !self.browser.as_deref().is_some_and(worker::executable) {
+            Some(BROWSER_MISSING)
+        } else {
+            None
+        }
     }
     // Stops the command another action is running, without waiting for that
     // action. The renderer ends the command at its next interrupt check and
@@ -222,11 +235,8 @@ impl Inner {
             if let Some(open) = guard.as_ref() {
                 return Err(Error::conflict(already_open(open)));
             }
-            if !self.available() {
-                return Err(Error::new(
-                    503,
-                    "Native console requires its bundled helper and a rebuilt custom Brave executable",
-                ).with_code(Code::DependencyUnavailable));
+            if let Some(missing) = self.missing() {
+                return Err(Error::new(503, missing).with_code(Code::DependencyUnavailable));
             }
             let address =
                 validation::text(&request["url"], "Console URL", URL_LIMIT, false, false)?;

@@ -1,7 +1,10 @@
 # Local passive security report v1
 
-This is a deliberate, offline interpretation of one selected saved or retained
-CDP request/response. It reports header observations and secret-looking
+> The app has no security report. It was removed with CDP Traffic, its only
+> source. What remains is an offline command over documents saved before then.
+
+This is a deliberate, offline interpretation of one saved CDP request and
+response. It reports header observations and secret-looking
 category/location/count metadata. It never sends requests, checks credentials,
 reads browser profiles or keychains, executes captured code, makes external
 lookups, or changes the source. Active probes and automatic remediation are not
@@ -9,17 +12,7 @@ implemented by this workflow. Follow [SAFETY.md](../../SAFETY.md).
 
 ## Use it
 
-In Traffic, select a retained CDP request, open **Export capture**, then choose
-**Local passive security report**. The report is computed only from the
-already-retained selection. There is no fetch, background report or automatic
-copy/export. The dialog shows fixed-vocabulary observations, source/identity
-hashes and explicit coverage limitations; Close/Escape clears it. A different
-selection, an updated body/header on the same identity, or an expired selection
-clears the old result. Closing while a digest is pending discards that result.
-Keyboard focus returns to the trigger or the Traffic request list if the trigger
-is no longer usable.
-
-For a saved exact-request response, use Node.js 22+:
+With Node.js 22+:
 
 ```sh
 node tools/report-passive-security.mjs --input selected-request.json --output security-report.json
@@ -50,25 +43,21 @@ The output `format` is `reb-passive-security-report-v1`, header `rule_set` is
 and `coverage.complete` is always false. There is no pass/fail score, severity
 ranking, exploitation claim or site-wide security verdict.
 
-`source.sha256` identifies the exact UTF-8 source bytes. For the CLI these are
-the selected input file bytes. For the UI they are UTF-8 `JSON.stringify` of
-`{format:'reb-passive-security-selection-v1',identity,record}` captured at the
-explicit action, in that property order. The identity object has `instance`,
-`epoch`, `request`, `target` and `started` fields. The source is parsed and
-checked against the analyzed record and identity before interpretation.
+`source.sha256` identifies the exact UTF-8 bytes of the input file. The identity
+object has `instance`, `epoch`, `request`, `target` and `started` fields. The
+source is parsed and checked against the analyzed record and identity before
+interpretation.
 
 `source.identity_sha256` hashes UTF-8 `JSON.stringify` of the ordered array
 `[instance, epoch, request, target, started]`, preserving the original binary64
 monotonic start without rounding. It binds the backend instance/capture epoch,
 request ID, target ID and start time without echoing attacker-controlled IDs.
 These hashes are local evidence references, not authenticity attestations.
-Recompute them against your original evidence to resolve the report. The input
-and UI snapshot have different source hashes even for equivalent records.
+Recompute them against your original evidence to resolve the report.
 
 Every reported location is a fixed JSON pointer with numeric header indices,
-never a source-derived name. `source.record_pointer` is `/request` for saved
-exact responses or `/record` for UI snapshots; all finding/header pointers
-include that prefix. Raw URLs, source identifiers, custom header names, body
+never a source-derived name. `source.record_pointer` is `/request`; all
+finding/header pointers include that prefix. Raw URLs, source identifiers, custom header names, body
 keys, snippets, values, value hashes and matched substrings are not returned.
 
 Header observations have `rule_id`, `locations`, `outcome`, `reason` and a
@@ -158,10 +147,6 @@ hashes and pattern counts still merits review before sharing.
 `node tools/check-passive-security.mjs` covers deterministic source/identity
 hashes, immutable evidence, standards edge cases, duplicate/multiple headers,
 HTTP/HTTPS/IP context, no-values output, false positives, bounded match/row
-counts, malformed/partial/opaque inputs, the real CLI publication path, and
-late-result/close/reselection/focus handling. It is included in
-`make javascript-check`.
-
-The in-app Traffic report was removed with CDP Traffic, which was its only
-source of retained headers and bodies. The offline library is
+counts, malformed/partial/opaque inputs, and the real CLI publication path. It
+is included in `make javascript-check`. The library is
 `tools/passive-security.cjs`.

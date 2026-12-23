@@ -358,7 +358,10 @@ const luminance=hex=>{const rgb=hex.match(/[a-f0-9]{2}/gi).map(v=>parseInt(v,16)
 const ratio=(a,b)=>{const x=luminance(a),y=luminance(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05);};
 for(const [index,match] of vmPaletteBlocks.entries()){
  const palette=Object.fromEntries([...match[1].matchAll(/--vm-([a-z-]+):\s*(#[a-f0-9]{6})/g)].map(m=>[m[1],m[2]]));
- for(const role of ['action','control','selected','change','stop','disabled'])assert(ratio(palette[role+'-fg'],palette[role+'-bg'])>=4.5,`${index}:${role} text contrast`);
+ for(const role of ['action','control','selected','change','stop'])assert(ratio(palette[role+'-fg'],palette[role+'-bg'])>=4.5,`${index}:${role} text contrast`);
+ // A disabled button must read as one: legible, and at most two thirds of what an
+ // enabled one has against the same screen.
+ assert(ratio(palette['disabled-fg'],palette['disabled-bg'])>=2.5&&ratio(palette['disabled-fg'],palette['disabled-bg'])<=ratio(palette['control-fg'],palette['control-bg'])*2/3,`${index}:disabled against enabled`);
  assert(ratio(palette['action-fg'],palette['action-bg'])>=3,`${index}:primary focus contrast`);
  for(const background of [palette['control-bg'],palette['selected-bg'],palette['stop-bg']])assert(ratio(palette.focus,background)>=3,`${index}:focus boundary contrast`);
 }

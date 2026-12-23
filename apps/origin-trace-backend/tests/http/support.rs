@@ -94,7 +94,6 @@ impl Server {
                     "--native-console",
                     "--owned-vm-fixture",
                     "--brave-binary",
-                    "--heap-snapshot",
                     "--deobfuscator",
                     "--analyst-runner",
                 ] {

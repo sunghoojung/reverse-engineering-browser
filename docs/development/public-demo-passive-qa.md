@@ -54,10 +54,11 @@ or unavailable result; never weaken the sandbox to obtain a pass.
    [browser setup](../../browser/README.md).
 2. Start a fresh isolated session through the supported product launcher. On a
    supported development host with the pinned custom Brave build, use
-   `REB_FRESH_PROFILE=1 REB_CAPTURE_CANVAS_IMAGES=0 make live`: a new, empty
-   profile, and Canvas image retention off unless separately authorized.
-   Native Traffic records method, URL or host, status and lifecycle timing
-   only, so request/response content assertions are not applicable.
+   `REB_FRESH_PROFILE=1 REB_CAPTURE_CANVAS_IMAGES=0 REB_CAPTURE_REQUEST_CONTENT=0 make live`:
+   a new, empty profile, and Canvas images and request content off unless
+   separately authorized. Traffic then records method, host, status and
+   lifecycle timing only, so request/response content assertions are not
+   applicable.
 3. Keep the session and its loopback backend private. Confirm browser readiness
    and the active capture mode before navigation. Open no unrelated
    sites: current native events do not enforce an origin allowlist. Use the session's
@@ -84,8 +85,8 @@ For each target, record pass, fail, unavailable, or not observed separately:
   row, status, and whether changing the UI filter preserves ownership. A missing
   row is a capture observation, not proof that the page made no request.
 - Coverage statement: the request's General view states that headers and bodies
-  are not captured. Record that as expected native coverage, never as an
-  empty-body success.
+  are not captured. Record that as expected in a metadata-only session, never as
+  an empty-body success.
 - Coverage: visible pending/failed request counts, sequence gaps, queue drops,
   and incomplete-coverage warnings. Do not claim lossless collection from a few
   visible rows.

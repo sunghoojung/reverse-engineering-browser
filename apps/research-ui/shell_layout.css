@@ -105,7 +105,6 @@
         .vm-list-pane { max-height: 210px; border-right: 0; border-bottom: 1px solid var(--line); }
         #screen-vm > .screen-head { flex-wrap: wrap; height: auto; }
         .vm-workspace-switch { flex-wrap: wrap; }
-        .vm-session-status { flex: 1 1 100%; width: 100%; justify-content: flex-start; margin-left: 40px; }
         .vm-session-copy { max-width: none; text-align: left; }
         .vm-fields { grid-template-columns: 1fr; }
         .vm-detail { padding: 12px; }
@@ -141,13 +140,15 @@
         .decoder-form-row { grid-template-columns: 1fr; }
       }
 
+      /* The arrow is what tells a select from a text field. Screen rules set the
+         fill with the background shorthand, which would clear it. */
       :root select {
         appearance: none;
-        padding-right: 28px;
-        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-        background-position: calc(100% - 12px) 50%, calc(100% - 8px) 50%;
-        background-repeat: no-repeat;
-        background-size: 4px 4px;
+        padding-right: 28px !important;
+        background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%) !important;
+        background-position: calc(100% - 12px) 50%, calc(100% - 8px) 50% !important;
+        background-repeat: no-repeat !important;
+        background-size: 4px 4px !important;
       }
 
       #screen-sources[data-sidebar-open="false"]:not([hidden]) { grid-template-columns: 252px minmax(0, 1fr); }

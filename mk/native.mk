@@ -8,7 +8,6 @@ ARTIFACT_PRODUCER_BINARY := $(BUILD_DIR)/reb-artifact-producer
 ARTIFACT_RECEIVER_BINARY := $(BUILD_DIR)/reb-artifact-receiver
 RECORDER_BINARY := $(BUILD_DIR)/reb-recorder
 RECORDING_VERIFY_BINARY := $(BUILD_DIR)/reb-recording-verify
-HEAP_SNAPSHOT_BINARY := $(BUILD_DIR)/reb-heap-snapshot
 DECODER_BINARY := $(BUILD_DIR)/reb-decoder
 NATIVE_VM_FIXTURE_BINARY := $(BUILD_DIR)/reb-native-vm-fixture
 OWNED_VM_FIXTURE_TEST := $(BUILD_DIR)/check-owned-vm-fixture
@@ -56,7 +55,6 @@ APP_BINARIES := \
 	$(ARTIFACT_RECEIVER_BINARY) \
 	$(RECORDER_BINARY) \
 	$(RECORDING_VERIFY_BINARY) \
-	$(HEAP_SNAPSHOT_BINARY) \
 	$(DECODER_BINARY) \
 	$(NATIVE_CONSOLE_BINARY)
 $(NATIVE_VM_FIXTURE_BINARY): $(BUILD_DIR)/apps/reb-native-vm-fixture/main.o $(BUILD_DIR)/apps/reb-native-vm-fixture/dispatch_events.o \
@@ -142,12 +140,6 @@ $(RECORDER_BINARY): $(BUILD_DIR)/services/recorder/main.o $(RECORDING_OBJECTS) \
 $(RECORDING_VERIFY_BINARY): $(BUILD_DIR)/apps/reb-recording-verify/main.o $(BUILD_DIR)/src/recording/recording_verify.o \
 	$(BUILD_DIR)/src/recording/recording_inputs.o \
 	$(BUILD_DIR)/src/recording/recording_format.o
-$(HEAP_SNAPSHOT_BINARY): $(BUILD_DIR)/apps/reb-heap-snapshot/main.o \
-	$(BUILD_DIR)/src/analysis/heap_snapshot.o \
-	$(BUILD_DIR)/src/analysis/heap_snapshot_diff.o \
-	$(BUILD_DIR)/src/analysis/heap_snapshot_graph.o \
-	$(BUILD_DIR)/src/analysis/heap_snapshot_json.o \
-	$(BUILD_DIR)/src/analysis/heap_snapshot_load.o
 DECODER_OBJECTS := $(BUILD_DIR)/src/analysis/decoder.o \
 	$(BUILD_DIR)/src/analysis/decoder_codecs.o \
 	$(BUILD_DIR)/src/analysis/decoder_inspect.o \

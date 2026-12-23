@@ -31,7 +31,7 @@ the functions they name; a call's result is tied to the arguments it depends on
 by the callee's summary, so the path stays exact. Forward, it reaches stores,
 call arguments and the sinks inside the callee, import calls (where the value
 crosses into JavaScript), `br_table`, `br_if`, `if` and `select` selectors,
-globals and returns. **Show callers** lists every direct call site of the
+globals and returns. **Callers** lists every direct call site of the
 function, paged, with what else can reach it.
 
 Agents call `get_wasm_value_flow` and `get_wasm_call_sites`. Kinds, offsets,

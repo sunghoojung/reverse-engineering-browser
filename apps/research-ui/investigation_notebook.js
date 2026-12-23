@@ -276,7 +276,7 @@
     const dialog = element('dialog', 'investigation-notebook'); dialog.id = 'investigation-notebook'; dialog.setAttribute('aria-labelledby', 'notebook-title');
     const heading = element('h2', '', 'Investigation notebook'); heading.id = 'notebook-title';
     const close = action('close', 'Close'), header = element('header', 'notebook-header'); header.append(heading, close);
-    const scope = element('p', 'notebook-scope', 'Library-wide local notes, shared across this app’s sessions. Saves a non-executable JSON scratchpad in Analyst. Pins store identifiers and fingerprints, not captured content or permissions. Names and notes may contain private information; nothing is uploaded.');
+    const scope = element('p', 'notebook-scope', 'Notes for every session on this Mac, saved as a file in Analyst that is never run. A pin keeps the ID and fingerprint of its evidence, not the content. Names and notes may hold private information; nothing is uploaded.');
     const notice = element('p', 'notebook-notice'); notice.id = 'notebook-notice'; notice.setAttribute('role', 'status'); notice.setAttribute('aria-live', 'polite');
     const controls = element('div', 'notebook-controls');
     const select = element('select'); select.id = 'notebook-select';

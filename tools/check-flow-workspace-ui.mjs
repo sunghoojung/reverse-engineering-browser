@@ -229,6 +229,13 @@ assert.equal($('#flow-lineage-selected .flow-histogram').children.length, 3, 'an
 assert.deepEqual(eventReads, [0, 1, 2, 3, 4]);
 $('#flow-split').click();
 
+// A value never reaches its neighbour: a selector has up to ten digits.
+{
+  const marks = [...$('.flow-tl-row-outside').querySelectorAll('.flow-tl-sample')].map(node => ({x: Number.parseFloat(node.style.left), room: Number.parseFloat(node.querySelector('.flow-tl-value').style.maxWidth)}));
+  assert(marks.length >= 3, JSON.stringify(marks));
+  for (let i = 1; i < marks.length; i += 1) assert(marks[i - 1].room / 2 + marks[i].room / 2 < marks[i].x - marks[i - 1].x, 'labels have room of their own');
+}
+
 // The renderer picker says what each renderer has, never "0 calls".
 assert.deepEqual([...$('.flow-tl-process').querySelectorAll('option')].map(node => node.textContent),
   ['renderer 11 \u00b7 1 call, 4 samples, 2 requests', 'renderer 22 \u00b7 1 request', 'renderer 44 \u00b7 1 sample', 'renderer 33 \u00b7 no calls or samples \u00b7 gaps']);
@@ -243,7 +250,9 @@ assert.equal($('#flow-tabs [data-pane="timeline"] .flow-tab-meta').textContent, 
 $('.flow-tl-process').value = '44';
 $('.flow-tl-process').dispatchEvent(new window.Event('change', {bubbles: true}));
 await pick('[data-key="sample:44:18"]');
-assert.equal($('.flow-cfg-samples b + span').textContent, 'outside a tracked call \u00b7 callee func 12 \u00b7 seq 18');
+assert.equal($('.flow-cfg-samples b + span').textContent, 'outside a tracked call \u00b7 table 0 slot 6, callee func 12 \u00b7 seq 18');
+assert.equal($('[data-key="sample:44:18"] .flow-tl-value').textContent, '6', 'the mark names the table slot');
+assert.match($('.flow-tl-detail-text').textContent, /table 0 slot 6, callee func 12/);
 await pick('.flow-cfg-callee');
 assert.deepEqual(trail(), ['func 12']);
 assert.equal($('#flow-cfg-meta').textContent, 'func 12');

@@ -47,7 +47,7 @@ def brave_environment(brave: Path, home: Path) -> tuple[list[str], dict]:
     if app.is_dir():
         env["REB_ORIGIN_TRACE_APP"] = str(app)
     for variable, name in (("REB_BROKER_BINARY", "reb-event-broker"), ("REB_ARTIFACT_RECEIVER_BINARY",
-                           "reb-artifact-receiver"), ("REB_HEAP_SNAPSHOT_BINARY", "reb-heap-snapshot"),
+                           "reb-artifact-receiver"),
                            ("REB_DECODER_BINARY", "reb-decoder"), ("REB_RECORDER_BINARY", "reb-recorder"),
                            ("REB_RECORDING_VERIFY_BINARY", "reb-recording-verify")):
         env[variable] = str(ROOT / "build" / name)

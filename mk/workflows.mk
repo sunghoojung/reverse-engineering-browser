@@ -36,7 +36,6 @@ recorder: $(RECORDER_BINARY)
 
 recording-verify: $(RECORDING_VERIFY_BINARY)
 
-heap-snapshot: $(HEAP_SNAPSHOT_BINARY)
 
 decoder: $(DECODER_BINARY)
 
@@ -48,7 +47,7 @@ native-console: native-console-build
 native-console-check: native-console-build origin-trace-backend
 	python3 tools/check-native-console.py --binary $(NATIVE_CONSOLE_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 
-e2e: native-request-identity-check origin-trace-backend native-vm-fixture producer broker artifact-producer artifact-receiver recorder recording-verify heap-snapshot decoder native-console-check $(RECORDING_THROUGHPUT)
+e2e: native-request-identity-check origin-trace-backend native-vm-fixture producer broker artifact-producer artifact-receiver recorder recording-verify decoder native-console-check $(RECORDING_THROUGHPUT)
 	@mkdir -p $(BUILD_DIR)/sessions
 	$(RECORDING_THROUGHPUT)
 	python3 tools/check-native-request-identity.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
@@ -86,7 +85,7 @@ e2e: native-request-identity-check origin-trace-backend native-vm-fixture produc
 		--broker $(BROKER_BINARY) --receiver $(ARTIFACT_RECEIVER_BINARY) --producer $(PRODUCER_BINARY)
 	python3 tools/check-owned-vm-dispatch.py --binary $(NATIVE_VM_FIXTURE_BINARY) --broker $(BROKER_BINARY) --analyzer $(VM_ANALYZER)
 
-ui: e2e heap-snapshot decoder deob-worker-build
+ui: e2e decoder deob-worker-build
 	$(ORIGIN_TRACE_BACKEND) \
 		--demo-evidence \
 		--store $(BUILD_DIR)/sessions/demo.jsonl \
@@ -96,7 +95,7 @@ ui: e2e heap-snapshot decoder deob-worker-build
 origin-trace-backend:
 	cargo build --locked --manifest-path apps/origin-trace-backend/Cargo.toml
 
-app-build: heap-snapshot decoder broker artifact-receiver recorder recording-verify native-console-build $(NATIVE_VM_FIXTURE_BINARY)
+app-build: decoder broker artifact-receiver recorder recording-verify native-console-build $(NATIVE_VM_FIXTURE_BINARY)
 	./scripts/build-research-app.sh
 
 # Rendered acceptance of the packaged app: a hosted XCTest drives its real

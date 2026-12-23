@@ -208,7 +208,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
           Object.entries({
             REB_BROKER_BINARY: "OriginTraceEventBroker",
             REB_ARTIFACT_RECEIVER_BINARY: "OriginTraceArtifactReceiver",
-            REB_HEAP_SNAPSHOT_BINARY: "OriginTraceHeapSnapshot",
             REB_DECODER_BINARY: "OriginTraceDecoder",
             REB_ORIGIN_TRACE_BACKEND: "OriginTraceBackend",
             REB_VM_ANALYZER: "OriginTraceVMAnalyzer",

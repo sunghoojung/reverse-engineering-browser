@@ -387,7 +387,7 @@ uses name-dependent masked lexical JavaScript rules, decoded WASM opcode and
 section clues, and retained runtime relevance. AST/binding-linked VM candidates
 and guest semantics remain later work. The [analysis catalog](./analysis-catalog-v1.md)
 exposes the actual profile, rule IDs, reviewed sources, and limitations. REA is
-not part of Brave capture or the renderer hot path. MCP remains out of scope.
+not part of Brave capture or the renderer hot path.
 
 ## Processing pipeline
 

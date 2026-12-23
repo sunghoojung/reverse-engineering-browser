@@ -14,7 +14,7 @@
     content: 'Retains request paths, queries and bodies, every response body whole with media and fonts, request and response headers, cookies, and Canvas images.',
     metadata: 'Keeps request hosts and each request body’s length, type and SHA-256, without headers, cookies or Canvas images.',
   };
-  const ARTIFACT_NOTE = 'Artifacts keep raw source URLs locally; only an explicitly exported redacted copy is altered.';
+  const ARTIFACT_NOTE = 'Stored scripts and modules keep their full URLs on this Mac. Only a redacted copy you export changes them.';
   // A Content session keeps every body whole, so the only bound on what it
   // stores is the receiver's free-disk reserve
   // (services/artifact-receiver/README.md#disk-reserve). The panel names no
@@ -427,7 +427,7 @@
 
   function chooseContent(state) {
     const body = element('div', 'session-panel-body');
-    body.append(element('p', 'session-panel-lede', 'Choose the evidence boundary for this session. You can start another session later from the Origin Trace menu.'),
+    body.append(element('p', 'session-panel-lede', 'Choose what this session captures. You can start another session later from the Origin Trace menu.'),
       modeGroup(), ...(view.mode === 'content' ? [element('p', 'session-panel-text session-panel-note', DISK_NOTE)] : []),
       element('p', 'session-panel-text session-panel-note', ARTIFACT_NOTE), sitesSection(state.sites));
     body.append(profileGroup(state), advancedGroup());

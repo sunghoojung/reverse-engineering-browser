@@ -1,7 +1,8 @@
 # Artifact Receiver
 
 The artifact receiver is a cold-path native service for JavaScript files, WASM
-modules, source maps, and explicitly approved response bodies. It consumes the
+modules, source maps, and, in a session that captures them, request content and
+Canvas images. It consumes the
 framed contract in `include/reb/artifact.hpp` on its own input stream. It does
 not share the event broker's input, queue, limits, or storage.
 
@@ -73,8 +74,8 @@ the receiver 5 s). A browser that was killed after it wrote its artifacts can no
 longer read acknowledgments; the receiver stops acknowledging and still reads
 and stores the rest, then counts the connection as not clean in its stop record.
 
-Response bodies, request bodies, full request targets and Canvas data URLs are
-rejected by default.
+Response bodies, request bodies, full request targets, header blocks, cookie
+lists and Canvas data URLs are rejected by default.
 Add `--allow-sensitive` only under the sensitive-capture rules in
 [`SAFETY.md`](../../SAFETY.md), for a session whose visible authorization scope
 permits that bounded content. The live launcher adds it whenever Canvas images
@@ -100,7 +101,7 @@ that would leave less than the reserve free, 4 GiB unless `--disk-reserve-bytes`
 names another. The refusal is its own acknowledgment status, `disk_reserve`
 (7), so the browser records it as `not_captured_disk_reserve` or as an
 `artifact_capture_failed` record with that reason, never as a generic transfer
-failure ([native network v3](../../protocol/native-network-v3.md#bounds-2)).
+failure ([native network v3](../../protocol/native-network-v3.md#bounds-1)).
 The free space counted is what `fstatvfs` reports available to this user, so
 it excludes space only root may use and purgeable space macOS has not freed.
 Each admission reads it again rather than caching it: a reading costs about

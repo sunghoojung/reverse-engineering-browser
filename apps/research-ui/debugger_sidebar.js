@@ -368,13 +368,13 @@ function createDebuggerSidebar({root, toggle, screen, hooks}) {
   }
 
   function renderStatus() {
-    const kind = windowMode(), stored = kind === 'stored';
+    const kind = windowMode(), stored = kind === 'stored', capturing = kind === 'live' && hooks.capturing();
     const time = view.updatedAt ? view.updatedAt.toLocaleTimeString() : null;
     const every = `every ${Math.round(interval / 1000)} seconds`;
     const text = {
       loading: stored ? 'Reading stored evidence…' : 'Reading…',
       unavailable: 'No backend serves this window',
-      ready: stored ? 'Stored evidence' : 'Live',
+      ready: stored ? 'Stored evidence' : capturing ? 'Live' : 'Not capturing',
       disconnected: stored ? `Not answered: ${view.error}` : time ? `Disconnected: ${view.error}` : `Cannot read: ${view.error}`,
       malformed: `Malformed answer: ${view.error}`
     }[view.status];
@@ -392,6 +392,7 @@ function createDebuggerSidebar({root, toggle, screen, hooks}) {
     again.hidden = !stored || view.status === 'loading';
     status.dataset.kind = view.status;
     status.dataset.mode = kind;
+    status.dataset.capturing = String(capturing);
     root.dataset.state = view.status;
     // The head says what this debugger can do in this session: observe only,
     // or pause too once the session turned the experiment on.

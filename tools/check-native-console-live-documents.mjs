@@ -339,6 +339,23 @@ async function checkNativeConsoleSessionLifecycle(root) {
   await awaitButton().click(); await settle();
   assert.match(container.textContent, /earlier document selection/, 'Await answers instead of silently doing nothing');
   console.log('PASS native console never drops a queued Stop, watches for a session ended elsewhere, keeps a declared mode, and releases an abandoned Await');
+  await checkNativeConsoleUnavailable(root);
+}
+
+// A Console that cannot run says once what is missing, where the page is empty.
+async function checkNativeConsoleUnavailable(root) {
+  const message = 'The Console needs Brave Browser Development, and this window has none.';
+  let answer = {contract_version: 2, state: 'idle', session_id: null, available: false, message};
+  const {get, api} = await mount(root, async path => path === '/api/native-console' ? {ok: true, status: 200, json: async () => answer} : {ok: false, status: 503, json: async () => ({})});
+  await api.initialize();
+  assert.equal(get('empty-title').textContent, 'Native Console unavailable');
+  assert.equal(get('empty-text').textContent, message);
+  assert.equal(get('notice').hidden, true, 'the notice does not repeat the reason');
+  assert.equal(get('composer-status').textContent, 'Not available in this window');
+  answer = {...answer, available: true, message: 'Native console uses a separate disposable browser profile'};
+  await get('check').click();
+  assert.equal(get('empty-title').textContent, 'Connect a disposable browser');
+  console.log('PASS native console says once which part is missing');
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

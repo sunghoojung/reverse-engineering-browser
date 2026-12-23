@@ -12,7 +12,7 @@ const FLOW_TIMELINE_CATEGORY = 'vm';
  * configuration, 16 br_table and 16 call_indirect samples), so a few pages
  * cover a session; the caps keep a long store from filling the page. */
 const FLOW_TIMELINE_LIMITS = Object.freeze({pageSize: 1000, pagesPerRead: 4, maxRecords: 8000, maxPageBytes: 8 * 1024 * 1024,
-  maxTracks: 64, maxSamples: 512, maxRequests: 128, maxGapMarks: 64, maxGapReasons: 6, unit: 22, gapCap: 6, labelEvery: 96});
+  maxTracks: 64, maxSamples: 512, maxRequests: 128, maxGapMarks: 64, maxGapReasons: 6, unit: 24, gapCap: 6, labelEvery: 96});
 // A complete read continues quietly when Flow redraws this long after it.
 const FLOW_TIMELINE_STALE_MS = 15000;
 // The decoded settle names its value kind (protocol/native-js-invocation-v1.md).
@@ -162,7 +162,7 @@ function flowReadSample(event, record, owner, counts) {
   const sample = {...record, kind: event.type === 'wasm_dispatch_observation' ? 'br_table' : 'call_indirect',
     artifact_id: String(event.artifact_id ?? '0'), function_index: row.function_index, offset: row.module_byte_offset,
     selector: integer(row.selector), tableCount: integer(row.table_count), sampleIndex: integer(row.sample_index), state: integer(row.js_invocation_state) ?? 0,
-    invocation: inside ? String(row.js_invocation_id) : null, callee: integer(row.callee_function_index), resolution: typeof row.resolution === 'string' ? row.resolution : null};
+    invocation: inside ? String(row.js_invocation_id) : null, table: integer(row.table_index), slot: integer(row.slot), callee: integer(row.callee_function_index), resolution: typeof row.resolution === 'string' ? row.resolution : null};
   counts.samples += 1;
   if (inside) flowTrackOf(owner, sample.invocation).samples.push(sample);
   else { owner.outside.push(sample); counts.outside += 1; }
@@ -361,11 +361,13 @@ function flowSampleCount(sample, site) {
   const base = `sample ${sample.ordinal} of ${site?.samples.length ?? '?'} read`;
   return site?.shortfall ? `${base}, ${site.refused ? 'more refused here' : 'not every execution'}` : base;
 }
+/** The table entry a call_indirect used: its target is whatever is there. */
+const flowSampleSlot = sample => `table ${sample.table ?? 'unknown'} slot ${sample.slot ?? 'unknown'}`;
 /** A sample's value: the br_table selector, marked when it takes the
- * default arm, or the call_indirect callee. */
+ * default arm, or the call_indirect table slot and callee. */
 function flowSampleValue(sample) {
   if (sample.kind === 'br_table') return `selector ${sample.selector ?? 'unknown'}${sample.tableCount !== null && sample.selector !== null && sample.selector >= sample.tableCount ? ' (default)' : ''}`;
-  return `callee ${sample.resolution === 'resolved' && sample.callee !== null ? `func ${sample.callee}` : sample.resolution ?? 'unknown'}`;
+  return `${flowSampleSlot(sample)}, callee ${sample.resolution === 'resolved' && sample.callee !== null ? `func ${sample.callee}` : sample.resolution ?? 'unknown'}`;
 }
 /** What the CFG and Lineage say beside a picked sample's count: its call,
  * its value and its sequence. */
@@ -496,8 +498,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
         // does not move ends the read.
         const query = body.query, from = after;
         if (typeof query.next_after === 'string') after = query.next_after;
-        if (!query.limited && !query.budget_exhausted) { done = true; break; }
-        if (after === from) { done = true; break; }
+        if (after === from || !query.limited && !query.budget_exhausted) { done = true; break; }
       }
       const unchanged = collected.length === events.length && partial === !done && scanned.sequence === scan.sequence && scanned.drops === scan.drops
         && scanned.sequenceSaturated === scan.sequenceSaturated && scanned.dropsSaturated === scan.dropsSaturated;
@@ -566,9 +567,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     const notes = [];
     if (view && Number.isSafeInteger(asked?.process) && !processView(asked.process)) notes.push(`The records read hold no call or sample of renderer ${asked.process}, which made the chosen request; renderer ${view.process} is shown.`);
     if (partial) notes.push(`Read the first ${countText(events.length, 'record')}; later records were not read.`);
-    if (view?.hidden.tracks) notes.push(`${countText(view.hidden.tracks, 'more call')} not drawn.`);
-    if (view?.hidden.samples) notes.push(`${countText(view.hidden.samples, 'more sample')} not drawn.`);
-    if (view?.hidden.requests) notes.push(`${countText(view.hidden.requests, 'more request')} not drawn.`);
+    for (const [kind, noun] of [['tracks', 'call'], ['samples', 'sample'], ['requests', 'request']]) if (view?.hidden[kind]) notes.push(`${countText(view.hidden[kind], `more ${noun}`)} not drawn.`);
     if (counts?.undecoded) notes.push(`${countText(counts.undecoded, 'invocation record')} not decoded by this backend, so calls are grouped from Wasm samples only and have no start or settle.`);
     if (counts?.invalid) notes.push(`${countText(counts.invalid, 'malformed record')} skipped.`);
     if (counts?.conflicts) notes.push(`${countText(counts.conflicts, 'repeated start or settle record')} kept apart.`);
@@ -616,6 +615,12 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     if (top !== null) element.style.top = `${top}px`;
     if (width !== null) element.style.width = `${width}px`;
     return element;
+  }
+  /** Draws a mark that is no stop: a line, a dot or a span with a title. */
+  function mark(line, className, title, left, top, width = null) {
+    const element = place(flowElement('span', className), left, top, width);
+    element.title = title;
+    line.append(element);
   }
   /** A drawn item: one stop of the timeline's keyboard model. */
   function item(element, key, seq) {
@@ -713,33 +718,19 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     outcome.title = flowTrackOutcome(track);
     label.append(name, outcome);
     const from = track.start?.seq ?? track.first, to = track.settle?.seq ?? track.last;
-    const open = place(flowElement('span', `flow-tl-open${track.start ? '' : ' flow-tl-open-uncut'}${track.settle ? '' : ' flow-tl-open-unsettled'}`), X(from), mid - 1, Math.max(2, X(to) - X(from)));
-    open.title = track.start && track.settle ? 'Open from its start record to its settle record' : flowTrackOutcome(track);
-    line.append(open);
+    mark(line, `flow-tl-open${track.start ? '' : ' flow-tl-open-uncut'}${track.settle ? '' : ' flow-tl-open-unsettled'}`,
+      track.start && track.settle ? 'Open from its start record to its settle record' : flowTrackOutcome(track), X(from), mid - 1, Math.max(2, X(to) - X(from)));
     if (track.start && track.settle && FLOW_SYNC_VIA.has(track.settle.via)) {
-      const run = place(flowElement('span', 'flow-tl-run'), X(track.start.seq), mid - 5, Math.max(4, X(track.settle.seq) - X(track.start.seq)));
       // Records between start and settle are made while the call ran (the
       // samples and requests on this track among them), so the span is not
       // "nothing else happened".
-      run.title = 'Settled synchronously: it returned or threw without a promise, so it ran without yielding from its start record to its settle record. Samples and requests on this track were recorded inside it; other records in that range can come from other threads.';
-      line.append(run);
+      mark(line, 'flow-tl-run', 'Settled synchronously: it returned or threw without a promise, so it ran without yielding from its start record to its settle record. Samples and requests on this track were recorded inside it; other records in that range can come from other threads.',
+        X(track.start.seq), mid - 5, Math.max(4, X(track.settle.seq) - X(track.start.seq)));
     }
-    if (track.start) {
-      const mark = place(flowElement('span', 'flow-tl-start'), X(track.start.seq), mid - 12);
-      mark.title = `start · sequence ${track.start.seq.toLocaleString('en-US')}${track.start.argumentCount !== null ? ` · ${countText(track.start.argumentCount, 'argument')}` : ''}`;
-      line.append(mark);
-    }
-    if (track.settle) {
-      const mark = place(flowElement('span', `flow-tl-settle${track.settle.fulfilled ? '' : ' flow-tl-rejected'}`), X(track.settle.seq), mid - 12);
-      mark.title = `${flowTrackOutcome(track)} · sequence ${track.settle.seq.toLocaleString('en-US')}`;
-      line.append(mark);
-    }
-    for (const request of track.requests) {
-      const mark = place(flowElement('span', 'flow-tl-request-mark'), X(request.seq), mid + 6);
-      mark.title = `request #${request.request} started inside this call`;
-      line.append(mark);
-    }
-    for (const sample of track.drawnSamples) line.append(sampleButton(sample, X, mid));
+    if (track.start) mark(line, 'flow-tl-start', `start · sequence ${track.start.seq.toLocaleString('en-US')}${track.start.argumentCount !== null ? ` · ${countText(track.start.argumentCount, 'argument')}` : ''}`, X(track.start.seq), mid - 12);
+    if (track.settle) mark(line, `flow-tl-settle${track.settle.fulfilled ? '' : ' flow-tl-rejected'}`, `${flowTrackOutcome(track)} · sequence ${track.settle.seq.toLocaleString('en-US')}`, X(track.settle.seq), mid - 12);
+    for (const request of track.requests) mark(line, 'flow-tl-request-mark', `request #${request.request} started inside this call`, X(request.seq), mid + 6);
+    drawSamples(line, track.drawnSamples, X, mid);
     const hidden = track.samples.length - track.drawnSamples.length;
     if (hidden) line.append(place(flowElement('span', 'flow-tl-more', `+${hidden} not drawn`), X(track.last) + 12, mid - 8));
   }
@@ -748,15 +739,11 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     const meta = flowElement('span', 'flow-tl-meta', view.hidden.gaps ? `${counted}, ${view.drawnGaps.length} drawn` : counted);
     meta.title = `${counted} of refused or lost evidence${view.hidden.gaps ? `, ${flowNumber(view.hidden.gaps)} not drawn` : ''}`;
     label.append(flowElement('span', 'flow-tl-lane-name', 'Gaps'), meta);
-    for (const gap of view.drawnGaps) {
-      const mark = place(flowElement('span', 'flow-tl-gap'), X(gap.seq), mid - 9);
-      mark.title = `${flowGapMarkText(gap)} · sequence ${gap.seq.toLocaleString('en-US')}`;
-      line.append(mark);
-    }
+    for (const gap of view.drawnGaps) mark(line, 'flow-tl-gap', `${flowGapMarkText(gap)} · sequence ${gap.seq.toLocaleString('en-US')}`, X(gap.seq), mid - 9);
   }
   function drawOutside(line, label, X, mid) {
     label.append(flowElement('span', 'flow-tl-lane-name', 'Not in a tracked call'), flowElement('span', 'flow-tl-meta', 'no call, or call unknown'));
-    for (const sample of view.drawnOutside) line.append(sampleButton(sample, X, mid));
+    drawSamples(line, view.drawnOutside, X, mid);
   }
   /** The Requests lane: a chip per request started inside a call, dashed
    * when the call it was started in is unknown. */
@@ -773,11 +760,18 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
       line.append(chip);
     }
   }
-  function sampleButton(sample, X, mid) {
+  /** A lane's samples, in record order. Each value gets the room up to the
+   * nearest neighbour and is cut there: selectors run to ten digits. */
+  function drawSamples(line, samples, X, mid) {
+    const at = samples.map(sample => X(sample.seq));
+    samples.forEach((sample, i) => line.append(sampleButton(sample, at[i], mid, Math.min(at[i] - (at[i - 1] ?? -Infinity), (at[i + 1] ?? Infinity) - at[i]) - 2)));
+  }
+  function sampleButton(sample, x, mid, room) {
     const site = view.sites.get(sample.site);
     const button = item(flowButton(`flow-tl-sample flow-tl-${sample.kind}`), `sample:${sample.key}`, sample.seq);
-    place(button, X(sample.seq) - 9, mid - 21);
-    button.append(flowElement('span', 'flow-tl-tick-mark'), flowElement('span', 'flow-tl-value', sample.kind === 'br_table' ? String(sample.selector ?? '?') : 'ci'));
+    const value = flowElement('span', 'flow-tl-value', String((sample.kind === 'br_table' ? sample.selector : sample.slot) ?? '?'));
+    if (Number.isFinite(room)) value.style.maxWidth = `${room}px`;
+    place(button, x - 9, mid - 21).append(flowElement('span', 'flow-tl-tick-mark'), value);
     button.setAttribute('aria-label', flowSampleLabel(sample, site));
     button.title = flowSampleLabel(sample, site);
     button.addEventListener('click', () => choose({type: 'sample', key: `sample:${sample.key}`}));

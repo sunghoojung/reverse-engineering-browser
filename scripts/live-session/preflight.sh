@@ -71,9 +71,6 @@ fi
 if [[ "${recording_mode}" != off && ! -x "${recording_verify_binary}" ]]; then
   fail_live_session 1 "Recording verifier is missing. Run: make recording-verify"
 fi
-if [[ ! -x "${heap_snapshot_binary}" ]]; then
-  fail_live_session 1 "Heap snapshot helper is missing. Run: make heap-snapshot"
-fi
 if [[ ! -x "${decoder_binary}" ]]; then
   fail_live_session 1 "Decoder is missing. Run: make decoder"
 fi

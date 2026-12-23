@@ -45,15 +45,20 @@ function libraryOf(emptyLibrary, files = []) {
   return library;
 }
 // The local route's replace semantics: one whole-library generation, refused
-// with HTTP 409 when the expected generation is stale.
+// with HTTP 409 when the expected generation is stale. Every answer carries the
+// library's ETag, and a read that names it answers 304 without a body.
 function storeServer(initial) {
-  const server = {library: initial, calls: [], mode: 'ready', hold: null};
+  const server = {library: initial, calls: [], mode: 'ready', hold: null, reads: 0, tag: () => `"library-${server.library.generation}"`};
   server.fetcher = async (url, options = {}) => {
     // A backend from before the Wasm annotation store.
     if (url.startsWith('/api/wasm/')) return Response.json({error: 'Not found'}, {status: 404});
     server.calls.push({url, method: options.method ?? 'GET'});
     if (server.hold) await server.hold;
-    if (options.method !== 'POST') return Response.json(server.library);
+    const answer = () => Response.json(server.library, {headers: {ETag: server.tag()}});
+    if (options.method !== 'POST') {
+      if (options.headers?.['If-None-Match'] === server.tag()) return new Response(null, {status: 304});
+      server.reads++; return answer();
+    }
     const request = JSON.parse(options.body);
     assert.equal(request.action, 'replace_local_analyst_workspace');
     if (request.expected_generation !== server.library.generation || server.mode === 'conflict') return Response.json({error: 'stale'}, {status: 409});
@@ -61,8 +66,8 @@ function storeServer(initial) {
     server.library = {...copy(before), generation: before.generation + 1, updated_at_ms: before.updated_at_ms + 1, folders: copy(request.folders),
       files: request.files.map(file => ({...file, content_bytes: Buffer.byteLength(file.content),
         created_at_ms: before.files.find(old => old.id === file.id)?.created_at_ms ?? before.updated_at_ms + 1, updated_at_ms: before.updated_at_ms + 1}))};
-    if (server.mode === 'lost-receipt') return new Response('{"truncated":', {status: 200});
-    return Response.json(server.library);
+    if (server.mode === 'lost-receipt') return new Response('{"truncated":', {status: 200, headers: {ETag: server.tag()}});
+    return answer();
   };
   return server;
 }
@@ -273,6 +278,20 @@ export async function checkNamesStore(root) {
   newer.files = newer.files.map(file => file.name === api.FILE_NAME ? {...file, content: JSON.stringify(doc), content_bytes: Buffer.byteLength(JSON.stringify(doc))} : file);
   assert(observed.observe(newer)); assert.equal(observed.nameOf(identity), 'from analyst');
   assert.equal(observed.observe(copy(server.library)), false);
+
+  // The poll after a save, or after a library Analyst handed over with its
+  // tag, finds nothing new and reads no library.
+  const quiet = api.createStore({fetcher: server.fetcher, validateLibrary});
+  assert(await quiet.load()); assert((await quiet.rename(identity, 'saved once', quiet.nameOf(identity) ?? '')).ok);
+  let reads = server.reads;
+  assert.equal(await quiet.poll(), false); assert.equal(server.reads, reads, 'a poll after a save reads nothing');
+  server.library = {...copy(server.library), generation: server.library.generation + 1};
+  assert(quiet.observe(copy(server.library), server.tag()));
+  assert.equal(await quiet.poll(), false); assert.equal(server.reads, reads, 'a poll after an Analyst save reads nothing');
+  // A receipt that could not be read vouches for nothing: the poll reads.
+  server.mode = 'lost-receipt'; assert.equal((await quiet.rename(identity, 'unconfirmed', 'saved once')).ok, false); server.mode = 'ready';
+  reads = server.reads;
+  assert.equal(await quiet.poll(), true); assert.equal(server.reads, reads + 1); assert.equal(quiet.nameOf(identity), 'unconfirmed');
 
   // A stalled read releases the store at its deadline.
   let release; server.hold = new Promise(resolve => {release = resolve;});
@@ -613,7 +632,7 @@ export async function checkNamesWiring(root) {
   for (const id of ['request-rename', 'request-name-host', 'selected-name', 'source-rename', 'source-name-host']) assert(html.includes(`id="${id}"`), id);
   const app = await readResearchUiApp(root), module = await read('apps/research-ui/evidence_names.js'), traffic = await read('apps/research-ui/traffic_view_rows.js');
   assert(!/innerHTML|insertAdjacentHTML|outerHTML\s*=/.test(module), 'The names module never parses HTML');
-  assert.match(app, /RebEvidenceNames\?\.observeLibrary\(body\)/, 'Analyst admits refresh names');
+  assert.match(app, /RebEvidenceNames\?\.observeLibrary\(body, response\.headers\.get\('ETag'\)\)/, 'Analyst admits refresh names');
   assert.match(traffic, /trafficNode\('span', 'researcher-name', researcherName\)/, 'Traffic rows insert names as text');
   console.log('PASS names wiring: packaged and served asset lists, script order, surface controls, Analyst observation, text-only insertion');
 }

@@ -335,10 +335,13 @@ What remains:
   (`an_agent_waits_on_observation_records_and_reads_their_positions` in
   `apps/origin-trace-backend/tests/mcp_stdio/debugger_observations.rs`); a
   Brave build from these inputs has to produce the records.
-- A `pause` aimed at a busy same-process iframe stops the next JavaScript the
-  renderer runs, which is usually another document's, so it rarely lands in
-  the selected one. The stop is ended at once. The v0.6.1 Brave labels it
-  reason 4 (pause), shown live on 2026-12-22, where v0.6.0 said reason 5 (the
-  page's own `debugger;`). Landing in the selected document is still missing.
+- What real pages did to the pausing debugger, found live on 2026-12-22 and
+  changed since: a page that left while it was stopped crashed its renderer, a
+  stop V8 described with a lone surrogate held the page and said nothing, a large
+  typed array hung the browser, variables without a value read as `undefined`,
+  and a `pause` was used up by another document of the same process. The browser
+  that carries the changes has not run live; `make live-acceptance-check` with
+  `LIVE_ACCEPTANCE_SESSION=pausing` and the `pausing` rows of
+  [paired release](../development/paired-release.md) are its checks.
 - Phase 3 in the packaged app: a rendered test of the paused sections against
   a peer, and its screenshots.

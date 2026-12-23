@@ -184,7 +184,7 @@ struct ThreadPool {
 struct TimeDelta {
   std::int64_t ns = 0;
 };
-inline TimeDelta Nanoseconds(std::int64_t value) {
+constexpr TimeDelta Nanoseconds(std::int64_t value) {
   return {value};
 }
 // Records posted work so tests can run the pre-expiry flush deterministically.
@@ -205,10 +205,14 @@ struct SequencedTaskRunner {
     posted.push_back(std::move(task));
     return true;
   }
-  static std::size_t RunPosted() {
+  template <class T>
+  void DeleteSoon(const Location& from, T* object) {
+    PostTask(from, [object] { delete object; });
+  }
+  static std::size_t RunPosted(const std::size_t most = SIZE_MAX) {
     auto& queue = GetCurrentDefault()->posted;
     std::size_t count = 0;
-    while (!queue.empty()) {
+    while (!queue.empty() && count < most) {
       OnceClosure task = std::move(queue.front());
       queue.erase(queue.begin());
       std::move(task).Run();
@@ -236,6 +240,13 @@ OnceClosure BindPostTask(const std::shared_ptr<SequencedTaskRunner>& runner, Tas
 }
 }  // namespace base
 #define FROM_HERE ::base::Location()
+namespace base {
+struct UnguessableToken {
+  std::uint64_t high = 0, low = 0;
+  std::uint64_t GetHighForSerialization() const { return high; }
+  std::uint64_t GetLowForSerialization() const { return low; }
+};
+}  // namespace base
 
 namespace content {
 class BrowserContext {
@@ -243,10 +254,12 @@ class BrowserContext {
   BrowserContext(base::FilePath path, bool otr) : path_(std::move(path)), otr_(otr) {}
   base::FilePath GetPath() const { return path_; }
   bool IsOffTheRecord() const { return otr_; }
+  const base::UnguessableToken& UniqueToken() const { return token_; }
 
  private:
   base::FilePath path_;
   bool otr_;
+  base::UnguessableToken token_{5, 6};
 };
 }  // namespace content
 // Splits an absolute spec into the components the sinks read. The pinned GURL
@@ -298,10 +311,12 @@ class HttpResponseHeaders {
  public:
   HttpResponseHeaders() = default;
   // net::HttpResponseHeaders::raw_headers(): the status line, then a line for
-  // each header, each ending in a zero byte, and one more at the end.
+  // each header, each ending in a zero byte, and one more at the end. A status
+  // line alone, for example "HTTP/1.1 101", has no headers.
   explicit HttpResponseHeaders(const std::string& raw) {
     std::from_chars(raw.data() + 9, raw.data() + 12, code);
-    for (std::size_t at = raw.find('\0') + 1; at < raw.size() && raw[at] != '\0';) {
+    for (std::size_t at = std::min(raw.find('\0'), raw.size() - 1) + 1;
+         at < raw.size() && raw[at] != '\0';) {
       const std::string line(raw.c_str() + at);
       const std::size_t colon = line.find(": ");
       lines.emplace_back(line.substr(0, colon), line.substr(colon + 2));
@@ -310,6 +325,10 @@ class HttpResponseHeaders {
       }
       at += line.size() + 1;
     }
+  }
+  void AddHeader(std::string_view name, std::string_view value) { lines.emplace_back(name, value); }
+  static bool IsCookieResponseHeader(std::string_view name) {
+    return name == "Set-Cookie" || name == "set-cookie";
   }
   int code = 200;
   std::optional<std::string> content_encoding;
@@ -375,9 +394,16 @@ class URLResponseHead {
 }  // namespace mojom
 }  // namespace network
 namespace mojo {
+// Most tests hand a number around. The WebSocket relay reads the pipe behind it
+// (websocket_mojo_stubs.h).
+class DataPipeConsumerHandle;
 struct ScopedDataPipeConsumerHandle {
   int id = 0;
+  std::shared_ptr<DataPipeConsumerHandle> handle{};
   bool is_valid() const { return id != 0; }
+  explicit operator bool() const { return is_valid(); }
+  DataPipeConsumerHandle* operator->() const { return handle.get(); }
+  DataPipeConsumerHandle* get() const { return handle.get(); }
 };
 // Reads a pipe to its end; a test ends it.
 class DataPipeDrainer {
@@ -876,11 +902,6 @@ auto BindOnce(R (T::*method)(Params...), WeakPtr<T> target, Bound... bound) {
     }
   };
 }
-struct UnguessableToken {
-  std::uint64_t high = 0, low = 0;
-  std::uint64_t GetHighForSerialization() const { return high; }
-  std::uint64_t GetLowForSerialization() const { return low; }
-};
 }  // namespace base
 namespace mojo {
 template <class T>
@@ -1113,6 +1134,10 @@ class RenderFrameHost {
     document_token_ = {document};
     return document_token_;
   }
+  struct GlobalFrameToken {
+    TestToken frame_token;
+  };
+  GlobalFrameToken GetGlobalFrameToken() const { return {{frame}}; }
   WeakDocumentPtr GetWeakDocumentPtr() { return WeakDocumentPtr(this, alive_); }
   FrameTreeNodeId GetFrameTreeNodeId() const { return {tree_node}; }
   bool active = true;

@@ -9,7 +9,7 @@ import threading
 import time
 
 from native_console_check.harness import bridge, exchange, kill_browser_group, receive, send
-from native_console_check.wire import (LARGE, MAGIC, RECORD_LIMIT, REQUEST, RETAINED_BYTES, STOPPED, TARGET, VERSION,
+from native_console_check.wire import (LARGE, MAGIC, RECORD_LIMIT, REQUEST, RETAINED_BYTES, STOP_ANSWERED, STOPPED, TARGET, VERSION,
                                    read_targets)
 
 
@@ -267,7 +267,7 @@ def check(binary, browser):
         with bridge(binary, extra=["--reb-test-many-targets"]) as process:
             # A listing of any length, with metadata of any length, crosses whole.
             header, payload = exchange(process, 1)
-            assert header[2] == 0 and header[5] == 0 and header[6] == 300, header
+            assert header[2] == 0 and header[5] == STOP_ANSWERED and header[6] == 300, header
             listed = read_targets(payload, header[6])
             assert listed[0]["top"] and not any(entry["top"] for entry in listed[1:])
             assert len(listed[-1]["url"]) == len("http://127.0.0.1:29999/") + (1 << 20)

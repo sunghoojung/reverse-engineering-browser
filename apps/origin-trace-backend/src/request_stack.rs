@@ -686,7 +686,7 @@ fn observation_site(kind: &str, payload: &[u8]) -> Option<[u8; FRAME]> {
     site.iter().any(|b| *b != 0).then_some(site)
 }
 
-/// One debugger observation record (types 40 to 45) of a renderer: its stack
+/// One debugger record (types 40 to 45 and 66 to 69) of a renderer: its stack
 /// resolved like a request's and its own frame resolved alone.
 pub fn observation_document(
     store: &Path,
@@ -697,14 +697,12 @@ pub fn observation_document(
     process_id: u64,
     sequence: u64,
 ) -> Result<Value> {
-    let (event, coverage, index_behind) = located_record(
-        store,
-        events,
-        session_id,
-        process_id,
-        sequence,
-        &crate::debugger_observation::TYPES,
-    )?;
+    let types: Vec<&str> = crate::debugger_observation::TYPES
+        .into_iter()
+        .chain(crate::debugger_observation::PAUSE_TYPES)
+        .collect();
+    let (event, coverage, index_behind) =
+        located_record(store, events, session_id, process_id, sequence, &types)?;
     let Some(event) = event else {
         return Ok(json!({
             "status": absent_status(coverage),

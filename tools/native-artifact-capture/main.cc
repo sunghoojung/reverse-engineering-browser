@@ -14,6 +14,7 @@
 #include <iterator>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <ranges>
 #include <set>
 #include <span>
@@ -30,6 +31,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_pump.h"
+#include "brave/components/reverse_engineering_browser/browser/native_websocket_relay.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
@@ -39,6 +41,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_sequence_counter.h"
 #include "brave/components/reverse_engineering_browser/common/native_session_expiry.h"
 #include "brave/components/reverse_engineering_browser/common/native_stream_ledger.h"
+#include "brave/components/reverse_engineering_browser/common/native_websocket_hook.h"
 #include "chromium_stubs.h"
 #include "crypto/hash.h"
 #include "reb/artifact.hpp"
@@ -50,6 +53,7 @@
 #include "reb/wasm_dispatch.hpp"
 #include "reb/wasm_guest.hpp"
 #include "reb/websocket.hpp"
+#include "websocket_mojo_stubs.h"
 
 static_assert(sizeof(reb::NativeArtifactStreamFrame) == sizeof(reb::ArtifactStreamFrame) &&
               reb::kNativeArtifactStreamMagic == reb::kArtifactStreamMagic &&
@@ -57,6 +61,18 @@ static_assert(sizeof(reb::NativeArtifactStreamFrame) == sizeof(reb::ArtifactStre
               reb::kNativeArtifactStreamChunkBytes == reb::kMaxArtifactStreamChunkBytes &&
               offsetof(reb::NativeArtifactStreamFrame, expected_sha256) ==
                   offsetof(reb::ArtifactStreamFrame, expected_sha256));
+
+// The factory of the page the relay test opens its connections in
+// (browser/native_factory_scope.cc, which needs the browser's tab registry).
+reb::NativeFactoryScope reb::NativeFactoryScopeOf(content::BrowserContext*,
+                                                  content::RenderFrameHost*,
+                                                  int,
+                                                  int,
+                                                  const url::Origin&) {
+  NativeFactoryScope scope;
+  scope.tab_id = 1;
+  return scope;
+}
 
 namespace {
 using reb::NativeArtifactBodyTee;
@@ -500,6 +516,9 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 #include "service_worker_answers_test.h"
 #include "websocket_fixture.h"
 #include "websocket_pump_test.h"
+#include "websocket_relay_test.h"
+
+#include "websocket_relay_random_test.h"
 }  // namespace
 
 void NativeWasmExecutionOutcomes(reb::ArtifactReceiver& receiver) {
@@ -678,6 +697,8 @@ int main(int argc, char** argv) {
     ResponseBodyLimits(receiver, output);
     WebSockets(output);
     WebSocketPump();
+    WebSocketRelay();
+    WebSocketRelayRandom();
     event_wire.flush();
     artifact_wire.flush();
     ack_wire.flush();

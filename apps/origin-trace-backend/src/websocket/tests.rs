@@ -1,14 +1,21 @@
 //! Every read against what the page and the server of the recorded fixture did
 //! (tools/fixtures/native-websocket), and against logs made here for what a
 //! fixture cannot hold.
+mod damage;
+mod made;
+
 use super::{
-    log,
+    document, log,
     read::{Item, Log, Message},
     records::DIRECTIONS,
     scan::{Filter, Scans},
     store,
 };
 use crate::request_index::{RequestIndex, Socket, SocketQuery};
+use made::{
+    Made::{self, Sizes, Text},
+    Writer, made, written,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -661,117 +668,6 @@ fn a_search_goes_on_past_a_segment_that_is_not_there_yet() {
     }
 }
 
-/// A segment as the browser writes it, for logs a fixture cannot hold.
-struct Writer {
-    bytes: Vec<u8>,
-    time_ns: u64,
-}
-impl Writer {
-    fn new(index: u32, first: [u64; 2]) -> Self {
-        let mut bytes = b"REBWSLOG".to_vec();
-        bytes.extend([1, 0, 32, 0]);
-        bytes.extend(index.to_le_bytes());
-        bytes.extend(first[0].to_le_bytes());
-        bytes.extend(first[1].to_le_bytes());
-        Self { bytes, time_ns: 7 }
-    }
-    fn entry(&mut self, kind: u8, direction: u8, flags: u8, number: u64, held: &[u8]) {
-        self.bytes.extend([kind, direction, 1, flags, 0, 0, 0, 0]);
-        self.bytes.extend(number.to_le_bytes());
-        self.bytes.extend(self.time_ns.to_le_bytes());
-        self.bytes.extend((held.len() as u64).to_le_bytes());
-        self.bytes.extend(held);
-    }
-}
-
-#[test]
-fn a_damaged_or_newer_segment_is_read_as_far_as_it_says() {
-    let mut segment = Writer::new(3, [1, 2]);
-    segment.entry(log::MESSAGE, 1, 7, 1, b"abc");
-    segment.entry(99, 0, 1, 0, b"a kind of a later version");
-    segment.entry(log::MESSAGE, 2, 7, 2, b"defgh");
-    assert_eq!(log::header(&segment.bytes), Some((3, [1, 2])));
-    let read = |bytes: &[u8]| {
-        let mut entries = log::Entries::new(bytes);
-        let held: Vec<(u8, usize)> = entries.by_ref().map(|e| (e.kind, e.held)).collect();
-        (held, entries.whole())
-    };
-    let all = vec![(1, 3), (99, 25), (1, 5)];
-    assert_eq!(read(&segment.bytes), (all.clone(), true));
-    // Cut inside the bytes of the last entry, then inside its head.
-    let end = segment.bytes.len();
-    let mut short = all.clone();
-    short[2].1 = 2;
-    assert_eq!(read(&segment.bytes[..end - 3]), (short, false));
-    assert_eq!(read(&segment.bytes[..end - 20]), (all[..2].to_vec(), false));
-    // A length no segment can have ends the walk where it stands.
-    segment.bytes[end - 5 - 8..end - 5].copy_from_slice(&u64::MAX.to_le_bytes());
-    assert_eq!(read(&segment.bytes).0.last(), Some(&(1, 5)));
-    assert_eq!(log::header(b"REBWSLOG"), None);
-}
-
-enum Made<'a> {
-    /// The received message of this number.
-    Text(u64),
-    /// The sizes of the received messages from this number on.
-    Sizes(u64, &'a [u64]),
-}
-use Made::{Sizes, Text};
-
-/// A log made of `segments`: when each begins, in seconds, and its entries.
-fn made(segments: &[(u64, &[Made<'_>])]) -> (Session, store::Connection, Vec<store::Part>) {
-    let session = Session::open("content");
-    let socket = session.socket("chat");
-    let manifest = session.artifacts().join("manifest.jsonl");
-    let mut lines = std::fs::read_to_string(&manifest).unwrap();
-    let (model, mut started) = (socket.parts[0].clone(), 0);
-    let id = model.artifact.to_string();
-    let named = lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .find(|artifact| artifact["artifact_id"] == id)
-        .unwrap();
-    let mut parts = Vec::new();
-    for (index, (seconds, entries)) in segments.iter().enumerate() {
-        let mut writer = Writer::new(index as u32, [0, started]);
-        writer.time_ns = seconds * 1_000_000_000;
-        let first = started;
-        for entry in *entries {
-            match entry {
-                Text(number) => {
-                    assert_eq!(*number, started);
-                    writer.entry(log::MESSAGE, 2, 7, started, b"text");
-                    started += 1;
-                }
-                Sizes(number, sizes) => {
-                    let sizes: Vec<u8> = sizes.iter().flat_map(|size| size.to_le_bytes()).collect();
-                    writer.entry(log::WIRE_SIZES, 2, 1, *number, &sizes);
-                }
-            }
-        }
-        let digest = Sha256::digest(&writer.bytes);
-        let path = format!("blobs/{}.bin", hex::encode(digest));
-        std::fs::write(session.artifacts().join(&path), &writer.bytes).unwrap();
-        let mut artifact = named.clone();
-        artifact["artifact_id"] = (9000 + index).to_string().into();
-        artifact["byte_size"] = writer.bytes.len().into();
-        artifact["sha256"] = hex::encode(digest).into();
-        artifact["content_path"] = path.into();
-        lines.push_str(&format!("{artifact}\n"));
-        let mut part = model.clone();
-        (part.index, part.artifact) = (index as u64, 9000 + index as u64);
-        (part.sha256, part.first_ns) = (digest.into(), Some(writer.time_ns));
-        part.ranges = Default::default();
-        part.ranges[1].first = first;
-        part.ranges[1].started = started - first;
-        part.ranges[1].finished = started - first;
-        part.ranges[1].bytes = 4 * (started - first);
-        parts.push(part);
-    }
-    std::fs::write(manifest, lines).unwrap();
-    (session, socket.connection.unwrap(), parts)
-}
-
 /// Two calls that search for the same at once, as the count of a list and its
 /// rows do, each go on from call to call: neither puts the search back.
 #[test]
@@ -905,6 +801,37 @@ fn a_size_that_is_not_there_is_null() {
         (30, &[Sizes(4, &[14, 15])]),
     ]);
     assert_eq!(sizes, [Some(10), None, None, Some(13), None, None]);
+}
+
+/// A message the page sent once the connection was gone was on no wire, so no
+/// size is given to those that may be it.
+#[test]
+fn a_message_sent_past_the_end_has_no_size_on_the_wire() {
+    let mut segment = Writer::new(0, [0, 0]);
+    segment.entry(log::MESSAGE, 1, 7, 0, b"out");
+    segment.entry(log::MESSAGE, 2, 7, 0, b"answer");
+    segment.entry(log::MESSAGE, 1, 7, 1, b"late");
+    let (session, mut connection, parts) = written(vec![segment]);
+    connection.opened.as_mut().unwrap().deflate = false;
+    let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+    for (complete, sizes) in [
+        (true, [Some(3), Some(6), Some(4)]),
+        (false, [None, Some(6), None]),
+    ] {
+        connection.closed.as_mut().unwrap().wire_complete = complete;
+        let mut log = Log::new(&root, connection.clone(), parts.clone(), &cancelled);
+        let wire: Vec<_> = pages(&mut log, 10)
+            .iter()
+            .map(|item| match item {
+                Item::Message(message) => message.wire,
+                Item::Lost { reason, .. } => panic!("{reason}"),
+            })
+            .collect();
+        assert_eq!(wire, sizes);
+        let row = document::connection(&connection, &store::Loss::default());
+        assert_eq!(row["sent"]["wire_bytes"].is_null(), !complete, "{row}");
+        assert!(row["received"]["wire_bytes"].is_u64(), "{row}");
+    }
 }
 
 /// Damage under the reader's feet is one named hole, not a wrong message.

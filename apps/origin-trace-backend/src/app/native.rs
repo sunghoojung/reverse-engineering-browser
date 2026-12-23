@@ -7,6 +7,11 @@ use crate::{
     validation,
 };
 use serde_json::{Value, json};
+use std::time::Duration;
+
+/// How long a read of the debugger's state waits for the Console to list the
+/// documents again. Past it the last list serves.
+const CONSOLE_WAIT: Duration = Duration::from_secs(1);
 
 /// Why the Console is held up, when a dialog is what holds it.
 fn held_by(dialog: &Value) -> String {
@@ -73,13 +78,19 @@ impl App {
     }
     pub(super) async fn native_debugger_route(&self, q: Query) -> Result<Value> {
         let query = native_debugger_query(&q)?;
-        let console = self.native_console.state().await;
+        // The peer exchange blocks, like the live Wasm read. It and the
+        // Console's listing wait for the browser side by side: a page that
+        // answers neither must not hold back what the debugger knows of it.
+        let pause = self.native_debugger_pause.clone();
+        let (console, pausing) = tokio::join!(
+            self.native_console.state_within(CONSOLE_WAIT),
+            tokio::task::spawn_blocking(move || pause.state()),
+        );
+        let pausing = pausing.map_err(|_| Error::new(500, "Native debugger state read failed"))?;
         let watch = self.native_console.watch();
         let (store, indexes) = (self.options.store.clone(), self.indexes.clone());
-        // The peer exchange blocks, like the live Wasm read.
-        let pause = self.native_debugger_pause.clone();
         tokio::task::spawn_blocking(move || {
-            crate::native_debugger::state(&store, &indexes, &console, watch, &query, &pause)
+            crate::native_debugger::state(&store, &indexes, &console, watch, &query, pausing)
         })
         .await
         .map_err(|_| Error::new(500, "Native debugger state read failed"))?
@@ -102,10 +113,12 @@ impl App {
     }
 }
 
-/// `get_native_debugger` filters: one observation type, one native frame
+/// `get_native_debugger` filters: one record type, one native frame
 /// named by all three identities, and a backward byte cursor.
 fn native_debugger_query(q: &Query) -> Result<crate::debugger_observation::Query> {
-    use crate::debugger_observation::{PAGE, Query as Observations, RECENT, TYPES, Thread};
+    use crate::debugger_observation::{
+        PAGE, PAUSE_TYPES, Query as Observations, RECENT, TYPES, Thread, known,
+    };
     q.only(
         &[
             "type",
@@ -118,12 +131,13 @@ fn native_debugger_query(q: &Query) -> Result<crate::debugger_observation::Query
         &[],
     )?;
     let kind = match q.one("type")? {
-        Some(kind) => Some(
-            *TYPES
-                .iter()
-                .find(|known| **known == kind)
-                .ok_or_else(|| Error::bad(format!("type must be one of {}", TYPES.join(", "))))?,
-        ),
+        Some(kind) => Some(known(kind).ok_or_else(|| {
+            Error::bad(format!(
+                "type must be one of {}, {}",
+                TYPES.join(", "),
+                PAUSE_TYPES.join(", ")
+            ))
+        })?),
         None => None,
     };
     let thread = match ["session_id", "process_id", "frame_id"].map(|key| q.0.contains_key(key)) {

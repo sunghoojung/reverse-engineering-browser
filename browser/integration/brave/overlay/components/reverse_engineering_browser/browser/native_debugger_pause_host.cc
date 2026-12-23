@@ -12,12 +12,12 @@
 
 #include <algorithm>
 #include <chrono>
-#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/files/file_path.h"
@@ -25,7 +25,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
-#include "base/json/json_writer.h"
+#include "base/memory/raw_ref.h"
 #include "base/no_destructor.h"
 #include "base/posix/eintr_wrapper.h"
 #include "base/strings/string_number_conversions.h"
@@ -42,11 +42,15 @@
 #include "brave/components/reverse_engineering_browser/common/native_console_io.h"
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause.h"
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause.mojom.h"
+#include "brave/components/reverse_engineering_browser/common/native_debugger_pause_reply.h"
 #include "build/build_config.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
@@ -64,68 +68,39 @@ std::string SocketPath() {
   return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(kNativeDebuggerPauseSwitch);
 }
 
-bool QuietMode() {
-  return base::CommandLine::ForCurrentProcess()
-             ->GetSwitchValueASCII("js-flags")
-             .find("--reb-ignore-debugger-statements") != std::string::npos;
-}
-
-// One contract reply the browser writes itself, so a refusal always says
-// which action it refused and the backend never reports an unknown outcome.
-// `armed` is what this process knows about the session it refused for: a
-// refusal is not a way to learn that nothing is authorized.
-std::string Refusal(const NativeDebuggerPauseStatus status,
-                    const std::string& action,
-                    const bool armed) {
-  base::DictValue body;
-  body.Set("action", action);
-  body.Set("active_indication",
-           armed ? base::Value(kNativeDebuggerPauseActiveIndication) : base::Value());
-  body.Set("status", NativeDebuggerPauseStatusName(status));
-  body.Set("paused", false);
-  body.Set("resumed", false);
-  for (const char* field : {"lease", "pause", "breakpoint", "value", "properties"}) {
-    body.Set(field, base::Value());
-  }
-  std::string encoded;
-  base::JSONWriter::Write(body, &encoded);
-  return encoded;
-}
-
-// The action a command names, for a refusal the browser writes before any
-// renderer sees the body.
-std::string ActionOf(const std::string& command) {
-  std::optional<base::DictValue> parsed = base::JSONReader::ReadDict(command, base::JSON_PARSE_RFC);
-  if (!parsed) {
-    return std::string();
-  }
-  const std::string* action = parsed->FindString("action");
-  return action ? *action : std::string();
-}
-
 // The state of a browser with nothing authorized, and of one whose
 // authorization has ended. The renderer owns every pausing field while a
 // document is selected; once it is gone there is no session to ask, and
 // inventing one here would be a lie.
-std::string IdleState(const std::uint8_t last_clear) {
+base::DictValue IdleState(const std::uint8_t last_clear) {
   base::DictValue state;
   state.Set("action", "state");
   state.Set("status", "ok");
   state.Set("resumed", false);
+  state.Set("renderer", base::Value());
   state.Set("active_indication", base::Value());
-  state.Set("quiet_mode", QuietMode());
+  state.Set("quiet_mode", NativeDebuggerPauseQuietMode());
   state.Set("document", base::Value());
+  state.Set("replaced_document", base::Value());
   state.Set("last_clear", last_clear == kNativeDebuggerPauseClearNone
                               ? base::Value()
                               : base::Value(NativeDebuggerPauseClearName(last_clear)));
   state.Set("exceptions", "none");
   state.Set("breakpoints", base::ListValue());
   state.Set("lease", base::Value());
+  state.Set("pause_pending", false);
+  state.Set("stopped_elsewhere", false);
   state.Set("paused", false);
   state.Set("pause", base::Value());
-  std::string encoded;
-  base::JSONWriter::Write(state, &encoded);
-  return encoded;
+  return state;
+}
+
+// Which of the documents a client names is still the one its frame shows. A
+// page kept in the back-forward cache or on its way out stays in the frame
+// tree for a while, and a pause in it would hold a page nobody can see.
+bool IsShown(const content::RenderFrameHost::LifecycleState state) {
+  return state == content::RenderFrameHost::LifecycleState::kActive ||
+         state == content::RenderFrameHost::LifecycleState::kPrerendering;
 }
 
 // One request's reply, filled on the UI thread and read by the socket
@@ -135,6 +110,9 @@ std::string IdleState(const std::uint8_t last_clear) {
 struct Reply {
   NativeDebuggerPauseReply header;
   std::string payload;
+  // The first answer is the answer: one the browser gave for a renderer that
+  // was late stays, and the late one goes nowhere.
+  bool finished = false;
   base::WaitableEvent ready{base::WaitableEvent::ResetPolicy::MANUAL,
                             base::WaitableEvent::InitialState::NOT_SIGNALED};
 
@@ -142,6 +120,10 @@ struct Reply {
               const bool paused,
               const bool resumed,
               std::string body) {
+    if (finished) {
+      return;
+    }
+    finished = true;
     header.status = status;
     header.paused = paused ? 1 : 0;
     header.flags = resumed ? kNativeDebuggerPauseResumed : 0;
@@ -169,17 +151,9 @@ class Host : public mojom::NativeDebuggerPauseObserver {
       // effect afterwards.
       return;
     }
-    std::string action = ActionOf(command);
-    if (action.empty()) {
-      action = NativeDebuggerPauseOperationName(request.operation);
-    }
+    const std::string action = NativeDebuggerPauseActionOf(command, request.operation);
     if (request.operation == NativeDebuggerPauseOperation::kState && request.target_id == 0) {
-      if (!attached_) {
-        reply->Finish(NativeDebuggerPauseStatus::kOk, false, false, IdleState(last_clear_));
-        return;
-      }
-      Send(NativeDebuggerPauseOperation::kState, 0, std::string(), action, execute_before,
-           std::move(reply));
+      ServeState(execute_before, std::move(reply));
       return;
     }
     // The contract's order: a document that no longer exists is
@@ -187,8 +161,8 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     // attaches nothing, so running this guard first has no side effect.
     content::RenderFrameHost* frame = Resolve(request.target_id);
     if (!frame) {
-      reply->Finish(NativeDebuggerPauseStatus::kStaleDocument, false, false,
-                    Refusal(NativeDebuggerPauseStatus::kStaleDocument, action, attached_));
+      Refuse(*reply, NativeDebuggerPauseStatus::kStaleDocument, action,
+             "No page has a document with that id. List the documents again.");
       return;
     }
     // Only a selection may change the selection. Any other command naming
@@ -196,13 +170,13 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     // a wrong target_id cannot resume and disarm the authorized document.
     if (request.operation != NativeDebuggerPauseOperation::kSelectDocument &&
         (!attached_ || request.target_id != selected_target_)) {
-      reply->Finish(NativeDebuggerPauseStatus::kNotAuthorized, false, false,
-                    Refusal(NativeDebuggerPauseStatus::kNotAuthorized, action, attached_));
+      Refuse(*reply, NativeDebuggerPauseStatus::kNotAuthorized, action,
+             attached_ ? "Another document is selected." : "No document is selected.");
       return;
     }
     if (!Attach(frame, request.target_id)) {
-      reply->Finish(NativeDebuggerPauseStatus::kUnsupported, false, false,
-                    Refusal(NativeDebuggerPauseStatus::kUnsupported, action, attached_));
+      Refuse(*reply, NativeDebuggerPauseStatus::kUnsupported, action,
+             "This document has no debugger to attach to.");
       return;
     }
     idle_timer_.Start(FROM_HERE, base::Milliseconds(kNativeDebuggerPauseIdleMs),
@@ -213,6 +187,28 @@ class Host : public mojom::NativeDebuggerPauseObserver {
 
  private:
   friend class base::NoDestructor<Host>;
+
+  // Tells the host when the selected document stops being the one its frame
+  // shows. A stopped renderer is not told that itself: the message that would
+  // tell it waits on the thread that is stopped.
+  class DocumentWatch final : public content::WebContentsObserver {
+   public:
+    explicit DocumentWatch(Host& host) : host_(host) {}
+    using content::WebContentsObserver::Observe;
+
+   private:
+    // content::WebContentsObserver:
+    void RenderFrameHostStateChanged(content::RenderFrameHost* frame,
+                                     content::RenderFrameHost::LifecycleState old_state,
+                                     content::RenderFrameHost::LifecycleState new_state) override {
+      if (!IsShown(new_state)) {
+        host_->OnDocumentHidden(frame->GetDocumentToken().value());
+      }
+    }
+
+    const base::raw_ref<Host> host_;
+  };
+
   Host() = default;
   ~Host() override = default;
 
@@ -255,6 +251,17 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     Disarm();
   }
 
+  void State(const std::string& state) override {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    // JSON this project's own renderer code wrote; a page's text is in it as
+    // escaped strings only.
+    if (std::optional<base::DictValue> told =
+            base::JSONReader::ReadDict(state, base::JSON_PARSE_RFC)) {
+      told_state_ = std::move(told);
+      told_at_ = base::TimeTicks::Now();
+    }
+  }
+
   content::RenderFrameHost* Resolve(const std::uint64_t target_id) {
     if (target_id == 0) {
       return nullptr;
@@ -266,7 +273,8 @@ class Host : public mojom::NativeDebuggerPauseObserver {
         // The lookup-only form: assigning identities to every document this
         // walk passes would relabel long-idle ones, and a document with no
         // id yet cannot be the one a client named.
-        if (!found && NativeConsoleDocumentIdIfAssigned(frame) == target_id) {
+        if (!found && NativeConsoleDocumentIdIfAssigned(frame) == target_id &&
+            IsShown(frame->GetLifecycleState())) {
           found = frame;
         }
       });
@@ -282,6 +290,7 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     if (attached_ && document_ == token && agent_.is_bound()) {
       return true;
     }
+    std::uint64_t replaced = 0;
     if (attached_) {
       // One document at a time. Dropping the agent pipe is what disarms the
       // one this replaces: the renderer's own disconnect handler resumes a
@@ -289,6 +298,7 @@ class Host : public mojom::NativeDebuggerPauseObserver {
       // arriving after this remote is gone. A second attach on the same
       // frame is handled in the renderer, which discards before it binds.
       last_clear_ = kNativeDebuggerPauseClearReplaced;
+      replaced = selected_target_ == target_id ? 0 : selected_target_;
     }
     Detach();
     mojo::AssociatedRemote<mojom::NativeDebuggerPauseBroker> broker;
@@ -297,24 +307,51 @@ class Host : public mojom::NativeDebuggerPauseObserver {
       return false;
     }
     broker->Attach(agent_.BindNewPipeAndPassReceiver(), observer_.BindNewPipeAndPassRemote(),
-                   target_id);
+                   target_id, replaced);
+    // Two pipes, in no order between them. What the renderer last said comes on
+    // the observer, so only its end settles why the authorization ended.
     agent_.set_disconnect_handler(base::BindOnce(&Host::OnAgentLost, base::Unretained(this)));
+    observer_.set_disconnect_handler(base::BindOnce(&Host::OnObserverLost, base::Unretained(this)));
     broker_ = std::move(broker);
+    watch_.Observe(content::WebContents::FromRenderFrameHost(frame));
     document_ = token;
     selected_target_ = target_id;
     attached_ = true;
     return true;
   }
 
-  void OnAgentLost() {
-    // Only a connection lost while something was still armed is `peer_lost`.
-    // A renderer that has already reported why its authorization ended, a
-    // navigation for instance, keeps that reason: the document went away, the
-    // connection did not break under it.
-    if (attached_) {
-      last_clear_ = kNativeDebuggerPauseClearPeerLost;
+  void OnDocumentHidden(const base::UnguessableToken& document) {
+    if (!attached_ || document != document_) {
+      return;
     }
+    // Navigated away from, kept for the back button or removed. Dropping the
+    // pipes resumes and disarms it whatever its main thread is doing.
+    last_clear_ = kNativeDebuggerPauseClearNavigated;
     Detach();
+  }
+
+  void OnAgentLost() {
+    agent_.reset();
+    if (!observer_.is_bound()) {
+      Detach();
+    }
+  }
+
+  void OnObserverLost() {
+    // A renderer that said why its authorization ended keeps that reason. One
+    // that said nothing went away whole: with its document, which a closed tab
+    // does, or under it, which is a lost connection and nothing else is.
+    if (attached_) {
+      last_clear_ = Resolve(selected_target_) ? kNativeDebuggerPauseClearPeerLost
+                                              : kNativeDebuggerPauseClearNavigated;
+      Disarm();
+    }
+    observer_.reset();
+    // The agent's pipe ends on its own. It can still carry the answer of the
+    // very expression that took the document away.
+    if (!agent_.is_bound()) {
+      Detach();
+    }
   }
 
   // Nothing is authorized any more: no deadline, no selection. The Mojo
@@ -326,6 +363,14 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     attached_ = false;
     selected_target_ = 0;
     document_ = base::UnguessableToken::Null();
+    told_state_.reset();
+    watch_.Observe(nullptr);
+    // Whoever is still waiting on a renderer that dropped its answer.
+    std::vector<Unsettled> unsettled = std::move(unsettled_);
+    unsettled_.clear();
+    for (Unsettled& waiting : unsettled) {
+      AnswerForRenderer(*waiting.reply, waiting.operation, waiting.action);
+    }
   }
 
   // Leaves last_clear_ alone: the state read that follows says why the
@@ -337,6 +382,53 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     observer_.reset();
   }
 
+  [[nodiscard]] NativeDebuggerPauseStanding Standing() const {
+    return {.armed = attached_,
+            .paused = attached_ && told_state_ && told_state_->FindBool("paused").value_or(false)};
+  }
+
+  void Refuse(Reply& reply,
+              const NativeDebuggerPauseStatus status,
+              const std::string& action,
+              const char* reason) {
+    const NativeDebuggerPauseStanding standing = Standing();
+    reply.Finish(status, standing.paused, false,
+                 NativeDebuggerPauseRefusal(status, action, standing, reason));
+  }
+
+  void ServeState(const base::TimeTicks execute_before, std::shared_ptr<Reply> reply) {
+    if (!attached_) {
+      FinishWithToldState(*reply);
+      return;
+    }
+    Send(NativeDebuggerPauseOperation::kState, 0, std::string(), "state", execute_before, reply);
+    content::GetUIThreadTaskRunner({})->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce([](std::shared_ptr<Reply> late) { Host::Get().FinishWithToldState(*late); },
+                       std::move(reply)),
+        base::Milliseconds(kNativeDebuggerPauseStateWaitMs));
+  }
+
+  // The state as the renderer last told it, or the one of a browser with
+  // nothing authorized. Does nothing for a reply that has its answer.
+  void FinishWithToldState(Reply& reply) {
+    if (reply.finished) {
+      return;
+    }
+    base::DictValue state =
+        attached_ && told_state_ ? told_state_->Clone() : IdleState(last_clear_);
+    if (attached_) {
+      state.Set("renderer", "not_answering");
+    }
+    if (base::DictValue* lease = state.FindDict("lease")) {
+      const std::int64_t left = lease->FindInt("expires_in_ms").value_or(0) -
+                                (base::TimeTicks::Now() - told_at_).InMilliseconds();
+      lease->Set("expires_in_ms", static_cast<int>(std::max<std::int64_t>(left, 0)));
+    }
+    const bool paused = state.FindBool("paused").value_or(false);
+    reply.Finish(NativeDebuggerPauseStatus::kOk, paused, false, NativeDebuggerPauseJson(state));
+  }
+
   void Send(const NativeDebuggerPauseOperation operation,
             const std::uint64_t lease_id,
             std::string command,
@@ -344,25 +436,61 @@ class Host : public mojom::NativeDebuggerPauseObserver {
             const base::TimeTicks execute_before,
             std::shared_ptr<Reply> reply) {
     if (!agent_.is_bound()) {
-      reply->Finish(NativeDebuggerPauseStatus::kUnsupported, false, false,
-                    Refusal(NativeDebuggerPauseStatus::kUnsupported, action, attached_));
+      Unanswered(operation, action, std::move(reply));
       return;
     }
-    agent_->Command(document_, static_cast<std::uint16_t>(operation), lease_id,
-                    static_cast<std::uint64_t>(execute_before.since_origin().InMicroseconds()),
-                    std::move(command),
-                    base::BindOnce(&Host::Answered, base::Unretained(this), std::move(reply)));
+    // A pipe that closes drops the answers it still owed. Each of them is a
+    // client waiting on the socket, so it is answered here instead.
+    agent_->Command(
+        document_, static_cast<std::uint16_t>(operation), lease_id,
+        static_cast<std::uint64_t>(execute_before.since_origin().InMicroseconds()),
+        std::move(command),
+        mojo::WrapCallbackWithDropHandler(
+            mojom::NativeDebuggerPauseAgent::CommandCallback(
+                base::BindOnce(&Host::Answered, base::Unretained(this), operation, action, reply)),
+            base::BindOnce(&Host::Unanswered, base::Unretained(this), operation, action, reply)));
   }
 
-  void Answered(std::shared_ptr<Reply> reply,
+  void Answered(const NativeDebuggerPauseOperation operation,
+                const std::string& action,
+                std::shared_ptr<Reply> reply,
                 std::uint16_t status,
                 bool paused,
                 bool resumed,
                 const std::string& body) {
     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-    if (reply) {
-      reply->Finish(static_cast<NativeDebuggerPauseStatus>(status), paused, resumed, body);
+    const auto answered = static_cast<NativeDebuggerPauseStatus>(status);
+    if (operation == NativeDebuggerPauseOperation::kState &&
+        answered != NativeDebuggerPauseStatus::kOk) {
+      // A state read is not refused: there is always a state, and the renderer
+      // that no longer has one leaves it to this process to say it.
+      Unanswered(operation, action, std::move(reply));
+      return;
     }
+    reply->Finish(answered, paused, resumed, body);
+  }
+
+  void Unanswered(const NativeDebuggerPauseOperation operation,
+                  const std::string& action,
+                  std::shared_ptr<Reply> reply) {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    if (attached_ && observer_.is_bound()) {
+      // Why the renderer went is still on its way.
+      unsettled_.push_back({operation, action, std::move(reply)});
+      return;
+    }
+    AnswerForRenderer(*reply, operation, action);
+  }
+
+  void AnswerForRenderer(Reply& reply,
+                         const NativeDebuggerPauseOperation operation,
+                         const std::string& action) {
+    if (operation == NativeDebuggerPauseOperation::kState) {
+      FinishWithToldState(reply);
+      return;
+    }
+    Refuse(reply, NativeDebuggerPauseStatus::kStaleDocument, action,
+           "The document went away before this command was answered. It may have run.");
   }
 
   // The deadline ran out. The page is resumed whether or not a client is
@@ -390,12 +518,23 @@ class Host : public mojom::NativeDebuggerPauseObserver {
                     std::string(), base::DoNothing());
   }
 
+  struct Unsettled {
+    NativeDebuggerPauseOperation operation;
+    std::string action;
+    std::shared_ptr<Reply> reply;
+  };
+
   bool attached_ = false;
   // The Console document id the client selected, which only a selection
   // changes.
   std::uint64_t selected_target_ = 0;
   std::uint8_t last_clear_ = kNativeDebuggerPauseClearNone;
   base::UnguessableToken document_ = base::UnguessableToken::Null();
+  DocumentWatch watch_{*this};
+  // The state the renderer last pushed, and when it arrived.
+  std::optional<base::DictValue> told_state_;
+  base::TimeTicks told_at_;
+  std::vector<Unsettled> unsettled_;
   mojo::AssociatedRemote<mojom::NativeDebuggerPauseBroker> broker_;
   mojo::Remote<mojom::NativeDebuggerPauseAgent> agent_;
   mojo::Receiver<mojom::NativeDebuggerPauseObserver> observer_{this};

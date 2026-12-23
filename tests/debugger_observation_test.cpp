@@ -237,6 +237,9 @@ void PauseRecords() {
   paused.stack.reserved1[0] = 5;
   Expect("paused at the page's own debugger statement",
          PauseRecord(reb::EventType::kDebuggerPaused, paused), true);
+  paused.stack.reserved1[0] = 6;
+  Expect("paused for a reason with no word of its own",
+         PauseRecord(reb::EventType::kDebuggerPaused, paused), true);
   Put64(paused, 8, 0);
   Expect("paused without a lease", PauseRecord(reb::EventType::kDebuggerPaused, paused), false);
 

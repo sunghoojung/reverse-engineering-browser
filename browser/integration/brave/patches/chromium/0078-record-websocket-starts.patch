@@ -47,7 +47,7 @@ index 883ad2c..e66c4ba 100644
    mojo::MakeSelfOwnedReceiver(
        std::make_unique<WebSocketConnectorImpl>(
 diff --git a/content/browser/websockets/websocket_connector_impl.cc b/content/browser/websockets/websocket_connector_impl.cc
-index 5cf108a..498ca96 100644
+index 5cf108a..130e701 100644
 --- a/content/browser/websockets/websocket_connector_impl.cc
 +++ b/content/browser/websockets/websocket_connector_impl.cc
 @@ -8,6 +8,7 @@
@@ -127,7 +127,22 @@ index 5cf108a..498ca96 100644
      const GURL& url,
      std::vector<network::mojom::HttpHeaderPtr> additional_headers,
      mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
-@@ -231,7 +260,7 @@ void WebSocketConnectorImpl::ConnectCalledByContentBrowserClient(
+@@ -219,6 +248,14 @@ void WebSocketConnectorImpl::ConnectCalledByContentBrowserClient(
+               : storage_partition->CreateURLLoaderNetworkObserverForFrame(
+                     frame_id);
+ 
++  if (observer) {
++    // Nothing the browser puts between the page and the network ends this
++    // connection from here on. The network service then uses the same pipe.
++    mojo::Remote<network::mojom::WebSocketObserver> asked(std::move(observer));
++    asked->OnRequested();
++    observer = asked.Unbind();
++  }
++
+   storage_partition->GetNetworkContext()->CreateWebSocket(
+       url, requested_protocols, storage_access_api_status, isolation_info,
+       std::move(additional_headers), ToOriginatingProcessId(frame_id.child_id),
+@@ -231,7 +268,7 @@ void WebSocketConnectorImpl::ConnectCalledByContentBrowserClient(
        target_network == net::handles::kInvalidNetworkHandle
            ? std::nullopt
            : std::make_optional(target_network),
@@ -242,8 +257,44 @@ index 551d4ca..dfdfd4d 100644
 +    "//services/network/public/mojom:websocket_mojom",
 +  ]
  }
+diff --git a/third_party/blink/renderer/modules/websockets/dom_websocket.cc b/third_party/blink/renderer/modules/websockets/dom_websocket.cc
+index 8cbcf7f..2c2872f 100644
+--- a/third_party/blink/renderer/modules/websockets/dom_websocket.cc
++++ b/third_party/blink/renderer/modules/websockets/dom_websocket.cc
+@@ -38,6 +38,7 @@
+ #include "base/feature_list.h"
+ #include "base/functional/callback.h"
+ #include "base/location.h"
++#include "brave/components/reverse_engineering_browser/common/native_websocket.h"
+ #include "services/network/public/mojom/ip_address_space.mojom-blink.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/switches.h"
+@@ -617,6 +618,7 @@ void DOMWebSocket::ContextLifecycleStateChanged(
+       ExecutionContext* context = GetExecutionContext();
+       CHECK(context);
+       CHECK(channel_);
++      channel_->NoteRebEnd(reb::kNativeWebSocketPageCachedReason);
+       channel_->Fail("Page entered Back-Forward Cache.",
+                      mojom::blink::ConsoleMessageLevel::kError,
+                      CaptureSourceLocation(context));
+diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel.h b/third_party/blink/renderer/modules/websockets/websocket_channel.h
+index 39ae4cb..aeb6d59 100644
+--- a/third_party/blink/renderer/modules/websockets/websocket_channel.h
++++ b/third_party/blink/renderer/modules/websockets/websocket_channel.h
+@@ -146,6 +146,11 @@ class MODULES_EXPORT WebSocketChannel
+   // to indicate that they are ready to receive new messages.
+   virtual void RemoveBackpressure() = 0;
+ 
++  // Keeps why the page gives up the connection, for the browser's recorder:
++  // one of the reasons in native_websocket.h. The first one counts, and Fail()
++  // keeps its own text when none was given before it.
++  virtual void NoteRebEnd(uint32_t reason) {}
++
+   virtual void Trace(Visitor* visitor) const {}
+ };
+ 
 diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
-index 2703401..c550cd8 100644
+index 2703401..57a4036 100644
 --- a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
 +++ b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.cc
 @@ -49,6 +49,9 @@
@@ -292,24 +343,29 @@ index 2703401..c550cd8 100644
      String message = StrCat({"WebSocket connection to '", url.GetString(),
                               "' failed: Insufficient resources"});
      execution_context_->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
-@@ -377,7 +393,7 @@ bool WebSocketChannelImpl::Connect(
+@@ -376,8 +392,8 @@ bool WebSocketChannelImpl::Connect(
+       url, protocols, execution_context_->UserAgent(),
        handshake_client_receiver_.BindNewPipeAndPassRemote(
            execution_context_->GetTaskRunner(TaskType::kWebSocket)),
-       /*throttling_profile_id=*/devtools_throttling_token,
+-      /*throttling_profile_id=*/devtools_throttling_token,
 -      target_address_space);
-+      target_address_space, reb::websocket_blink::RequestId(reb_start));
++      /*throttling_profile_id=*/devtools_throttling_token, target_address_space,
++      reb::websocket_blink::RequestId(reb_start));
    handshake_client_receiver_.set_disconnect_with_reason_handler(
        blink::BindOnce(&WebSocketChannelImpl::OnConnectionError,
                        WrapWeakPersistent(this), FROM_HERE));
-@@ -480,6 +496,7 @@ void WebSocketChannelImpl::Fail(const String& reason,
+@@ -480,6 +496,10 @@ void WebSocketChannelImpl::Fail(const String& reason,
                                  mojom::ConsoleMessageLevel level,
                                  SourceLocation* location) {
    DVLOG(1) << this << " Fail(" << reason << ")";
-+  NoteRebEnd(reb::kNativeWebSocketPageCloseReason);
++  if (reb_end_reason_ == 0) {
++    NoteRebEnd(reb::kNativeWebSocketPageErrorReason);
++    reb_end_text_ = reason;
++  }
    probe::DidReceiveWebSocketMessageError(execution_context_, identifier_,
                                           reason);
    const String message = StrCat(
-@@ -528,6 +545,7 @@ void WebSocketChannelImpl::CancelHandshake() {
+@@ -528,6 +548,7 @@ void WebSocketChannelImpl::CancelHandshake() {
    // got the message yet.
    // TODO(ricea): Plumb it through to the network stack to fix the race
    // condition.
@@ -317,7 +373,7 @@ index 2703401..c550cd8 100644
    Disconnect();
  }
  
-@@ -949,6 +967,7 @@ void WebSocketChannelImpl::OnCompletion(
+@@ -949,6 +970,7 @@ void WebSocketChannelImpl::OnCompletion(
    }
    DCHECK_EQ(GetState(), State::kConnecting);
    if (console_message) {
@@ -325,7 +381,7 @@ index 2703401..c550cd8 100644
      FailAsError(*console_message);
      return;
    }
-@@ -1014,7 +1033,15 @@ bool WebSocketChannelImpl::ShouldDisallowConnection(const KURL& url) {
+@@ -1014,7 +1036,14 @@ bool WebSocketChannelImpl::ShouldDisallowConnection(const KURL& url) {
        GetBaseFetchContext()->GetSubresourceFilter();
    if (!subresource_filter)
      return false;
@@ -335,14 +391,13 @@ index 2703401..c550cd8 100644
 +}
 +
 +void WebSocketChannelImpl::NoteRebEnd(uint32_t reason) {
-+  if (reb_end_reason_ == 0 && GetState() == State::kConnecting &&
-+      reb::NativeProbeSink::Get().IsCaptureArmed()) {
++  if (reb_end_reason_ == 0 && reb::NativeProbeSink::Get().IsCaptureArmed()) {
 +    reb_end_reason_ = reason;
 +  }
  }
  
  BaseFetchContext* WebSocketChannelImpl::GetBaseFetchContext() const {
-@@ -1278,6 +1305,17 @@ void WebSocketChannelImpl::Dispose() {
+@@ -1278,6 +1307,17 @@ void WebSocketChannelImpl::Dispose() {
    websocket_.reset();
    readable_watcher_.Cancel();
    writable_watcher_.Cancel();
@@ -351,38 +406,37 @@ index 2703401..c550cd8 100644
 +    // just closes means that the page itself is gone.
 +    if (handshake_client_receiver_.is_bound()) {
 +      handshake_client_receiver_.ResetWithReason(reb_end_reason_,
-+                                                 std::string());
++                                                 reb_end_text_.Utf8());
 +    }
 +    if (client_receiver_.is_bound()) {
-+      client_receiver_.ResetWithReason(reb_end_reason_, std::string());
++      client_receiver_.ResetWithReason(reb_end_reason_, reb_end_text_.Utf8());
 +    }
 +  }
    handshake_client_receiver_.reset();
    client_receiver_.reset();
    identifier_ = 0;
 diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.h b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.h
-index 5f7a661..d8ebec7 100644
+index 5f7a661..ae2c2e4 100644
 --- a/third_party/blink/renderer/modules/websockets/websocket_channel_impl.h
 +++ b/third_party/blink/renderer/modules/websockets/websocket_channel_impl.h
-@@ -365,6 +365,11 @@ class MODULES_EXPORT WebSocketChannelImpl
-   void TearDownFailedConnection();
-   bool ShouldDisallowConnection(const KURL&);
+@@ -133,6 +133,8 @@ class MODULES_EXPORT WebSocketChannelImpl
+             SourceLocation*) override;
+   void Disconnect() override;
+   void CancelHandshake() override;
++  // Keeps nothing outside a capture.
++  void NoteRebEnd(uint32_t reason) override;
+   void ApplyBackpressure() override;
+   void RemoveBackpressure() override;
  
-+  // Keeps why the page gives up a connection that is not open yet, for the
-+  // browser's recorder. The first reason counts, and none is kept outside a
-+  // capture.
-+  void NoteRebEnd(uint32_t reason);
-+
-   BaseFetchContext* GetBaseFetchContext() const;
- 
-   // Called when |readable_| becomes readable.
-@@ -397,6 +402,9 @@ class MODULES_EXPORT WebSocketChannelImpl
+@@ -397,6 +399,11 @@ class MODULES_EXPORT WebSocketChannelImpl
    bool receiving_message_type_is_text_ = false;
    bool received_text_is_all_ascii_ = true;
    bool throttle_passed_ = false;
 +  // ShouldDisallowConnection() refused for the page's subresource filter.
 +  bool reb_refused_by_filter_ = false;
 +  uint32_t reb_end_reason_ = 0;
++  // What Fail() was told, for reb::kNativeWebSocketPageErrorReason.
++  String reb_end_text_;
    bool has_initiated_opening_handshake_ = false;
    size_t sent_size_of_top_message_ = 0;
    FrameScheduler::SchedulingAffectingFeatureHandle
@@ -438,19 +492,20 @@ index 9962a65..6978b8d 100644
      EXPECT_CALL(*successful_handshake_throttle, Destructor());
    }
 diff --git a/third_party/blink/renderer/modules/websockets/websocket_common.cc b/third_party/blink/renderer/modules/websockets/websocket_common.cc
-index 7c76463..d757e3d 100644
+index 7c76463..3e31b03 100644
 --- a/third_party/blink/renderer/modules/websockets/websocket_common.cc
 +++ b/third_party/blink/renderer/modules/websockets/websocket_common.cc
-@@ -7,6 +7,8 @@
+@@ -7,6 +7,9 @@
  #include <stddef.h>
  
  #include "base/metrics/histogram_macros.h"
++#include "brave/components/reverse_engineering_browser/common/native_websocket.h"
 +#include "brave/components/reverse_engineering_browser/renderer/native_websocket_blink.h"
 +#include "net/base/net_errors.h"
  #include "services/network/public/cpp/is_potentially_trustworthy.h"
  #include "services/network/public/mojom/ip_address_space.mojom-blink.h"
  #include "third_party/blink/public/common/security_context/insecure_request_policy.h"
-@@ -100,6 +102,9 @@ WebSocketCommon::ConnectResult WebSocketCommon::Connect(
+@@ -100,6 +103,9 @@ WebSocketCommon::ConnectResult WebSocketCommon::Connect(
    if (!execution_context->GetContentSecurityPolicyForCurrentWorld()
             ->AllowConnectToSource(url_, url_, RedirectStatus::kNoRedirect)) {
      state_ = kClosed;
@@ -460,3 +515,11 @@ index 7c76463..d757e3d 100644
  
      return ConnectResult::kAsyncError;
    }
+@@ -169,6 +175,7 @@ void WebSocketCommon::CloseInternal(std::optional<uint16_t> code,
+     return;
+   if (state_ == kConnecting) {
+     state_ = kClosing;
++    channel->NoteRebEnd(reb::kNativeWebSocketPageCloseReason);
+     channel->Fail("WebSocket is closed before the connection is established.",
+                   mojom::ConsoleMessageLevel::kWarning,
+                   MakeGarbageCollected<SourceLocation>(String(), String(), 0, 0,

@@ -83,7 +83,8 @@ class NativeConsoleDocumentStartRegistry final {
                std::uint64_t script_id,
                std::uint64_t frame_id,
                std::uint32_t record,
-               const std::string& text);
+               const std::string& text,
+               std::uint32_t lone_surrogates);
 
  private:
   friend class base::NoDestructor<NativeConsoleDocumentStartRegistry>;
@@ -114,6 +115,7 @@ class NativeConsoleDocumentStartRegistry final {
     double time = 0;
     std::uint32_t record = 0;
     bool top_frame = false;
+    std::uint32_t lone_surrogates = 0;
     std::string text;
   };
 

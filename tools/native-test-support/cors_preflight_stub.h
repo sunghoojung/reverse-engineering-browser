@@ -35,13 +35,37 @@ inline std::string ToLowerASCII(std::string_view text) {
 namespace url {
 class Origin {
  public:
-  explicit Origin(std::string name) : host(std::move(name)) {}
-  std::string host;
+  explicit Origin(std::string host) : host_(std::move(host)) {}
+  static Origin Create(const GURL& url) {
+    Origin origin{std::string(url.host())};
+    origin.scheme_ = url.scheme();
+    return origin;
+  }
+  const std::string& scheme() const { return scheme_; }
+  const std::string& host() const { return host_; }
+  std::string Serialize() const { return scheme_ + "://" + host_; }
+
+ private:
+  std::string scheme_ = "https", host_;
 };
 }  // namespace url
 
 namespace net {
-enum Error { OK = 0, ERR_ABORTED = -3, ERR_FAILED = -2 };
+enum Error {
+  OK = 0,
+  ERR_FAILED = -2,
+  ERR_ABORTED = -3,
+  ERR_INSUFFICIENT_RESOURCES = -12,
+  ERR_BLOCKED_BY_CLIENT = -20,
+  ERR_BLOCKED_BY_ADMINISTRATOR = -22,
+  ERR_NETWORK_ACCESS_REVOKED = -33,
+  ERR_BLOCKED_BY_FINGERPRINTING_PROTECTION = -34,
+  ERR_LOCAL_NETWORK_PERMISSION_MISSING = -36,
+  ERR_CONNECTION_REFUSED = -102,
+  ERR_INVALID_RESPONSE = -320,
+  ERR_CACHED_IP_ADDRESS_SPACE_BLOCKED_BY_LOCAL_NETWORK_ACCESS_POLICY = -384,
+  ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS = -385,
+};
 struct HttpUtil {
   static bool IsSafeHeader(std::string_view name, std::string_view) { return name != "Cookie"; }
 };
@@ -89,7 +113,7 @@ inline bool ShouldCheckCors(const GURL& url,
     std::fputs("network::cors::ShouldCheckCors read an empty request_initiator\n", stderr);
     std::abort();
   }
-  return initiator->host != url.host();
+  return initiator->host() != url.host();
 }
 inline bool IsCorsEnabledRequestMode(mojom::RequestMode mode) {
   return mode == mojom::RequestMode::kCors || mode == mojom::RequestMode::kCorsWithForcedPreflight;

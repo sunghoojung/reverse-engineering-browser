@@ -288,8 +288,8 @@ void CheckWireAdmission() {
   listing.type = NativeConsoleType::kTargets;
   listing.item_count = 1;
   listing.payload_bytes = sizeof(NativeConsoleTarget);
-  listing.flags = kNativeConsoleDocumentStartSupported | kNativeConsoleTruncated;
-  Check(IsNativeConsoleResponse(listing, 2), "a listing may advertise support and truncation");
+  listing.flags = kNativeConsoleResponseFlags;
+  Check(IsNativeConsoleResponse(listing, 2), "a listing may carry every flag there is");
 
   // An older browser leaves the bit clear; the owner must then refuse to send
   // operation 4 rather than retire a working v2 session.

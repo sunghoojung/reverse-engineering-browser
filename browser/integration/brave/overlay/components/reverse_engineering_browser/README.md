@@ -364,9 +364,9 @@ announced. See
 [Native network v3](../../../../../../protocol/native-network-v3.md) and
 [`SAFETY.md`](../../../../../../SAFETY.md).
 
-The messages of a WebSocket pass through `browser/native_websocket_relay.cc` on
-their way between the page and the network service, only while a session records
-them. `browser/native_websocket_capture.cc` writes them to a log per connection,
+The messages of a WebSocket pass through `browser/native_websocket_connection.cc`
+on their way between the page and the network service, only while a session
+records them (`browser/native_websocket_relay.cc`). `browser/native_websocket_capture.cc` writes them to a log per connection,
 stored in segments as `websocket_messages` artifacts. See the
 [integration guide](../../../README.md#websockets) and
 [Native WebSocket records](../../../../../../protocol/native-websocket-v1.md).

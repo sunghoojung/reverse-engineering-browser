@@ -7,6 +7,8 @@
 //! the Brave half, which opens its socket only in a session the launcher
 //! started with the experiment (`--reb-native-debugger`); without a socket the
 //! state is `unsupported` and every action is refused before anything is sent.
+//! A browser that took a read and did not answer it leaves the state `unknown`:
+//! a page may be stopped, so that is never reported as one that runs.
 //!
 //! This file is the backend's side of the socket. `wire` holds the framing
 //! both sides share, `engine` the contract peer's fixture document, and `peer`
@@ -32,7 +34,10 @@ mod engine;
 mod peer;
 mod wire;
 
-pub use engine::{Engine, FIXTURE_CHILD_TARGET, FIXTURE_SCRIPT_ID, FIXTURE_SOURCE, FIXTURE_TARGET};
+pub use engine::{
+    Engine, FIXTURE_CHILD_TARGET, FIXTURE_HEAP, FIXTURE_SCRIPT_ID, FIXTURE_SCRIPT_URL,
+    FIXTURE_SOURCE, FIXTURE_TARGET,
+};
 pub use peer::Peer;
 
 use wire::{
@@ -41,22 +46,22 @@ use wire::{
 };
 
 pub const LEASE_LIMIT_MS: u64 = 60_000;
-/// The request-stack bounds, so one reader fits a pause stack and a request
-/// stack: 1,024 synchronous frames and 32 async frames, indices 0 to 1,055.
+/// The request-stack bound, so one reader fits a pause stack and a request
+/// stack.
 pub const FRAME_LIMIT: usize = 1_024;
-pub const ASYNC_FRAME_LIMIT: usize = 32;
-pub const SCOPE_LIMIT: usize = 8;
 pub const BREAKPOINT_LIMIT: usize = 64;
 /// The notice a state read and every action result carry while a document is
 /// selected, in the same words the browser and the interface use.
 const ACTIVE_INDICATION: &str = "Debugger active (detectable)";
 pub const VALUE_TEXT_BYTES: usize = 2_048;
 pub const NAME_BYTES: usize = 128;
+/// Rows of one `get_properties` page that names no `limit`, and the most a
+/// page can name.
 pub const PROPERTY_PAGE: usize = 64;
-pub const PROPERTY_LIMIT: usize = 4_096;
-pub const OBJECT_LIMIT: usize = 1_024;
+pub const PROPERTY_PAGE_LIMIT: usize = 1_024;
+pub const OBJECT_LIMIT: usize = 262_144;
 
-/// The pausing half of `NativeDebuggerState` when no peer can answer. The
+/// The pausing half of `NativeDebuggerState` with no debugger to ask. The
 /// phase 1 fields are merged over this by `native_debugger::state`.
 fn unsupported_state(reason: &str) -> Value {
     json!({
@@ -72,6 +77,16 @@ fn unsupported_state(reason: &str) -> Value {
         "paused": false,
         "pause": Value::Null,
     })
+}
+
+/// The pausing half when the browser took the read and gave no answer that can
+/// be read. Nothing here is a fact about the page, so nothing says it runs.
+fn unread_state() -> Value {
+    let mut state = unsupported_state("peer_not_answering");
+    state["availability"] = json!("unknown");
+    state["exceptions"] = Value::Null;
+    state["paused"] = Value::Null;
+    state
 }
 
 #[derive(Clone)]
@@ -97,11 +112,12 @@ impl NativeDebuggerPause {
             return unsupported_state("browser_debugger_unsupported");
         };
         match exchange(socket, OP_STATE, 0, 0, &[]) {
-            Ok(reply) => match available_state(reply) {
-                Some(value) => value,
-                None => unsupported_state("peer_unavailable"),
-            },
-            Err(_) => unsupported_state("peer_unavailable"),
+            Ok(reply) => available_state(reply).unwrap_or_else(unread_state),
+            // Refused before anything was sent: nothing serves the socket.
+            Err(error) if error.reason.code == Code::DependencyUnavailable => {
+                unsupported_state("peer_unavailable")
+            }
+            Err(_) => unread_state(),
         }
     }
 
@@ -193,6 +209,11 @@ fn available_state(reply: Reply) -> Option<Value> {
     object.retain(|key, _| {
         [
             "availability",
+            // Absent from a browser before v0.6.2.
+            "renderer",
+            "replaced_document",
+            "pause_pending",
+            "stopped_elsewhere",
             "reason",
             "active_indication",
             "quiet_mode",

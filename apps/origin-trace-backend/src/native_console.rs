@@ -48,6 +48,7 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 use tokio::{process::Command, sync::Mutex};
 use wire::{RECORD_LIMIT, timed_out};
@@ -79,6 +80,28 @@ impl NativeConsole {
             .unwrap_or_else(|error| {
                 json!({"contract_version":2,"available":false,"state":"idle","session_id":null,"message":error.message})
             })
+    }
+    /// The state, or after `limit` the last one read with `busy` set, for a
+    /// reader that has more to say than what the Console waits for. The read it
+    /// gave up on goes on, and only one goes on at a time.
+    pub async fn state_within(&self, limit: Duration) -> Value {
+        let read = async {
+            let reading = self.inner.reading.clone().lock_owned().await;
+            let inner = self.inner.clone();
+            detach(async move {
+                let state = inner.state().await;
+                *inner.last_state.lock().unwrap() = state.clone();
+                drop(reading);
+                state
+            })
+            .await
+        };
+        if let Ok(Ok(state)) = tokio::time::timeout(limit, read).await {
+            return state;
+        }
+        let mut state = self.inner.last_state.lock().unwrap().clone();
+        state["busy"] = json!(true);
+        state
     }
     /// The confirmed watch rules as `armed` and the scope the browser keeps
     /// as `kept`, each null when there is none, or `None` while an action
@@ -141,6 +164,9 @@ struct Inner {
     // different next step from a capture started without the permission.
     live_document_start_permitted: bool,
     running: RunningSlot,
+    // Held by the one read of `state_within` that goes on, and what it read.
+    reading: Arc<Mutex<()>>,
+    last_state: std::sync::Mutex<Value>,
 }
 impl Inner {
     fn new(options: &Options) -> Self {
@@ -159,6 +185,8 @@ impl Inner {
             document_start_unconfirmed: AtomicBool::new(false),
             live_document_start_permitted: options.session_document_start,
             running: RunningSlot::default(),
+            reading: Arc::default(),
+            last_state: std::sync::Mutex::new(json!({"state": "idle"})),
         }
     }
     fn unavailable_message(&self, session: &Session) -> &'static str {

@@ -43,16 +43,33 @@ pub(super) fn answer_deadline(first: bool, command_bytes: usize) -> Duration {
 // earlier one waited its whole deadline already.
 pub(super) const LATE_WAIT: Option<Duration> = Some(Duration::from_secs(1));
 
+// How long an answer may be owed at all. The capture browser connects its
+// Console once, so giving up ends it for the session: this is far past any
+// answer a browser that still works gives.
+pub(super) const LATE_LIMIT: Duration = Duration::from_secs(300);
+
 // What keeps the browser from answering while the connection is sound.
-const HELD: &str = "The browser answers the Console once every open page has answered it, and a page does not while a dialog is open or while one of its scripts keeps running. The Console connection is kept";
+const HELD: &str = "A page does not answer while a dialog is open or while one of its scripts keeps running. The Console connection is kept";
 
 // Refused before anything was sent.
 pub(super) fn still_waiting() -> Error {
     Error::new(
         408,
-        format!("The capture browser is not answering the Console yet. {HELD}, and nothing was sent: try again once the page goes on."),
+        format!("The capture browser still owes the Console an earlier answer. {HELD}, and nothing was sent: try again in a few seconds."),
     )
     .with_code(Code::Timeout)
+}
+
+// The end of the wait for an answer that never came.
+pub(super) fn gave_up() -> Error {
+    Error::new(
+        408,
+        format!(
+            "The capture browser has not answered the Console for {} minutes, so this Console connection ended. Start another session to use it again",
+            LATE_LIMIT.as_secs() / 60
+        ),
+    )
+    .with_reason(Reason::uncertain(Cause::Timeout))
 }
 
 // A request that was sent and is still unanswered.
@@ -139,6 +156,7 @@ pub(super) struct ResponseHeader {
     pub(super) kind: u16,
     pub(super) truncated: bool,
     pub(super) document_start: bool,
+    pub(super) stop_answered: bool,
     pub(super) count: usize,
     pub(super) bytes: usize,
 }
@@ -152,6 +170,7 @@ impl ResponseHeader {
             kind: u16_at(16),
             truncated: flags & 1 != 0,
             document_start: flags & 2 != 0,
+            stop_answered: flags & 4 != 0,
             count: u32_at(20) as usize,
             bytes: u32_at(24) as usize,
         };
@@ -165,8 +184,8 @@ impl ResponseHeader {
             || (parsed.kind == 12 && operation != 4)
             || (operation == 3 && parsed.status == 0 && parsed.kind != 11)
             || (operation == 4 && parsed.status == 0 && parsed.kind != 12)
-            || flags > 3
-            // Both flags describe a listing, so a command reply can never
+            || flags > 7
+            // The flags describe a listing, so a command reply can never
             // smuggle in a claim that this browser supports the experiment,
             // and nothing else is ever cut to fit a record.
             || (flags != 0 && parsed.kind != 10)

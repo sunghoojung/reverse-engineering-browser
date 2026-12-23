@@ -148,7 +148,7 @@ fn contains_string(value: &Value, needle: &str) -> bool {
 #[test]
 fn paused_page_values_and_their_names_need_allow_content() {
     use origin_trace_backend::native_debugger_pause::{
-        Engine, FIXTURE_SCRIPT_ID, FIXTURE_TARGET, Peer,
+        Engine, FIXTURE_SCRIPT_ID, FIXTURE_SCRIPT_URL, FIXTURE_TARGET, Peer,
     };
     let peer = Peer::spawn(Engine::new()).unwrap();
     let server = Server::start_with_debugger(peer.socket());
@@ -161,6 +161,16 @@ fn paused_page_values_and_their_names_need_allow_content() {
                 FIXTURE_TARGET,
                 0,
                 &json!({"action": "select_document", "confirm_pause": true}),
+            ),
+            "ok"
+        );
+        // One whose condition fails where it runs, named by the script's URL.
+        assert_eq!(
+            engine.command_by_action(
+                FIXTURE_TARGET,
+                0,
+                &json!({"action": "set_breakpoint", "url": FIXTURE_SCRIPT_URL, "line": 7,
+                    "column": 4, "condition": "missing === 2", "confirm_pause": true}),
             ),
             "ok"
         );
@@ -208,6 +218,21 @@ fn paused_page_values_and_their_names_need_allow_content() {
             assert_eq!(frame["function_name"]["omitted"], "content", "{level}");
             assert!(!state.to_string().contains("collect"), "{state}");
         }
+        // What scheduled the paused code and why a condition failed are the
+        // page's words too.
+        let scheduled = &structured["pause"]["async_stack"][0];
+        let failed = &structured["breakpoints"][0]["condition_error"];
+        if content {
+            assert_eq!(scheduled["cause"], "setTimeout", "{level}");
+            assert_eq!(scheduled["function_name"], "start", "{level}");
+            assert_eq!(failed, "ReferenceError: missing is not defined", "{level}");
+        } else {
+            assert_eq!(scheduled["cause"]["omitted"], "content", "{level}");
+            assert_eq!(scheduled["function_name"]["omitted"], "content", "{level}");
+            assert_eq!(failed["omitted"], "content", "{level}");
+            assert!(!state.to_string().contains("missing"), "{state}");
+        }
+        assert_eq!(scheduled["line"], 11, "{level}");
         // Identifiers and positions are returned at every level.
         assert_eq!(frame["script_id"], FIXTURE_SCRIPT_ID, "{level}");
         assert_eq!(frame["line"], 7, "{level}");
@@ -245,5 +270,16 @@ fn paused_page_values_and_their_names_need_allow_content() {
             3,
             "{level}: the count is not a secret"
         );
+        // An object is read in pages of the size the caller names.
+        let paged = mcp.request(
+            "tools/call",
+            json!({"name": "native_debugger_action", "arguments": {"body": {
+                "action": "get_properties", "target_id": target, "lease_id": lease,
+                "object_id": scope, "offset": 1, "limit": 1}}}),
+        );
+        let page = &paged["result"]["structuredContent"]["properties"];
+        assert_eq!(page["items"].as_array().unwrap().len(), 1, "{level}");
+        assert_eq!(page["total"], 3, "{level}");
+        assert_eq!(page["next_offset"], "2", "{level}");
     }
 }

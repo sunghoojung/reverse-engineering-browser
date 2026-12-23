@@ -82,6 +82,27 @@ HEADERS = (
 )
 
 
+# Of the WebSocket relay, on top of the ones above.
+WEBSOCKET_HEADERS = (
+    "base/check_op.h",
+    "base/memory/stack_allocated.h",
+    "base/strings/string_number_conversions.h",
+    "base/strings/string_util.h",
+    "base/timer/timer.h",
+    "mojo/public/cpp/bindings/pending_remote.h",
+    "mojo/public/cpp/bindings/remote.h",
+    "mojo/public/cpp/system/simple_watcher.h",
+    "net/base/ip_endpoint.h",
+    "net/base/net_errors.h",
+    "net/websockets/websocket_errors.h",
+    "services/network/public/mojom/websocket.mojom-forward.h",
+    "services/network/public/mojom/websocket.mojom.h",
+    "services/network/public/mojom/websocket_observer.mojom-forward.h",
+    "services/network/public/mojom/websocket_observer.mojom.h",
+    "url/origin.h",
+)
+
+
 TRANSPORT_HEADERS = (
     "build/build_config.h",
     "base/command_line.h",
@@ -138,10 +159,14 @@ def compile_driver(build: Path) -> Path:
     include.mkdir()
     (include / "brave").symlink_to(OVERLAY, target_is_directory=True)
     stubs = build / "stubs"
-    for header in HEADERS:
-        path = stubs / header
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('#include "chromium_stubs.h"\n', encoding="utf-8")
+    for headers, stand_in in (
+        (HEADERS, "chromium_stubs.h"),
+        (WEBSOCKET_HEADERS, "websocket_mojo_stubs.h"),
+    ):
+        for header in headers:
+            path = stubs / header
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'#include "{stand_in}"\n', encoding="utf-8")
     fixture = ROOT / "tools/native-artifact-capture"
     sources = OVERLAY / "components/reverse_engineering_browser"
     binary = build / "native-artifact-capture"
@@ -164,11 +189,14 @@ def compile_driver(build: Path) -> Path:
         str(sources / "browser/native_network_capture_preflights.cc"),
         str(sources / "common/native_network_headers_hook.cc"),
         str(sources / "common/native_navigation_initiator_hook.cc"),
+        str(sources / "common/native_websocket_hook.cc"),
         str(sources / "browser/native_artifact_capture_sink.cc"),
         str(sources / "browser/native_artifact_stream.cc"),
         str(sources / "browser/native_response_body_capture.cc"),
         str(sources / "browser/native_websocket_capture.cc"),
+        str(sources / "browser/native_websocket_connection.cc"),
         str(sources / "browser/native_websocket_pump.cc"),
+        str(sources / "browser/native_websocket_relay.cc"),
         str(sources / "browser/native_probe_host.cc"),
         str(sources / "browser/native_tab_resolver.cc"),
         str(sources / "common/native_probe_queue.cc"),

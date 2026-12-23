@@ -442,7 +442,8 @@ extension OriginTraceRenderedUITests {
     _ = try await ui.value("(document.querySelector('#session-start').focus({focusVisible: true}), true)")
     try await ui.screenshot("start-a-session-\(name)")
     try await lightScreenshot(ui, "start-a-session", name, scope: ".sidebar")
-    try await awaitStartPanel(ui) { try await ui.key(36, "\r") }
+    // The press replaces the document, so there is none to settle in.
+    try await awaitStartPanel(ui) { try await ui.key(36, "\r", settling: false) }
     let focused = try await ui.value("document.activeElement?.id") as? String ?? ""
     XCTAssertEqual(focused, "session-panel-start", "\(name): the choices have the keyboard")
     try await ui.click("#session-panel-offline")

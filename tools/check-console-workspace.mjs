@@ -34,8 +34,8 @@ export function createConsoleFixture() {
       if (command.source === 'fixture.stale') return {status:200,body:{...state(),status:'stale_target',text:'Synthetic document replaced',request_id:requestId}};
       runtime={status:'ok',value:command.source==='fixture.object'?value('object','Object {alpha, guarded, nested}', '1'):command.source==='fixture.malformed'?{type:'invented',text:'bad'}:command.source==='fixture.throw'?null:value('number','42')};
       if(command.source==='fixture.throw') runtime={status:'exception',text:'Synthetic exception: inert <script>text</script>'};
-      // window and document describe themselves as a plain Object, as the native runtime does.
-      const described={'fixture.window':['Object','7'],'fixture.element':['<button#go>','8'],'fixture.array':['Array(2)','9'],'fixture.plain':['Object','12']}[command.source];
+      // window and document describe themselves by their class, as the native runtime does; an older browser says Object.
+      const described={'fixture.window':['Window','7'],'fixture.document':['HTMLDocument','13'],'fixture.map':['Map(2)','14'],'fixture.element':['<button#go>','8'],'fixture.array':['Array(2)','9'],'fixture.plain':['Object','12']}[command.source];
       if(described) runtime={status:'ok',value:value('object',...described)};
     }
     if (command.operation === 'listeners') runtime=command.handle==='12'?{status:'error',text:'Select an Element, document or window to inspect its listeners'}
@@ -43,6 +43,12 @@ export function createConsoleFixture() {
     if (command.operation === 'inspect') {
       if(fixture.inspectMode==='pending') await new Promise(resolve=>fixture.pending.push(resolve));
       const end=Math.min(fixture.propertyCount,command.offset+16);
+      const internal=(name,inner)=>({name,internal:true,value:inner});
+      const of={'14':{properties:[internal('[[Prototype]]',value('object','Map','15')),internal('[[Entries]]',value('object','Array(2)','16'))],more:false,offset:0},
+        '16':{properties:[{...internal('0',value('number','1')),key:value('string','a')},{...internal('1',{...value('string','x\ufffd'),lone_surrogates:1}),key:value('object','Object','17')}],more:false,offset:2},
+        '17':{properties:[{name:'Symbol(k\ufffd)',name_lone_surrogates:1,symbol:true,value:value('number','3')},...Array.from({length:15},(_,i)=>({name:`p${i}`,value:value('number',String(i))})),
+          internal('[[Prototype]]',value('object','Object','18')),internal('[[PrimitiveValue]]',value('number','4'))],more:true,offset:16}}[command.handle];
+      if(of) return {status:200,body:{...state(),request_id:requestId,runtime:{status:'ok',...of}}};
       runtime=fixture.inspectMode==='error'?{status:'error',text:'Synthetic expired handle'}:{status:'ok',properties:Array.from({length:Math.max(0,end-command.offset)},(_,i)=>({name:`property${command.offset+i}`,value:i===1?value('accessor','[Getter]'):value('string',`inert <script>${command.offset+i}</script>`)})),offset:end,more:end<fixture.propertyCount};
     }
     if(command.operation==='poll'&&fixture.pollMode==='error')return {status:503,body:{error:'Synthetic poll failure'}};
@@ -450,7 +456,7 @@ export async function checkConsoleDOM(root) {
   await submit('fixture.throw');assert.match(get('output').textContent,/inert <script>text<\/script>/);assert.equal(get('output').querySelector('script'),null);
   // Event listeners for an element, window or document result; monitoring for an element only.
   const actionsOf=async source=>{await submit(source);await settle();const object=get('output').querySelectorAll('.native-console-object').at(-1);return {object,names:object.querySelector('.native-console-value-actions').querySelectorAll('button').map(node=>node.textContent)};};
-  for(const [source,listeners,monitor] of [['fixture.window',true,false],['fixture.element',true,true],['fixture.array',false,false]]){
+  for(const [source,listeners,monitor] of [['fixture.window',true,false],['fixture.document',true,false],['fixture.map',false,false],['fixture.element',true,true],['fixture.array',false,false]]){
     const {names}=await actionsOf(source);
     assert.equal(names.includes('Event listeners'),listeners,`${source} Event listeners`);assert.equal(names.includes('Monitor events'),monitor,`${source} Monitor events`);
   }
@@ -458,6 +464,15 @@ export async function checkConsoleDOM(root) {
     await listed.click();await settle();assert.equal(fixture.calls.at(-1).command.operation,'listeners');assert.equal(fixture.calls.at(-1).command.handle,'7');assert.match(object.textContent,/Registered event listeners/);assert.match(object.textContent,/click: ƒ onTap/);}
   {const {object}=await actionsOf('fixture.plain');await object.querySelector('.native-console-value-actions').querySelectorAll('button').find(node=>node.textContent==='Event listeners').click();await settle();
     assert.match(object.textContent,/Select an Element, document or window to inspect its listeners/,'Another object is refused by the runtime, in its words');}
+  // A Map opens to its entries, each a key and a value; a symbol key and lone surrogates are named.
+  {const {object}=await actionsOf('fixture.map');object.open=true;await object.emit('toggle');await settle();
+    assert.match(object.textContent,/No own properties \+ prototype/);
+    const inner=object.querySelectorAll('.native-console-object').find(node=>node.querySelector('summary').textContent==='Array(2)');inner.open=true;await inner.emit('toggle');await settle();
+    assert.match(inner.textContent,/Entries 1–2/);assert.match(inner.textContent,/0: "a"=>1/);assert.match(inner.textContent,/=>"x\ufffd" \(1 lone surrogate shown as U\+FFFD\)/);
+    const key=inner.querySelectorAll('.native-console-object').find(node=>node.querySelector('summary').textContent==='Object');key.open=true;await key.emit('toggle');await settle();
+    assert.match(key.textContent,/Symbol\(k\ufffd\) \(1 lone surrogate shown as U\+FFFD\): 3/);assert.match(key.textContent,/Properties 1–16 \+ prototype/);assert.match(key.textContent,/\[\[PrimitiveValue\]\]: 4/);}
+  api.logs({messages:[{level:'info',text:'half \ufffd',lone_surrogates:1,url:'',line:0,stack:'at \ufffd',stack_lone_surrogates:1,time:0}],dropped:0});await settle();
+  assert.match(get('output').textContent,/half \ufffd \(1 lone surrogate shown as U\+FFFD\)/);
   // Every entry stays: 12,000 messages are all counted and searchable while
   // only the rows around the viewport are in the document, and scrolling
   // moves that window without dropping or repeating a row.

@@ -52,7 +52,8 @@ static_assert(Same(reb::EventType::kWebSocketRecorder, reb::NativeProbeType::kWe
 static_assert(Same(reb::LoaderKind::kWebSocket, reb::NativeLoaderKind::kWebSocket));
 static_assert(reb::kWebSocketPayloadVersion == reb::kNativeWebSocketPayloadVersion &&
               reb::kWebSocketRecorderPayloadSize == reb::kNativeWebSocketRecorderPayloadSize &&
-              reb::kWebSocketExtensionsBytes == reb::kNativeWebSocketExtensionsBytes);
+              reb::kWebSocketExtensionsBytes == reb::kNativeWebSocketExtensionsBytes &&
+              reb::kWebSocketReasonBytes == reb::kNativeWebSocketReasonBytes);
 static_assert(Same(reb::WebSocketRecorderState::kStarted,
                    reb::NativeWebSocketRecorderState::kStarted) &&
               Same(reb::WebSocketRecorderState::kEnded,
@@ -207,6 +208,14 @@ void Opened() {
   Check(cut.extensions_length == 112 && (cut.flags & reb::kNativeWebSocketExtensionsTruncated) != 0,
         "long extensions are cut and say so");
   Case("opened with cut extensions", Record(type, reb::EncodeNativeWebSocketOpened(cut)), true);
+  // A header may have a tab wherever it may have a space.
+  reb::NativeWebSocketOpenedSummary tabbed;
+  reb::SetNativeWebSocketExtensions("permessage-deflate;\tclient_max_window_bits=15", tabbed);
+  Case("opened with a tab in its extensions",
+       Record(type, reb::EncodeNativeWebSocketOpened(tabbed)), true);
+  Check(std::string_view(tabbed.extensions.data(), tabbed.extensions_length) ==
+            "permessage-deflate; client_max_window_bits=15",
+        "a tab in the extensions is written as a space");
   Case("opened cut flag without a full field", With(opened, 4, 0x0f), false);
   Case("opened protocol flag without a length", With(opened, 10, 0), false);
   Case("opened protocol the page did not ask for", With(opened, 8, 0), false);
@@ -280,6 +289,17 @@ void Messages() {
   Case("messages ending two they did not start", With(stored, 28, 4), false);
   Case("messages ending one nothing started", With(With(stored, 16, 0), 28, 3), false);
   Case("messages reserved byte", With(stored, 80, 1), false);
+  // Counts no connection gets to: 2^53 is the last that counts.
+  const auto exact = With(With(stored, 16, 0), 22, 0x20);
+  Case("messages numbered past 2^53", exact, false);
+  Case("messages up to 2^53", With(With(exact, 24, 0), 28, 1), true);
+  Case("messages numbered at the end of 64 bits", With(With(stored, 23, 0xff), 22, 0xff), false);
+  Case("messages with 2^53 bytes", With(With(With(stored, 32, 0), 33, 0), 38, 0x20), true);
+  Case("messages with more than 2^53 bytes", With(stored, 38, 0x20), false);
+  Case("messages received with more than 2^53 bytes", With(stored, 62, 0x20), false);
+  Case("messages with more starts than entries", With(With(stored, 24, 5), 28, 4), false);
+  Case("messages with more ends than entries", With(With(With(stored, 24, 4), 28, 5), 52, 1),
+       false);
 }
 
 void Closed() {
@@ -318,6 +338,12 @@ void Closed() {
   Case("closed with more lost than sent", With(closed, 48, 13), false);
   Case("closed with more lost segments than segments", With(closed, 20, 4), false);
   Case("closed reserved byte", With(closed, 96, 1), false);
+  for (const std::size_t offset : {24U, 32U, 40U, 56U, 64U, 72U}) {
+    const std::string name = "closed with a count at " + std::to_string(offset);
+    Case(name + " past 2^53", With(closed, offset + 6, 0x20), false);
+    Case(name + " of 2^53", With(With(With(closed, offset, 0), offset + 1, 0), offset + 6, 0x20),
+         true);
+  }
   reb::NativeWebSocketClosedSummary refused;
   refused.net_error = -102;
   refused.status_code = 403;
@@ -374,6 +400,32 @@ void Log() {
         "entry without its bytes");
   Check(reader.Next(read) && read.kind == 5 && read.code == 1006, "dropped entry");
   Check(!reader.Next(read) && reader.whole(), "log end");
+
+  // An entry it refuses is passed over and counted, and what follows is read:
+  // one of a kind that came later, and one with a reason longer than any.
+  for (const auto& [offset, damage] :
+       {std::pair<std::size_t, std::uint8_t>{32, 9}, {32 + 16, 0}, {32 + 2, 7}}) {
+    auto odd = bytes;
+    odd[offset] = damage;
+    reb::WebSocketLogReader past(std::as_bytes(std::span(odd)));
+    Check(past.Next(read) && read.message == 21 && past.Next(read) && read.kind == 5 &&
+              !past.Next(read) && past.refused() == 1 && !past.whole(),
+          "goes on after entry damage at " + std::to_string(offset));
+  }
+  auto reasons = bytes;
+  reb::NativeWebSocketEntry shouted;
+  shouted.kind = reb::NativeWebSocketEntryKind::kPageClose;
+  shouted.flags = reb::kNativeWebSocketEntryStored;
+  shouted.time_ns = 79;
+  shouted.length = 200;
+  reb::AppendNativeWebSocketEntry(reasons, shouted, std::vector<std::uint8_t>(200, 'x'));
+  reb::AppendNativeWebSocketEntry(reasons, dropped, {});
+  reb::WebSocketLogReader past(std::as_bytes(std::span(reasons)));
+  std::size_t kept = 0;
+  while (past.Next(read)) {
+    ++kept;
+  }
+  Check(kept == 4 && past.refused() == 1 && !past.whole(), "goes on after a reason of 200 bytes");
 
   // Cut anywhere, it reads up to the last whole entry and says it is not whole.
   for (std::size_t size = 0; size < bytes.size(); ++size) {

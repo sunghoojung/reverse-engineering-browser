@@ -644,26 +644,33 @@ places work together:
 - Chromium `0077` gives `NetworkContext::CreateWebSocket` an optional
   `WebSocketObserver`. The network service tells it the handshake's real headers
   and answer, the size of each message on the wire and the number of ping and
-  pong frames. Every caller but the connector passes none, and then nothing is
-  counted.
+  pong frames, and the connector tells it that the network service was asked at
+  all. Every caller but the connector passes none, and then nothing is counted.
 - Chromium `0078` records in Blink that a script opened the connection, with its
   stack, or that the page's own rules refused it, and passes that record's
   number to `WebSocketConnectorImpl`. There
   `common/native_websocket_hook.h` offers the attempt to the session. It also
   tells the browser which service worker a connection belongs to, lets a script's
-  own close be told from a page that went away, and counts WebTransport sessions
-  and WebRTC peer connections.
+  own close and Blink's own failures be told from a page that went away, and
+  counts WebTransport sessions and WebRTC peer connections.
 - Brave `0030` names Shields as the reason when its lists refuse a connection.
 
-An attempt the session takes goes through `browser/native_websocket_relay.cc`,
-which stands between the page and the network service with a pipe on each side.
+`browser/native_websocket_relay.cc` decides which attempts the session takes and
+gives them their row. One it takes goes through
+`browser/native_websocket_connection.cc`, which stands between the page and the
+network service with a pipe on each side.
 `browser/native_websocket_pump.cc` moves one direction: it records each part
 before it passes it on, in order, and reads no further while the other side or
-the recorder has no room. `browser/native_websocket_capture.cc` writes the records and the
+the recorder has no room. Once the connection has ended neither waits for the
+other: the record is complete at once, and the page reads the rest without a time
+limit ([the end](../../../protocol/native-websocket-v1.md#where-it-is-watched)).
+When the capture stops, each connection first hands over what it still holds.
+`browser/native_websocket_capture.cc` writes the records and the
 message log. With no capture the hook is one atomic load, and connections never
-pass through any of this. The pump and the capture run in
-`make native-artifact-capture-check` against the real receiver; the relay itself
-needs a browser.
+pass through any of this. All four run in `make native-artifact-capture-check`,
+the relay over Mojo pipes in memory between a page and a network service of the
+test's own. What Blink, the connector and the network service themselves do needs
+a browser.
 
 ## Debugger observations
 
@@ -706,13 +713,14 @@ These sources merged by maintainer decision without `make brave-probe-check`.
 The v0.6.0 Brave was the first build to compile them, and the whole path ran
 live against it on 2026-12-13 (the contract's
 [Live verification](../../../protocol/native-debugger-pause-v1.md#live-verification)).
-On this repository the only check they get is
-`make native-debugger-pause-compile`, a syntax-only compile of the overlay
-against stand-in declarations of the pinned types, which nothing links or
-runs. The `BUILD.gn` entries are unconditional, so a compile error in them
-fails every Brave build from these inputs whether or not the experiment is
-on. A later change to them is uncompiled until the next Brave build; what is
-still owed is listed under Acceptance still required in
+In this repository `make native-debugger-pause-compile` compiles the overlay
+against working stand-ins of the pinned types and runs the real host, agent and
+session over the debugger's socket, with pages that stop, reload, close and end.
+`make native-console-session-check` does the same for the browser half of the
+Console. Neither has V8 or a real navigation. The `BUILD.gn` entries are
+unconditional, so a compile error in them fails every Brave build from these
+inputs whether or not the experiment is on. What is still owed is listed under
+Acceptance still required in
 [native debugger v1](../../../docs/product/native-debugger-v1.md#acceptance-still-required).
 
 `--reb-native-debugger=<socket path>` makes the browser open one private

@@ -1,0 +1,329 @@
+// Copyright 2026 The Reverse Engineering Browser Authors
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
+
+#include "fake_page.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace stand_in {
+
+// blink's NativeDebuggerSession over V8's inspector session.
+class Inspector final : public blink::WebNativeDebugger {
+ public:
+  Inspector(Page& page, Client* client) : page_(page), client_(client) { page_.inspector_ = this; }
+
+  ~Inspector() override {
+    if (depth_ != 0) {
+      Crash("the inspector session was destroyed inside its own dispatch");
+    }
+    page_.inspector_ = nullptr;
+    // V8's debugger agent lets the page go when its session is disabled.
+    page_.Continue();
+  }
+
+  void Dispatch(const std::string_view message) override {
+    std::optional<base::DictValue> command = base::JSONReader::ReadDict(message);
+    if (!command) {
+      Crash("V8 was sent something that is not JSON");
+    }
+    const int id = command->FindInt("id").value_or(0);
+    const std::string method = *command->FindString("method");
+    base::DictValue params;
+    if (base::DictValue* given = command->FindDict("params")) {
+      params = std::move(*given);
+    }
+    page_.calls.push_back({method, params.Clone()});
+    ++depth_;
+    const std::string answer = page_.Answer(method, params);
+    client_->OnInspectorMessage("{\"id\":" + std::to_string(id) + "," + answer + "}");
+    --depth_;
+  }
+
+  void Tell(const std::string& message) { client_->OnInspectorMessage(message); }
+
+ private:
+  Page& page_;
+  Client* const client_;
+  int depth_ = 0;
+};
+
+namespace {
+
+class Poster final : public blink::WebNativeDebuggerPoster {
+ public:
+  explicit Poster(std::shared_ptr<InspectorRunner> runner) : runner_(std::move(runner)) {}
+
+  // InspectorTaskRunner::AppendTask and AppendTaskDontInterrupt.
+  bool Post(const bool interrupt, base::OnceClosure task) override {
+    if (runner_->disposed) {
+      return false;
+    }
+    if (interrupt) {
+      runner_->interrupting.push_back(std::move(task));
+      World::Get().Post(
+          Queue::kInspector,
+          base::BindOnce([](std::shared_ptr<InspectorRunner> runner) { runner->RunNext(); },
+                         runner_));
+      return true;
+    }
+    World::Get().Post(Queue::kInspector,
+                      base::BindOnce(
+                          [](std::shared_ptr<InspectorRunner> runner, base::OnceClosure run) {
+                            // A disposed runner destroys what it still holds.
+                            if (!runner->disposed) {
+                              std::move(run).Run();
+                            }
+                          },
+                          runner_, std::move(task)));
+    return true;
+  }
+
+ private:
+  const std::shared_ptr<InspectorRunner> runner_;
+};
+
+}  // namespace
+
+void InspectorRunner::RunNext() {
+  if (interrupting.empty()) {
+    return;
+  }
+  base::OnceClosure next = std::move(interrupting.front());
+  interrupting.pop_front();
+  // A disposed runner destroys what it still holds.
+  if (!disposed) {
+    std::move(next).Run();
+  }
+}
+
+Page::Page() = default;
+
+Frame& Page::Add(const std::uint64_t console_id, Frame* parent) {
+  auto frame = std::make_unique<Frame>();
+  Frame& added = *frame;
+  added.web.page = this;
+  added.web.parent = parent ? &parent->web : nullptr;
+  added.render = std::make_shared<content::RenderFrame>(&added.web);
+  added.host.document = added.web.document;
+  added.host.console_id = console_id;
+  added.host.contents = &contents;
+  added.host.interfaces = blink::AssociatedInterfaceProvider(added.render);
+  content::RenderProcessHost::frames.push_back(&added.host);
+  frames_.push_back(std::move(frame));
+  if (!parent) {
+    // A new local root has a task runner of its own.
+    runner_ = std::make_shared<InspectorRunner>();
+  }
+  return added;
+}
+
+std::size_t Page::Count(const std::string_view method) const {
+  return static_cast<std::size_t>(std::ranges::count(calls, method, &Call::method));
+}
+
+void Page::Tell(const std::string_view method, const std::string_view params) {
+  if (inspector_) {
+    inspector_->Tell("{\"method\":\"" + std::string(method) +
+                     "\",\"params\":" + std::string(params) + "}");
+  }
+}
+
+void Page::Stop(Frame& at, const std::string_view params) {
+  if (!inspector_) {
+    return;
+  }
+  blink::WebLocalFrame* const outer = std::exchange(blink::WebLocalFrame::current_context, &at.web);
+  stopped = true;
+  ++World::Get().page_paused;
+  Tell("Debugger.paused", params);
+  // V8 enters the loop whatever the notification did, so a request to leave it
+  // that was made before this line is lost.
+  quit_ = false;
+  in_stop_ = true;
+  World::Get().RunUntil([this] { return quit_ || dead; }, "the stopped page was let go");
+  in_stop_ = false;
+  blink::WebLocalFrame::current_context = outer;
+  if (!dead) {
+    Tell("Debugger.resumed", "{}");
+  }
+}
+
+void Page::RunStatement(Frame& at) {
+  ++statements;
+  if (std::exchange(pause_requested, false)) {
+    Stop(at, R"({"reason":"other","callFrames":[]})");
+  }
+}
+
+void Page::RunScript(Frame& at, const std::function<bool()>& ended) {
+  blink::WebLocalFrame* const outer = std::exchange(blink::WebLocalFrame::current_context, &at.web);
+  ++World::Get().page_running;
+  World::Get().RunUntil(
+      [&] {
+        while (!runner_->interrupting.empty()) {
+          runner_->RunNext();
+        }
+        RunStatement(at);
+        return dead || ended();
+      },
+      "the script ended");
+  --World::Get().page_running;
+  blink::WebLocalFrame::current_context = outer;
+}
+
+void Page::Continue() {
+  if (!stopped || quit_) {
+    return;
+  }
+  // ClientMessageLoopAdapter::QuitNow drops the page pauser, which updates
+  // every local frame in the tree through its scheduler.
+  for (const std::unique_ptr<Frame>& frame : frames_) {
+    if (!frame->web.has_scheduler) {
+      Crash(
+          "SIGSEGV in LocalFrame::OnPageLifecycleStateUpdated: a stop ended in a frame that "
+          "has lost its scheduler");
+    }
+  }
+  quit_ = true;
+  stopped = false;
+  --World::Get().page_paused;
+}
+
+std::string Page::Answer(const std::string& method, const base::DictValue& params) {
+  if (method == "Debugger.resume" || method.starts_with("Debugger.step")) {
+    if (!stopped) {
+      return R"("error":{"code":-32000,"message":"Can only perform operation while paused."})";
+    }
+    Continue();
+    return R"("result":{})";
+  }
+  if (method == "Debugger.pause") {
+    // V8 takes no pause while it is in one, not even after it was let go.
+    pause_requested = pause_requested || !in_stop_;
+    return R"("result":{})";
+  }
+  if (method == "Debugger.cancelPause") {
+    if (in_stop_) {
+      return R"("error":{"code":-32000,"message":"Can only perform operation while not paused."})";
+    }
+    pause_requested = false;
+    return R"("result":{})";
+  }
+  if (const auto found = answers.find(method); found != answers.end()) {
+    // Held, because what it runs can change the table.
+    const auto answer = found->second;
+    return answer(params);
+  }
+  if (method == "Debugger.setBreakpoint") {
+    return R"("result":{"breakpointId":"bp-)" + std::to_string(next_breakpoint_++) +
+           R"(","actualLocation":{"scriptId":"7","lineNumber":2,"columnNumber":4}})";
+  }
+  if (method == "Debugger.setBreakpointByUrl") {
+    return R"("result":{"breakpointId":"bp-)" + std::to_string(next_breakpoint_++) +
+           R"(","locations":[]})";
+  }
+  if (method == "Runtime.getProperties") {
+    return R"("result":{"result":[],"total":0})";
+  }
+  return R"("result":{})";
+}
+
+void Page::CommitInPlace(Frame& frame, const std::uint64_t console_id) {
+  while (true) {
+    const auto child = std::ranges::find_if(
+        frames_, [&](const auto& other) { return other->web.parent == &frame.web; });
+    if (child == frames_.end()) {
+      break;
+    }
+    Detach(**child);
+  }
+  frame.web.document = blink::DocumentToken(base::UnguessableToken::Create());
+  frame.host.document = frame.web.document;
+  frame.host.console_id = console_id;
+  for (content::RenderFrameObserver* const observer : std::vector(frame.render->observers)) {
+    observer->DidCommitProvisionalLoad(ui::PAGE_TRANSITION_LINK);
+  }
+}
+
+// blink::Frame::Detach with LocalFrame::DetachImpl.
+void Page::Detach(Frame& frame) {
+  while (true) {
+    const auto child = std::ranges::find_if(
+        frames_, [&](const auto& other) { return other->web.parent == &frame.web; });
+    if (child == frames_.end()) {
+      break;
+    }
+    Detach(**child);
+  }
+  if (!frame.web.parent) {
+    EndRunner();
+  }
+  // WebLocalFrameImpl::WillBeDetached.
+  for (blink::WebLocalFrameObserver* const observer : std::vector(frame.web.observers)) {
+    if (std::ranges::find(frame.web.observers, observer) != frame.web.observers.end()) {
+      observer->OnFrameDetached();
+    }
+  }
+  frame.web.has_scheduler = false;
+  // RenderFrameImpl::FrameDetached, which deletes the RenderFrame. The frame is
+  // still in its page's tree.
+  for (content::RenderFrameObserver* const observer : std::vector(frame.render->observers)) {
+    observer->OnDestruct();
+  }
+  frame.render.reset();
+  std::erase(content::RenderProcessHost::frames, &frame.host);
+  const auto found =
+      std::ranges::find_if(frames_, [&](const auto& other) { return other.get() == &frame; });
+  gone_.push_back(std::move(*found));
+  frames_.erase(found);
+}
+
+void Page::Hide(Frame& frame, const content::RenderFrameHost::LifecycleState state) {
+  for (const std::unique_ptr<Frame>& child : frames_) {
+    if (child->web.parent == &frame.web) {
+      Hide(*child, state);
+    }
+  }
+  const auto old = std::exchange(frame.host.lifecycle, state);
+  for (content::WebContentsObserver* const observer : std::vector(contents.observers)) {
+    observer->RenderFrameHostStateChanged(&frame.host, old, state);
+  }
+}
+
+void Page::StoreForBack(Frame& frame) {
+  for (content::RenderFrameObserver* const observer : std::vector(frame.render->observers)) {
+    observer->DidSetPageLifecycleState(blink::BFCacheStateChange::kStoredToBFCache);
+  }
+}
+
+void Page::Kill() {
+  dead = true;
+  World::Get().renderer_dead = true;
+  if (std::exchange(stopped, false)) {
+    --World::Get().page_paused;
+  }
+  mojo::internal::PipeEnds::LoseRenderer();
+}
+
+}  // namespace stand_in
+
+namespace blink {
+
+std::unique_ptr<WebNativeDebugger> WebNativeDebugger::Attach(WebLocalFrame* frame, Client* client) {
+  if (!frame || !frame->page || frame->page->inspector_) {
+    return nullptr;
+  }
+  return std::make_unique<stand_in::Inspector>(*frame->page, client);
+}
+
+scoped_refptr<WebNativeDebuggerPoster> WebNativeDebugger::Poster(WebLocalFrame* frame) {
+  if (!frame || !frame->page) {
+    return nullptr;
+  }
+  return scoped_refptr<WebNativeDebuggerPoster>(new stand_in::Poster(frame->page->runner_));
+}
+
+}  // namespace blink

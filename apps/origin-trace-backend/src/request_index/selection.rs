@@ -12,8 +12,6 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
-    event_query::{RecordRange, RequestKey},
-    event_window::unsigned_text,
     index_db::{self, SqlResult},
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -401,25 +399,6 @@ impl RequestIndex {
             "malformed_records": self.malformed_records(&position), "through": through,
         });
         Ok((ordinals, index))
-    }
-
-    /// The root request of each of these rows that has one, and the bytes its
-    /// records stand in.
-    pub fn export_ranges(&mut self, ordinals: &[i64]) -> Result<Vec<(RequestKey, RecordRange)>> {
-        let mut ranges = Vec::with_capacity(ordinals.len());
-        for ordinal in ordinals {
-            let row = load(self.db(), *ordinal)?;
-            let range = RecordRange {
-                first: row.first_offset,
-                end: row.end_offset,
-                indexed: true,
-            };
-            let key = root(&row).and_then(|root| {
-                Some((unsigned_text(&root.session)?, unsigned_text(&root.request)?))
-            });
-            ranges.extend(key.map(|key| (key, range)));
-        }
-        Ok(ranges)
     }
 
     /// The `get_requests` documents of these rows, read as they are now.

@@ -22,7 +22,8 @@ use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
 use crate::artifact_lookup;
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::event_query::{self, EventFilter, RecordRange};
 use crate::gap_tally::GapTally;
 use crate::list_page::ListPage;
 use crate::request_headers::{self, Credentials, Drops};
@@ -30,14 +31,12 @@ use crate::request_index::{self, SharedIndex};
 
 mod address;
 mod bodies;
-mod records;
 mod stored;
 #[cfg(test)]
 mod tests;
 
 use address::{Address, http_version};
 use bodies::Gap;
-use records::Records;
 use stored::{Entry, bytes_within};
 
 const FORMAT: &str = "reb-request-har-v1";
@@ -785,13 +784,13 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     let mut missing: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut incomplete = 0u64;
     let result = (|| -> Result<bool> {
-        let mut records = Records::new(rows, export);
-        for (index, batch) in rows.chunks(BATCH).enumerate() {
+        let mut drops: HashMap<String, Drops> = HashMap::new();
+        for batch in rows.chunks(BATCH) {
             let documents = export
                 .requests
                 .with(|index| index.export_documents(batch))?;
-            for (at, row) in documents.iter().enumerate() {
-                let entries = row_entries(index * BATCH + at, row, &mut records, export)?;
+            for row in &documents {
+                let entries = row_entries(row, &mut drops, export)?;
                 if export.page.is_some() {
                     match bytes_within(&entries, PAGE_BYTES - taken_bytes) {
                         Some(bytes) => taken_bytes += bytes,
@@ -879,14 +878,14 @@ pub(crate) fn visit_rows(
     export: &Export,
     mut visit: impl FnMut(&Value, &[Value]) -> Result<bool>,
 ) -> Result<usize> {
-    let mut records = Records::new(rows, export);
+    let mut drops: HashMap<String, Drops> = HashMap::new();
     let mut visited = 0;
     for batch in rows.chunks(BATCH) {
         let documents = export
             .requests
             .with(|index| index.export_documents(batch))?;
         for row in &documents {
-            let entries = row_entries(visited, row, &mut records, export)?
+            let entries = row_entries(row, &mut drops, export)?
                 .into_iter()
                 .map(Entry::whole)
                 .collect::<Result<Vec<_>>>()?;
@@ -899,22 +898,55 @@ pub(crate) fn visit_rows(
     Ok(visited)
 }
 
-/// The entries of the row at `at`, from every record of its root request.
+/// One row's entries from every record of its root request.
 fn row_entries(
-    at: usize,
     row: &Value,
-    records: &mut Records,
+    drops: &mut HashMap<String, Drops>,
     export: &Export,
 ) -> Result<Vec<Entry>> {
-    let none = Drops::default();
-    let (records, drops) = records
-        .of(at, row, export)?
-        .unwrap_or_else(|| (Vec::new(), &none));
+    let Some((session, _, request)) = root_of(row) else {
+        return Ok(entries(
+            row,
+            &[],
+            &Drops::default(),
+            &artifacts_of(export.artifacts, row, &[], export.source_bodies)?,
+            export.artifacts,
+            export.credentials,
+            export.source_bodies,
+        ));
+    };
+    let offset = |key: &str| {
+        row[key]
+            .as_str()
+            .and_then(|text| text.parse::<u64>().ok())
+            .ok_or_else(|| Error::new(500, "A request row has no byte range"))
+    };
+    let range = RecordRange {
+        first: offset("first_offset")?,
+        end: offset("end_offset")?,
+        indexed: true,
+    };
+    let ids = |text: &str| {
+        text.parse::<u64>()
+            .map_err(|_| Error::new(500, "A request row has a malformed root"))
+    };
+    let filter = EventFilter::exact(
+        &[],
+        vec![
+            ("session_id", ids(&session)?),
+            ("request_id", ids(&request)?),
+        ],
+    );
+    let records = event_query::read_request_range(export.store, range, &filter)?.records;
+    if !drops.contains_key(&session) {
+        let tally = export.gaps.drops(export.store, &session)?;
+        drops.insert(session.clone(), tally);
+    }
     let artifacts = artifacts_of(export.artifacts, row, &records, export.source_bodies)?;
     Ok(entries(
         row,
         &records,
-        drops,
+        &drops[&session],
         &artifacts,
         export.artifacts,
         export.credentials,

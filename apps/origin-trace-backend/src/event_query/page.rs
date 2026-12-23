@@ -144,7 +144,7 @@ fn cursor_error() -> Error {
     )
 }
 
-pub(super) fn require_boundary(file: &mut File, length: u64, offset: u64) -> Result<()> {
+fn require_boundary(file: &mut File, length: u64, offset: u64) -> Result<()> {
     if offset > length {
         return Err(cursor_error());
     }

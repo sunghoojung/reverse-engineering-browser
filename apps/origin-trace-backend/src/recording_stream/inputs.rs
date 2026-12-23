@@ -31,6 +31,7 @@
 //! Values never leave this module. The counts and numbers it keeps are not
 //! content; what a string or a buffer holds stays in the stream and in the
 //! blobs behind the content permission.
+use crate::count_text::plural;
 use serde::Serialize;
 
 use super::{
@@ -634,8 +635,9 @@ impl Inputs {
                 Reason::Undefined,
                 at,
                 format!(
-                    "a cell names entity {}, and the stream defines {} entities",
-                    group.reach, self.entities
+                    "a cell names entity {}, and the stream defines {}",
+                    group.reach,
+                    plural(self.entities, "entity", "entities")
                 ),
             ));
         }
@@ -710,8 +712,9 @@ impl Inputs {
                     Reason::Undefined,
                     rec.index,
                     format!(
-                        "a cell names entity {}, and the stream defines {} entities",
-                        r.reach, self.entities
+                        "a cell names entity {}, and the stream defines {}",
+                        r.reach,
+                        plural(self.entities, "entity", "entities")
                     ),
                 ));
             }
@@ -728,8 +731,8 @@ impl Inputs {
                 Reason::BadWord,
                 rec.index,
                 format!(
-                    "entity {number} follows {} entities: numbers count up from 1",
-                    self.entities
+                    "entity {number} follows {}: numbers count up from 1",
+                    plural(self.entities, "entity", "entities")
                 ),
             ));
         }
@@ -840,7 +843,8 @@ impl Inputs {
                 let held = reg_blob(r, number)?;
                 if held != length {
                     return Err(r.bad(format!(
-                        "host_buffer says {length} bytes and blob {number} holds {held}"
+                        "host_buffer says {} and blob {number} holds {held}",
+                        plural(length, "byte", "bytes")
                     )));
                 }
             }

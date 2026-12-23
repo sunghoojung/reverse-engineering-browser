@@ -13,6 +13,7 @@ use super::{
     inputs::{ByReason, InputSummary},
     source::{CHUNK_HEADER_BYTES, CHUNK_WORDS, ChunkMeta, Manifest, ManifestStream},
 };
+use crate::count_text::plural;
 use serde::Serialize;
 
 pub const CONDITION_NAMES: [&str; 5] = [
@@ -195,45 +196,27 @@ fn inputs_verdict(
     if marked > 0 {
         let (word, reason) = summary.first_mark.unwrap_or((0, 0));
         reasons.push(format!(
-            "{marked} {} marked as not held ({}); the first, reason {reason}, is at word {word}",
-            if marked == 1 {
-                "value is"
-            } else {
-                "values are"
-            },
+            "{} marked as not held ({}); the first, reason {reason}, is at word {word}",
+            plural(marked, "value is", "values are"),
             summary.by_reason.describe()
         ));
     }
     if summary.undescribed > 0 {
         reasons.push(format!(
-            "{} {} content of a kind the contract does not describe (flag bit 6)",
-            summary.undescribed,
-            if summary.undescribed == 1 {
-                "entity has"
-            } else {
-                "entities have"
-            }
+            "{} content of a kind the contract does not describe (flag bit 6)",
+            plural(summary.undescribed, "entity has", "entities have")
         ));
     }
     if summary.shared_buffers > 0 {
         reasons.push(format!(
-            "{} shared {} became visible to a second agent (host_read kind 7), whose writes the stream cannot place",
-            summary.shared_buffers,
-            if summary.shared_buffers == 1 {
-                "buffer"
-            } else {
-                "buffers"
-            }
+            "{} became visible to a second agent (host_read kind 7), whose writes the stream cannot place",
+            plural(summary.shared_buffers, "shared buffer", "shared buffers")
         ));
     }
     if summary.dropped > 0 {
         reasons.push(format!(
             "{} dropped while the recorder was writing a record (host_read kind 11, the first at word {})",
-            if summary.dropped == 1 {
-                "1 crossing was".to_owned()
-            } else {
-                format!("{} crossings were", summary.dropped)
-            },
+            plural(summary.dropped, "crossing was", "crossings were"),
             summary.first_dropped.unwrap_or(0)
         ));
     }
@@ -372,7 +355,10 @@ fn check_chunks(
     let fail = |message: String, word: u64| Condition::fail(2, message, Some((word, 0)));
     if entry.discarded_words != 0 {
         return fail(
-            format!("the recorder discarded {} words", entry.discarded_words),
+            format!(
+                "the recorder discarded {}",
+                plural(entry.discarded_words, "word", "words")
+            ),
             0,
         );
     }
@@ -380,7 +366,8 @@ fn check_chunks(
     if listed_words != entry.words {
         return fail(
             format!(
-                "the chunks hold {listed_words} words and the manifest says {}",
+                "the chunks hold {} and the manifest says {}",
+                plural(listed_words, "word", "words"),
                 entry.words
             ),
             listed_words.min(entry.words),
@@ -447,7 +434,7 @@ pub fn check_files(
         return Condition::pending(
             2,
             format!(
-                "{unchecked} of {} chunks are not checked against their digests yet; ask again",
+                "chunks not checked against their digests yet: {unchecked} of {}; ask again",
                 entry.chunks.len()
             ),
         );
@@ -476,13 +463,14 @@ pub fn chunk_fault(
         ))
     } else if chunk.words != listed {
         Some(format!(
-            "holds {} words and the manifest says {listed}",
-            chunk.words
+            "holds {} and the manifest says {listed}",
+            plural(chunk.words, "word", "words")
         ))
     } else if chunk.file_bytes != size {
         Some(format!(
-            "is {} bytes and {listed} words take {size}",
-            chunk.file_bytes
+            "is {} and {} {size}",
+            plural(chunk.file_bytes, "byte", "bytes"),
+            plural(listed, "word takes", "words take")
         ))
     } else if n + 1 != entry.chunks.len() && listed != CHUNK_WORDS {
         Some(format!("is short and chunk {} follows it", n + 1))
@@ -616,8 +604,8 @@ pub fn check_walk(
             (
                 word,
                 format!(
-                    "{what} is not understood by this reader ({} such records): this reader is older than the recording and the stream is not fully understood",
-                    report.skipped_records
+                    "{what} is not understood by this reader ({}): this reader is older than the recording and the stream is not fully understood",
+                    plural(report.skipped_records, "such record", "such records")
                 ),
             )
         });
@@ -664,7 +652,8 @@ pub fn stopped_short(
             return condition;
         }
         let message = format!(
-            "the files hold {words} of the {listed} words of the stream, so its end was not read"
+            "the files hold {words} of {} of the stream, so its end was not read",
+            plural(listed, "word", "words")
         );
         Condition::pending(condition.number, message)
     })

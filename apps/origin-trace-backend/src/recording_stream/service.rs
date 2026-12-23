@@ -13,6 +13,7 @@ use super::{
     source::Recording,
     verify::Verdict,
 };
+use crate::count_text::plural;
 use crate::index_db;
 use serde::Serialize;
 use std::{
@@ -205,8 +206,10 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
                 undecided = true;
                 reasons.push(match &stream.progress {
                     Some(p) if !p.complete => format!(
-                        "stream {} is not decided yet: the decoder (condition 5) has read {} of {} words",
-                        stream.stream, p.indexed_words, p.words
+                        "stream {} is not decided yet: the decoder (condition 5) has read {} of {}",
+                        stream.stream,
+                        p.indexed_words,
+                        plural(p.words, "word", "words")
                     ),
                     _ => format!("stream {} is not decided yet", stream.stream),
                 });
@@ -217,7 +220,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
     let complete = kept && inputs_complete == 0;
     if inputs_complete > 0 {
         reasons.push(format!(
-            "{inputs_complete} of {} streams are light: they hold the outside inputs and no step, which only a replay can add",
+            "light streams: {inputs_complete} of {}. A light stream holds the outside inputs and no step, which only a replay can add",
             listed.len()
         ));
     }

@@ -3,6 +3,7 @@
 use super::dialog::open_dialog;
 use super::*;
 use crate::browser_page::{Entry, Open, PageState, Sight, Titles, View, read_window};
+use crate::count_text::plural;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 type Tabs = Open<Ax>;
@@ -226,8 +227,8 @@ fn select(pid: i32, app: &Ax, entry: &Entry<Ax>, until: Instant) -> bool {
 fn at<'a>(tabs: &'a Tabs, index: usize, nothing: &str) -> Result<&'a Entry<Ax>> {
     tabs.entries.get(index).ok_or_else(|| {
         Error::bad(format!(
-            "index {index} is past the {} tabs. {nothing}",
-            tabs.entries.len()
+            "index {index} is past the {}. {nothing}",
+            plural(tabs.entries.len(), "tab", "tabs")
         ))
     })
 }

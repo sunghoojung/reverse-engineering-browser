@@ -433,7 +433,7 @@ extension OriginTraceRenderedUITests {
           return {label: gaps.textContent, status: document.querySelector('#request-window-status').textContent,
             grows: height - without, cut: box.bottom > view.bottom + 1 || box.top < view.top - 1}; })()
         """)
-      XCTAssertEqual(footer["label"] as? String, "2 header sets missing", "\(size.name): \(footer)")
+      XCTAssertEqual(footer["label"] as? String, "3 header sets missing", "\(size.name): \(footer)")
       XCTAssertEqual((footer["grows"] as? NSNumber)?.doubleValue ?? -1, 0,
         "\(size.name): the gaps item adds no footer line: \(footer)")
       XCTAssertEqual(footer["cut"] as? Bool, false, "\(size.name): the footer is not cut off: \(footer)")
@@ -451,7 +451,7 @@ extension OriginTraceRenderedUITests {
       XCTAssertEqual(breakdown["expanded"] as? String, "true", "\(size.name): \(breakdown)")
       XCTAssertEqual(breakdown["items"] as? [String] ?? [],
         ["1 header set not kept: past the limit of an older browser",
-          "1 request without the headers that were sent: answered by the HTTP cache"],
+          "2 requests without the headers that were sent: 1 failed first, 1 answered by the HTTP cache"],
         "\(size.name): the breakdown names each gap and why: \(breakdown)")
       try await ui.screenshot("traffic-header-gaps-\(size.name)")
       try await ui.key(53, "\u{1b}")

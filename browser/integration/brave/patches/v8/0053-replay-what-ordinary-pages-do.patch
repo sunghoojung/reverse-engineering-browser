@@ -4616,10 +4616,10 @@ index 00000000..dce33eb8
 +}
 diff --git a/test/cctest/test-reb-replay-page-objects.cc b/test/cctest/test-reb-replay-page-objects.cc
 new file mode 100644
-index 00000000..f8db6bbd
+index 00000000..af6ff54e
 --- /dev/null
 +++ b/test/cctest/test-reb-replay-page-objects.cc
-@@ -0,0 +1,965 @@
+@@ -0,0 +1,967 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5150,22 +5150,24 @@ index 00000000..f8db6bbd
 +}
 +// soon(f): a microtask of the browser that calls f, whose own calls of the
 +// browser can run page code again, and that goes on when f is done.
++void CallAsked(v8::Local<v8::Data>) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  v8::HandleScope scope(isolate);
++  v8::Local<v8::Function> asked =
++      g_made->proxies.back().Get(isolate).As<v8::Function>();
++  v8::Local<v8::Context> context =
++      asked->GetCreationContext(isolate).ToLocalChecked();
++  v8::Context::Scope context_scope(context);
++  (void)asked->Call(context, v8::Undefined(isolate), 0, nullptr);
++  CHECK(!Resolved(context)
++             ->Then(context, Step(context, CallPage, asked))
++             .IsEmpty());
++}
 +void Soon(const Info& info) {
 +  v8::Isolate* isolate = info.GetIsolate();
 +  g_made->proxies.emplace_back(isolate, info[0].As<v8::Object>());
-+  ContextOf(info)->GetMicrotaskQueue()->EnqueueMicrotask(isolate, [](void*) {
-+    v8::Isolate* current = v8::Isolate::GetCurrent();
-+    v8::HandleScope scope(current);
-+    v8::Local<v8::Function> asked =
-+        g_made->proxies.back().Get(current).As<v8::Function>();
-+    v8::Local<v8::Context> context =
-+        asked->GetCreationContext(current).ToLocalChecked();
-+    v8::Context::Scope context_scope(context);
-+    (void)asked->Call(context, v8::Undefined(current), 0, nullptr);
-+    CHECK(!Resolved(context)
-+               ->Then(context, Step(context, CallPage, asked))
-+               .IsEmpty());
-+  });
++  ContextOf(info)->GetMicrotaskQueue()->EnqueueMicrotask(
++      isolate, CallAsked, v8::Undefined(isolate));
 +}
 +
 +Played CheckObjects(const char* name, Page page, const std::string& told) {

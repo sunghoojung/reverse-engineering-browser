@@ -5,8 +5,9 @@ Status: this contract, the backend half, the interface and the browser half
 by maintainer decision before it had been compiled; the v0.6.0 Brave build
 (source `5d0a7972`) contains it, and the whole path was verified live on that
 build on 2026-12-13, as listed under [Live verification](#live-verification).
-The browser half needs V8 `0055`, which reads an object in pages, bounds the
-text of a value and checks a condition before it is set.
+The browser half needs V8 `0055`, which reads an object in pages and without
+running the page, bounds the text of a value and checks a condition before it is
+set.
 It runs only in a session that turns the experiment on (Gate below); in any
 other session `get_native_debugger` reports the pausing debugger
 `unsupported` and every pausing action is refused before anything is sent.
@@ -423,8 +424,9 @@ not begun.
 A condition is compiled before the breakpoint is set, so one that cannot run is
 `invalid_input` with V8's syntax error in `reason` instead of a breakpoint that
 silently never stops. A condition that compiles and throws when it is evaluated
-does not stop the page; the breakpoint's `condition_error` then holds the last
-error, at most 256 bytes.
+does not stop the page; the breakpoint's `condition_error` then holds the first
+error, at most 256 bytes. V8 reports one error for each breakpoint and never
+takes it back, so the condition may have worked since.
 
 `pause` stops the selected document at the next JavaScript it runs. A stop
 that another document of the same process makes first does not use it up: that
@@ -515,10 +517,34 @@ A row has `name`, `kind`, `text`, `truncated`, `object_id` and `slot`:
 `own`, `private` for a private field, method or accessor of a class, or
 `internal` for what an object holds without a property, such as `[[Entries]]`
 of a Map or Set, `[[PromiseState]]`, or a date's value. Own rows come first.
-`kind` is `accessor` for a getter or setter, which this contract never calls,
-and `unavailable` for a variable V8 has no value for at this stop, which is not
-the same as one that is `undefined`. A WebAssembly local or stack value reads as
-its number, with its type in `wasm_type`.
+`kind` is `accessor` for a getter or setter, and `unavailable` for a row without
+a value: a variable V8 has none for at this stop, which is not the same as one
+that is `undefined`, or a property whose read threw, such as an export of a
+module that has not run yet. The text of the second one gives the reason, as
+`(not available: ReferenceError: later is not defined)`, and neither has an
+`object_id`. When V8 could not list the object at all, the command is refused as
+`unknown_object` with V8's error in `reason`. A WebAssembly local or stack value
+reads as its number, with its type in `wasm_type`.
+
+Only `evaluate_on_frame` runs JavaScript of the page. A stop, its frames and
+scopes, the exception it stopped at and `get_properties` run none: while V8 reads
+values for this contract, JavaScript is not allowed to start, and a read that
+would need it is refused instead of made. So:
+
+- An own accessor is reported as `accessor` and not called, whoever wrote its
+  getter. That includes those of the browser, such as `document` and `location`
+  of a `window`, and the `stack` of an Error.
+- The text of an Error is made of its stored `name` and `message`, looked up along
+  its prototypes, and of the frames V8 captured when it was made. The page's
+  `Error.prepareStackTrace` is not called. A part that a getter or a Proxy stands
+  in front of is left out, and the text says so: `[name not read]`,
+  `[message not read]` or `[stack not read]`. Once the page has read `stack`
+  itself, the text it got is stored in the Error, and that one is shown.
+- The browser's own objects answer their `name`, `message` and `length`, a
+  `DOMException` and a `NodeList` for instance. That is code of the browser, and
+  it runs nothing of the page.
+
+A getter is read by asking for it, with `evaluate_on_frame`.
 
 Page text is not always Unicode. A lone surrogate is shown as U+FFFD, and the
 number of them is in `lone_surrogates` beside the text (`name_lone_surrogates`,
@@ -526,8 +552,7 @@ number of them is in `lone_surrogates` beside the text (`name_lone_surrogates`,
 Console count them the same way, so U+FFFD without a count is the page's own.
 
 Values belong to one inspector object group, which is released the moment the
-page resumes, and their ids become `unknown_object` then. An accessor is
-reported as an accessor: this contract never calls one. Nothing read while
+page resumes, and their ids become `unknown_object` then. Nothing read while
 paused is written to the event store, the artifact store, the request index,
 a log line or an export. The in-app agent's transcript file is the one place
 a tool result is kept, and a result from either debugger operation is written
@@ -560,8 +585,8 @@ receiver on its IO thread while the page runs, as
 `DevToolsSession::IOSession` does, and hand each command to the local root's
 `InspectorTaskRunner`, whose task type `FrameScheduler` never pauses.
 `AppendTask` interrupts V8 and `AppendTaskDontInterrupt` does not, and this
-contract uses the second for exactly the commands that run JavaScript,
-`evaluate_on_frame` and `get_properties`, as upstream does. A same-process
+contract uses the second for `evaluate_on_frame`, which runs JavaScript, and for
+`get_properties`, as upstream does for both. A same-process
 iframe is an ordinary selection: the session and the task runner belong to
 the local root either way, and the exact document is still pinned by its own
 token.
@@ -658,8 +683,9 @@ expired, 5 authorization cleared, 6 a stop in another document of the same
 context group that was ended at once, 7 a pause something else continued, a
 DevTools window on the same isolate for instance), `u32` paused duration in
 milliseconds at offset 4, `u64` lease id at offset 8. End 6 carries a lease
-number that exists only to join its two records: the browser is never told of
-such a stop, so no deadline starts and no client can name it.
+number that joins its two records. The browser process is told of such a stop and
+keeps a deadline for it, as [Browser requirements](#browser-requirements) says,
+but no client can name the lease.
 
 `debugger_breakpoint` (80): `u8` phase (1 set, 2 removed, 3 refused), `u8`
 kind (1 line, 2 conditional, 3 logpoint), `u32` script id at offset 4 and

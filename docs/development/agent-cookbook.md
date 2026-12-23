@@ -1062,7 +1062,8 @@ The state's `breakpoints` gives each id, its bound position and `resolved`; a
 URL whose script has not loaded yet stays unresolved until it does. A
 condition that cannot parse is refused with V8's syntax error in `reason`. One
 that throws when it runs never stops the page, and the breakpoint's
-`condition_error` says so, so 0 hits without it mean the line was not reached.
+`condition_error` keeps its first error, so 0 hits without it mean the line was
+not reached.
 
 While `paused` is true, `pause.frames` lists the call stack, innermost
 first, each with `script_id`, `line`, `column` and its `scopes`, and
@@ -1085,7 +1086,10 @@ Properties come in pages of `limit` rows, 64 without one: go on at
 of a 16 MiB heap view is as quick as one of a small object. `slot` tells an own
 property from a `private` field and from `internal` content, such as the
 `[[Entries]]` of a Map. `kind: unavailable` is a variable V8 kept no value for,
-which is not `undefined`.
+which is not `undefined`. Reading runs nothing of the page: `kind: accessor` is a
+getter nobody called, and an Error says `[message not read]` where a getter or a
+Proxy holds the message. Ask for either with `evaluate_on_frame`, which does run
+page code.
 
 A step returns no pause: read the state again for where it landed and the
 new lease. `step_into`, `step_out` and `release_lease` take the same fields.

@@ -43,6 +43,43 @@ void VariablesThatCannotBeRead(Tab& tab) {
   CheckWord(reply, "properties.items.3.text", "(setter)");
 }
 
+// V8 answers a read that threw with what was thrown in place of a value, as for
+// the export of a module that has not run its declaration.
+void ReadsThatThrew(Tab& tab) {
+  const std::string scope = StopWithScope(tab);
+  SetProperties(tab, R"({"result":[{"name":"later","wasThrown":true,"value":{"type":"object",
+      "subtype":"error","description":"ReferenceError: later is not \ud83d defined\n    at m.mjs:3",
+      "objectId":"thrown"}},{"name":"odd","wasThrown":true,"value":{"type":"number","value":1}},
+      {"name":"early","value":{"type":"object","description":"Error: kept\n    at m.mjs:2",
+      "objectId":"early"}}],"total":3})");
+  Reply reply = tab.Properties(Tab::kTop, scope);
+  CheckWord(reply, "status", "ok");
+  CheckWord(reply, "properties.items.0.name", "later");
+  CheckWord(reply, "properties.items.0.kind", "unavailable");
+  CheckWord(reply, "properties.items.0.text",
+            "(not available: ReferenceError: later is not \xEF\xBF\xBD defined)");
+  Check(reply.Number("properties.items.0.lone_surrogates") == 1, "a counted half in the reason");
+  Check(reply.Null("properties.items.0.object_id"), "no object for what was thrown");
+  CheckWord(reply, "properties.items.1.kind", "unavailable");
+  CheckWord(reply, "properties.items.1.text", "(not available)");
+  // An error the page holds is a value like any other.
+  CheckWord(reply, "properties.items.2.kind", "object");
+  CheckWord(reply, "properties.items.2.text", "Error: kept\n    at m.mjs:2");
+  Check(!reply.Null("properties.items.2.object_id"), "an object that opens");
+
+  // A listing that threw is no empty object.
+  SetProperties(tab, R"({"result":[],"exceptionDetails":{"exceptionId":1,"text":"Uncaught",
+      "lineNumber":0,"columnNumber":0,"exception":{"type":"object","subtype":"error",
+      "description":"RangeError: too many\n    at a.js:1","objectId":"why"}}})");
+  reply = tab.Properties(Tab::kTop, scope);
+  CheckWord(reply, "status", "unknown_object");
+  CheckWord(reply, "reason", "V8 could not list the object: RangeError: too many");
+  Check(reply.Null("properties"), "no rows of a listing that threw");
+  SetProperties(tab, R"({"result":[],"exceptionDetails":{"exceptionId":1,"text":"Uncaught 5"}})");
+  reply = tab.Properties(Tab::kTop, scope);
+  CheckWord(reply, "reason", "V8 could not list the object: Uncaught 5");
+}
+
 void ScopeWithLoneSurrogates(Tab& tab) {
   const std::string scope = StopWithScope(tab);
   SetProperties(tab, R"({"result":[{"name":"a","value":{"type":"string","value":"\ud83d"}},
@@ -257,6 +294,7 @@ void WasmLocals(Tab& tab) {
 
 void AddValueCases(std::vector<Case>& cases) {
   cases.insert(cases.end(), {{"variables that cannot be read", VariablesThatCannotBeRead},
+                             {"reads that threw", ReadsThatThrew},
                              {"a scope with lone surrogates", ScopeWithLoneSurrogates},
                              {"expressions that ran", ValuesThatRan},
                              {"a large object in pages", LargeObjectInPages},

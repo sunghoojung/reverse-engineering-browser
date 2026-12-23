@@ -1,5 +1,5 @@
 diff --git a/include/js_protocol.pdl b/include/js_protocol.pdl
-index 7f1e082..e48d731 100644
+index 7f1e082..e2c3e1c 100644
 --- a/include/js_protocol.pdl
 +++ b/include/js_protocol.pdl
 @@ -418,6 +418,9 @@ domain Debugger
@@ -59,12 +59,14 @@ index 7f1e082..e48d731 100644
  
    # Returns all let, const and class variables from global scope.
    command globalLexicalScopeNames
-@@ -1706,6 +1728,12 @@ domain Runtime
+@@ -1706,6 +1728,14 @@ domain Runtime
      parameters
        integer size
  
-+  # Cuts every value, description and name this session is told to this many UTF-16 units, before
-+  # it is copied out of the heap. 0 cuts nothing.
++  # Cuts every value, description and name this session is told to this many UTF-16 units. 0 cuts
++  # nothing. A session with a limit also describes values without running anything of the page: a
++  # getter is reported and never called, an error has the frames V8 captured in place of what
++  # `Error.prepareStackTrace` would make of them, and its text names each part that was not read.
 +  experimental command setMaxTextLength
 +    parameters
 +      integer maxLength
@@ -73,7 +75,7 @@ index 7f1e082..e48d731 100644
    # Will cancel the termination when the outer-most script execution ends.
    experimental command terminateExecution
 diff --git a/src/debug/debug-interface.cc b/src/debug/debug-interface.cc
-index e36ddde..172ba5f 100644
+index e36ddde..f6be5ba 100644
 --- a/src/debug/debug-interface.cc
 +++ b/src/debug/debug-interface.cc
 @@ -7,6 +7,7 @@
@@ -84,15 +86,18 @@ index e36ddde..172ba5f 100644
  #include <vector>
  
  #include "include/v8-function.h"
-@@ -22,6 +23,7 @@
+@@ -22,8 +23,10 @@
  #include "src/debug/debug-property-iterator.h"
  #include "src/debug/debug-stack-trace-iterator.h"
  #include "src/debug/debug.h"
 +#include "src/execution/messages.h"
  #include "src/execution/vm-state-inl.h"
  #include "src/heap/heap.h"
++#include "src/objects/call-site-info-inl.h"
  #include "src/objects/js-generator-inl.h"
-@@ -1088,6 +1090,46 @@ MaybeLocal<UnboundScript> CompileInspectorScript(Isolate* v8_isolate,
+ #include "src/objects/script-inl.h"
+ #include "src/objects/shared-function-info-inl.h"
+@@ -1088,6 +1091,77 @@ MaybeLocal<UnboundScript> CompileInspectorScript(Isolate* v8_isolate,
    return api_scope.Escape(ToApiHandle<UnboundScript>(result));
  }
  
@@ -128,6 +133,7 @@ index e36ddde..172ba5f 100644
 +    // check to say: here the condition stands alone.
 +    for (const i::MessageTemplate allowed :
 +         {i::MessageTemplate::kInvalidPrivateFieldResolution,
++          i::MessageTemplate::kImportMetaOutsideModule,
 +          i::MessageTemplate::kUnexpectedNewTarget,
 +          i::MessageTemplate::kUnexpectedSuper}) {
 +      if (*text && IsMadeOf({*text, text.length()}, allowed)) return {};
@@ -136,10 +142,40 @@ index e36ddde..172ba5f 100644
 +  return Utils::ToLocal(i::Object::NoSideEffectsToString(isolate, error));
 +}
 +
++MaybeLocal<String> GetCapturedFrames(Isolate* v8_isolate, Local<Object> error) {
++  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
++  i::DirectHandle<i::JSReceiver> object = Utils::OpenDirectHandle(*error);
++  if (!i::IsJSObject(*object)) return {};
++  i::VMState<v8::OTHER> state(isolate);
++  i::DirectHandle<i::Object> stack =
++      i::ErrorUtils::GetErrorStackProperty(isolate, object).error_stack;
++  if (i::IsErrorStackData(*stack)) {
++    auto data = i::Cast<i::ErrorStackData>(stack);
++    if (data->HasFormattedStack()) return {};
++    stack = i::direct_handle(data->raw_data_for_call_site_infos(), isolate);
++  }
++  if (!i::IsFixedArray(*stack)) return {};
++  i::DirectHandle<i::FixedArray> frames = i::CallSiteInfo::ExpandDeferredFrames(
++      isolate, i::handle(i::Cast<i::FixedArray>(*stack), isolate));
++  const uint32_t count =
++      frames->ulength().value() / i::CallSiteInfo::Fields::kCount;
++  TryCatch try_catch(v8_isolate);
++  i::IncrementalStringBuilder builder(isolate);
++  for (uint32_t i = 0; i < count && !isolate->has_exception(); ++i) {
++    builder.AppendCStringLiteral("\n    at ");
++    i::SerializeCallSiteInfo(
++        isolate, i::CallSiteInfo::ConstructFromRawData(isolate, frames, i),
++        &builder);
++  }
++  i::DirectHandle<i::String> text;
++  if (isolate->has_exception() || !builder.Finish().ToHandle(&text)) return {};
++  return Utils::ToLocal(text);
++}
++
  #if V8_ENABLE_WEBASSEMBLY
  void EnterDebuggingForIsolate(Isolate* v8_isolate) {
    i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
-@@ -1591,6 +1633,18 @@ std::unique_ptr<PropertyIterator> PropertyIterator::Create(
+@@ -1591,6 +1665,18 @@ std::unique_ptr<PropertyIterator> PropertyIterator::Create(
        isolate, Utils::OpenDirectHandle(*object), skip_indices);
  }
  
@@ -159,23 +195,30 @@ index e36ddde..172ba5f 100644
  
  namespace internal {
 diff --git a/src/debug/debug-interface.h b/src/debug/debug-interface.h
-index 20a3b98..bf08743 100644
+index 20a3b98..28003b9 100644
 --- a/src/debug/debug-interface.h
 +++ b/src/debug/debug-interface.h
-@@ -281,6 +281,12 @@ V8_EXPORT_PRIVATE std::optional<v8::ScriptOrigin> GetScriptOrigin(
+@@ -281,6 +281,19 @@ V8_EXPORT_PRIVATE std::optional<v8::ScriptOrigin> GetScriptOrigin(
  MaybeLocal<UnboundScript> CompileInspectorScript(Isolate* isolate,
                                                   Local<String> source);
  
 +// What V8 says is wrong with the text of a breakpoint condition, or nothing
-+// when it parses. Runs nothing. A name nobody defines, a private name and
-+// `new.target` are for the place the breakpoint is in, so they pass.
++// when it parses. Runs nothing. A name nobody defines, a private name,
++// `new.target` and `import.meta` are for the place the breakpoint is in, so
++// they pass.
 +MaybeLocal<String> ConditionSyntaxError(Isolate* isolate,
 +                                        Local<String> condition);
++
++// The frames V8 captured for an error whose `stack` nobody has read yet, as V8
++// itself writes them, each on a line of its own. Error.prepareStackTrace does
++// not run, and what the page reads later is still made then. Nothing for an
++// error that has its text, and for any other object.
++MaybeLocal<String> GetCapturedFrames(Isolate* isolate, Local<Object> error);
 +
  enum ExceptionType { kException, kPromiseRejection };
  
  class DebugDelegate {
-@@ -686,8 +692,20 @@ class V8_EXPORT_PRIVATE PropertyIterator {
+@@ -686,8 +699,20 @@ class V8_EXPORT_PRIVATE PropertyIterator {
        v8::Local<v8::Context> context, v8::Local<v8::Object> object,
        bool skip_indices = false);
  
@@ -197,7 +240,7 @@ index 20a3b98..bf08743 100644
    // Returns |Nothing| should |Advance| throw an exception,
    // |true| otherwise.
 diff --git a/src/debug/debug-property-iterator.cc b/src/debug/debug-property-iterator.cc
-index 44788a2..c87d29a 100644
+index 44788a2..96b5a87 100644
 --- a/src/debug/debug-property-iterator.cc
 +++ b/src/debug/debug-property-iterator.cc
 @@ -4,6 +4,8 @@
@@ -209,7 +252,7 @@ index 44788a2..c87d29a 100644
  #include "src/api/api-inl.h"
  #include "src/base/flags.h"
  #include "src/base/unique-array.h"
-@@ -34,6 +36,74 @@ std::unique_ptr<DebugPropertyIterator> DebugPropertyIterator::Create(
+@@ -34,6 +36,73 @@ std::unique_ptr<DebugPropertyIterator> DebugPropertyIterator::Create(
    return iterator;
  }
  
@@ -261,8 +304,7 @@ index 44788a2..c87d29a 100644
 +             .ToHandle(&iterator->current_keys_)) {
 +      return nullptr;
 +    }
-+    iterator->current_keys_length_ =
-+        iterator->current_keys_->ulength().value();
++    iterator->current_keys_length_ = iterator->current_keys_->ulength().value();
 +  }
 +  iterator->MoveTo(0);
 +  return iterator;
@@ -284,7 +326,7 @@ index 44788a2..c87d29a 100644
  DebugPropertyIterator::DebugPropertyIterator(Isolate* isolate,
                                               DirectHandle<JSReceiver> receiver,
                                               bool skip_indices)
-@@ -61,6 +131,11 @@ void DebugPropertyIterator::AdvanceToPrototype() {
+@@ -61,6 +130,11 @@ void DebugPropertyIterator::AdvanceToPrototype() {
  }
  
  bool DebugPropertyIterator::AdvanceInternal() {
@@ -296,7 +338,7 @@ index 44788a2..c87d29a 100644
    ++current_key_index_;
    calculated_native_accessor_flags_ = false;
    while (should_move_to_next_stage()) {
-@@ -102,8 +177,13 @@ DirectHandle<Name> DebugPropertyIterator::raw_name() const {
+@@ -102,8 +176,13 @@ DirectHandle<Name> DebugPropertyIterator::raw_name() const {
    if (stage_ == kExoticIndices) {
      return isolate_->factory()->SizeToString(current_key_index_);
    } else {
@@ -346,8 +388,49 @@ index 410a2de..4d06c65 100644
  };
  }  // namespace internal
  }  // namespace v8
+diff --git a/src/execution/execution.cc b/src/execution/execution.cc
+index 68da422..f4eec72 100644
+--- a/src/execution/execution.cc
++++ b/src/execution/execution.cc
+@@ -592,7 +592,10 @@ class RebOwnBuiltinCall {
+ // (--reb-recording): see src/execution/reb-host-inputs.h.
+ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
+                                                  const InvokeParams& params) {
+-  if (V8_LIKELY(!isolate->reb_recorder().recording())) {
++  // Where the page may not run the call throws before it enters the page, so it
++  // is no crossing.
++  if (V8_LIKELY(!isolate->reb_recorder().recording()) ||
++      !ThrowOnJavascriptExecution::IsAllowed(isolate)) {
+     return InvokeUnrecorded(isolate, params);
+   }
+   RebHostEntry entry;
+diff --git a/src/execution/messages.cc b/src/execution/messages.cc
+index 90199c3..99f12bb 100644
+--- a/src/execution/messages.cc
++++ b/src/execution/messages.cc
+@@ -9,6 +9,7 @@
+ #include "src/api/api-inl.h"
+ #include "src/ast/ast.h"
+ #include "src/ast/prettyprinter.h"
++#include "src/common/assert-scope.h"
+ #include "src/execution/execution.h"
+ #include "src/execution/frames-inl.h"
+ #include "src/execution/frames.h"
+@@ -298,6 +299,12 @@ MaybeDirectHandle<JSAny> ErrorUtils::FormatStackTrace(
+     return isolate->factory()->empty_string();
+   }
+   DCHECK(IsFixedArray(*raw_stack));
++  if (!ThrowOnJavascriptExecution::IsAllowed(isolate)) {
++    // The text is kept. Made where the page may not run, it would lack what
++    // the page's formatter and the error's own name and message make of it.
++    isolate->ThrowIllegalOperation();
++    return {};
++  }
+   auto raw_data_for_call_site_infos = Cast<FixedArray>(raw_stack);
+ 
+   const bool in_recursion = isolate->formatting_stack_trace();
 diff --git a/src/inspector/injected-script.cc b/src/inspector/injected-script.cc
-index 6999a35..118dea8 100644
+index 6999a35..11e23de 100644
 --- a/src/inspector/injected-script.cc
 +++ b/src/inspector/injected-script.cc
 @@ -451,7 +451,7 @@ class PropertyAccumulator : public ValueMirror::PropertyAccumulator {
@@ -359,13 +442,22 @@ index 6999a35..118dea8 100644
      std::unique_ptr<Array<PropertyDescriptor>>* properties,
      std::unique_ptr<protocol::Runtime::ExceptionDetails>* exceptionDetails) {
    v8::HandleScope handles(m_context->isolate());
-@@ -465,13 +465,14 @@ Response InjectedScript::getProperties(
+@@ -459,19 +459,21 @@ Response InjectedScript::getProperties(
+   v8::Isolate* isolate = m_context->isolate();
+   int sessionId = m_sessionId;
+   v8::TryCatch tryCatch(isolate);
++  V8Debugger::DescribingScope describing(m_context->inspector()->debugger(),
++                                         m_maxTextLength);
+ 
+   *properties = std::make_unique<Array<PropertyDescriptor>>();
+   std::vector<PropertyMirror> mirrors;
    PropertyAccumulator accumulator(&mirrors);
-   if (!ValueMirror::getProperties(context, object, ownProperties,
-                                   accessorPropertiesOnly,
+-  if (!ValueMirror::getProperties(context, object, ownProperties,
+-                                  accessorPropertiesOnly,
 -                                  nonIndexedPropertiesOnly, &accumulator)) {
-+                                  nonIndexedPropertiesOnly, &accumulator,
-+                                  page)) {
++  if (!ValueMirror::getProperties(
++          context, object, ownProperties, accessorPropertiesOnly,
++          nonIndexedPropertiesOnly, &accumulator, page)) {
      return createExceptionDetails(tryCatch, groupName, exceptionDetails);
    }
    for (const PropertyMirror& mirror : mirrors) {
@@ -376,34 +468,37 @@ index 6999a35..118dea8 100644
              .setConfigurable(mirror.configurable)
              .setEnumerable(mirror.enumerable)
              .setIsOwn(mirror.isOwn)
-@@ -487,7 +488,7 @@ Response InjectedScript::getProperties(
+@@ -486,8 +488,7 @@ Response InjectedScript::getProperties(
+       descriptor->setWritable(mirror.writable);
      }
      if (mirror.getter) {
-       Response response =
+-      Response response =
 -          mirror.getter->buildRemoteObject(context, wrapOptions, &remoteObject);
-+          describe(*mirror.getter, wrapOptions, &remoteObject);
++      Response response = describe(*mirror.getter, wrapOptions, &remoteObject);
        if (!response.IsSuccess()) return response;
        response = bindRemoteObjectIfNeeded(sessionId, context,
                                            mirror.getter->v8Value(isolate),
-@@ -497,7 +498,7 @@ Response InjectedScript::getProperties(
+@@ -496,8 +497,7 @@ Response InjectedScript::getProperties(
+       descriptor->setGet(std::move(remoteObject));
      }
      if (mirror.setter) {
-       Response response =
+-      Response response =
 -          mirror.setter->buildRemoteObject(context, wrapOptions, &remoteObject);
-+          describe(*mirror.setter, wrapOptions, &remoteObject);
++      Response response = describe(*mirror.setter, wrapOptions, &remoteObject);
        if (!response.IsSuccess()) return response;
        response = bindRemoteObjectIfNeeded(sessionId, context,
                                            mirror.setter->v8Value(isolate),
-@@ -507,7 +508,7 @@ Response InjectedScript::getProperties(
+@@ -506,8 +506,7 @@ Response InjectedScript::getProperties(
+       descriptor->setSet(std::move(remoteObject));
      }
      if (mirror.symbol) {
-       Response response =
+-      Response response =
 -          mirror.symbol->buildRemoteObject(context, wrapOptions, &remoteObject);
-+          describe(*mirror.symbol, wrapOptions, &remoteObject);
++      Response response = describe(*mirror.symbol, wrapOptions, &remoteObject);
        if (!response.IsSuccess()) return response;
        response = bindRemoteObjectIfNeeded(sessionId, context,
                                            mirror.symbol->v8Value(isolate),
-@@ -516,8 +517,8 @@ Response InjectedScript::getProperties(
+@@ -516,8 +515,8 @@ Response InjectedScript::getProperties(
        descriptor->setSymbol(std::move(remoteObject));
      }
      if (mirror.exception) {
@@ -414,7 +509,7 @@ index 6999a35..118dea8 100644
        if (!response.IsSuccess()) return response;
        response = bindRemoteObjectIfNeeded(sessionId, context,
                                            mirror.exception->v8Value(isolate),
-@@ -533,7 +534,7 @@ Response InjectedScript::getProperties(
+@@ -533,7 +532,7 @@ Response InjectedScript::getProperties(
  
  Response InjectedScript::getInternalAndPrivateProperties(
      v8::Local<v8::Value> value, const String16& groupName,
@@ -423,7 +518,7 @@ index 6999a35..118dea8 100644
      std::unique_ptr<protocol::Array<InternalPropertyDescriptor>>*
          internalProperties,
      std::unique_ptr<protocol::Array<PrivatePropertyDescriptor>>*
-@@ -548,44 +549,30 @@ Response InjectedScript::getInternalAndPrivateProperties(
+@@ -548,44 +547,34 @@ Response InjectedScript::getInternalAndPrivateProperties(
    v8::Local<v8::Context> context = m_context->context();
    int sessionId = m_sessionId;
  
@@ -449,12 +544,15 @@ index 6999a35..118dea8 100644
 -                             .build());
 -    }
 -  }
--
++  V8Debugger::DescribingScope describing(m_context->inspector()->debugger(),
++                                         m_maxTextLength);
+ 
    std::vector<PrivatePropertyMirror> privatePropertyWrappers =
        ValueMirror::getPrivateProperties(context, value_obj,
                                          accessorPropertiesOnly);
 +  if (page) {
-+    const PropertyPage::Range range = page->Take(privatePropertyWrappers.size());
++    const PropertyPage::Range range =
++        page->Take(privatePropertyWrappers.size());
 +    privatePropertyWrappers.erase(privatePropertyWrappers.begin() + range.end,
 +                                  privatePropertyWrappers.end());
 +    privatePropertyWrappers.erase(
@@ -480,7 +578,7 @@ index 6999a35..118dea8 100644
        if (!response.IsSuccess()) return response;
        response = bindRemoteObjectIfNeeded(
            sessionId, context,
-@@ -596,8 +583,9 @@ Response InjectedScript::getInternalAndPrivateProperties(
+@@ -596,8 +585,9 @@ Response InjectedScript::getInternalAndPrivateProperties(
      }
  
      if (privateProperty.getter) {
@@ -492,7 +590,7 @@ index 6999a35..118dea8 100644
        if (!response.IsSuccess()) return response;
        response = bindRemoteObjectIfNeeded(
            sessionId, context,
-@@ -608,8 +596,9 @@ Response InjectedScript::getInternalAndPrivateProperties(
+@@ -608,8 +598,9 @@ Response InjectedScript::getInternalAndPrivateProperties(
      }
  
      if (privateProperty.setter) {
@@ -504,7 +602,7 @@ index 6999a35..118dea8 100644
        if (!response.IsSuccess()) return response;
        response = bindRemoteObjectIfNeeded(
            sessionId, context,
-@@ -621,6 +610,29 @@ Response InjectedScript::getInternalAndPrivateProperties(
+@@ -621,6 +612,29 @@ Response InjectedScript::getInternalAndPrivateProperties(
  
      (*privateProperties)->emplace_back(std::move(descriptor));
    }
@@ -534,7 +632,15 @@ index 6999a35..118dea8 100644
    return Response::Success();
  }
  
-@@ -651,6 +663,48 @@ Response InjectedScript::wrapObject(
+@@ -645,12 +659,52 @@ Response InjectedScript::wrapObject(
+     std::unique_ptr<protocol::Runtime::RemoteObject>* result) {
+   v8::Local<v8::Context> context = m_context->context();
+   v8::Context::Scope contextScope(context);
++  V8Debugger::DescribingScope describing(m_context->inspector()->debugger(),
++                                         m_maxTextLength);
+   std::unique_ptr<ValueMirror> mirror = ValueMirror::create(context, value);
+   if (!mirror) return Response::InternalError();
+   return wrapObjectMirror(*mirror, groupName, wrapOptions, customPreviewConfig,
                            maxCustomPreviewDepth, result);
  }
  
@@ -552,14 +658,10 @@ index 6999a35..118dea8 100644
 +  if (m_maxTextLength != 0 && value->IsString() &&
 +      static_cast<size_t>(value.As<v8::String>()->Length()) > m_maxTextLength) {
 +    // Only the part that is told is copied: the rest can be hundreds of MB.
-+    std::vector<uint16_t> units(m_maxTextLength);
-+    value.As<v8::String>()->Write(isolate, 0,
-+                                  static_cast<uint32_t>(units.size()),
-+                                  units.data());
 +    *result = RemoteObject::create()
 +                  .setType(RemoteObject::TypeEnum::String)
-+                  .setValue(protocol::StringValue::create(
-+                      String16(units.data(), units.size())))
++                  .setValue(protocol::StringValue::create(toProtocolString(
++                      isolate, value.As<v8::String>(), m_maxTextLength)))
 +                  .build();
 +    return Response::Success();
 +  }
@@ -640,8 +742,42 @@ index faf984d..65e08f6 100644
  };
  
  // Owns and tracks the life-time of {ProtocolPromiseHandler} instances.
+diff --git a/src/inspector/string-util.cc b/src/inspector/string-util.cc
+index 27ff1f6..a353814 100644
+--- a/src/inspector/string-util.cc
++++ b/src/inspector/string-util.cc
+@@ -142,9 +142,13 @@ v8::Local<v8::String> toV8String(v8::Isolate* isolate,
+       .ToLocalChecked();
+ }
+ 
+-String16 toProtocolString(v8::Isolate* isolate, v8::Local<v8::String> value) {
++String16 toProtocolString(v8::Isolate* isolate, v8::Local<v8::String> value,
++                          size_t maxLength) {
+   if (value.IsEmpty() || value->IsNullOrUndefined()) return String16();
+   uint32_t length = value->Length();
++  if (maxLength != 0 && length > maxLength) {
++    length = static_cast<uint32_t>(maxLength);
++  }
+   std::unique_ptr<UChar[]> buffer(new UChar[length]);
+   value->Write(isolate, 0, length, reinterpret_cast<uint16_t*>(buffer.get()));
+   return String16(buffer.get(), length);
+diff --git a/src/inspector/string-util.h b/src/inspector/string-util.h
+index db03343..22b72f8 100644
+--- a/src/inspector/string-util.h
++++ b/src/inspector/string-util.h
+@@ -75,7 +75,9 @@ v8::Local<v8::String> toV8StringInternalized(v8::Isolate*, const String16&);
+ v8::Local<v8::String> toV8StringInternalized(v8::Isolate*, const char*);
+ v8::Local<v8::String> toV8String(v8::Isolate*, const StringView&);
+ // TODO(dgozman): rename to toString16.
+-String16 toProtocolString(v8::Isolate*, v8::Local<v8::String>);
++// Copies the first `maxLength` UTF-16 units of the text, or all when it is 0.
++String16 toProtocolString(v8::Isolate*, v8::Local<v8::String>,
++                          size_t maxLength = 0);
+ String16 toProtocolStringWithTypeCheck(v8::Isolate*, v8::Local<v8::Value>);
+ V8_EXPORT_PRIVATE String16 toString16(const StringView&);
+ V8_EXPORT_PRIVATE StringView toStringView(const String16&);
 diff --git a/src/inspector/v8-debugger-agent-impl.cc b/src/inspector/v8-debugger-agent-impl.cc
-index eb5621c..65f59dc 100644
+index eb5621c..c4f9184 100644
 --- a/src/inspector/v8-debugger-agent-impl.cc
 +++ b/src/inspector/v8-debugger-agent-impl.cc
 @@ -373,7 +373,7 @@ Response buildScopes(v8::Isolate* isolate, v8::debug::ScopeIterator* iterator,
@@ -712,7 +848,7 @@ index eb5621c..65f59dc 100644
    *actualLocation = setBreakpointImpl(breakpointId, location->getScriptId(),
                                        optionalCondition.value_or(String16()),
                                        location->getLineNumber(),
-@@ -827,10 +840,39 @@ Response V8DebuggerAgentImpl::setBreakpoint(
+@@ -827,10 +840,38 @@ Response V8DebuggerAgentImpl::setBreakpoint(
    if (!*actualLocation) {
      return Response::ServerError("Could not resolve breakpoint");
    }
@@ -735,8 +871,7 @@ index eb5621c..65f59dc 100644
 +           .ToLocal(&error)) {
 +    return Response::Success();
 +  }
-+  return Response::ServerError(
-+      toProtocolString(m_isolate, error).utf8());
++  return Response::ServerError(toProtocolString(m_isolate, error).utf8());
 +}
 +
 +void V8DebuggerAgentImpl::conditionFailed(v8::debug::BreakpointId id,
@@ -752,7 +887,7 @@ index eb5621c..65f59dc 100644
  Response V8DebuggerAgentImpl::setBreakpointOnFunctionCall(
      const String16& functionObjectId, std::optional<String16> optionalCondition,
      String16* outBreakpointId) {
-@@ -943,6 +985,7 @@ void V8DebuggerAgentImpl::removeBreakpointImpl(
+@@ -943,6 +984,7 @@ void V8DebuggerAgentImpl::removeBreakpointImpl(
      const String16& breakpointId,
      const std::vector<std::shared_ptr<V8DebuggerScript>>& scripts) {
    DCHECK(enabled());
@@ -760,7 +895,7 @@ index eb5621c..65f59dc 100644
    BreakpointIdToDebuggerBreakpointIdsMap::iterator
        debuggerBreakpointIdsIterator =
            m_breakpointIdToDebuggerBreakpointIds.find(breakpointId);
-@@ -1958,8 +2001,8 @@ Response V8DebuggerAgentImpl::currentCallFrames(
+@@ -1958,8 +2000,8 @@ Response V8DebuggerAgentImpl::currentCallFrames(
  
      auto frame = CallFrame::create()
                       .setCallFrameId(callFrameId)
@@ -771,7 +906,7 @@ index eb5621c..65f59dc 100644
                       .setLocation(std::move(location))
                       .setUrl(String16())
                       .setScopeChain(std::move(scopes))
-@@ -1996,8 +2039,17 @@ V8DebuggerAgentImpl::currentAsyncStackTrace() {
+@@ -1996,8 +2038,17 @@ V8DebuggerAgentImpl::currentAsyncStackTrace() {
    std::shared_ptr<AsyncStackTrace> asyncParent =
        m_debugger->currentAsyncParent();
    if (!asyncParent) return nullptr;
@@ -792,15 +927,16 @@ index eb5621c..65f59dc 100644
  
  std::unique_ptr<protocol::Runtime::StackTraceId>
 diff --git a/src/inspector/v8-debugger-agent-impl.h b/src/inspector/v8-debugger-agent-impl.h
-index ef1cb28..97a253b 100644
+index ef1cb28..9d39fc0 100644
 --- a/src/inspector/v8-debugger-agent-impl.h
 +++ b/src/inspector/v8-debugger-agent-impl.h
 @@ -72,12 +72,14 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
        std::optional<String16> optionalScriptHash,
        std::optional<int> optionalColumnNumber,
        std::optional<String16> optionalCondition,
-+      std::optional<bool> checkCondition,
-       const String16& embedderBreakpointId, String16* out_breakpointId,
+-      const String16& embedderBreakpointId, String16* out_breakpointId,
++      std::optional<bool> checkCondition, const String16& embedderBreakpointId,
++      String16* out_breakpointId,
        std::unique_ptr<protocol::Array<protocol::Debugger::Location>>* locations)
        override;
    Response setBreakpoint(
@@ -840,7 +976,7 @@ index ef1cb28..97a253b 100644
        m_wasmDisassemblies;
    size_t m_nextWasmDisassemblyStreamId = 0;
 diff --git a/src/inspector/v8-debugger.cc b/src/inspector/v8-debugger.cc
-index 4ca9548..74f8990 100644
+index 4ca9548..cfda760 100644
 --- a/src/inspector/v8-debugger.cc
 +++ b/src/inspector/v8-debugger.cc
 @@ -777,6 +777,15 @@ void V8Debugger::BreakpointConditionEvaluated(
@@ -849,13 +985,13 @@ index 4ca9548..74f8990 100644
        origin.ScriptId());
 +
 +  const String16 text = toProtocolString(isolate(), message->Get());
-+  m_inspector->forEachSession(
-+      m_inspector->contextGroupId(context),
-+      [&](V8InspectorSessionImpl* session) {
-+        if (session->debuggerAgent()->enabled()) {
-+          session->debuggerAgent()->conditionFailed(breakpoint_id, text);
-+        }
-+      });
++  m_inspector->forEachSession(m_inspector->contextGroupId(context),
++                              [&](V8InspectorSessionImpl* session) {
++                                if (session->debuggerAgent()->enabled()) {
++                                  session->debuggerAgent()->conditionFailed(
++                                      breakpoint_id, text);
++                                }
++                              });
  }
  
  void V8Debugger::AsyncEventOccurred(v8::debug::DebugAsyncActionType type,
@@ -906,10 +1042,10 @@ index 4ca9548..74f8990 100644
                         toV8StringInternalized(m_isolate, "[[Entries]]"));
      createDataProperty(context, properties, properties->Length(), entries);
 diff --git a/src/inspector/v8-debugger.h b/src/inspector/v8-debugger.h
-index b4a35c9..c2966b8 100644
+index b4a35c9..6466c53 100644
 --- a/src/inspector/v8-debugger.h
 +++ b/src/inspector/v8-debugger.h
-@@ -5,6 +5,7 @@
+@@ -5,11 +5,14 @@
  #ifndef V8_INSPECTOR_V8_DEBUGGER_H_
  #define V8_INSPECTOR_V8_DEBUGGER_H_
  
@@ -917,7 +1053,14 @@ index b4a35c9..c2966b8 100644
  #include <deque>
  #include <list>
  #include <memory>
-@@ -34,6 +35,30 @@ struct V8StackTraceId;
++#include <optional>
+ #include <unordered_map>
+ #include <unordered_set>
++#include <utility>
+ #include <vector>
+ 
+ #include "include/v8-inspector.h"
+@@ -34,6 +37,30 @@ struct V8StackTraceId;
  
  enum class WrapMode { kJson, kIdOnly, kPreview, kDeep };
  
@@ -948,7 +1091,36 @@ index b4a35c9..c2966b8 100644
  struct WrapSerializationOptions {
    int maxDepth = v8::internal::kMaxInt;
    v8::Global<v8::Object> additionalParameters;
-@@ -114,7 +139,15 @@ class V8Debugger : public v8::debug::DebugDelegate,
+@@ -110,11 +137,44 @@ class V8Debugger : public v8::debug::DebugDelegate,
+ 
+   std::shared_ptr<StackFrame> symbolize(v8::Local<v8::StackFrame> v8Frame);
+ 
++  // Alive while a session describes values. A session with a text limit
++  // (`Runtime.setMaxTextLength`) does so without the page: whatever would run
++  // one of its functions throws instead, and leaves the page as it was.
++  class V8_NODISCARD DescribingScope {
++   public:
++    DescribingScope(V8Debugger* debugger, size_t textLimit)
++        : m_debugger(debugger),
++          m_outerTextLimit(std::exchange(debugger->m_textLimit, textLimit)) {
++      if (textLimit == 0) return;
++      m_noScript.emplace(
++          debugger->m_isolate,
++          v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
++    }
++    ~DescribingScope() { m_debugger->m_textLimit = m_outerTextLimit; }
++    DescribingScope(const DescribingScope&) = delete;
++    DescribingScope& operator=(const DescribingScope&) = delete;
++
++   private:
++    V8Debugger* const m_debugger;
++    const size_t m_outerTextLimit;
++    std::optional<v8::Isolate::DisallowJavascriptExecutionScope> m_noScript;
++  };
++  // The text limit of the session that describes values now, 0 for none.
++  size_t textLimit() const { return m_textLimit; }
++
+   std::unique_ptr<V8StackTraceImpl> createStackTrace(v8::Local<v8::StackTrace>);
    std::unique_ptr<V8StackTraceImpl> captureStackTrace(bool fullStack);
  
    v8::MaybeLocal<v8::Array> internalProperties(v8::Local<v8::Context>,
@@ -965,7 +1137,7 @@ index b4a35c9..c2966b8 100644
  
    v8::Local<v8::Array> queryObjects(v8::Local<v8::Context> context,
                                      v8::Local<v8::Object> prototype);
-@@ -184,8 +217,6 @@ class V8Debugger : public v8::debug::DebugDelegate,
+@@ -184,8 +244,6 @@ class V8Debugger : public v8::debug::DebugDelegate,
                                             v8::Local<v8::Function>);
    v8::MaybeLocal<v8::Value> generatorScopes(v8::Local<v8::Context>,
                                              v8::Local<v8::Value>);
@@ -974,8 +1146,16 @@ index b4a35c9..c2966b8 100644
    v8::MaybeLocal<v8::Array> privateMethods(v8::Local<v8::Context> context,
                                             v8::Local<v8::Value> value);
  
+@@ -332,6 +390,7 @@ class V8Debugger : public v8::debug::DebugDelegate,
+   std::unique_ptr<TerminateExecutionCallback> m_terminateExecutionCallback;
+   v8::Global<v8::Context> m_terminateExecutionCallbackContext;
+   bool m_terminateExecutionReported = true;
++  size_t m_textLimit = 0;
+ };
+ 
+ }  // namespace v8_inspector
 diff --git a/src/inspector/v8-inspector-session-impl.cc b/src/inspector/v8-inspector-session-impl.cc
-index a894e37..485ae1a 100644
+index a894e37..77c6696 100644
 --- a/src/inspector/v8-inspector-session-impl.cc
 +++ b/src/inspector/v8-inspector-session-impl.cc
 @@ -239,6 +239,7 @@ Response V8InspectorSessionImpl::findInjectedScript(
@@ -986,18 +1166,19 @@ index a894e37..485ae1a 100644
    }
    if (inspectedContext) *inspectedContext = context;
    return Response::Success();
-@@ -362,6 +363,22 @@ void V8InspectorSessionImpl::setCustomObjectFormatterEnabled(bool enabled) {
+@@ -362,6 +363,23 @@ void V8InspectorSessionImpl::setCustomObjectFormatterEnabled(bool enabled) {
        });
  }
  
 +void V8InspectorSessionImpl::setMaxTextLength(size_t length) {
 +  m_maxTextLength = length;
-+  m_inspector->forEachContext(
-+      m_contextGroupId, [this, length](InspectedContext* context) {
-+        std::shared_ptr<InjectedScript> injectedScript =
-+            context->getInjectedScript(m_sessionId);
-+        if (injectedScript) injectedScript->setMaxTextLength(length);
-+      });
++  m_inspector->forEachContext(m_contextGroupId,
++                              [this, length](InspectedContext* context) {
++                                std::shared_ptr<InjectedScript> injectedScript =
++                                    context->getInjectedScript(m_sessionId);
++                                if (injectedScript)
++                                  injectedScript->setMaxTextLength(length);
++                              });
 +}
 +
 +String16 V8InspectorSessionImpl::cutText(const String16& text) const {
@@ -1032,7 +1213,7 @@ index 8a87b95..db7eb40 100644
    protocol::UberDispatcher m_dispatcher;
    std::unique_ptr<protocol::DictionaryValue> m_state;
 diff --git a/src/inspector/v8-runtime-agent-impl.cc b/src/inspector/v8-runtime-agent-impl.cc
-index 0120bbd..e478ae3 100644
+index 0120bbd..2ef68b8 100644
 --- a/src/inspector/v8-runtime-agent-impl.cc
 +++ b/src/inspector/v8-runtime-agent-impl.cc
 @@ -32,6 +32,7 @@
@@ -1071,8 +1252,8 @@ index 0120bbd..e478ae3 100644
 +    if (!ownProperties.value_or(false) ||
 +        accessorPropertiesOnly.value_or(false) ||
 +        nonIndexedPropertiesOnly.value_or(false) ||
-+        !(start >= 0 && start <= kMaxOffset) ||
-+        start != std::floor(start) || limit.value_or(0) < 1) {
++        !(start >= 0 && start <= kMaxOffset) || start != std::floor(start) ||
++        limit.value_or(0) < 1) {
 +      return Response::InvalidParams(
 +          "A page is a limit of at least 1 of all own properties");
 +    }
@@ -1129,19 +1310,18 @@ index 0120bbd..e478ae3 100644
    if (size < 0) {
      return Response::ServerError(
 diff --git a/src/inspector/v8-runtime-agent-impl.h b/src/inspector/v8-runtime-agent-impl.h
-index b0efbe6..0b698fd 100644
+index b0efbe6..13f0f1b 100644
 --- a/src/inspector/v8-runtime-agent-impl.h
 +++ b/src/inspector/v8-runtime-agent-impl.h
-@@ -104,6 +104,8 @@ class V8RuntimeAgentImpl : public protocol::Runtime::Backend {
+@@ -104,6 +104,7 @@ class V8RuntimeAgentImpl : public protocol::Runtime::Backend {
        std::optional<bool> accessorPropertiesOnly,
        std::optional<bool> generatePreview,
        std::optional<bool> nonIndexedPropertiesOnly,
-+      std::optional<double> offset,
-+      std::optional<int> limit,
++      std::optional<double> offset, std::optional<int> limit,
        std::unique_ptr<protocol::Array<protocol::Runtime::PropertyDescriptor>>*
            result,
        std::unique_ptr<
-@@ -112,11 +114,13 @@ class V8RuntimeAgentImpl : public protocol::Runtime::Backend {
+@@ -112,11 +113,13 @@ class V8RuntimeAgentImpl : public protocol::Runtime::Backend {
        std::unique_ptr<
            protocol::Array<protocol::Runtime::PrivatePropertyDescriptor>>*
            privateProperties,
@@ -1157,7 +1337,7 @@ index b0efbe6..0b698fd 100644
    Response compileScript(
        const String16& expression, const String16& sourceURL, bool persistScript,
 diff --git a/src/inspector/value-mirror.cc b/src/inspector/value-mirror.cc
-index ac78cea..5063e6b 100644
+index ac78cea..f65c2de 100644
 --- a/src/inspector/value-mirror.cc
 +++ b/src/inspector/value-mirror.cc
 @@ -6,6 +6,7 @@
@@ -1168,7 +1348,107 @@ index ac78cea..5063e6b 100644
  #include <optional>
  
  #include "include/v8-container.h"
-@@ -1530,7 +1531,8 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
+@@ -268,6 +269,14 @@ bool isBuiltinGetter(v8::Local<v8::Function> function) {
+   return function->ScriptId() == v8::UnboundScript::kNoScriptId;
+ }
+ 
++// How much of a text the session is told that is described now, 0 for all. When
++// it is not 0 nothing of the page can run: see V8Debugger::DescribingScope.
++size_t textLimit(v8::Isolate* isolate) {
++  return static_cast<V8InspectorImpl*>(v8::debug::GetInspector(isolate))
++      ->debugger()
++      ->textLimit();
++}
++
+ v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
+                                            v8::Local<v8::Object> object,
+                                            v8::Local<v8::String> name) {
+@@ -275,6 +284,9 @@ v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
+   v8::TryCatch tryCatch(isolate);
+   v8::MicrotasksScope microtasksScope(context,
+                                       v8::MicrotasksScope::kDoNotRunMicrotasks);
++  // Gives what is stored, and what the embedder's own objects say of
++  // themselves. A getter or a proxy anywhere on the way throws.
++  if (textLimit(isolate) != 0) return object->Get(context, name);
+   v8::Local<v8::Value> descriptor;
+   if (!object->GetOwnPropertyDescriptor(context, name).ToLocal(&descriptor)) {
+     tryCatch.Reset();
+@@ -309,21 +321,26 @@ v8::MaybeLocal<v8::Value> getErrorProperty(v8::Local<v8::Context> context,
+ //     Error subclasses don't overwrite the "name" property.
+ //   * The rest is the content of the "stack" property but only with the actual
+ //     stack trace part.
++// A session that describes without the page has the frames V8 captured while
++// the page has not read `stack`, and the text names each part that only a
++// function of the page can tell.
+ String16 descriptionForError(v8::Local<v8::Context> context,
+                              v8::Local<v8::Object> object) {
+   v8::Isolate* isolate = v8::Isolate::GetCurrent();
+   v8::TryCatch tryCatch(isolate);
++  const size_t limit = textLimit(isolate);
+ 
+   String16 name = toProtocolString(isolate, object->GetConstructorName());
+   {
+     v8::Local<v8::Value> nameValue;
+-    if (getErrorProperty(context, object, toV8String(isolate, "name"))
+-            .ToLocal(&nameValue) &&
+-        nameValue->IsString()) {
++    if (!getErrorProperty(context, object, toV8String(isolate, "name"))
++             .ToLocal(&nameValue)) {
++      if (limit != 0) name += " [name not read]";
++    } else if (nameValue->IsString()) {
+       v8::Local<v8::String> nameString = nameValue.As<v8::String>();
+       if (nameString->Length() > 0 &&
+           !nameString->StringEquals(toV8String(isolate, "Error"))) {
+-        name = toProtocolString(isolate, nameString);
++        name = toProtocolString(isolate, nameString, limit);
+       }
+     }
+   }
+@@ -331,9 +348,14 @@ String16 descriptionForError(v8::Local<v8::Context> context,
+   std::optional<String16> stack;
+   {
+     v8::Local<v8::Value> stackValue;
+-    if (getErrorProperty(context, object, toV8String(isolate, "stack"))
+-            .ToLocal(&stackValue) &&
+-        stackValue->IsString()) {
++    v8::Local<v8::String> frames;
++    if (limit != 0 &&
++        v8::debug::GetCapturedFrames(isolate, object).ToLocal(&frames)) {
++      stack = toProtocolString(isolate, frames, limit);
++    } else if (!getErrorProperty(context, object, toV8String(isolate, "stack"))
++                    .ToLocal(&stackValue)) {
++      if (limit != 0) stack = "\n    [stack not read]";
++    } else if (stackValue->IsString()) {
+       String16 stackString =
+           toProtocolString(isolate, stackValue.As<v8::String>());
+       size_t pos = stackString.find("\n    at ");
+@@ -346,10 +368,12 @@ String16 descriptionForError(v8::Local<v8::Context> context,
+   std::optional<String16> message;
+   {
+     v8::Local<v8::Value> messageValue;
+-    if (getErrorProperty(context, object, toV8String(isolate, "message"))
+-            .ToLocal(&messageValue) &&
+-        messageValue->IsString()) {
+-      String16 msg = toProtocolStringWithTypeCheck(isolate, messageValue);
++    if (!getErrorProperty(context, object, toV8String(isolate, "message"))
++             .ToLocal(&messageValue)) {
++      if (limit != 0) message = "[message not read]";
++    } else if (messageValue->IsString()) {
++      String16 msg =
++          toProtocolString(isolate, messageValue.As<v8::String>(), limit);
+       if (!msg.isEmpty()) message = msg;
+     }
+   }
+@@ -462,7 +486,7 @@ String16 descriptionForEntry(v8::Local<v8::Context> context,
+ String16 descriptionForFunction(v8::Local<v8::Function> value) {
+   v8::Isolate* isolate = v8::Isolate::GetCurrent();
+   v8::Local<v8::String> description = v8::debug::GetFunctionDescription(value);
+-  return toProtocolString(isolate, description);
++  return toProtocolString(isolate, description, textLimit(isolate));
+ }
+ 
+ String16 descriptionForPrivateMethodList(v8::Local<v8::Array> list) {
+@@ -1530,7 +1554,8 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
                                  v8::Local<v8::Object> object,
                                  bool ownProperties, bool accessorPropertiesOnly,
                                  bool nonIndexedPropertiesOnly,
@@ -1178,16 +1458,34 @@ index ac78cea..5063e6b 100644
    v8::Isolate* isolate = v8::Isolate::GetCurrent();
    v8::TryCatch tryCatch(isolate);
    v8::Local<v8::Set> set = v8::Set::New(isolate);
-@@ -1554,26 +1556,39 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
+@@ -1547,33 +1572,54 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
+       object = value.As<v8::Object>();
      }
+   }
++  // The builtins of the set are all that may run while a session describes
++  // without the page. It holds names, and is not the page's.
++  const auto addToSet = [&](v8::Local<v8::Name> name) {
++    v8::Isolate::AllowJavascriptExecutionScope allow(isolate);
++    return set->Add(context, name).ToLocal(&set);
++  };
++  const auto isInSet = [&](v8::Local<v8::Name> name) {
++    v8::Isolate::AllowJavascriptExecutionScope allow(isolate);
++    return set->Has(context, name);
++  };
+   if (internalType == V8InternalValueType::kScopeList ||
+       internalType == V8InternalValueType::kPrivateMethodList) {
+-    if (!set->Add(context, toV8String(isolate, "length")).ToLocal(&set)) {
+-      return false;
+-    }
++    if (!addToSet(toV8String(isolate, "length"))) return false;
    }
  
 -  auto iterator = v8::debug::PropertyIterator::Create(context, object,
 -                                                      nonIndexedPropertiesOnly);
-+  auto iterator = page ? v8::debug::PropertyIterator::CreateForOwnKeys(context,
-+                                                                       object)
-+                       : v8::debug::PropertyIterator::Create(
-+                             context, object, nonIndexedPropertiesOnly);
++  auto iterator =
++      page ? v8::debug::PropertyIterator::CreateForOwnKeys(context, object)
++           : v8::debug::PropertyIterator::Create(context, object,
++                                                 nonIndexedPropertiesOnly);
    if (!iterator) {
 -    CHECK(tryCatch.HasCaught());
 +    CHECK(tryCatch.HasCaught() || page);
@@ -1214,7 +1512,7 @@ index ac78cea..5063e6b 100644
 -        CHECK(tryCatch.HasCaught());
 -        return false;
 +    if (!page) {
-+      v8::Maybe<bool> result = set->Has(context, v8Name);
++      v8::Maybe<bool> result = isInSet(v8Name);
 +      if (result.IsNothing()) return false;
 +      if (result.FromJust()) {
 +        if (!iterator->Advance().FromMaybe(false)) {
@@ -1224,13 +1522,26 @@ index ac78cea..5063e6b 100644
 +        continue;
        }
 -      continue;
-+      if (!set->Add(context, v8Name).ToLocal(&set)) return false;
++      if (!addToSet(v8Name)) return false;
      }
 -    if (!set->Add(context, v8Name).ToLocal(&set)) return false;
  
      String16 name;
      std::unique_ptr<ValueMirror> symbolMirror;
-@@ -1682,7 +1697,7 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
+@@ -1636,8 +1682,10 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
+             setterMirror = ValueMirror::create(context, descriptor.set);
+           }
+           isAccessorProperty = getterMirror || setterMirror;
+-          if (name != "__proto__" && !getterFunction.IsEmpty() &&
+-              isBuiltinGetter(getterFunction) &&
++          // Even a builtin can lead into the page, so a session with a text
++          // limit is told of the getter.
++          if (textLimit(isolate) == 0 && name != "__proto__" &&
++              !getterFunction.IsEmpty() && isBuiltinGetter(getterFunction) &&
+               !doesAttributeHaveObservableSideEffectOnGet(context, object,
+                                                           v8Name)) {
+             v8::TryCatch tryCatchFunction(isolate);
+@@ -1682,7 +1730,7 @@ bool ValueMirror::getProperties(v8::Local<v8::Context> context,
  // static
  void ValueMirror::getInternalProperties(
      v8::Local<v8::Context> context, v8::Local<v8::Object> object,
@@ -1239,7 +1550,7 @@ index ac78cea..5063e6b 100644
    v8::Isolate* isolate = v8::Isolate::GetCurrent();
    v8::MicrotasksScope microtasksScope(context,
                                        v8::MicrotasksScope::kDoNotRunMicrotasks);
-@@ -1711,7 +1726,8 @@ void ValueMirror::getInternalProperties(
+@@ -1711,7 +1759,8 @@ void ValueMirror::getInternalProperties(
        static_cast<V8InspectorImpl*>(v8::debug::GetInspector(isolate))
            ->debugger();
    v8::Local<v8::Array> properties;
@@ -1249,7 +1560,7 @@ index ac78cea..5063e6b 100644
      for (uint32_t i = 0; i < properties->Length(); i += 2) {
        v8::Local<v8::Value> name;
        if (!properties->Get(context, i).ToLocal(&name) || !name->IsString()) {
-@@ -1731,6 +1747,29 @@ void ValueMirror::getInternalProperties(
+@@ -1731,6 +1780,29 @@ void ValueMirror::getInternalProperties(
        }
      }
    }
@@ -1312,12 +1623,47 @@ index 14ad8e7..f64f927 100644
      "test-verifiers.cc",
      "trace-extension.cc",
      "trace-extension.h",
+diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
+index 35267c9..7936ed2 100644
+--- a/test/cctest/test-reb-host-inputs.cc
++++ b/test/cctest/test-reb-host-inputs.cc
+@@ -1177,6 +1177,30 @@ UNINITIALIZED_TEST(RebHostThrowingCallbackAndThrowingEntry) {
+   host.DumpRecording(__func__);
+ }
+ 
++// A debugger describes the values of a page where a call of the page throws
++// instead of running. Nothing entered the page, so the stream has no entry.
++UNINITIALIZED_TEST(RebHostACallThatMayNotRunIsNoEntry) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(
++      {{"hostRefused", [](const Info& info) {
++          v8::Isolate* isolate = info.GetIsolate();
++          v8::TryCatch try_catch(isolate);
++          v8::Isolate::DisallowJavascriptExecutionScope refuse(
++              isolate,
++              v8::Isolate::DisallowJavascriptExecutionScope::THROW_ON_FAILURE);
++          CHECK(info[0]
++                    .As<v8::Function>()
++                    ->Call(isolate->GetCurrentContext(), v8::Undefined(isolate),
++                           0, nullptr)
++                    .IsEmpty());
++        }}});
++  CHECK_EQ(std::string("0"),
++           host.Run("var ran = 0; hostRefused(function() { ran = 1; }); ran"));
++  CHECK_EQ(std::string("enter3 call return exit"), Shape(host.Decode()));
++  host.DumpRecording(__func__);
++}
++
+ UNINITIALIZED_TEST(RebHostBufferChangedInPlaceIsWrittenWhereItChanged) {
+   RebHost host(true, nullptr, 1 << 16);
+   CurrentHost current(&host);
 diff --git a/test/cctest/test-reb-inspector-pages.cc b/test/cctest/test-reb-inspector-pages.cc
 new file mode 100644
-index 0000000..8e6e044
+index 0000000..b6f3523
 --- /dev/null
 +++ b/test/cctest/test-reb-inspector-pages.cc
-@@ -0,0 +1,456 @@
+@@ -0,0 +1,714 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1332,6 +1678,7 @@ index 0000000..8e6e044
 +#include <string>
 +#include <vector>
 +
++#include "include/v8-function.h"
 +#include "include/v8-inspector.h"
 +#include "src/base/platform/elapsed-timer.h"
 +#include "test/cctest/cctest.h"
@@ -1359,8 +1706,8 @@ index 0000000..8e6e044
 +        inspector_(V8Inspector::create(isolate_, this)) {
 +    inspector_->contextCreated(
 +        v8_inspector::V8ContextInfo(context_, 1, StringView()));
-+    session_ = inspector_->connect(1, this, StringView(),
-+                                   V8Inspector::kFullyTrusted);
++    session_ =
++        inspector_->connect(1, this, StringView(), V8Inspector::kFullyTrusted);
 +    Send("Debugger.enable", "{}");
 +  }
 +  ~Session() override {
@@ -1371,9 +1718,8 @@ index 0000000..8e6e044
 +  // The answer to one command.
 +  std::string Send(const std::string& method, const std::string& params) {
 +    answer_.clear();
-+    session_->dispatchProtocolMessage(
-+        View("{\"id\":7,\"method\":\"" + method + "\",\"params\":" + params +
-+             "}"));
++    session_->dispatchProtocolMessage(View("{\"id\":7,\"method\":\"" + method +
++                                           "\",\"params\":" + params + "}"));
 +    CHECK(!answer_.empty());
 +    return answer_;
 +  }
@@ -1393,11 +1739,67 @@ index 0000000..8e6e044
 +  }
 +
 +  std::string Page(const std::string& object, size_t offset, size_t limit) {
-+    return Send("Runtime.getProperties",
-+                "{\"objectId\":" + object +
-+                    ",\"ownProperties\":true,\"offset\":" +
-+                    std::to_string(offset) +
-+                    ",\"limit\":" + std::to_string(limit) + "}");
++    return Send(
++        "Runtime.getProperties",
++        "{\"objectId\":" + object +
++            ",\"ownProperties\":true,\"offset\":" + std::to_string(offset) +
++            ",\"limit\":" + std::to_string(limit) + "}");
++  }
++
++  // Runs a module that can import itself as `self`.
++  void RunModule(const std::string& source) {
++    v8::TryCatch caught(isolate_);
++    v8::ScriptOrigin origin(
++        v8::String::NewFromUtf8Literal(isolate_, "http://owned/m.mjs"), 0, 0,
++        false, -1, v8::Local<v8::Value>(), false, false, true);
++    v8::ScriptCompiler::Source text(
++        v8::String::NewFromUtf8(isolate_, source.c_str()).ToLocalChecked(),
++        origin);
++    v8::Local<v8::Module> module =
++        v8::ScriptCompiler::CompileModule(isolate_, &text).ToLocalChecked();
++    CHECK(module
++              ->InstantiateModule(
++                  context_,
++                  [](v8::Local<v8::Context>, v8::Local<v8::String>,
++                     v8::Local<v8::FixedArray>, v8::Local<v8::Module> self)
++                      -> v8::MaybeLocal<v8::Module> { return self; })
++              .FromJust());
++    USE(module->Evaluate(context_).ToLocalChecked());
++    CHECK_EQ(v8::Module::kEvaluated, module->GetStatus());
++  }
++
++  // What a script of the page says of itself.
++  std::string Value(const std::string& expression) {
++    v8::Local<v8::Value> value =
++        v8::Script::Compile(
++            context_, v8::String::NewFromUtf8(isolate_, expression.c_str())
++                          .ToLocalChecked())
++            .ToLocalChecked()
++            ->Run(context_)
++            .ToLocalChecked();
++    return *v8::String::Utf8Value(isolate_, value);
++  }
++
++  // An object of the embedder that is an error to it, as DOMException is to
++  // Blink: its name comes from a getter of the embedder's, made for this kind
++  // of object alone.
++  void AddHostErrors() {
++    v8::Local<v8::FunctionTemplate> type = v8::FunctionTemplate::New(isolate_);
++    type->SetClassName(v8::String::NewFromUtf8Literal(isolate_, "HostError"));
++    type->PrototypeTemplate()->SetAccessorProperty(
++        v8::String::NewFromUtf8Literal(isolate_, "name"),
++        v8::FunctionTemplate::New(
++            isolate_,
++            [](const v8::FunctionCallbackInfo<v8::Value>& info) {
++              info.GetReturnValue().Set(v8::String::NewFromUtf8Literal(
++                  info.GetIsolate(), "NotFoundError"));
++            },
++            v8::Local<v8::Value>(), v8::Signature::New(isolate_, type)));
++    host_errors_.Reset(isolate_, type);
++    context_->Global()
++        ->Set(context_, v8::String::NewFromUtf8Literal(isolate_, "HostError"),
++              type->GetFunction(context_).ToLocalChecked())
++        .Check();
 +  }
 +
 +  void Run(const std::string& source) {
@@ -1432,6 +1834,14 @@ index 0000000..8e6e044
 +  v8::Local<v8::Context> ensureDefaultContextInGroup(int) override {
 +    return context_;
 +  }
++  std::unique_ptr<StringBuffer> valueSubtype(
++      v8::Local<v8::Value> value) override {
++    if (host_errors_.IsEmpty() ||
++        !host_errors_.Get(isolate_)->HasInstance(value)) {
++      return nullptr;
++    }
++    return StringBuffer::create(View("error"));
++  }
 +
 +  static std::string Text(const StringBuffer& message) {
 +    const StringView view = message.string();
@@ -1460,6 +1870,7 @@ index 0000000..8e6e044
 +  std::unique_ptr<v8_inspector::V8InspectorSession> session_;
 +  std::string answer_;
 +  std::string paused_;
++  v8::Global<v8::FunctionTemplate> host_errors_;
 +};
 +
 +// The names of the rows, in the order of the answer.
@@ -1549,8 +1960,8 @@ index 0000000..8e6e044
 +    CHECK_EQ(names.size(), TotalOf(past));
 +  }
 +  // An entry is an object of its own.
-+  const std::string entry = session.Page(
-+      session.Object("new Map([['k',{v:1}]])"), 0, 1000);
++  const std::string entry =
++      session.Page(session.Object("new Map([['k',{v:1}]])"), 0, 1000);
 +  CHECK_NE(std::string::npos, entry.find("{\\\"k\\\" => Object}"));
 +}
 +
@@ -1597,8 +2008,7 @@ index 0000000..8e6e044
 +           "(n=>new Array(n).fill(1))",
 +           "(n=>{const a=new Array(n).fill(1);delete a[7];return a})",
 +           "(n=>{const o={};for(let i=0;i<n/10;++i)o['k'+i]=i;return o})"}) {
-+    const std::string object =
-+        session.Object(expression + "(" + entries + ")");
++    const std::string object = session.Object(expression + "(" + entries + ")");
 +    v8::base::ElapsedTimer timer;
 +    timer.Start();
 +    const std::string page = session.Page(object, 500000, 64);
@@ -1612,15 +2022,16 @@ index 0000000..8e6e044
 +// Without a page the answer is what it always was.
 +TEST(RebInspectorWholeReadIsUnchanged) {
 +  Session session;
-+  const std::string answer = session.Send(
-+      "Runtime.getProperties",
-+      "{\"objectId\":" + session.Object("new Map([[1,2]])") +
-+          ",\"ownProperties\":true}");
++  const std::string answer =
++      session.Send("Runtime.getProperties",
++                   "{\"objectId\":" + session.Object("new Map([[1,2]])") +
++                       ",\"ownProperties\":true}");
 +  CHECK_NE(std::string::npos, answer.find("{\"name\":\"[[Entries]]\""));
 +  CHECK_EQ(std::string::npos, answer.find("\"total\""));
 +  // A page is of own properties, and holds something.
 +  for (const char* params :
-+       {",\"offset\":1}", ",\"limit\":4}", ",\"ownProperties\":true,\"limit\":0}",
++       {",\"offset\":1}", ",\"limit\":4}",
++        ",\"ownProperties\":true,\"limit\":0}",
 +        ",\"ownProperties\":true,\"limit\":2,\"offset\":-1}",
 +        ",\"ownProperties\":true,\"limit\":2,\"offset\":0.5}"}) {
 +    CHECK_NE(std::string::npos,
@@ -1687,8 +2098,7 @@ index 0000000..8e6e044
 +    CHECK_EQ(std::string::npos, row.find("\"value\""));
 +    CHECK_EQ(std::string::npos, row.find("\"get\""));
 +    const std::string set = page.substr(gone, page.find('}', gone) - gone);
-+    CHECK_NE(std::string::npos,
-+             set.find("\"value\":{\"type\":\"undefined\""));
++    CHECK_NE(std::string::npos, set.find("\"value\":{\"type\":\"undefined\""));
 +  };
 +  session.Run(
 +      "(function(){let empty=undefined;debugger;let later=1;"
@@ -1696,12 +2106,193 @@ index 0000000..8e6e044
 +  CHECK_EQ(1, stops);
 +}
 +
++// A session with a text limit describes the page's values without running any
++// of the page's code, and the text says what only the page could tell.
++TEST(RebInspectorDescribesWithoutThePage) {
++  Session session;
++  session.Send("Runtime.setMaxTextLength", "{\"maxLength\":1000}");
++  session.AddHostErrors();
++  session.Run(
++      "var calls=[];"
++      "const own=(o,name,get)=>Object.defineProperty(o,name,{"
++      "__proto__:null,get,configurable:true});"
++      "const flags=Object.getOwnPropertyDescriptor(RegExp.prototype,'flags')"
++      ".get;"
++      "const stackOf=Object.getOwnPropertyDescriptor(new Error,'stack').get;"
++      "function made(){return new TypeError('told')}"
++      "class Named extends Error{get name(){calls.push('name');return 'N'}}"
++      "class Quiet extends Error{}"
++      "own(Quiet.prototype,'message',()=>{calls.push('message');return 'M'});"
++      "const proxied=Object.setPrototypeOf(made(),new Proxy({},{"
++      "get(){calls.push('trap')}}));delete proxied.message;"
++      "const shown=own(made(),'stack',()=>{calls.push('stack')});"
++      "const early=made();early.stack;"
++      "const kept=made();"
++      "const text=Object.defineProperty(made(),'stack',{value:'s\\n    at K'});"
++      "const byStack=own(made(),'name',stackOf);"
++      "const args=(function(){return arguments})(1,2);"
++      "own(args,'length',()=>{calls.push('length')});"
++      "own(Object.prototype,'value',function(){calls.push('value');return 3});"
++      "own(Object.prototype,'global',function(){calls.push('global')});"
++      "Error.prepareStackTrace=()=>{calls.push('format');return 'formatter'};"
++      "var ready=calls.join()==='';");
++  CHECK_EQ("true", session.Value("ready"));
++  // A Map shows what its entries are, which takes a second way through V8.
++  const std::string page = session.Page(
++      session.Object(
++          "({a:kept,b:new Named('n'),c:new Quiet(),d:proxied,e:shown,f:early,"
++          "g:text,h:byStack,i:new HostError(),j:args,"
++          "k:new Map([[kept,new Named('m')]])})"),
++      0, 100);
++  const std::string entry =
++      session.Page(session.Object("new Map([[kept,new Named('m')]])"), 0, 100);
++  const std::string rows =
++      session.Page(session.Object("own(kept,'all',flags),kept"), 0, 100);
++  const std::string stored = session.Page(session.Object("text"), 0, 100);
++  const std::string answers = page + entry + rows + stored;
++  const auto says = [&](const std::string& text) {
++    if (answers.find(text) == std::string::npos) {
++      FATAL("no %s in %s", text.c_str(), answers.c_str());
++    }
++  };
++  says("TypeError: told\\n    at made (http://owned/a.js:");
++  says("\"Named [name not read]: n\\n    at ");
++  says("\"Quiet: [message not read]\\n    at ");
++  says("[name not read]: [message not read]\\n    at made ");
++  says("\"TypeError [name not read]: told\\n    at made ");
++  says("\"NotFoundError\"");
++  // What the page stored under `stack` is a row like any other.
++  says("\"value\":\"s\\n    at K\"");
++  // A getter is reported as one, whoever wrote it.
++  for (const char* name : {"\"stack\"", "\"all\""}) {
++    const size_t at = rows.find(std::string("{\"name\":") + name);
++    CHECK_NE(std::string::npos, at);
++    const std::string row =
++        rows.substr(at, rows.find("{\"name\"", at + 1) - at);
++    CHECK_NE(std::string::npos, row.find("\"get\":{"));
++    CHECK_EQ(std::string::npos, row.find("\"value\":{"));
++  }
++  if (session.Value("calls.join()") != "") {
++    FATAL("the page ran: %s", session.Value("calls.join()").c_str());
++  }
++  // The page still makes its own text, once and when it asks.
++  CHECK_EQ("formatter", session.Value("kept.stack"));
++  CHECK_EQ("format", session.Value("calls.join()"));
++
++  // A session without a limit is answered as ever, and that runs the page.
++  session.Send("Runtime.setMaxTextLength", "{\"maxLength\":0}");
++  const std::string whole =
++      session.Page(session.Object("[made(),new Named('n')]"), 0, 100);
++  CHECK_EQ(std::string::npos, whole.find("not read"));
++  CHECK_EQ("true", session.Value("calls.length>1"));
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++// The locals of a Wasm frame are objects V8 makes for a debugger, and they are
++// read without the page as well.
++TEST(RebInspectorReadsWasmLocalsWithoutThePage) {
++  Session session;
++  session.Send("Runtime.setMaxTextLength", "{\"maxLength\":1000}");
++  size_t stops = 0;
++  session.on_pause = [&](const std::string& paused) {
++    ++stops;
++    // The frame below the import, and the first of its scopes.
++    const size_t frame =
++        paused.find("\"callFrameId\"", paused.find("\"this\""));
++    CHECK_NE(std::string::npos, frame);
++    const std::string locals = session.Page(
++        Session::ObjectIdIn(
++            paused.substr(paused.find("\"type\":\"local\"", frame))),
++        0, 100);
++    CHECK_EQ((std::vector<std::string>{"$var0", "$var1"}), Names(locals));
++    const std::string first =
++        session.Send("Runtime.getProperties",
++                     "{\"objectId\":" + Session::ObjectIdIn(locals) +
++                         ",\"ownProperties\":true}");
++    CHECK_NE(std::string::npos,
++             first.find("{\"name\":\"value\",\"value\":{\"type\":\"number\","
++                        "\"value\":7"));
++  };
++  // (func (import "env" "stop")) (func (export "run") (param i32 i64) call 0)
++  session.Run(
++      "new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(["
++      "0,97,115,109,1,0,0,0,1,9,2,96,0,0,96,2,127,126,0,2,12,1,3,101,110,"
++      "118,4,115,116,111,112,0,0,3,2,1,1,7,7,1,3,114,117,110,0,1,10,6,1,4"
++      ",0,16,0,11"
++      "])),{env:{stop(){debugger}}}).exports.run(7,5n)");
++  CHECK_EQ(1, stops);
++}
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++// A page that never ends its getter or its formatter cannot hold back a stop.
++TEST(RebInspectorStopsAtAnErrorThatNeverEnds) {
++  Session session;
++  session.Send("Runtime.setMaxTextLength", "{\"maxLength\":1000}");
++  session.Send("Debugger.setPauseOnExceptions", "{\"state\":\"all\"}");
++  std::vector<std::string> stops;
++  session.on_pause = [&](const std::string& paused) {
++    stops.push_back(paused);
++    const std::string object =
++        Session::ObjectIdIn(paused.substr(paused.find("\"data\":")));
++    CHECK_LT(2, Names(session.Page(object, 0, 100)).size());
++  };
++  session.Run(
++      "const forever=()=>{for(;;);};"
++      "class Slow extends Error{get name(){return forever()}}"
++      "Error.prepareStackTrace=forever;"
++      "function throws(error){try{throw error}catch{}}"
++      "throws(new Error('one'));throws(new Slow('two'));"
++      "throws(Object.setPrototypeOf(new Error('three'),"
++      "new Proxy({},{get:forever,has:forever,getPrototypeOf:forever,"
++      "ownKeys:forever,getOwnPropertyDescriptor:forever})));");
++  CHECK_EQ(3, stops.size());
++  CHECK_NE(std::string::npos, stops[0].find("\"Error: one\\n    at "));
++  CHECK_NE(std::string::npos,
++           stops[1].find("\"Slow [name not read]: two\\n    at "));
++  CHECK_NE(std::string::npos,
++           stops[2].find("Error [name not read]: three\\n    at "));
++}
++
++// The export of a module that has not run its declaration has no value to
++// read: V8 says so with what the read threw, and does not lose the other rows.
++TEST(RebInspectorNamesAnExportThatHasNotRun) {
++  Session session;
++  size_t stops = 0;
++  session.on_pause = [&](const std::string& paused) {
++    ++stops;
++    const size_t frame = paused.find("\"callFrameId\":\"") + 14;
++    const std::string id =
++        paused.substr(frame, paused.find('"', frame + 1) + 1 - frame);
++    const std::string page = session.Page(
++        Session::ObjectIdIn(session.Send(
++            "Debugger.evaluateOnCallFrame",
++            "{\"callFrameId\":" + id + ",\"expression\":\"self\"}")),
++        0, 100);
++    CHECK_EQ(std::string::npos, page.find("exceptionDetails"));
++    const size_t later = page.find("{\"name\":\"later\"");
++    const size_t early = page.find("{\"name\":\"early\"");
++    CHECK_NE(std::string::npos, later);
++    CHECK_NE(std::string::npos, early);
++    const auto row = [&](size_t at) {
++      return page.substr(at, page.find("{\"name\"", at + 1) - at);
++    };
++    CHECK_NE(std::string::npos, row(later).find("\"wasThrown\":true"));
++    CHECK_NE(std::string::npos,
++             row(later).find("ReferenceError: later is not defined"));
++    CHECK_EQ(std::string::npos, row(early).find("\"wasThrown\""));
++    CHECK_NE(std::string::npos, row(early).find("\"value\":5"));
++  };
++  session.RunModule(
++      "import * as self from 'self';\n"
++      "export var early=5;\ndebugger;\nexport let later=1;self;");
++  CHECK_EQ(1, stops);
++}
++
 +// A condition that cannot work is refused or named, and one that can is left
 +// to work.
 +TEST(RebInspectorNamesConditionsThatCannotWork) {
 +  Session session;
-+  session.Run(
-+      "class A{#p=1;m(){\nreturn 1}};function run(){new A().m()}");
++  session.Run("class A{#p=1;m(){\nreturn 1}};function run(){new A().m()}");
 +  const auto set = [&](const std::string& condition, const char* check) {
 +    return session.Send(
 +        "Debugger.setBreakpointByUrl",
@@ -1709,7 +2300,8 @@ index 0000000..8e6e044
 +            Session::Quote(condition) + check + "}");
 +  };
 +  const char* const kCheck = ",\"checkCondition\":true";
-+  for (const char* condition : {"x ===", "if (", "a b", "await 1", "return 1"}) {
++  for (const char* condition :
++       {"x ===", "if (", "a b", "await 1", "return 1"}) {
 +    const std::string answer = set(condition, kCheck);
 +    CHECK_NE(std::string::npos, answer.find("\"message\":\"SyntaxError: "));
 +  }
@@ -1734,6 +2326,18 @@ index 0000000..8e6e044
 +    session.events.clear();
 +    stops = 0;
 +    session.Run("run()");
++    CHECK_EQ(1, stops);
++    remove(id);
++  }
++  // As do these, in a module.
++  {
++    const std::string id = id_of(session.Send(
++        "Debugger.setBreakpointByUrl",
++        "{\"lineNumber\":1,\"url\":\"http://owned/m.mjs\",\"condition\":"
++        "\"typeof import.meta === 'object'\"" +
++            std::string(kCheck) + "}"));
++    stops = 0;
++    session.RunModule("const a=1;\nconst b=a+1;\n");
 +    CHECK_EQ(1, stops);
 +    remove(id);
 +  }

@@ -41478,7 +41478,7 @@
             ],
             "x-reb-content": true,
             "x-max-utf8-bytes": 256,
-            "description": "Why the condition last failed while it ran, in V8's words. A condition that fails does not stop the page. Null while it has not failed."
+            "description": "The first error of the condition while it ran, in V8's words, told once per breakpoint: it may have worked since. A condition that fails does not stop the page. Null while it has not failed."
           }
         }
       },

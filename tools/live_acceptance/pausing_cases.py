@@ -16,7 +16,7 @@ import time
 
 from live_acceptance.evidence import Api, ApiError, wait_until
 from live_acceptance.fixture import Fixture
-from live_acceptance.pausing_page import AGAIN, Tab, document_at, line
+from live_acceptance.pausing_page import AGAIN, LATE, Tab, document_at, line
 from live_acceptance.report import Report
 
 # A read of a page, a state or a listing that takes longer waited for something.
@@ -252,6 +252,53 @@ def judge_locals(seen: dict) -> list[str]:
     return unlike("the locals", seen["rows"], [["41", "i32"], ["-3n", "i64"]])
 
 
+def look_untouched(tab: Tab) -> dict:
+    tab.act("pause_on_exceptions", mode="all", confirm_pause=True)
+    pause = tab.paused()
+    if pause is None:
+        return {"stopped": False}
+    scopes = tab.scopes(pause)
+    rows = {**(scopes.get("block") or {}), **(scopes.get("local") or {})}
+    opened = tab.rows(pause["lease_id"], str((rows.get("thrown") or {}).get("object_id")), 0)
+    ran = tab.evaluate(pause["lease_id"], "ran")
+    tab.ask("pause_on_exceptions", mode="none", confirm_pause=True)
+    return {"stopped": True, "thrown": text(pause.get("exception")), "hidden": text(rows.get("hidden")),
+            "behind": text(rows.get("behind")), "stack": (opened["rows"].get("stack") or {}).get("kind"),
+            "ran": text(ran.get("value"))}
+
+
+def judge_untouched(seen: dict) -> list[str]:
+    if not seen["stopped"]:
+        return ["no pause was reported"]
+    problems = unlike("how often the page's own code ran", seen["ran"], "0")
+    for name, starts in (("thrown", "Error: kept\n    at "), ("hidden", "Error: [message not read]\n    at "),
+                         ("behind", "Error [name not read]: kept\n    at ")):
+        if not seen[name].startswith(starts):
+            problems.append(f"{name} reads {seen[name][:60]!r}, expected {starts!r}")
+    return problems + unlike("the kind of an Error's stack", seen["stack"], "accessor")
+
+
+def look_exports(tab: Tab) -> dict:
+    # The condition is one that only a module can have.
+    tab.act("set_breakpoint", url=f"{tab.fx.origin}/pausing/late.js", line=line("exports", LATE), column=0,
+            condition="typeof import.meta === 'object'", confirm_pause=True)
+    pause = tab.paused()
+    if pause is None:
+        return {"stopped": False}
+    space = (tab.scopes(pause).get("local") or {}).get("space") or {}
+    rows = tab.rows(pause["lease_id"], str(space.get("object_id")), 0)["rows"]
+    return {"stopped": True, "early": rows.get("early"), "later": rows.get("later")}
+
+
+def judge_exports(seen: dict) -> list[str]:
+    if not seen["stopped"]:
+        return ["the breakpoint in the module was not met"]
+    later = seen["later"] or {}
+    problems = unlike("the export that ran", text(seen["early"]), "1")
+    problems += unlike("the kind of the one that did not", later.get("kind"), "unavailable")
+    return problems + ([] if "later is not defined" in text(later) else [f"its text is {text(later)!r}"])
+
+
 def look_deep(tab: Tab) -> dict:
     pause = tab.stop()
     made = tab.evaluate(pause["lease_id"], "({deep: 1})").get("value") or {}
@@ -344,6 +391,10 @@ CASES = [
     Case("contents", "Map, Set, Promise and private fields", look_contents, judge_contents, "what they hold is listed"),
     Case("locals", "the locals of a WebAssembly function", look_locals, judge_locals,
          "each reads as its number with its type"),
+    Case("untouched", "errors whose text is behind the page's own code", look_untouched, judge_untouched,
+         "each text names the part it leaves out, and nothing of the page ran"),
+    Case("exports", "a module stopped before its last export", look_exports, judge_exports,
+         "the export says why it has no value, beside the one that has"),
     Case("deep", "a stack of 300 frames", look_deep, judge_deep, "an object opens in the innermost frame"),
     Case("waited", "a stop after an await", look_waited, judge_waited, "the async stack names the await"),
     Case("idle&condition", "conditions that cannot work, and a breakpoint by URL", look_condition, judge_condition,

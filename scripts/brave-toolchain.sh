@@ -35,6 +35,7 @@ readonly probe_objects=(
   "obj/brave/components/reverse_engineering_browser/renderer_sink/native_recording_sink.o"
   "obj/brave/components/reverse_engineering_browser/renderer/native_console_agent.o"
   "obj/brave/components/reverse_engineering_browser/renderer/native_console_messages.o"
+  "obj/brave/components/reverse_engineering_browser/renderer/native_console_values.o"
   "obj/brave/components/reverse_engineering_browser/renderer/native_console_runtime.o"
   "obj/brave/components/reverse_engineering_browser/renderer/native_console_execution.o"
   "obj/brave/components/reverse_engineering_browser/renderer/native_console_document_start.o"

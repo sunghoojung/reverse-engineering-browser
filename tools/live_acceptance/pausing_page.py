@@ -79,6 +79,25 @@ const cases = {
   locals() {
     wasm.exports.run(41, -3n);
   },
+  untouched() {
+    let ran = 0;
+    const told = () => String(++ran);
+    const hidden = Object.defineProperty(new Error('kept'), 'message', {get: told});
+    const behind = Object.setPrototypeOf(new Error('kept'), new Proxy(Error.prototype, {get: told}));
+    const thrown = new Error('kept');
+    Error.prepareStackTrace = told;
+    try {
+      throw thrown;
+    } catch {
+      return [hidden, behind, ran];
+    } finally {
+      delete Error.prepareStackTrace;
+    }
+  },
+  exports() {
+    if (globalThis.late) late();
+    else import('/pausing/late.js');
+  },
   deep(depth = 300) {
     if (depth > 0) return cases.deep(depth - 1);
     return depth;  // @deep
@@ -107,6 +126,16 @@ async function hold(what, work) {
 hold('busy', () => { for (const end = performance.now() + 6000; performance.now() < end;); });
 hold('dialog', () => alert('pausing'));
 """
+# A module that never gets to its second export, and shows its namespace meanwhile.
+LATE = """import * as self from '/pausing/late.js';
+export const early = 1;
+globalThis.late = () => {
+  const space = self;
+  return space;  // @exports
+};
+await new Promise(() => {});
+export const later = 2;
+"""
 PAGE = document("pausing case", '<script src="/pausing/cases.js"></script>')
 PARENT = document("pausing parent", "<script>REB.beacon('pausing:parent:' + location.search.slice(1));"
                                     "document.write('<iframe src=\"/pausing/case.html' + location.search + '\">"
@@ -125,13 +154,14 @@ STOP_SECONDS = 10
 
 def install(fx: Fixture) -> None:
     fx.script("/pausing/cases.js", CASES)
+    fx.script("/pausing/late.js", LATE)
     fx.page("/pausing/case.html", PAGE)
     fx.page("/pausing/parent.html", PARENT)
     fx.page("/pausing/again.html", AGAIN_PAGE)
 
 
-def line(mark: str) -> int:
-    return line_of(CASES, f"// @{mark}\n")
+def line(mark: str, script: str = CASES) -> int:
+    return line_of(script, f"// @{mark}\n")
 
 
 class Debugger:

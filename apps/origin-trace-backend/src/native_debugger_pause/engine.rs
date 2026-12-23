@@ -73,7 +73,7 @@ struct Breakpoint {
     column: u32,
     condition: Option<String>,
     log_message: Option<String>,
-    /// Why the condition last threw. It then did not stop the page.
+    /// The first error of the condition. It then did not stop the page.
     condition_error: Option<String>,
     hits: u64,
 }

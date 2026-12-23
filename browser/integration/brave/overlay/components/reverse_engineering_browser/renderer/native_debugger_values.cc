@@ -60,6 +60,12 @@ void SetFunctionName(base::DictValue& row, const base::DictValue& frame) {
                         kNativeDebuggerPauseNameBytes);
 }
 
+// What an error V8 threw says, without the frames below it.
+std::string Thrown(const base::DictValue& error) {
+  const std::string text = NativeDebuggerWord(error, "description");
+  return text.substr(0, text.find("\n    at "));
+}
+
 // One of the causes V8 gives for a stop, with the data it adds to it. A stop
 // with several is "ambiguous" and lists them.
 struct Cause final {
@@ -369,19 +375,27 @@ base::DictValue NativeDebuggerValues::Value(const base::DictValue& remote, const
 base::DictValue NativeDebuggerValues::Row(const base::DictValue& property,
                                           const std::string_view slot) {
   base::DictValue row;
-  if (const base::DictValue* remote = property.FindDict("value")) {
+  const base::DictValue* remote = property.FindDict("value");
+  const bool threw = property.FindBool("wasThrown").value_or(false);
+  if (remote && !threw) {
     row = Describe(*remote);
   } else {
     // An accessor has no value until it is called, which this contract never
     // does. A row with neither is a variable V8 cannot read here: one the
-    // compiler dropped, or one whose declaration has not run yet.
+    // compiler dropped, or one whose declaration has not run yet. For the
+    // export of a module V8 says which with what the read threw.
     const base::DictValue* get = property.FindDict("get");
     const base::DictValue* set = property.FindDict("set");
     const bool getter = get && NativeDebuggerWord(*get, "type") == "function";
-    const bool accessor = get || set;
+    const bool accessor = !threw && (get || set);
+    const std::string reason = threw && remote ? Thrown(*remote) : std::string();
     row.Set("kind", accessor ? "accessor" : "unavailable");
-    row.Set("text", !accessor ? "(not available)" : getter ? "(getter)" : "(setter)");
     row.Set("truncated", false);
+    NativeDebuggerSetText(row, "text", "truncated", "lone_surrogates",
+                          accessor         ? (getter ? "(getter)" : "(setter)")
+                          : reason.empty() ? "(not available)"
+                                           : "(not available: " + reason + ")",
+                          kNativeDebuggerPauseValueBytes);
     row.Set("object_id", base::Value());
   }
   row.Set("slot", slot);
@@ -419,6 +433,18 @@ NativeDebuggerValues::Page NativeDebuggerValues::Properties(const std::uint64_t 
     page.reason = reply.kind == NativeDebuggerInspector::Reply::Kind::kError
                       ? NativeShowMarked(reply.error, kNativeDebuggerPauseValueBytes).text
                       : "V8 answered with properties that could not be read.";
+    return page;
+  }
+  if (const base::DictValue* details = reply.result.FindDict("exceptionDetails")) {
+    // The rows beside it are none, and an empty object would be wrong.
+    const base::DictValue* exception = details->FindDict("exception");
+    std::string why = exception ? Thrown(*exception) : std::string();
+    if (why.empty()) {
+      why = NativeDebuggerWord(*details, "text");
+    }
+    page.status = NativeDebuggerPauseStatus::kUnknownObject;
+    page.reason = "V8 could not list the object: " +
+                  NativeShowMarked(why, kNativeDebuggerPauseValueBytes).text;
     return page;
   }
   // V8 lists the page in this order and the offset counts along it.

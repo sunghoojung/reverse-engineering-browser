@@ -101,8 +101,9 @@ impl Engine {
                 None => true,
                 Some(Ok(value)) => value.truthy(),
                 Some(Err(error)) => {
-                    self.breakpoints[index].condition_error =
-                        Some(format!("ReferenceError: {error}"));
+                    self.breakpoints[index]
+                        .condition_error
+                        .get_or_insert_with(|| format!("ReferenceError: {error}"));
                     false
                 }
             };

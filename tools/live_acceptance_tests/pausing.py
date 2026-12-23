@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 from live_acceptance import pausing, pausing_cases as cases
-from live_acceptance.pausing_page import CASES as PAGE_SCRIPT, Tab, line
+from live_acceptance.pausing_page import CASES as PAGE_SCRIPT, LATE, Tab, line
 
 OPENAPI = Path(__file__).resolve().parents[2] / "protocol/openapi.json"
 SCHEMAS = json.loads(OPENAPI.read_text())["components"]["schemas"]
@@ -192,6 +192,17 @@ CONTRACT = {
     "locals": Browser(pause(frame(0, "stop", LOCAL), frame(1, "$run", {"wasm_expression_stack": "0", "local": "4"})), {
         "4": {"rows": [row("$var0", "41", "number", wasm_type="i32"),
                        row("$var1", "-3n", "bigint", wasm_type="i64")]}}),
+    "untouched": Browser(pause(frame(0, "untouched", LOCAL), reason="exception", exception=value(
+        "Error: kept\n    at Object.untouched", "error", "4", uncaught=False)), {
+        **scope(row("hidden", "Error: [message not read]\n    at Object.untouched", "error", "5"),
+                row("behind", "Error [name not read]: kept\n    at Object.untouched", "error", "6"),
+                row("thrown", "Error: kept\n    at Object.untouched", "error", "4")),
+        "4": {"rows": [row("stack", "(getter)", "accessor"), row("message", "kept")]}},
+        {"ran": value("0", "number")}),
+    "exports": Browser(pause(frame(0, "globalThis.late", LOCAL)), {
+        **scope(row("space", "Module", "object", "4")),
+        "4": {"rows": [row("early", "1", "number"), row(
+            "later", "(not available: ReferenceError: later is not defined)", "unavailable")]}}),
     "idle&let-go": Browser(pause(frame(0, "idle", LOCAL))),
     "deep": Browser(pause(frame(0, "deep", LOCAL), recorded=302), {"4": {"rows": [row("deep", "1", "number")]}},
                     {"({deep: 1})": value("Object", "object", "4")}),
@@ -220,6 +231,10 @@ OLDER = {
     "contents": ({"map": {}, "set": {}, "settled": {}, "holder": {"open": "1"}},
                  "holder has None as #secret"),
     "locals": ({"rows": []}, "the locals is []"),
+    "untouched": ({"stopped": True, "thrown": "None", "hidden": "Error", "behind": "3: kept", "stack": "string",
+                   "ran": "4"}, "how often the page's own code ran is '4'"),
+    # At another stop, since it takes no URL. It could not open the module at all.
+    "exports": ({"stopped": True, "early": None, "later": None}, "the kind of the one that did not is None"),
     "idle&let-go": ({"stopped": True, "resumed": False, "runs": True, "holds": True, "from": False},
                     "resumed of a release while paused is False"),
     "deep": ({"frames": 302, "object": False, "deep": "None"}, "an object can be opened is False"),
@@ -255,13 +270,16 @@ class PausingCases(unittest.TestCase):
         return tab
 
     def test_every_case_stops_at_a_line_of_its_own(self):
-        marks = [case.page.split("&")[0] for case in cases.CASES if case.page != "thrown"]
+        # Two of them stop at what they throw, and one in a module.
+        marks = [case.page.split("&")[0] for case in cases.CASES
+                 if case.page not in ("thrown", "untouched", "exports")]
         marks = sorted({*marks, "leave"})
         lines = PAGE_SCRIPT.split("\n")
         for mark in marks:
             with self.subTest(mark):
                 self.assertTrue(lines[line(mark) - 1].endswith(f"// @{mark}"))
         self.assertEqual(len({line(mark) for mark in marks}), len(marks))
+        self.assertEqual(LATE.split("\n")[line("exports", LATE) - 1], "  return space;  // @exports")
 
     def test_a_page_that_left_is_told_from_one_that_crashed(self):
         left = {"availability": "available", "document": False, "paused": False, "last_clear": "navigated",

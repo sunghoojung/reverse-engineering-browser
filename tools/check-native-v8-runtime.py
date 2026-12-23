@@ -153,7 +153,11 @@ TEST_NAMES = [
     "test-reb-inspector-pages/RebInspectorWholeReadIsUnchanged",
     "test-reb-inspector-pages/RebInspectorCutsTexts",
     "test-reb-inspector-pages/RebInspectorUnavailableVariableHasNoValue",
+    "test-reb-inspector-pages/RebInspectorDescribesWithoutThePage",
+    "test-reb-inspector-pages/RebInspectorStopsAtAnErrorThatNeverEnds",
+    "test-reb-inspector-pages/RebInspectorNamesAnExportThatHasNotRun",
     "test-reb-inspector-pages/RebInspectorNamesConditionsThatCannotWork",
+    "test-reb-inspector-pages/RebInspectorReadsWasmLocalsWithoutThePage",
     "test-reb-recording-cost/RebCloneHasNoHashOfItsSource",
     "test-reb-recording-cost/RebCloneOfAHashedObjectIsTheSameToAPage",
     "test-reb-recording-cost/RebHostClonesOfARecordedObjectHaveTheirOwnHash",
@@ -215,6 +219,7 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostObjectsThatCrossFromThePageHaveNoContent",
     "test-reb-host-inputs/RebHostNestedEntriesAreTheCallTree",
     "test-reb-host-inputs/RebHostThrowingCallbackAndThrowingEntry",
+    "test-reb-host-inputs/RebHostACallThatMayNotRunIsNoEntry",
     "test-reb-host-inputs/RebHostBufferChangedInPlaceIsWrittenWhereItChanged",
     "test-reb-host-inputs/RebHostNewBufferCrossesWithItsBytes",
     "test-reb-host-inputs/RebHostClockAndSeedAreTheSourcesAndAreRecorded",
@@ -653,7 +658,8 @@ def check_every_listed_test_file_runs():
         (("0031-record-outside-inputs.patch", "0042-name-wrappers-as-host-objects.patch",
           "0044-name-wasm-modules-in-light-recordings.patch", "0046-play-what-pages-of-real-sites-do.patch",
           "0050-fix-recording-in-a-real-browser.patch",
-          "0051-write-what-an-object-has-besides-its-content.patch"),
+          "0051-write-what-an-object-has-besides-its-content.patch",
+          "0055-read-objects-in-pages.patch"),
          "test-reb-host-inputs", 45),
         (("0032-record-interpreter-shapes.patch",), "test-reb-dispatch", 3),
         (("0033-read-values-during-a-replay.patch", "0048-follow-what-a-dispatcher-reaches.patch",
@@ -670,7 +676,7 @@ def check_every_listed_test_file_runs():
          "wasm/test-reb-wasm-dispatch-skip", 8),
         (("0041-shrink-wasm-capture-footprint.patch",), "wasm/test-reb-wasm-footprint", 5),
         (("0049-record-calls-at-one-cost-for-every-element.patch",), "test-reb-recording-cost", 8),
-        (("0055-read-objects-in-pages.patch",), "test-reb-inspector-pages", 6),
+        (("0055-read-objects-in-pages.patch",), "test-reb-inspector-pages", 9),
     ):
         written = set()
         for patch_name in patch_names:

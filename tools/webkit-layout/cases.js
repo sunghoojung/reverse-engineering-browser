@@ -117,6 +117,30 @@ const layoutCases = {
     return {faults, looked: `${changes} width changes`};
   },
 
+  // The last Traffic rows, chosen in a list scrolled to its end: the inspector
+  // opens and the status line can wrap, and the chosen row stays whole.
+  async 'traffic-end'() {
+    const faults = [];
+    let looks = 0;
+    await show('traffic');
+    const list = one('#request-rows'), close = one('#request-detail-close');
+    for (const [width, height] of [...SIZES, [1280, 720], [1440, 900]]) {
+      await resize(width, height);
+      for (const back of [1, 2, 3]) {
+        if (close.getClientRects().length) { close.click(); await settle(); }
+        for (let turn = 0; turn < 3; turn += 1) { list.scrollTop = list.scrollHeight; await settle(); }
+        const id = all('.request-row', list).at(-back).dataset.requestId, was = list.clientHeight;
+        all('.request-row', list).at(-back).click();
+        await settle(); looks += 1;
+        const row = all('.request-row', list).find(node => node.dataset.requestId === id);
+        const top = list.getBoundingClientRect().top + list.clientTop, foot = top + list.clientHeight;
+        const shown = row ? Math.min(foot, row.getBoundingClientRect().bottom) - Math.max(top, row.getBoundingClientRect().top) : 0;
+        if (!row || shown < row.offsetHeight - 1) faults.push(`${width}x${height}: ${Math.max(0, Math.round(shown))} of ${row?.offsetHeight ?? 28} px of the row ${back} from the end show once it is chosen (the list went from ${was} to ${list.clientHeight} px)`);
+      }
+    }
+    return {faults, looked: `${looks} rows chosen`};
+  },
+
   // The VM findings with one, two and many strong rows, at every window height:
   // no row's middle is under something else, the folded list ends on a whole
   // row, and the selected row is in view after the fold changes.

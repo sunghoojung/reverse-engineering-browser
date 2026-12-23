@@ -2232,7 +2232,9 @@ so every request is reachable. Each row names its place in the whole list
 through rows that are not mounted yet, and a focused row scrolled away leaves
 focus on the list until it returns. A request selected on another screen, by a
 citation, a link or Flow, is scrolled to once when Traffic shows, unless the
-filter hides it. Counts, the
+filter hides it. A selected row at the foot of the list stays in view when the
+inspector opens or the status line wraps and the list loses height
+(`make webkit-layout-check`, case `traffic-end`). Counts, the
 footer, tab chips, domain options, filters and search cover the
 whole session. Newest requests come first; rows that arrive above a scrolled
 viewport do not move it or the selection. Selecting a row whose records are not

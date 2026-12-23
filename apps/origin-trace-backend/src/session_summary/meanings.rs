@@ -251,7 +251,11 @@ pub(super) fn gap_meaning(reason: &str) -> &'static str {
     if reason == "service_worker_page_decision_unshared" {
         "A service-worker request's class 68 answer was evicted before its other half asked, so that half decided alone: the request may have one half recorded without the other, as a row without a tab, or one half left out. The count is the evicted answers (protocol/native-network-v3.md)."
     } else if reason == "native_script_cookie_reads_unwritten" {
-        "A page thread was inside a cookie read until the capture ended, so the reads of this renderer process that no record counted yet were not written. The reads that are recorded are exact, and every cookie name a script read is recorded at its first read. The count is renderer processes, not reads (protocol/native-stream-end-v1.md)."
+        "A renderer process ended before it wrote how many cookie reads it had made since its last record of them: it crashed, was killed or did not answer in time, or a page thread was inside a cookie read until the capture ended. The reads that are recorded are exact, and every cookie name a script read is recorded at its first read. The count is renderer processes, not reads (protocol/native-stream-end-v1.md)."
+    } else if reason == "native_vm_step_counts_unwritten" {
+        "A renderer process ended before it wrote how many VM steps it had left out since its last count of them: it crashed, was killed or did not answer in time. The steps that are recorded are exact, and its omitted counts are too low by a number nobody knows. The count is renderer processes, not steps (protocol/native-stream-end-v1.md)."
+    } else if reason == "native_gap_reasons_unwritten" {
+        "A full queue had refused a reason for a gap, and the renderer process that kept it ended before the queue had room again. Observations of this process can be missing for a reason that is in no record. The count is renderer processes, not reasons (protocol/native-stream-end-v1.md)."
     } else if reason == "native_js_invocation_ids_exhausted" {
         "V8 used every invocation ID of this renderer process, so its later calls of tracked functions were not recorded. A new session starts new renderer processes."
     } else if reason == "native_js_dispatch_ids_exhausted" {

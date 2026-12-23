@@ -8,7 +8,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -67,52 +66,39 @@ void EndWasmSkipsAfter(const std::uint64_t budget_epoch, const std::uint64_t del
       base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
 }
 
-// How long a stop tries to read the cookie table while a page thread holds it.
-// The gap that names the loss after that must still reach the queue: the browser
-// closes it 250 ms after it asked.
-constexpr std::uint64_t kNameUnwrittenReadsAfterNs = 150'000'000;
+// WriteHeldCountsUntilClosed on the IO thread, `delay_ns` from now.
+void WriteHeldCountsAfter(std::uint64_t delay_ns,
+                          std::uint64_t generation,
+                          NativeProbeQueue* queue,
+                          bool browser_waits);
 
 // On the IO thread. Writes what the sinks hold for `generation` now and again
-// every settle time, because the page runs on and a full ring refuses, until
+// about every settle time, because the page runs on and a full ring refuses, until
 // the browser closes `queue` or the time limit passes. The queue is in a mapping
 // that is kept for the life of the process.
 void WriteHeldCountsUntilClosed(const std::uint64_t generation,
                                 NativeProbeQueue* const queue,
-                                const bool browser_waits,
-                                const std::uint64_t name_reads_after_ns) {
-  const auto held = NativeProbeSink::Get().WriteHeldCounts(generation);
+                                const bool browser_waits) {
+  NativeProbeSink& sink = NativeProbeSink::Get();
+  sink.FinishNativeWasmSampling(generation);
+  const auto held = sink.WriteHeldCounts(generation);
   if (held == NativeProbeSink::HeldCounts::kEnded || !queue || queue->IsClosed())
     return;
-  const bool reads_written =
-      NativeScriptCookieSink::Get().WriteRemainders(generation, name_reads_after_ns);
-  if (browser_waits && reads_written && held == NativeProbeSink::HeldCounts::kWritten)
-    queue->NoteLastCountsWritten();
-  blink::Platform::Current()->GetIOTaskRunner()->PostDelayedTask(
-      FROM_HERE,
-      base::BindOnce(&WriteHeldCountsUntilClosed, generation, base::Unretained(queue),
-                     browser_waits, name_reads_after_ns),
-      base::Nanoseconds(static_cast<std::int64_t>(NativeProbeSink::kNativeWasmFinalCountSettleNs)));
+  // The browser closes the queue once nothing is held (NativeProbeQueue::Held),
+  // so the pass that finds nothing else is the last one for the cookie reads.
+  NativeScriptCookieSink::Get().WriteRemainders(
+      generation, /*last=*/browser_waits && held == NativeProbeSink::HeldCounts::kWritten);
+  WriteHeldCountsAfter(sink.NextHeldCountsDelayNs(), generation, queue, browser_waits);
 }
 
-// `delay_ns` from now, which is when the counted sampling has settled.
-void WriteLastCountsAfter(const std::uint64_t delay_ns,
+void WriteHeldCountsAfter(const std::uint64_t delay_ns,
                           const std::uint64_t generation,
                           NativeProbeQueue* const queue,
                           const bool browser_waits) {
   blink::Platform::Current()->GetIOTaskRunner()->PostDelayedTask(
       FROM_HERE,
-      base::BindOnce(
-          [](const std::uint64_t ended, NativeProbeQueue* const open, const bool waits) {
-            NativeProbeSink::Get().FinishNativeWasmSampling(ended);
-            // Before the time limit there is one last pass instead.
-            WriteHeldCountsUntilClosed(
-                ended, open, waits,
-                waits ? static_cast<std::uint64_t>(
-                            base::TimeTicks::Now().since_origin().InNanoseconds()) +
-                            kNameUnwrittenReadsAfterNs
-                      : std::numeric_limits<std::uint64_t>::max());
-          },
-          generation, base::Unretained(queue), browser_waits),
+      base::BindOnce(&WriteHeldCountsUntilClosed, generation, base::Unretained(queue),
+                     browser_waits),
       base::Nanoseconds(static_cast<std::int64_t>(delay_ns)));
 }
 
@@ -122,9 +108,16 @@ void AnswerLastCounts(const std::uint64_t generation,
                       const bool write_counts) {
   if (!write_counts)
     return;
-  NativeProbeSink::Get().EndCountedSampling(generation);
-  WriteLastCountsAfter(NativeProbeSink::kNativeWasmFinalCountSettleNs, generation, queue,
-                       /*browser_waits=*/true);
+  NativeProbeSink& sink = NativeProbeSink::Get();
+  sink.EndCountedSampling(generation);
+  // Only a step count needs the time to settle. The browser may be about to end
+  // this process and wait for the rest.
+  if (sink.HoldsStepCounts()) {
+    WriteHeldCountsAfter(NativeProbeSink::kNativeWasmFinalCountSettleNs, generation, queue,
+                         /*browser_waits=*/true);
+  } else {
+    WriteHeldCountsUntilClosed(generation, queue, /*browser_waits=*/true);
+  }
 }
 
 template <std::atomic<std::uint64_t> v8::WasmDispatchSkipCounts::*kCount>
@@ -162,7 +155,7 @@ void NativeProbeTransport::WriteLastCountsAtTheEnd(const std::uint64_t generatio
   // A session without a time limit has nothing to be before, and its delay is
   // past what a timer takes.
   if (delay_ns <= kNativeLongestExpiryTimerNs)
-    WriteLastCountsAfter(delay_ns, generation, queue, /*browser_waits=*/false);
+    WriteHeldCountsAfter(delay_ns, generation, queue, /*browser_waits=*/false);
   if (!queue || !Get().host_.is_bound())
     return;
   // A SharedRemote answers on the sequence that asked, so the IO thread asks.

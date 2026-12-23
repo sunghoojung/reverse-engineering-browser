@@ -97,6 +97,16 @@ bool ReadNativeWasmSampleBudget(const base::CommandLine& command_line,
   return IsValidNativeWasmSampleBudgetPolicy(policy);
 }
 
+// Until `awaits` is false or `timeout` is over. `awaits` runs at least once.
+template <class Awaits>
+void PollLastCounts(const base::TimeDelta timeout, const Awaits& awaits) {
+  constexpr base::TimeDelta kPollInterval = base::Microseconds(250);
+  const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
+  while (awaits() && base::TimeTicks::Now() < deadline) {
+    base::PlatformThread::Sleep(kPollInterval);
+  }
+}
+
 }  // namespace
 
 NativeProbeSession& NativeProbeSession::Get() {
@@ -154,6 +164,20 @@ void NativeProbeSession::BindHost(const int renderer_process_id,
   if (host != launched_hosts_.end()) {
     host->second->BindReceiver(std::move(receiver));
   }
+}
+
+void NativeProbeSession::RenderProcessWillEnd(content::RenderProcessHost* const process) {
+  const auto launched = launched_hosts_.find(process->GetID().GetUnsafeValue());
+  if (launched == launched_hosts_.end()) {
+    return;
+  }
+  const auto now = [] {
+    return static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
+  };
+  const std::uint64_t began = now();
+  PollLastCounts(base::Nanoseconds(static_cast<std::int64_t>(ending_wait_.Allowed(began))),
+                 [&host = *launched->second] { return host.AwaitsLastCounts(); });
+  ending_wait_.Spend(now() - began);
 }
 
 void NativeProbeSession::RenderProcessExited(content::RenderProcessHost* const process,
@@ -394,21 +418,13 @@ void NativeProbeSession::ResetWasmSampleBudgets() noexcept {
 }
 
 void NativeProbeSession::CollectLastCounts(const base::TimeDelta timeout) noexcept {
-  constexpr base::TimeDelta kPollInterval = base::Milliseconds(2);
-  const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
-  for (NativeProbeHost* const host : hosts_) {
-    host->RequestLastCounts();
-  }
-  for (;;) {
+  PollLastCounts(timeout, [this] {
     bool waiting = false;
     for (NativeProbeHost* const host : hosts_) {
       waiting |= host->AwaitsLastCounts();
     }
-    if (!waiting || base::TimeTicks::Now() >= deadline) {
-      return;
-    }
-    base::PlatformThread::Sleep(kPollInterval);
-  }
+    return waiting;
+  });
 }
 
 void NativeProbeSession::StopSession(const NativeStreamEndReason reason,

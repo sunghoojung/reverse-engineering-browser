@@ -20,6 +20,7 @@ mojom("mojom") {
 
 source_set("queue") {
   sources = [
+    "common/native_held_counts.h",
     "common/native_network_scope.h",
     "common/native_probe_queue.cc",
     "common/native_probe_queue.h",
@@ -341,6 +342,7 @@ source_set("browser") {
     "common/native_console_io.cc",
     "common/native_console_io.h",
     "common/native_emit_admission.h",
+    "common/native_ending_wait.h",
     "common/native_js_dispatch.h",
     "common/native_js_dispatch_sites.h",
     "common/native_js_invocation.h",

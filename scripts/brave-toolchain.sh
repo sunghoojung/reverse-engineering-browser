@@ -242,6 +242,7 @@ readonly probe_objects=(
   "obj/components/streaming_client/streaming_client/streaming_websocket_client.o"
   "obj/content/browser/browser/gpu_process_host.o"
   "obj/content/browser/browser/peer_connection_tracker_host.o"
+  "obj/content/browser/browser/render_process_host_impl.o"
   "obj/content/browser/browser/service_worker_host.o"
   "obj/content/browser/browser/websocket_connector_impl.o"
   "obj/content/browser/browser/web_transport_connector_impl.o"

@@ -19,12 +19,16 @@ constexpr auto kVmOnly = reb::NativeProbeCategoryMask(reb::NativeProbeCategory::
 // Frame lookups enter V8, which the IO thread has no isolate for.
 std::atomic<unsigned> last_count_frame_lookups{0};
 
+template <class Work>
+void OnIoThread(const Work work) {
+  std::thread([work] {
+    blink::test_frame_hook = [] { ++last_count_frame_lookups; };
+    work();
+  }).join();
+}
 void AdvanceIoThread(const std::int64_t ns) {
   base::test_now_ns += ns;
-  std::thread([] {
-    blink::test_frame_hook = [] { ++last_count_frame_lookups; };
-    base::RunIoTasks(/*only_due=*/true);
-  }).join();
+  OnIoThread([] { base::RunIoTasks(/*only_due=*/true); });
 }
 
 // What one stream stored of the two counts.
@@ -68,7 +72,12 @@ class StreamEndSession final {
   NativeProbeQueue& queue() { return *queue_; }
   static std::size_t Asks() { return reb::mojom::NativeProbeHost::stream_end_waiters.size(); }
   static void Answer(const bool write_counts) {
-    reb::mojom::NativeProbeHost::stream_end_waiters.at(0)(write_counts);
+    OnIoThread([&] { reb::mojom::NativeProbeHost::stream_end_waiters.at(0)(write_counts); });
+  }
+  // What the browser reads: whether something of this kind goes with the page
+  // process if it ends now.
+  [[nodiscard]] bool Holds(const reb::NativeHeld kind) const {
+    return (queue_->Held() & reb::NativeHeldBit(kind)) != 0;
   }
   static void Sample(const std::uint64_t count) {
     reb::NativeVmDispatchSamplePayload sample;
@@ -146,7 +155,7 @@ void HeldCountsReachAStoppedQueue() {
       StreamEndSession::Sample(kBudget + kOver);
       StreamEndSession::Answer(false);
       AdvanceIoThread(kLastCountSettle);
-      assert(!session.queue().LastCountsWritten());
+      assert(session.queue().Held() != 0);
       const StoredCounts& stored = session.Close();
       assert(stored.samples == kBudget && stored.over_budget == 0 && stored.gaps.empty());
     }
@@ -157,9 +166,9 @@ void HeldCountsReachAStoppedQueue() {
     StreamEndSession::Answer(true);
     // Sampling ended with the answer: a later step is neither kept nor counted.
     StreamEndSession::Sample(5);
-    assert(!session.queue().LastCountsWritten());
+    assert(session.queue().Held() != 0);
     AdvanceIoThread(kLastCountSettle);
-    assert(session.queue().LastCountsWritten() && last_count_frame_lookups == 0);
+    assert(session.queue().Held() == 0 && last_count_frame_lookups == 0);
     {
       const StoredCounts& stored = session.Take();
       assert(stored.samples == kBudget && stored.over_budget == kOver &&
@@ -180,12 +189,11 @@ void HeldCountsReachAStoppedQueue() {
                                 [](const auto& task) { return task.delay_ms == 10; }));
   }
   // Any category can have a record that a full ring refused, so every session
-  // asks. One that holds nothing keeps a stop only for the settle time.
+  // asks. One that counted no step has nothing to settle and answers at once.
   StreamEndSession session(reb::kAllNativeProbeCategoryMask & ~kVmOnly);
   assert(StreamEndSession::Asks() == 1);
   StreamEndSession::Answer(true);
-  AdvanceIoThread(kLastCountSettle);
-  assert(session.queue().LastCountsWritten() && session.Events().empty());
+  assert(session.queue().Held() == 0 && session.Events().empty());
   std::puts(
       "PASS the held dispatch count and invocation gaps of a stopped capture are written "
       "before its queue closes, whether or not it paces its Wasm records");
@@ -200,10 +208,10 @@ void HeldCountsWaitForRoom() {
   StreamEndSession::Answer(true);
   AdvanceIoThread(kLastCountSettle);
   AdvanceIoThread(kLastCountSettle);
-  assert(!session.queue().LastCountsWritten());
+  assert(session.queue().Held() != 0);
   static_cast<void>(Drain(session.queue()));
   AdvanceIoThread(kLastCountSettle);
-  assert(session.queue().LastCountsWritten() && session.Close().gaps == kHeldInputGap);
+  assert(session.queue().Held() == 0 && session.Close().gaps == kHeldInputGap);
   std::puts("PASS a held gap that meets a full ring at the end is written once there is room");
 }
 
@@ -277,7 +285,7 @@ void HeldCountsOfARunningPage() {
     }
     calls = round % 2 != 0;
     AdvanceIoThread(kLastCountSettle);
-    while (!session.queue().LastCountsWritten())
+    while (session.queue().Held() != 0)
       AdvanceIoThread(kLastCountSettle);
     session.queue().Close();
     const std::uint64_t after = seen + 1;

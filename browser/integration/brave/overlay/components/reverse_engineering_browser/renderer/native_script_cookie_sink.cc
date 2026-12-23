@@ -32,8 +32,6 @@ std::string_view Trim(const std::string_view text) noexcept {
 // How many remainders WriteRemainders writes before it lets a page thread that
 // waits for the table have it.
 constexpr std::size_t kRemaindersPerHold = 64;
-// A pass this close to the time limit can be the last one of its configuration.
-constexpr std::uint64_t kLastPassBeforeLimitNs = 50'000'000;
 
 std::uint32_t CurrentThreadId() noexcept {
   return static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
@@ -132,42 +130,67 @@ void NativeScriptCookieSink::Flush() noexcept {
       EmitRemainder(table->entries[index], generation);
     }
   }
+  SayReadsHeld();
 }
 
-bool NativeScriptCookieSink::WriteRemainders(const std::uint64_t generation,
-                                             const std::uint64_t name_after_ns) noexcept {
+void NativeScriptCookieSink::WriteRemainders(const std::uint64_t generation,
+                                             const bool last) noexcept {
+  if (last) {
+    last_look_generation_.store(generation, std::memory_order_release);
+  }
   std::size_t next = 0;
   while (generation_.load(std::memory_order_acquire) == generation &&
-         unreported_reads_.load(std::memory_order_acquire) != 0) {
+         (last || unreported_reads_.load(std::memory_order_acquire) != 0)) {
     base::AutoTryLock lock(reads_lock_);
-    if (!lock.is_acquired()) {
-      const std::uint64_t now = MonotonicNs();
-      const std::uint64_t expires =
-          NativeProbeSink::Get().expires_at_monotonic_ns_.load(std::memory_order_relaxed);
-      const bool last =
-          now >= name_after_ns || (expires > now && expires - now <= kLastPassBeforeLimitNs);
-      return last && NameUnwrittenReads(generation);
+    if (!lock.is_acquired() || generation_.load(std::memory_order_acquire) != generation ||
+        !reads_ || !WriteSomeRemainders(generation, next)) {
+      return;
     }
-    if (generation_.load(std::memory_order_acquire) != generation || !reads_) {
-      return true;
+    if (next < reads_->used) {
+      continue;
     }
-    for (std::size_t written = 0; written < kRemaindersPerHold && next < reads_->used; ++next) {
-      ReadEntry& entry = reads_->entries[next];
-      if (entry.unreported == 0) {
-        continue;
-      }
-      if (!EmitRemainder(entry, generation)) {
-        return false;
-      }
-      TakeUnreported(entry);
-      ++written;
+    if (!last || EndRecording(generation)) {
+      return;
     }
-    // The page can have read an entry again that this pass is past.
-    if (next == reads_->used) {
-      return true;
-    }
+    // The page read an entry again that this pass was past.
+    next = 0;
   }
+}
+
+bool NativeScriptCookieSink::WriteSomeRemainders(const std::uint64_t generation,
+                                                 std::size_t& next) noexcept {
+  bool room = true;
+  for (std::size_t written = 0; written < kRemaindersPerHold && next < reads_->used; ++next) {
+    ReadEntry& entry = reads_->entries[next];
+    if (entry.unreported == 0) {
+      continue;
+    }
+    room = EmitRemainder(entry, generation);
+    if (!room) {
+      break;
+    }
+    TakeUnreported(entry);
+    ++written;
+  }
+  SayReadsHeld();
+  return room;
+}
+
+bool NativeScriptCookieSink::EndRecording(const std::uint64_t generation) noexcept {
+  if (unreported_reads_.load(std::memory_order_relaxed) != 0) {
+    return false;
+  }
+  std::uint64_t ending = generation;
+  generation_.compare_exchange_strong(ending, 0, std::memory_order_acq_rel);
   return true;
+}
+
+void NativeScriptCookieSink::EndRead(const std::uint64_t generation) noexcept {
+  SayReadsHeld();
+  if (last_look_generation_.load(std::memory_order_acquire) == generation) [[unlikely]] {
+    std::size_t next = 0;
+    static_cast<void>(WriteSomeRemainders(generation, next) && EndRecording(generation));
+  }
 }
 
 bool NativeScriptCookieSink::EmitRemainder(const ReadEntry& entry,
@@ -188,17 +211,12 @@ bool NativeScriptCookieSink::EmitRemainder(const ReadEntry& entry,
   return Emit(summary, entry.key.frame_id, generation, entry.thread_id);
 }
 
-bool NativeScriptCookieSink::NameUnwrittenReads(const std::uint64_t generation) noexcept {
-  if (named_generation_.load(std::memory_order_relaxed) == generation) {
-    return true;
-  }
-  if (NativeProbeSink::Get().RecordRuntimeBufferEvent(
-          NativeProbeType::kGap, 0, "native_script_cookie_reads_unwritten", generation,
-          NativeProbeCategory::kNetwork) == 0) {
-    return false;
-  }
-  named_generation_.store(generation, std::memory_order_relaxed);
-  return true;
+void NativeScriptCookieSink::SayReadsHeld() const noexcept {
+  const NativeProbeSink& sink = NativeProbeSink::Get();
+  sink.next_sequence_.SayHeld(
+      NativeHeld::kCookieReads,
+      [this] { return unreported_reads_.load(std::memory_order_relaxed) != 0; },
+      [&sink] { return sink.IsStillRecording(); });
 }
 
 NativeScriptCookieSummary NativeScriptCookieSink::Summary(
@@ -271,6 +289,8 @@ void NativeScriptCookieSink::RecordDocumentCookieGet(const std::string_view cook
   if (generation_.load(std::memory_order_acquire) != generation || !reads_) {
     return;
   }
+  // Before the lock is released, and after what this read makes due is sent.
+  const NativeSayHeldAfter end([&] { EndRead(generation); });
   const std::uint64_t this_read = ++reads_->reads;
   // Names first, so this read's record carries the names none could count.
   std::size_t names = 0;
@@ -412,6 +432,7 @@ void NativeScriptCookieSink::RecordRead(NativeScriptCookieSummary summary,
   if (generation_.load(std::memory_order_acquire) != generation || !reads_) {
     return;
   }
+  const NativeSayHeldAfter end([&] { EndRead(generation); });
   if (ReadEntry* const entry = FindOrInsert(key)) {
     if (!CountRead(*entry, summary.string_length, thread_id)) {
       return;

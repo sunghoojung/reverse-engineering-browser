@@ -33,6 +33,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_pump.h"
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_relay.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
+#include "brave/components/reverse_engineering_browser/common/native_ending_wait.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
@@ -690,6 +691,7 @@ int main(int argc, char** argv) {
     NativeProbeHostStackRefusal();
     NativeProbeHostSourceSettled();
     NativeProbeHostStreamEnd();
+    NativeProbeHostLastCounts();
     NativeProbeHostHostilePage();
     SessionDeadlineEndsStreams();
     NativeProbeHostRendererTargets();

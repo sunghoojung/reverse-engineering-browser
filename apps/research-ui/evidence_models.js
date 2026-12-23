@@ -309,7 +309,8 @@
       const gapSubjects = [['native_wasm_dispatch_', 'Wasm br_table steps'], ['native_wasm_indirect_', 'Wasm call_indirect steps'],
         ['native_wasm_execution_', 'Wasm run results'], ['native_wasm_', 'Wasm records'], ['native_guest_', 'Wasm guest steps'],
         ['native_js_dispatch_', 'JavaScript dispatch steps'], ['native_js_invocation_request_', 'Requests of tracked calls'],
-        ['native_js_invocation_', 'Tracked calls'], ['native_script_cookie_reads_', 'Cookie reads']];
+        ['native_js_invocation_', 'Tracked calls'], ['native_script_cookie_reads_', 'Cookie reads'],
+        ['native_vm_step_counts_', 'Left out VM steps'], ['native_gap_reasons_', 'Reasons for gaps']];
       const keptAfterLimit = reason => reason.startsWith('native_wasm_execution_') ? 'After it, nothing is kept of them. The next second samples again.'
         : 'After it, only where they ran is kept, up to a limit, then how many. The next second samples again.';
       // One named gap in plain words: `label` says what happened to what,
@@ -328,7 +329,10 @@
             : words(`not recorded: site ${slot[1]} not trackable`, `Call site ${slot[1]} is a generator, a constructor or an initializer, which is not tracked.`);
         }
         if (reason === 'service_worker_end_lost') return words('', 'A service worker request\'s end record was lost, so its row reads End lost instead of Pending.');
-        if (reason === 'native_script_cookie_reads_unwritten') return words('not counted: page still reading', 'A page was inside a cookie read when the capture ended, so its last reads are missing from the counts. Each count is one renderer process.', 'loss', true);
+        // A page process ended with these in hand. One gap is one process.
+        if (reason === 'native_script_cookie_reads_unwritten') return words('not counted: page ended first', 'A page\'s process ended before it wrote its last counts, or was still inside a cookie read, so its last reads are missing from the counts. Each count is one renderer process.', 'loss', true);
+        if (reason === 'native_vm_step_counts_unwritten') return words('not counted: page ended first', 'A page\'s process ended before it wrote its last counts, so the number of steps left out is too low. Each count is one renderer process.', 'loss', true);
+        if (reason === 'native_gap_reasons_unwritten') return words('not written: page ended first', 'A page\'s process ended while a full queue kept it from giving a reason, so something of that page can be missing without one. Each count is one renderer process.', 'loss', true);
         if (reason === 'native_js_invocation_ids_exhausted') return words('not recorded: no numbers left', 'This renderer process used every call number V8 has, so its later calls were not recorded.');
         if (reason === 'native_js_dispatch_ids_exhausted') return words('not recorded: no numbers left', 'One V8 isolate, the documents\' or one worker\'s, used every number it has for these, so its later ones were not recorded.');
         if (reason.endsWith('_module_backlog')) {

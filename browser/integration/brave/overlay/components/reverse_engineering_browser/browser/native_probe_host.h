@@ -188,11 +188,11 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // (protocol/native-stream-end-v1.md) naming `reason`, or a process exit when
   // the renderer already exited. Does nothing for a host that has no queue.
   void Disable(NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop);
-  // Before a stream that is stopped by hand is closed: tells the renderer, which
-  // then writes the counts it still holds into its queue. AwaitsLastCounts
-  // keeps the queue drained and is true until they are there. Nothing here
-  // waits, and a renderer that paces no Wasm records, or has ended, has none.
-  void RequestLastCounts();
+  // For a stream that is about to end while its renderer runs: a stop by hand,
+  // or a process that is not needed any more. Tells the renderer once to write
+  // what it still holds, keeps the queue drained, and is true until everything
+  // is there. Then it closes the queue, so nothing is held anew. Nothing here
+  // waits.
   [[nodiscard]] bool AwaitsLastCounts();
   // Zeros this renderer's window counts and asks the renderer to start a new
   // sample window. The queue, capture epoch and module bindings stay.
@@ -204,6 +204,9 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   void SendDebuggerWatchScope();
 
  private:
+  // Whether something goes with this renderer's process if it ends now
+  // (NativeProbeQueue::Held).
+  [[nodiscard]] bool HoldsLastCounts() const;
   // Answers the renderer's open AwaitStreamEnd, if it has one.
   void AnswerStreamEnd(bool write_counts);
   void Drain();
@@ -222,9 +225,15 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // names another one is refused and counted: a page cannot fill a hole in
   // the stream of any other process, the browser's included.
   [[nodiscard]] bool IsOwnRecord(const NativeProbeEvent& event);
-  // One drop gap for `weight` records, in this stream when it has a retained
-  // record and in the browser's own sequence when it has none.
+  // What a gap that the browser puts into this stream repeats: the last record
+  // the stream retained, or a place in the browser's own sequence when it has
+  // none.
+  [[nodiscard]] NativeProbeEvent GapReference();
+  // One drop gap for `weight` records.
   void EmitQueueDropGap(std::uint64_t weight);
+  // After the closing drain: one named gap for each kind of thing the renderer
+  // still held, which went with it.
+  void NameHeldCounts();
   // Reports the records that fell between this stream's previous span and its
   // new one (the producer's takes the closed queue refused), then lets the old
   // mapping go. See ReconfiguredAway.
@@ -325,7 +334,7 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   const raw_ref<NativeProbeSession> session_;
   const int renderer_process_id_;
   mojo::AssociatedRemote<mojom::NativeProbeClient> client_;
-  // The renderer's open AwaitStreamEnd, and whether it was answered for the
+  // The renderer's open AwaitStreamEnd, and whether it was told to write its
   // last counts. Mojo wants an answer or a closed pipe before a callback goes,
   // so this outlives the receiver below.
   AwaitStreamEndCallback stream_end_waiter_;

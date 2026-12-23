@@ -75,59 +75,84 @@ class StreamEnds(unittest.TestCase):
 
     FLUSH = "REB_TRANSPORT_FLUSH session=1 sent=9 spill_dropped=0 after_close=0\n"
 
-    def judge(self, events: list[dict], reasons: set[str], killed: int | None = None, log: str = FLUSH,
-              verdict: str = "complete_with_named_exclusions", causes: tuple = (), case: str = "Brave quit",
-              page: int | None = None) -> list[str]:
-        stored = Stored([{"type": "request", "process_id": 1}, {"type": "request", "process_id": 2}, *events],
-                        answers={"/api/session/completeness": {"verdict": verdict, "causes": [
-                            {"code": code} for code in causes]}}, log=log)
-        launched = SimpleNamespace(directory=stored, killed=killed, page=page)
-        judged, original = context(), ends.Ended
-        ends.Ended = lambda directory: directory
-        try:
-            ends.check(judged, case, launched, 1, reasons)
-        finally:
-            ends.Ended = original
-        return failures(judged.report)
-
-    def test_each_stream_needs_its_own_whole_end_record(self):
-        reasons = {"browser_shutdown"}
-        whole = [self.end(1, 4), self.end(2, 4)]
-        self.assertEqual(self.judge(whole, reasons), [])
-        self.assertIn("page process 2 has 0 final end records", self.judge([self.end(1, 4)], reasons)[0])
-        self.assertIn("the browser stream has no end record", self.judge([self.end(2, 4)], reasons)[0])
-        self.assertIn("ended with clean_stop", self.judge([self.end(1, 1), self.end(2, 4)], reasons)[0])
-        self.assertIn("3 queue drops", self.judge([self.end(1, 4), self.end(2, 4, drops=3)], reasons)[0])
-        self.assertIn("does not say that it delivered its queue", self.judge(whole, reasons, log="ended")[0])
-        self.assertIn("left records out", self.judge(whole, reasons, log=self.FLUSH.replace("dropped=0", "dropped=2"))[0])
-        self.assertIn("the verdict names browser_end_missing",
-                      self.judge(whole, reasons, causes=("browser_end_missing",))[0])
-        self.assertIn("the verdict is unproven", self.judge(whole, reasons, verdict="unproven")[0])
-
     @staticmethod
     def cookies(count: int, api: int = 2, flags: int = 16) -> dict:
         payload = bytes((3, 0, 128, 0, api, flags, 1, 0)) + count.to_bytes(4, "little") + bytes(116)
         return {"type": "script_cookie", "process_id": 2, "payload": payload.hex()}
 
-    def test_a_page_stopped_by_hand_is_asked_for_its_last_counts(self):
-        case, reasons = "Brave stopped by SIGTERM", {"browser_shutdown"}
-        reads = [self.cookies(count) for count in (1, 1, 2, 4, 1)]
-        named = [self.cookies(9, flags=0), self.cookies(1, api=1)]
-        whole = [self.end(1, 4), self.end(2, 4)]
-        self.assertEqual(self.judge([*reads, *named, *whole], reasons, case=case, page=2), [])
-        self.assertEqual(self.judge([*reads[:4], *named, *whole], reasons, case=case, page=2),
-                         ["8 of the page's 9 cookie reads are counted"])
-        early = [self.end(1, 4), self.end(2, 2)]
-        self.assertIn("page process 2 ended with process_exit",
-                      self.judge([*reads, *early], reasons, case=case, page=2)[0])
-        self.assertEqual(self.judge([*reads, *early], reasons, case=case, page=3), [])
+    def judge(self, events: list[dict], reads: tuple = (1, 1, 2, 4, 1), killed: int | None = None, log: str = FLUSH,
+              verdict: str = "complete_with_named_exclusions", causes: tuple = (), case: str = "Brave quit",
+              page: int | None = 2) -> list[str]:
+        stored = Stored([{"type": "request", "process_id": 1}, {"type": "request", "process_id": 2},
+                         *(self.cookies(count) for count in reads), *events],
+                        answers={"/api/session/completeness": {"verdict": verdict, "causes": [
+                            {"code": code, "certainty": certainty} for code, certainty in causes]}}, log=log)
+        launched = SimpleNamespace(directory=stored, killed=killed, page=page)
+        judged, original = context(), ends.Ended
+        ends.Ended = lambda directory: directory
+        try:
+            ends.check(judged, case, launched, 1)
+        finally:
+            ends.Ended = original
+        return failures(judged.report)
 
-    def test_a_killed_page_process_must_say_process_exit(self):
-        reasons = {"browser_shutdown"}
-        self.assertEqual(self.judge([self.end(1, 4), self.end(2, 2, unpublished=1)], reasons, killed=2), [])
-        self.assertIn("ended with browser_shutdown", self.judge([self.end(1, 4), self.end(2, 4)], reasons, killed=2)[0])
-        self.assertIn("the killed page process 3 left no end record",
-                      self.judge([self.end(1, 4), self.end(2, 4)], reasons, killed=3)[0])
+    def test_each_stream_needs_its_own_whole_end_record(self):
+        whole = [self.end(1, 4), self.end(2, 4)]
+        self.assertEqual(self.judge(whole), [])
+        self.assertIn("page process 2 has 0 final end records", self.judge([self.end(1, 4)])[0])
+        self.assertIn("the browser stream has no end record", self.judge([self.end(2, 4)])[0])
+        self.assertIn("ended with clean_stop", self.judge([self.end(1, 1), self.end(2, 4)])[0])
+        self.assertIn("3 queue drops", self.judge([self.end(1, 4), self.end(2, 4, drops=3)])[0])
+        self.assertIn("does not say that it delivered its queue", self.judge(whole, log="ended")[0])
+        self.assertIn("left records out", self.judge(whole, log=self.FLUSH.replace("dropped=0", "dropped=2"))[0])
+        self.assertIn("the verdict names browser_end_missing",
+                      self.judge(whole, causes=(("browser_end_missing", "unproven"),))[0])
+        self.assertIn("the verdict is unproven", self.judge(whole, verdict="unproven")[0])
+
+    def test_every_orderly_end_asks_the_page_for_its_last_counts(self):
+        # A name's records and a write are no reads.
+        others = [self.cookies(9, flags=0), self.cookies(1, api=1)]
+        for case, wanted in ends.CASES.items():
+            if case == "page process killed":
+                continue
+            with self.subTest(case):
+                reason = {"session_expired": 3, "browser_shutdown": 4}[max(wanted.reasons - {"clean_stop"})]
+                stored = [*others, self.end(1, reason), self.end(2, 2 if wanted.page_first else reason)]
+                log = "" if reason == 3 else self.FLUSH
+                if reason == 3:
+                    self.assertEqual(self.judge(stored, case=case, log=log), ["the broker stopped for None"])
+                    continue
+                self.assertEqual(self.judge(stored, case=case), [])
+                self.assertEqual(self.judge(stored, reads=(1, 1, 2, 4), case=case),
+                                 ["8 of the page's 9 cookie reads are counted"])
+                self.assertEqual(self.judge([*stored, self.gap()], case=case),
+                                 ["the store names native_script_cookie_reads_unwritten"])
+
+    def test_a_stop_of_the_browser_alone_must_find_its_page_alive(self):
+        case, early = "Brave stopped by SIGTERM", [self.end(1, 4), self.end(2, 2)]
+        self.assertIn("page process 2 ended with process_exit", self.judge(early, case=case)[0])
+        self.assertEqual(self.judge(early, case=case, page=3), [])
+
+    @staticmethod
+    def gap(reason: str = "native_script_cookie_reads_unwritten") -> dict:
+        return {"type": "gap", "process_id": 2, "payload": reason.encode().hex()}
+
+    def test_a_killed_page_process_says_that_its_last_count_is_lost(self):
+        def judge(*events: dict, killed: int = 2, **more) -> list[str]:
+            told = {"reads": (1, 1, 2, 4), "verdict": "incomplete", "causes": (("named_gap", "loss"),)} | more
+            return self.judge([self.end(1, 4), *events], killed=killed, case="page process killed", **told)
+
+        whole = (self.gap(), self.end(2, 2, unpublished=1))
+        self.assertEqual(judge(*whole), [])
+        self.assertIn("ended with browser_shutdown", judge(self.gap(), self.end(2, 4))[0])
+        self.assertIn("the killed page process 3 left no end record", judge(self.gap(), self.end(2, 4), killed=3)[0])
+        self.assertIn("8 of the killed page's 9 cookie reads are counted and its gaps are []", judge(whole[1])[0])
+        self.assertIn("its gaps are ['native_script_cookie_reads_unwritten', 'native_gap_reasons_unwritten']",
+                      judge(self.gap(), self.gap("native_gap_reasons_unwritten"), whole[1])[0])
+        self.assertEqual(judge(self.gap("200"), *whole), [])
+        self.assertIn("the verdict is incomplete: ['named_gap', 'sequence_gaps']",
+                      judge(*whole, causes=(("named_gap", "loss"), ("sequence_gaps", "loss")))[0])
+        self.assertIn("the verdict is complete", judge(*whole, verdict="complete", causes=())[0])
 
 
 class SamplingAccounts(unittest.TestCase):

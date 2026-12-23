@@ -427,7 +427,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   };
   // Each must call its function on another thread after `delay_ns`, however
   // busy this one is: EndNativeWasmSkips(budget_epoch) once, and for
-  // `sampling_end` FinishNativeWasmSampling(generation) once and then
+  // `sampling_end` FinishNativeWasmSampling(generation) and
   // WriteHeldCounts(generation) again and again until the queue closes.
   using NativeWasmTimer = void (*)(std::uint64_t argument, std::uint64_t delay_ns) noexcept;
   // Once, before the first session. Without it no instruction is skipped.
@@ -455,10 +455,13 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   void FinishNativeWasmSampling(std::uint64_t generation) noexcept;
   // Ends the sampling that has a count of `generation` now, for a capture that
   // is stopped before its limit: no later execution of a paced Wasm session and
-  // no later dispatch sample is kept or counted. Any thread. The caller runs
-  // the two functions of `sampling_end` kNativeWasmFinalCountSettleNs later,
-  // when no thread still adds to the last counts.
+  // no later dispatch sample is kept or counted. Any thread. If steps are
+  // counted (HoldsStepCounts), the caller runs the two functions of
+  // `sampling_end` kNativeWasmFinalCountSettleNs later, when no thread still
+  // adds to the last counts.
   void EndCountedSampling(std::uint64_t generation) noexcept;
+  // Whether executions or samples were counted that no record counts yet.
+  [[nodiscard]] bool HoldsStepCounts() const noexcept;
   // What is held for `generation` and waits for a later record of the page: the
   // dispatch samples PublishVmDispatchBudgetGap counts, the invocation gaps a
   // full ring refused, and the other records it refused that are held. A page
@@ -471,6 +474,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
     kEnded,    // The configuration is over and admits nothing.
   };
   [[nodiscard]] HeldCounts WriteHeldCounts(std::uint64_t generation) noexcept;
+  // When to write them again: the settle time from now, or 2 ms before the time
+  // limit when that is sooner. What is held after the last time is lost.
+  [[nodiscard]] std::uint64_t NextHeldCountsDelayNs() const noexcept;
   // Published by the next SetEmitters. Empty lists and zero caps pace only
   // by the window budgets. Invalid policies are ignored.
   void SetNativeWasmSampleBudgetPolicy(const NativeWasmSampleBudgetPolicy& policy) noexcept;
@@ -1014,6 +1020,14 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // Writes the held records of `generation` and forgets those of earlier ones.
   // One load while nothing is held.
   NativeWasmGapClaim PublishHeldRecords(std::uint64_t generation) noexcept;
+  // Whether a record or an invocation gap that a full ring refused is held.
+  [[nodiscard]] bool HoldsReasons() const noexcept;
+  // Keep the queue's word of what is held (NativeProbeQueue::SayHeld): each
+  // runs after its counts or reasons were added to, written or forgotten.
+  void SayStepsHeld() const noexcept;
+  void SayReasonsHeld() const noexcept;
+  // Before the time limit of the configuration.
+  [[nodiscard]] bool IsStillRecording() const noexcept;
   NativeWasmGapClaim NoteNativeWasmDispatchOmission(const VmAdmission& admission,
                                                     NativeWasmOmission reason,
                                                     std::uint64_t budget_epoch) noexcept;

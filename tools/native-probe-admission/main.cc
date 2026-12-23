@@ -2752,6 +2752,7 @@ void NativeWasmExecutionOutcomes() {
 #include "debugger_observation_tests.h"
 #include "guest_sampler_tests.h"
 #include "held_record_tests.h"
+#include "held_word_tests.h"
 #include "js_dispatch_stress_tests.h"
 #include "js_dispatch_tests.h"
 #include "js_invocation_tests.h"
@@ -2945,7 +2946,12 @@ int main(int argc, char** argv) {
   Run<&CookieRemaindersAreWrittenBeforeTheTimeLimit>();
   Run<&CookieRemaindersNeverWaitForThePage>();
   Run<&CookieRemaindersWaitForRoom>();
+  Run<&CookiesAreRecordedWhileAnythingIsHeld>();
   Run<&CookieRemaindersOfARunningPage>();
+  Run<&TheHeldWordFollowsWhatIsHeld>();
+  Run<&TheHeldWordIsOfItsOwnStream>();
+  Run<&TheHeldWordOfAnOvertakenThread>();
+  Run<&TheHeldWordOfManyThreads>();
   Run<&HeldReasonsOfAnEndedThreadAreWritten>();
   Run<&HeldReasonsFollowTheNextRecord>();
   Run<&HeldReasonsThatAreBeingWritten>();

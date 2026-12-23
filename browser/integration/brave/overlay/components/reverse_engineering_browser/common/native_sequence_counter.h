@@ -121,6 +121,16 @@ class NativeSequenceCounter final {
     }
   }
 
+  // NativeProbeQueue::SayHeld in the stream that is being numbered.
+  template <class Holds, class StillRecorded>
+  void SayHeld(const NativeHeld kind,
+               const Holds& holds,
+               const StillRecorded& still_recorded) const noexcept {
+    if (NativeProbeQueue* const queue = queue_.load(std::memory_order_acquire)) {
+      queue->SayHeld(kind, holds, still_recorded);
+    }
+  }
+
  private:
   std::atomic<std::uint64_t> local_{1};
   std::atomic<std::uint64_t> next_start_{1};

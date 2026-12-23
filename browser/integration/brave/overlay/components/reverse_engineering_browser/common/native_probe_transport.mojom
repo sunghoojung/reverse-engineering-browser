@@ -238,10 +238,11 @@ interface NativeProbeHost {
   // Answered when this configuration's stream ends. Every renderer asks once
   // per configuration, from its IO thread, so the answer reaches it while a page
   // keeps its main thread busy. `write_counts` is true when the capture is
-  // stopped by hand and the queue is still open: the renderer then ends its
-  // counted sampling, writes what it holds into the queue and calls
-  // NativeProbeQueue::NoteLastCountsWritten, which the browser waits for, within
-  // a bound (protocol/native-stream-end-v1.md, The last counts).
+  // stopped by hand, or this renderer is about to be ended, and the queue is
+  // still open: the renderer then ends its counted sampling and writes what it
+  // holds into the queue. The browser waits, within a bound, until
+  // NativeProbeQueue::Held is 0 (protocol/native-stream-end-v1.md, The last
+  // counts).
   AwaitStreamEnd() => (bool write_counts);
   // A renderer thread's Wasm records, in the order they took their sequence
   // slots: one message per batch, not per record, so a session that keeps

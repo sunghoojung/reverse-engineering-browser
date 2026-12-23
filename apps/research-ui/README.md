@@ -88,9 +88,9 @@ probe reported it. The rest are weak: they share some features with a VM, as
 ordinary code can. They are not dropped. One line under the strong ones counts
 them, says what they lack ("Score under 60, no runtime samples") and opens them;
 a selected weak finding says the same about itself. When every finding is weak,
-the pane says that there is no likely VM and offers to show them. A link, a
-palette result or an exact response body that leads to a weak finding opens the
-fold by itself.
+the pane says that there is no likely VM and offers to show them, and the
+shortcut that opens VM puts the keyboard on that line. A link, a palette result
+or an exact response body that leads to a weak finding opens the fold by itself.
 
 A row stands for one file: its name, how sure the finding is, its score, the
 artifact it opens and how many copies of the same bytes were loaded. **Copy** in

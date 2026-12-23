@@ -101,7 +101,7 @@
       // What the keyboard is for on each of these screens: the first of these
       // that is shown takes it when a link or a shortcut opens the screen.
       const screenMainControls = {
-        vm: ['#vm-list .vm-row[tabindex="0"]', '.vm-workspace-switch button[aria-pressed="true"]'],
+        vm: ['#vm-list .vm-row[tabindex="0"]', '#vm-list .vm-weak-toggle', '.vm-workspace-switch button[aria-pressed="true"]'],
         backend: ['.backend-map-tabs [aria-selected="true"]'],
         analyst: ['#analyst-tree .analyst-tree-row[tabindex="0"]', '#analyst-new-script'],
         tools: ['#decoder-input', '#jwt-token', '.tools-tab[aria-selected="true"]'],

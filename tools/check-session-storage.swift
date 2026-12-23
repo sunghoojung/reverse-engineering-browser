@@ -73,7 +73,7 @@ enum SessionStorageChecks {
     for (name, reason) in [("crashed", 2), ("stopped", 4)] {
       try write("../recordings/\(name)/recording-verification.json",
         "{\"complete\":true,\"streams\":[{\"process_id\":901,\"ended_in_page_code\":false},{\"process_id\":902,\"ended_in_page_code\":true}]}")
-      try write("../recordings/\(name)/events.jsonl", request("example.com", 0) + ends(2, 901) + ends(reason, 902) + request("example.org", 0))
+      try write("../recordings/\(name)/events.jsonl", request("example.com", 0, 1, 1) + ends(2, 901) + ends(reason, 902) + request("example.org", 0, 2, 1))
     }
     try write("600/events.jsonl")
     try write("600/recording/recorder.lock")

@@ -7,7 +7,8 @@ next JavaScript of that thread is as likely the other one's, which must run on u
 the selected one stops. So must a step that runs off the end of the page's script.
 Each stop must be recorded as the requested pause it is (reason 4), never as a
 `debugger;` statement of the page (reason 5), and there is no record of any other.
-What real pages did to the debugger and the Console follows in `pausing_cases`.
+What real pages did to the debugger and the Console follows in `pausing_cases`,
+and what the Console does with a page that is busy in `console_waits`.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from __future__ import annotations
 import subprocess
 import time
 
-from live_acceptance import pausing_cases, pausing_page
+from live_acceptance import console_waits, pausing_cases, pausing_page
 from live_acceptance.evidence import Api, ApiError, StartError, wait_until
 from live_acceptance.fixture import Fixture
 from live_acceptance.pages import document, locate
@@ -54,6 +55,7 @@ def fixture() -> Fixture:
     fx.page("/pausing/child.html", CHILD)
     fx.script("/pausing/watched.js", SCRIPT)
     pausing_page.install(fx)
+    console_waits.install(fx)
     return fx
 
 
@@ -233,6 +235,8 @@ def run(context: Context) -> None:
             for frame in ("child", "top"):
                 check_requested(context, launched.api, frame)
             check_stepped(context, launched.api)
+            # Before the cases of the other file, the last of which cost an older browser the Console.
+            console_waits.check(context.report, ISSUE, launched.api, fx)
             pausing_cases.check(context.report, ISSUE, launched.api, fx)
         except (ApiError, OSError) as error:
             context.report.failed(ISSUE, "pausing debugger", f"{type(error).__name__}: {error}")

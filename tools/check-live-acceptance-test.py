@@ -20,6 +20,7 @@ import unittest
 # unittest.main() runs the TestCase classes found in this module.
 from live_acceptance_tests.evidence import Evidence  # noqa: F401
 from live_acceptance_tests.callers import Callers  # noqa: F401
+from live_acceptance_tests.console_waits import ConsoleWaits  # noqa: F401
 from live_acceptance_tests.exchanges import Exchanges  # noqa: F401
 from live_acceptance_tests.fixture_routes import FixtureRoutes  # noqa: F401
 from live_acceptance_tests.kinds import TablesKind, WasmEveryRecordStore  # noqa: F401

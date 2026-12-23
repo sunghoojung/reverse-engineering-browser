@@ -159,6 +159,11 @@ citation must open its Traffic row in view with the keyboard on it
 Screenshots are `backend-stack-*`, `backend-hosts-*` and the light theme's
 `backend-hosts-light-*`.
 
+`test47bVmHeaderFollowsItsTabs` moves the Cross-references dock beside the VM
+screen forty-eight times and checks that the VM header ends where its tabs end.
+WebKit can keep the height an `auto` grid row had at the last width; Chrome does
+not, so only this test sees it.
+
 `test47WorkspaceDividers` opens the Console at both window sizes and a
 1600x900 window, and the Cross-references and Agent docks beside it in the
 normal and wide windows. In the narrow window the default Console leaves the

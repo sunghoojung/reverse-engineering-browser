@@ -464,6 +464,11 @@ class Script:
 
     def choosing(self, position: int, start: int = 0) -> str | None:
         """The group of the switch whose head or whose labels hold a position, in the function that starts at `start`."""
+        found = self._chooser(position, start)
+        return found and f"switch at {found}"
+
+    def _chooser(self, position: int, start: int) -> int | None:
+        """The bracket that opens the cases of that switch."""
         found = None
         for at in range(self.at(start), len(self.tokens)):
             if self.tokens[at].start > position:
@@ -472,7 +477,7 @@ class Script:
             if self._is(at, "switch") and self._is(at + 1, "(") and self._is(opening, "{") and \
                     position < self._start(self.closes.get(opening, len(self.tokens))):
                 inside = any(arm.start <= position < arm.end for arm in self._cases(opening))
-                found = None if inside else f"switch at {opening}"
+                found = None if inside else opening
         return found
 
     def _start(self, at: int) -> int:
@@ -526,8 +531,9 @@ class Script:
     # Text
 
     def around(self, position: int, longest: int = 160) -> str:
-        """The statement that holds a position, on one line."""
-        first = end = self.at(position)
+        """The statement that holds a position, on one line. Of a switch that is its head, also for a place in its labels."""
+        switch = self._chooser(position, 0)
+        first = end = self.at(position) if switch is None else self.opens[switch - 1]
         while first and not self._is(first - 1, ";", "{", "}"):
             first = self.opens.get(first - 1, first - 1)
         while end < len(self.tokens) and not self._is(end, ";", "{", "}"):

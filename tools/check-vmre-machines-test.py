@@ -437,6 +437,20 @@ class Untaken(unittest.TestCase):
             _, _, written = run(page, verbs.handlers)
             self.assertRegex(written, r"`default`, line 1 column \d+ \| 2x\n")
 
+    def test_labels_that_are_worked_out_when_the_switch_runs(self) -> None:
+        # The choice begins where the first label is worked out, which is no statement of its own.
+        page = self.page("switch (op) { case m.next(): one(); break; case name(2): two(); break; case ALL.three: three(); break; default: rest(); }",
+                         ["two()", "rest()", "one()", "two()"])
+        order, said, missing = self.trace(page)
+        self.assertEqual((order, missing), (["-"] * 4, []))
+        self.assertIn("the whole recorded order", said)
+        session, said, written = run(page, verbs.handlers)
+        self.assertEqual(session.missing, [])
+        self.assertIn("4 arms, 3 chosen, 1 never chosen", said)
+        self.assertIn("it chooses with `switch (op)`\n", said)
+        for label, times in (("case m.next()", "1x"), ("case name(2)", "2x"), ("default", "1x"), ("case ALL.three", "never chosen")):
+            self.assertRegex(written, re.escape(f"`{label}`") + rf", line 1 column \d+ \| {times}\n")
+
     def test_a_step_no_case_takes_goes_on_after_the_switch(self) -> None:
         # The outer switch holds the inner one, so its `case 0` is no way that the inner one can go.
         inner = "switch (m.next()) { case 1: one(); break; case 2: two(); }"
@@ -557,6 +571,35 @@ class Placed(unittest.TestCase):
             program[at] ^= 0x94D
         fits = self.fit(program, order())
         self.assertEqual(str(fits[0].jumps), "the operand XOR 2381")
+
+    def straight(self, instructions: list[tuple], skipped: range = range(0)) -> tuple[place.Fit, list[int]]:
+        """The fit of a program whose instructions all run once, in order, but for the skipped ones; and where each stands."""
+        program = [unit for one in instructions for unit in one]
+        starts = [sum(map(len, instructions[:at])) for at in range(len(instructions))]
+        ran = [at for at in range(len(instructions)) if at not in skipped]
+        known = {one[0]: one[0] for one in instructions}
+        fits = place.fit([instructions[at][0] for at in ran], [1] * len(ran), [place.Buffer("it", program, False)], known)
+        self.assertEqual([one.positions for one in fits], [[starts[at] for at in ran]])
+        return fits[0], starts
+
+    def test_a_machine_without_jumps_gets_none(self) -> None:
+        numbers = [(value,) for value in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 55, 1, 77, 3, 55)]
+        # 40 and 41 run once, and what follows them happens to be how long they are.
+        operands = [*numbers[:9], (40, 3, 90), *numbers[4:12], (41, 3, 91), *numbers[:12]]
+        for instructions in (numbers, operands):
+            with self.subTest(instructions):
+                fit, starts = self.straight(instructions)
+                self.assertIsNone(fit.jumps)
+                self.assertEqual([(line.position, line.size, line.sure) for line in place.listing(fit)],
+                                 [(start, len(one), True) for start, one in zip(starts, instructions)])
+
+    def test_a_lone_jump_over_code_is_one(self) -> None:
+        numbers = [(value,) for value in range(1, 13)]
+        instructions = [*numbers, *numbers[4:8], (40, 23), *numbers[1:6], *numbers[6:]]
+        fit, starts = self.straight(instructions, range(17, 22))
+        self.assertEqual(str(fit.jumps), "the operand itself")
+        self.assertEqual([(line.position, line.size, line.count) for line in place.listing(fit)],
+                         [(start, len(one), int(not 17 <= at < 22)) for at, (start, one) in enumerate(zip(starts, instructions))])
 
 
 class RunAgain(unittest.TestCase):

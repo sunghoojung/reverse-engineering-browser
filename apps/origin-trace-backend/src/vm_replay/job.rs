@@ -739,7 +739,7 @@ impl Job {
                 told,
             });
         };
-        let open = Open::new(machine, Chosen::default());
+        let open = Open::search(machine, Chosen::default(), &self.shared.stop).ok_or("stopped")?;
         let (verdict, note) = open.model.verdict();
         told["steps"] = json!(steps);
         told["verdict"] = json!(recipe::verdict_word(verdict));

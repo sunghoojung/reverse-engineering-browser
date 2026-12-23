@@ -22,7 +22,10 @@ use crate::vm_state::{
     spread::{some_of, spread},
 };
 use hidden::Hidden;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 /// Pointers that can be the start of a table or of a frame.
 const POINTERS: usize = 24;
@@ -121,7 +124,8 @@ struct Raw(u64, u8);
 impl WasmMeanings {
     /// Learns what each operation does. Slots that only show by being read, such as
     /// the variables of a stack machine, are added to the regions.
-    pub fn new(machine: &Machine, found: &mut WasmFound) -> Option<Self> {
+    /// `None` when `ended` was set before it was done.
+    pub fn new(machine: &Machine, found: &mut WasmFound, ended: &AtomicBool) -> Option<Self> {
         let mut reading = found.reading.take()?;
         let mut runs: Vec<(i64, Vec<u32>)> = Vec::new();
         let mut index: Map<i64, usize> = Map::default();
@@ -155,7 +159,7 @@ impl WasmMeanings {
         };
         let mut pools = reader.pools();
         reader.pools = &pools;
-        let mut ops = reader.learn(&runs);
+        let mut ops = reader.learn(&runs, ended)?;
         let more = reader.variables(&runs, &ops);
         let boxed = reader.find_box(&runs, &ops);
         if boxed != 0 || !more.is_empty() {
@@ -169,7 +173,7 @@ impl WasmMeanings {
             };
             pools = reader.pools();
             reader.pools = &pools;
-            ops = reader.learn(&runs);
+            ops = reader.learn(&runs, ended)?;
         }
         let reader = Reader {
             machine,
@@ -298,7 +302,7 @@ impl Reader<'_> {
         out
     }
 
-    fn learn(&self, runs: &[(i64, Vec<u32>)]) -> Vec<Meaning> {
+    fn learn(&self, runs: &[(i64, Vec<u32>)], ended: &AtomicBool) -> Option<Vec<Meaning>> {
         // First what only moves a value, which shows where the tables are.
         let mut tables: Vec<(usize, i64)> = Vec::new();
         let mut ops: Vec<Meaning> = Vec::new();
@@ -310,6 +314,9 @@ impl Reader<'_> {
             )
         };
         for (_, all) in runs {
+            if ended.load(Ordering::Relaxed) {
+                return None;
+            }
             let target = self.find_target(&some_of(all, RUNS));
             let claim = target.and_then(|region| find(region, all, None));
             if let Some(Claim {
@@ -329,6 +336,9 @@ impl Reader<'_> {
         }
         let is_sure = |claim: Option<Claim<Rule>>| claim.is_some_and(|claim| claim.sure);
         for (meaning, (_, all)) in ops.iter_mut().zip(runs) {
+            if ended.load(Ordering::Relaxed) {
+                return None;
+            }
             let Some(region) = meaning.target.filter(|_| !is_sure(meaning.claim)) else {
                 continue;
             };
@@ -340,7 +350,7 @@ impl Reader<'_> {
                 meaning.hidden = self.find_hidden(region, all);
             }
         }
-        ops
+        Some(ops)
     }
 
     /// By how much the upper half of a floating number is stored less: what makes

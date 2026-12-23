@@ -26,7 +26,7 @@ impl Open {
             }
             Some(Holds::Bytes(memory, start, end)) if id.contains('@') => self.memory(
                 memory,
-                start + from,
+                start.saturating_add(from),
                 limit.min((end - start).saturating_sub(from)),
                 end,
                 step,
@@ -50,7 +50,7 @@ impl Open {
             };
             let mut answer = self.memory(
                 cell.0,
-                start + from,
+                start.saturating_add(from),
                 limit,
                 machine.length(cell.0, step),
                 step,
@@ -78,7 +78,7 @@ impl Open {
                     .take(limit as usize)
                     .collect();
                 let (all, count) = (text.chars().count() as u64, shown.chars().count() as u64);
-                let next = (from + count < all).then_some(from + count);
+                let next = from.checked_add(count).filter(|next| *next < all);
                 json!({"kind": "text", "text": shown, "from": from, "total": all, "next": next})
             }
             (Tag::List | Tag::Object, Some(place)) => {
@@ -124,7 +124,7 @@ impl Open {
                 "name": machine.own_name(*child), "value": value_words(self, cell, step),
             })
         }));
-        let end = long + (first + room) as u64;
+        let end = long.saturating_add(first.saturating_add(room) as u64);
         let total = long + names.len() as u64;
         let next = more.or((end < total).then_some(end));
         json!({"items": rows, "from": from, "total": total, "next": next})
@@ -140,12 +140,12 @@ impl Open {
     fn memory(&self, memory: u32, from: u64, count: u64, end: u64, step: u32) -> Json {
         let count = count.min(end.saturating_sub(from));
         let hex = self.hex(memory, from, count, step);
-        let next = (from + count < end).then_some(from + count);
+        let next = from.checked_add(count).filter(|next| *next < end);
         json!({"kind": "bytes", "from": from, "bytes": hex, "total": end, "next": next})
     }
 }
 
 fn page(kind: &str, name: &str, rows: Vec<Json>, from: u64, all: u64) -> Json {
-    let end = from + rows.len() as u64;
+    let end = from.saturating_add(rows.len() as u64);
     json!({"kind": kind, name: rows, "from": from, "total": all, "next": (end < all).then_some(end)})
 }

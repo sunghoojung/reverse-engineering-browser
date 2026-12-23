@@ -176,24 +176,14 @@ impl Reader<'_> {
         {
             return Some(Target::Memory);
         }
-        if let Some(stack) = self.parts.stack {
-            let grew = |step: &u32| self.length(stack, *step + 1) - self.length(stack, *step);
-            let first = runs.first().map_or(-2, grew);
+        if let Some(first) = runs.first().and_then(|step| self.grew(*step)) {
+            let on = |step: u32| self.cell(Source::Stack(1), step + 1).is_some();
             let steady = first >= -1
                 && runs
                     .iter()
-                    .all(|step| self.length(stack, *step + 1) > 0 && grew(step) == first);
+                    .all(|step| on(*step) && self.grew(*step) == Some(first));
             // Taking something off and leaving the rest alone puts nothing there.
-            let only_off = first < 0
-                && runs.iter().all(|step| {
-                    self.changed(stack, *step)
-                        .all(|at| at as i64 >= self.length(stack, *step + 1))
-                });
-            let idle = first == 0
-                && runs
-                    .iter()
-                    .all(|step| self.changed(stack, *step).next().is_none());
-            if steady && !only_off && !idle {
+            if steady && (first > 0 || runs.iter().any(|step| self.put_on(*step))) {
                 return Some(Target::Stack);
             }
         }
@@ -340,11 +330,8 @@ impl Look for Reader<'_> {
     }
 
     fn is_taken(&self, source: Source, steps: &[u32]) -> bool {
-        source == Source::Stack(1)
-            && self.parts.stack.is_some_and(|stack| {
-                let less = |step: &u32| self.length(stack, *step + 1) < self.length(stack, *step);
-                steps.iter().all(less)
-            })
+        let less = |step: &u32| self.grew(*step).is_some_and(|grew| grew < 0);
+        source == Source::Stack(1) && steps.iter().all(less)
     }
 
     fn value(&self, source: Source, step: u32) -> Option<Value> {

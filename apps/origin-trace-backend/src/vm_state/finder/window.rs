@@ -1,7 +1,7 @@
 //! Some thousand steps of a machine as the finder looks at them: which numbers
 //! moved, and what each list did between one step and the next.
 use super::super::{
-    machine::{Cell, Event, Key, Machine, Part},
+    machine::{Cell, Event, Key, Machine, NONE, Part},
     value::{Tag, Value},
 };
 use foldhash::fast::FixedState;
@@ -12,8 +12,12 @@ pub const STEPS: u32 = 4096;
 /// Values of changing variables a window may hold: with more variables it has
 /// fewer steps.
 const VALUES: usize = 16 << 20;
-/// Letters from which on a text can be a program.
-const TEXT: usize = 8;
+/// Changes of lists a window may hold, for the same reason.
+const MOVES: usize = 1 << 20;
+/// Steps a window has at least, whatever changes.
+const FEWEST: usize = 256;
+/// Bytes from which on a text can be a program.
+const TEXT: u64 = 8;
 
 pub type Map<K, V> = HashMap<K, V, FixedState>;
 
@@ -56,7 +60,7 @@ pub struct List {
     pub turns: bool,
     /// By the step they lead away from. Empty when nothing changed.
     pub moves: BTreeMap<usize, Move>,
-    /// Items when the window starts, or letters.
+    /// Items when the window starts, or bytes of a text.
     pub length: u64,
     /// Writes of a few items at a time, with the item: what an instruction may
     /// have named.
@@ -83,6 +87,12 @@ pub struct Window<'m> {
     pub lists: Vec<List>,
     /// Items that changed, and on how many steps.
     pub items: Vec<(Cell, u32)>,
+}
+
+/// How many places a place stands below.
+pub fn depth(machine: &Machine, place: u32) -> usize {
+    let of = |place: &u32| Some(machine.place(*place).parent).filter(|up| *up != NONE);
+    std::iter::successors(Some(place), of).count()
 }
 
 /// What stands at a place: an item stands in its list.
@@ -129,9 +139,10 @@ impl<'m> Window<'m> {
     pub fn new(machine: &'m Machine, from: u32, most: u32) -> Self {
         let mut to = machine.steps().min(from + most);
         let mut changed = changed(machine, from, to);
-        let few = VALUES / changed.scalars.len().max(1);
+        to = changed.to;
+        let few = (VALUES / changed.scalars.len().max(1)).max(FEWEST);
         if (to - from) as usize > few {
-            to = from + (few as u32).max(64);
+            to = from + few as u32;
             changed = self::changed(machine, from, to);
         }
         let steps = (to - from) as usize;
@@ -151,9 +162,9 @@ impl<'m> Window<'m> {
                 continue;
             }
             let text = machine.at(own, from);
-            let text = (text.tag() == Tag::Text).then(|| machine.texts.units(text.bits()).len());
+            let text = (text.tag() == Tag::Text).then(|| machine.texts.len(text.bits()));
             if let Some(length) = text.filter(|length| *length >= TEXT) {
-                let mut list = List::new(place, true, length as u64);
+                let mut list = List::new(place, true, length);
                 for write in machine.writes(own, from + 1, to - 1) {
                     let one = Move {
                         cells: vec![0],
@@ -241,6 +252,8 @@ impl List {
 }
 
 struct Changed {
+    /// The step it ends before.
+    to: u32,
     scalars: Vec<u32>,
     /// Those that say which other place they are the same as.
     turning: BTreeSet<u32>,
@@ -248,14 +261,20 @@ struct Changed {
     lists: BTreeMap<u32, BTreeMap<usize, Move>>,
 }
 
-/// Every place with a change after the step `from` and before the step `to`.
+/// Every place with a change after the step `from` and before the step `to`, or an
+/// earlier one when there are too many.
 fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
     let (mut scalars, mut turning) = (BTreeSet::new(), BTreeSet::new());
     let mut lists: BTreeMap<u32, BTreeMap<usize, Move>> = BTreeMap::new();
     let mut items: BTreeMap<(u32, u64), u32> = BTreeMap::new();
     let mut lengths: Map<u32, (u64, u64)> = Map::default();
+    let (mut all, mut end) = (0, to);
     for step in from + 1..to {
         let t = (step - from) as usize - 1;
+        if all > MOVES && t >= FEWEST {
+            end = step;
+            break;
+        }
         lengths.clear();
         let mut touched = Vec::new();
         for event in machine.events(step) {
@@ -305,6 +324,7 @@ fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
                 one.cells.extend(first..end.min(first + room));
             }
         }
+        all += touched.len();
         for place in touched {
             let (before, after) = lengths[&place];
             let both = before.min(after);
@@ -330,6 +350,7 @@ fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
         .into_iter()
         .map(|((place, at), count)| ((place, Part::Item(at)), count));
     Changed {
+        to: end,
         scalars: scalars.into_iter().collect(),
         turning,
         items: items.collect(),

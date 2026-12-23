@@ -196,6 +196,15 @@ impl Recorder {
         self.lists.insert(place, items.to_vec());
     }
 
+    /// Writes one item far behind the others: the list says that it is so long.
+    pub fn far_item(&mut self, place: u64, at: u64, value: &Val) {
+        let bytes = self.bytes(value);
+        self.file.0.push(7);
+        self.file.unsigned(place).unsigned(at + 1).unsigned(1);
+        self.file.unsigned(at).unsigned(1).0.push(0);
+        self.file.0.extend(bytes);
+    }
+
     pub fn end(mut self) -> File {
         self.file.end(self.steps);
         self.file

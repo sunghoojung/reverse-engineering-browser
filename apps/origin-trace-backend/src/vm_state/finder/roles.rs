@@ -1,12 +1,13 @@
 //! What each value that changes is for, once the position and the program are known.
 mod links;
+mod top;
 
 use super::{
     Finder, Link, Piece, Reading, Turn, Verdict,
     code::Kind,
     grouped,
     tally::{Tally, told},
-    window::{List, Map, Slot, standing},
+    window::{List, Map, Slot, Window, standing},
 };
 use crate::vm_state::{
     machine::{Cell, Machine, NONE, Part},
@@ -16,6 +17,8 @@ use crate::vm_state::{
 use links::*;
 use serde::Serialize;
 use std::collections::BTreeSet;
+pub use top::Top;
+use top::top;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,19 +61,36 @@ pub struct Role {
     pub twin: Option<Cell>,
     /// A program the machine writes to as well.
     pub also_memory: bool,
+    /// Whether it is a stack that a number points into, and where its top is.
+    pub is_pointed: bool,
+    pub top: Option<Top>,
 }
 
 /// Items of a list that are looked at for the numbers in it.
 const ITEMS: u64 = 4096;
 /// Items that can be a pointer: the busiest of those that changed.
-const POINTERS: usize = 4096;
-/// Writes for which every number the machine holds is looked at.
-const NEAR: usize = 512;
+const POINTERS: usize = 2048;
+/// Writes for which every number the machine holds is looked at, and how many of those
+/// numbers that did not change.
+const NEAR: usize = 256;
+const STILL: usize = 4096;
 
 /// A number that can point at a slot.
-struct Pointer {
+pub(super) struct Pointer {
     cell: Cell,
-    at: Vec<Option<i64>>,
+    /// `NOT_ONE` on a step on which it was no whole number.
+    at: Vec<i64>,
+    moves: bool,
+    /// It goes up and down by one or two.
+    steady: bool,
+}
+
+const NOT_ONE: i64 = i64::MIN;
+
+impl Pointer {
+    fn at(&self, t: usize) -> Option<i64> {
+        Some(self.at[t]).filter(|at| *at != NOT_ONE)
+    }
 }
 
 struct Said<'a> {
@@ -110,6 +130,8 @@ impl Said<'_> {
             why,
             twin: None,
             also_memory: false,
+            is_pointed: false,
+            top: None,
         });
         self.roles.last_mut()
     }
@@ -174,13 +196,29 @@ pub(super) fn assign(
         .filter(|role| role.what == What::Registers)
         .map(|role| role.cell.0)
         .collect();
-    let pointers = pointers(finder);
+    let pointers = finder.pointers.get_or_init(|| pointers(finder.window));
+    let is_busy = |list: &List| {
+        let nths = finder.busy.iter();
+        nths.map(|nth| finder.window.lists[*nth].place)
+            .any(|place| place == list.place)
+    };
     for list in &live {
+        if !said.has(whole(list.place)) && slots[&list.place].len() >= 3 && !is_busy(list) {
+            let why = format!(
+                "It changed on {}. {} lists changed, and this is none of the {} that did most often, which were looked at.",
+                some(list.touched(), "step", "steps"),
+                grouped(live.len()),
+                finder.busy.len()
+            );
+            said.say(whole(list.place), What::Unknown, Sure::Unsure, why);
+        }
+    }
+    for list in live.iter().take_while(|_| !finder.is_ended()) {
         if !said.has(whole(list.place)) && slots[&list.place].len() >= 3 {
             let search = Search {
                 finder,
                 reading,
-                pointers: &pointers,
+                pointers,
                 registers: &registers,
             };
             said.memory(&search, &live, list, &slots[&list.place], link(list));
@@ -236,21 +274,33 @@ pub(super) fn assign(
 }
 
 /// Numbers that move, and items that changed.
-fn pointers(finder: &Finder) -> Vec<Pointer> {
+pub(super) fn pointers(window: &Window) -> Vec<Pointer> {
     let mut out = Vec::new();
     let mut add = |cell: Cell, at: &[Value]| {
-        let at: Vec<Option<i64>> = at.iter().map(|value| value.as_whole()).collect();
-        if at.iter().any(Option::is_some) {
-            out.push(Pointer { cell, at });
+        let at: Vec<i64> = at
+            .iter()
+            .map(|value| value.as_whole().unwrap_or(NOT_ONE))
+            .collect();
+        if at.iter().any(|at| *at != NOT_ONE) {
+            let ways = || {
+                let both = |two: &&[i64]| !two.contains(&NOT_ONE);
+                at.windows(2).filter(both).map(|two| two[1] - two[0])
+            };
+            out.push(Pointer {
+                cell,
+                moves: at.windows(2).any(|two| two[0] != two[1]),
+                steady: ways().all(|way| way.abs() <= 2) && ways().any(|way| way < 0),
+                at,
+            });
         }
     };
-    for scalar in &finder.window.scalars {
+    for scalar in &window.scalars {
         add(whole(scalar.place), &scalar.at);
     }
-    let mut items = finder.window.items.clone();
+    let mut items = window.items.clone();
     items.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
     for (cell, _) in items.iter().take(POINTERS) {
-        add(*cell, &finder.window.track(*cell));
+        add(*cell, &window.track(*cell));
     }
     out
 }
@@ -449,7 +499,7 @@ impl Said<'_> {
             let wrote: BTreeSet<usize> = slots.iter().map(|slot| slot.t).collect();
             let (mut ups, mut both) = (0, 0);
             for (t, pair) in pointer.at.windows(2).enumerate() {
-                if pair[1] > pair[0] && pair[0].is_some() {
+                if pair[1] > pair[0] && pair[0] != NOT_ONE {
                     ups += 1;
                     both += usize::from(wrote.contains(&t));
                 }
@@ -469,12 +519,11 @@ impl Said<'_> {
             } else {
                 Sure::Likely
             };
-            self.say(
-                whole(list.place),
-                if stack { What::Stack } else { What::Memory },
-                sure,
-                why,
-            );
+            let what = if stack { What::Stack } else { What::Memory };
+            if let Some(role) = self.say(whole(list.place), what, sure, why) {
+                role.is_pointed = stack;
+                role.top = stack.then(|| top(search, slots, pointer)).flatten();
+            }
             let what = if stack {
                 What::StackPointer
             } else {
@@ -523,8 +572,8 @@ impl Said<'_> {
             .filter(|other| other.place != list.place && self.has(whole(other.place)))
             .map(|other| other.place)
             .collect();
-        let (near, chance, looked) = near(search, list, slots, &known);
-        if near * 10 >= looked * 9 && near as f64 - chance >= looked as f64 * 0.3 && different >= 3
+        if different >= 3
+            && let Some((near, looked)) = near(search, list, slots, &known)
         {
             let why = format!(
                 "The slot that changes is a number the program had computed just before, in {} writes.",

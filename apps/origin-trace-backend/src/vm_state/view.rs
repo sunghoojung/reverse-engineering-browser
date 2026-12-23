@@ -5,7 +5,7 @@ mod state;
 mod steps;
 
 use super::{
-    finder::{Sure, Verdict, What, codes::One},
+    finder::{Chosen, Sure, Verdict, What, codes::One},
     frames::{Frames, Turn},
     listing::{Line, Listing},
     machine::{Cell, Event, Machine, Part},
@@ -17,7 +17,10 @@ use super::{
     trace,
 };
 use serde_json::{Value as Json, json};
-use std::{collections::HashSet, sync::OnceLock};
+use std::{
+    collections::HashSet,
+    sync::{OnceLock, atomic::AtomicBool},
+};
 pub use steps::Wanted;
 
 /// Changes of one instruction that a row of the steps names.
@@ -41,11 +44,18 @@ pub struct Open {
 }
 
 impl Open {
-    pub fn new(machine: Machine, chosen: super::finder::Chosen) -> Self {
-        let model = Model::new(&machine, chosen);
+    /// The same for the tests, where nobody ends it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn new(machine: Machine, chosen: Chosen) -> Self {
+        Self::search(machine, chosen, &AtomicBool::new(false)).expect("nobody ends it")
+    }
+
+    /// Finds out what the machine is. `None` when `ended` was set before it was done.
+    pub fn search(machine: Machine, chosen: Chosen, ended: &AtomicBool) -> Option<Self> {
+        let model = Model::new(&machine, chosen, ended)?;
         let rows = rows::rows(&model, &machine);
         let noise = noise(&machine, &model, &rows);
-        Self {
+        let open = Self {
             machine,
             model,
             rows,
@@ -53,7 +63,10 @@ impl Open {
             listing: OnceLock::new(),
             silent: OnceLock::new(),
             frames: OnceLock::new(),
-        }
+        };
+        // Every answer about the program needs it.
+        open.listing();
+        Some(open)
     }
 
     pub fn listing(&self) -> &Listing {

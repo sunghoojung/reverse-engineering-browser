@@ -19,7 +19,7 @@ mod words;
 
 use super::{
     finder::{
-        Found, Link, Reading, Turn, What,
+        Found, Link, Reading, Top, Turn, What,
         code::{Kind, Operand},
         window::{Map, behind, is_swap, standing},
     },
@@ -31,6 +31,7 @@ use chance::Pools;
 use keep::{Got, Keep};
 use moves::{Look, Moves};
 use operator::{OPERATORS, Operator, SINGLES, Single, int};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Runs of one instruction a rule is tried on, and those the one that is taken is
 /// checked on.
@@ -123,12 +124,20 @@ pub struct Meaning {
     moves: Moves<Source>,
 }
 
+/// A stack: a list whose last item is its top, or one in which a number says where that
+/// is.
+#[derive(Clone, Copy)]
+struct Pile {
+    list: u32,
+    top: Option<Top>,
+}
+
 /// The lists and variables the rules speak of.
 #[derive(Default)]
 struct Parts {
     registers: Option<u32>,
     link: Option<Link>,
-    stack: Option<u32>,
+    stack: Option<Pile>,
     memory: Option<u32>,
     tables: Vec<u32>,
     /// Whether it is only maybe state.
@@ -220,8 +229,9 @@ struct Steps {
 }
 
 impl Meanings {
-    pub fn new(machine: &Machine, found: &Found, reading: &Reading) -> Self {
-        Self::of_steps(machine, found, reading, 0, machine.steps())
+    /// What is learned once `ended` was set is not all there is.
+    pub fn new(machine: &Machine, found: &Found, reading: &Reading, ended: &AtomicBool) -> Self {
+        Self::of_steps(machine, found, reading, (0, machine.steps()), ended)
     }
 
     /// From the steps between two alone.
@@ -229,8 +239,8 @@ impl Meanings {
         machine: &Machine,
         found: &Found,
         reading: &Reading,
-        from: u32,
-        to: u32,
+        (from, to): (u32, u32),
+        ended: &AtomicBool,
     ) -> Self {
         let parts = Parts::new(machine, found, reading);
         let last = to.min(machine.steps()) - 1;
@@ -262,6 +272,7 @@ impl Meanings {
         reader.pools = &pools;
         let ops = ops
             .into_iter()
+            .take_while(|_| !ended.load(Ordering::Relaxed))
             .map(|steps| (steps.op, reader.learn(&steps)))
             .collect();
         Self {
@@ -348,16 +359,24 @@ impl Parts {
             What::StackPointer,
             What::Scratch,
         ];
+        let stack = found.roles.iter().find(|role| role.what == What::Stack);
+        // One that keeps its length and has no top is not known well enough.
+        let stack = stack.filter(|role| role.top.is_some() || !role.is_pointed);
+        let stack = stack.map(|role| Pile {
+            list: role.cell.0,
+            top: role.top,
+        });
+        let pointer = stack.and_then(|stack| Some(stack.top?.pointer));
         let singles = found
             .roles
             .iter()
-            .filter(|role| singles.contains(&role.what));
+            .filter(|role| singles.contains(&role.what) && Some(role.cell) != pointer);
         Self {
             registers,
             link: registers
                 .and_then(|place| reading.links.get(&place))
                 .cloned(),
-            stack: first(&[What::Stack]),
+            stack,
             memory,
             tables,
             singles: singles
@@ -372,7 +391,7 @@ impl Parts {
     /// is not what the instruction left. An instruction after which it is so most of
     /// the time is one that calls or returns, and keeps them.
     fn leave_turns(&self, machine: &Machine, reading: &Reading, steps: &mut Vec<u32>) {
-        let lists = [self.registers, self.stack];
+        let lists = [self.registers, self.stack.map(|stack| stack.list)];
         let is_turn = |step: u32| {
             let lists = lists.iter().flatten();
             reading.codes.at(step) != reading.codes.at(step + 1)

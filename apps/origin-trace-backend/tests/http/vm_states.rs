@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 mod guests;
 #[path = "../support/vm_known.rs"]
 mod known;
+#[path = "../support/vm_shapes.rs"]
+mod shapes;
 
 struct Asker<'a>(&'a Server);
 
@@ -178,6 +180,11 @@ async fn a_machine_in_webassembly_and_a_loop_that_is_none_are_read_by_contract()
     ] {
         ask.get(route, &format!("?replay=1{query}"), 200).await;
     }
+    // The registers are a list, and only one value can be followed.
+    let list = "?replay=1&step=90&cell=slots0";
+    let refused = ask.get("/trace", list, 400).await;
+    let why = refused["error"].as_str().unwrap();
+    assert!(why.contains("many values"), "{why}");
     let chosen = ask.get("/machine", "?replay=1&position=0", 200).await;
     assert_eq!(
         (chosen["verdict"].clone(), chosen["position"].clone()),
@@ -315,6 +322,37 @@ async fn several_programs_with_calls_are_read_by_contract() {
     guests::write_replay(server.root.path(), &guests::register_machine(100).0);
     ask.get("/machine", "?replay=1&operation_offset=1", 422)
         .await;
+}
+
+#[tokio::test]
+async fn searches_hold_up_nothing_and_end_when_nobody_waits_for_them() {
+    let server = Server::start().await;
+    let slow = shapes::many_lists((400, 1000), 10, 5000);
+    guests::write_replay(server.root.path(), &slow);
+    guests::write_replay_as(server.root.path(), 2, &guests::stack_machine(40).0);
+    // Twice as many machines as there are reader slots, each a search of its own: the
+    // cells behind the 400 lists are the numbers that move.
+    let waiting: Vec<_> = (0..8)
+        .map(|nth| {
+            let route = format!(
+                "/api/recording/states/machine?replay=1&position={}",
+                400 + nth
+            );
+            let asked = server.client.get(format!("{}{route}", server.url)).send();
+            tokio::spawn(asked)
+        })
+        .collect();
+    let soon = std::time::Duration::from_secs(20);
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let ask = Asker(&server);
+    let listed = tokio::time::timeout(soon, ask.get("", "", 200)).await;
+    let listed = listed.expect("the list waits for the searches");
+    assert_eq!(listed["replays"].as_array().unwrap().len(), 2);
+    assert!(waiting.iter().all(|one| !one.is_finished()));
+    waiting.iter().for_each(|one| one.abort());
+    let machine = tokio::time::timeout(soon, ask.get("/machine", "?replay=2", 200)).await;
+    let machine = machine.expect("the searches go on although nobody waits for them");
+    assert_eq!(machine["verdict"], "vm");
 }
 
 #[tokio::test]

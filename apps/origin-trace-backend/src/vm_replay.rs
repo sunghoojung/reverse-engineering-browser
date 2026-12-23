@@ -8,6 +8,7 @@
 mod job;
 mod kept;
 mod launch;
+mod machines;
 mod recipe;
 mod session;
 #[cfg(test)]
@@ -15,30 +16,28 @@ mod tests;
 
 use crate::{
     config::Options,
-    error::{Code, Error, Result},
+    error::{Error, Result},
     recording_stream::{
         replays::{self, FOLLOWED},
         service::Service,
     },
-    vm_state::{finder::Chosen, machine, model, view::Open},
 };
 use serde_json::{Value, json};
 use std::{
     fs::{File, OpenOptions},
     io::Read,
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::Arc,
 };
 
 pub use job::{Jobs, Only, Start};
 pub use launch::Tools;
+pub use machines::Machines;
 
 pub const STATES: &str = "states.bin";
 /// `replay.json` and `followed.json` hold counts and names.
 const MOST_REPORT: u64 = 16 << 20;
-/// Machines kept open. Each holds its run in memory.
-const KEPT: usize = 4;
 
 /// Opens a file of a replay's folder. The program that wrote it ran recorded code,
 /// so a link or a pipe in its place is not followed.
@@ -74,93 +73,6 @@ pub struct Asked {
     pub program: Option<String>,
     /// How far from where the position points the operation is.
     pub operation_offset: Option<i64>,
-}
-
-/// One file as it was when it was read: another one in its place is read again.
-type Stamp = (u64, u64, i64, i64);
-
-type Slot = Arc<OnceLock<std::result::Result<Arc<Open>, String>>>;
-
-/// The machines that were read last.
-#[derive(Default)]
-pub struct Machines {
-    kept: Mutex<Vec<(Asked, Stamp, Slot)>>,
-}
-
-impl Machines {
-    /// Reads the states of one site of a replay, or gives what was read before.
-    pub fn open(&self, session: &Path, asked: &Asked) -> Result<Arc<Open>> {
-        let (folder, _) = replays::open(session, asked.replay)
-            .map_err(|error| Error::new(404, error.message).with_code(Code::InvalidRequest))?;
-        let missing = |_| {
-            Error::new(
-                404,
-                format!(
-                    "Replay {} followed no dispatcher, so it has no states",
-                    asked.replay
-                ),
-            )
-        };
-        let file = open_file(&folder.join(STATES)).map_err(missing)?;
-        let found = file.metadata()?;
-        let stamp = (found.ino(), found.len(), found.mtime(), found.mtime_nsec());
-        let slot = {
-            let mut kept = self.kept.lock().unwrap();
-            let at = kept
-                .iter()
-                .position(|(one, seen, _)| one == asked && *seen == stamp);
-            let one = match at {
-                Some(at) => kept.remove(at),
-                None => (asked.clone(), stamp, Slot::default()),
-            };
-            let slot = one.2.clone();
-            kept.push(one);
-            if kept.len() > KEPT {
-                kept.remove(0);
-            }
-            slot
-        };
-        // Two requests for one machine read it once: the second waits here.
-        let read = slot.get_or_init(|| {
-            let read = machine::read(file, asked.site).map_err(|error| error.to_string())?;
-            let machine = read
-                .filter(|machine| machine.steps() > 0)
-                .ok_or_else(|| {
-                    let report = read_report(&folder.join("replay.json")).unwrap_or_default();
-                    let why = report["values"]["sites"][asked.site as usize]["problem"].as_str();
-                    let why = why.filter(|why| !why.is_empty()).map_or(String::new(), |why| format!(": {why}"));
-                    format!("This replay has no states of site {}{why}", asked.site)
-                })?;
-            if machine.site.wasm && (asked.program.is_some() || asked.operation_offset.is_some()) {
-                return Err("A machine in WebAssembly has its program where the position points; choose the position alone".into());
-            }
-            let cell = |id: &Option<String>| match id {
-                None => Ok(None),
-                Some(id) => model::parse_id(&machine, id)
-                    .map(Some)
-                    .ok_or_else(|| format!("This machine has no cell {id}")),
-            };
-            let chosen = Chosen {
-                position: cell(&asked.position)?,
-                program: cell(&asked.program)?.map(|cell| cell.0),
-                offset: asked.operation_offset,
-            };
-            Ok(Arc::new(Open::new(machine, chosen)))
-        });
-        read.clone()
-            .map_err(|why| Error::new(422, why).with_code(Code::InvalidRequest))
-    }
-
-    /// Drops what was read of replays that are gone.
-    pub fn keep_only(&self, replays: &[Value]) {
-        let there = |number: u64| replays.iter().any(|one| one["replay"]["number"] == number);
-        self.kept.lock().unwrap().retain(|one| there(one.0.replay));
-    }
-
-    /// Drops what was read, so that the files behind it can be removed.
-    pub fn forget(&self) {
-        self.kept.lock().unwrap().clear();
-    }
 }
 
 /// The replays of a session that have states, each with the dispatchers it followed.
@@ -228,6 +140,7 @@ impl VmReplay {
 
     /// Ends the job that runs, and starts no other: the backend closes.
     pub fn shut(&self) {
+        self.machines.forget();
         self.jobs.shut();
     }
 }

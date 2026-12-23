@@ -18,6 +18,9 @@ use std::hash::BuildHasher;
 /// Items up to which a list is hashed whole when many of them change at once. In a
 /// longer one each such change is a program of its own.
 const WHOLE: u64 = 1 << 24;
+/// Items of all changes together that are looked at for it, and then the rest are
+/// programs of their own too. A list says how long it is, and may hold little.
+const LOOKED: u64 = 1 << 25;
 /// Items that one instruction may write. More of them are another list.
 const FEW: u64 = 3;
 
@@ -134,17 +137,46 @@ impl Codes {
     }
 }
 
+/// Hashes of the items of a list, 0 for those that are not there.
+#[derive(Default)]
+struct Marks(Map<u64, Box<[u64; MARKS]>>);
+
+/// Items of a part of them.
+const MARKS: usize = 256;
+
+impl Marks {
+    /// Takes the place of what is there for an item, and says what that was.
+    fn put(&mut self, at: u64, mark: u64) -> u64 {
+        let (part, inside) = (at / MARKS as u64, at as usize % MARKS);
+        if mark == 0 && !self.0.contains_key(&part) {
+            return 0;
+        }
+        let part = self.0.entry(part);
+        let part = part.or_insert_with(|| Box::new([0; MARKS]));
+        std::mem::replace(&mut part[inside], mark)
+    }
+}
+
 /// A list while its changes are read.
 struct Now {
     list: u32,
     content: u64,
     /// Hashes of the items, once many of them changed at once.
-    items: Option<Vec<u64>>,
+    items: Option<Marks>,
     /// The step it changed at last, how many items did there, and the last of them.
     step: u32,
     count: u64,
     last: u64,
     changes: Changes,
+}
+
+/// How large a number of a program is. One that has its highest bit set can be negative.
+pub fn size(number: i64) -> i64 {
+    if number < -0xffff {
+        number & 0xffff_ffff
+    } else {
+        number
+    }
 }
 
 /// What a value says of the program. An object can stand at another place and be the
@@ -175,7 +207,7 @@ pub fn changes(machine: &Machine, lists: &[u32], (from, to): (u32, u32)) -> Vec<
         changes: Changes::default(),
     };
     let mut all: Vec<Now> = lists.iter().map(new).collect();
-    let mut touched: Vec<u32> = Vec::new();
+    let (mut touched, mut looked): (Vec<u32>, u64) = (Vec::new(), 0);
     for step in from + 1..to {
         for event in machine.events(step) {
             let (place, part) = match machine.event(event) {
@@ -194,7 +226,8 @@ pub fn changes(machine: &Machine, lists: &[u32], (from, to): (u32, u32)) -> Vec<
                         (one.step, one.count, one.last) = (step, 0, u64::MAX);
                         touched.push(nth);
                     }
-                    one.take(machine, &hash, event, item.map(|item| (item, way)));
+                    let item = item.map(|item| (item, way));
+                    one.take(machine, &hash, event, item, &mut looked);
                 }
                 let of = machine.place(up);
                 if of.parent == NONE {
@@ -222,12 +255,15 @@ impl Now {
         hash: &FixedState,
         event: u32,
         inside: Option<(u64, u64)>,
+        looked: &mut u64,
     ) {
         let max = &mut self.changes.max;
         match (machine.event(event), inside) {
             (Event::One(cell, after), Some((item, way))) => {
                 let before = machine.before(cell, event);
-                *max = after.as_whole().map_or(*max, |number| number.max(*max));
+                *max = after
+                    .as_whole()
+                    .map_or(*max, |number| size(number).max(*max));
                 self.change(hash, (item, way), before, after);
             }
             (Event::Many(_), Some((item, _))) => {
@@ -236,35 +272,41 @@ impl Now {
             }
             (Event::One((_, Part::Item(at)), after), None) => {
                 let before = machine.before((self.list, Part::Item(at)), event);
-                *max = after.as_whole().map_or(*max, |number| number.max(*max));
+                *max = after
+                    .as_whole()
+                    .map_or(*max, |number| size(number).max(*max));
                 self.change(hash, (at, 0), before, after);
                 if let Some(items) = &mut self.items {
-                    let long = items.len().max(at as usize + 1);
-                    items.resize(long, 0);
-                    items[at as usize] = mark(hash, (at, 0), after);
+                    items.put(at, mark(hash, (at, 0), after));
                 }
             }
             (Event::One(..), None) => {}
             (Event::Many(bulk), None) => {
                 self.count += bulk.count;
-                let end = bulk.from + bulk.count;
-                if end > WHOLE {
+                *looked = looked.saturating_add(bulk.count);
+                if bulk.from + bulk.count > WHOLE || *looked > LOOKED {
                     self.content = hash.hash_one((self.content, event));
                     return;
                 }
                 if self.items.is_none() {
-                    let long = machine.length(self.list, self.step - 1).min(WHOLE);
-                    let at = |at| machine.before((self.list, Part::Item(at)), event);
-                    let items = (0..long).map(|item| mark(hash, (item, 0), at(item)));
-                    self.items = Some(items.collect());
+                    let mut items = Marks::default();
+                    for step in [self.step - 1, self.step] {
+                        let (there, _) = machine.items(self.list, step, 0, WHOLE as usize);
+                        for at in there {
+                            let value = machine.before((self.list, Part::Item(at)), event);
+                            items.put(at, mark(hash, (at, 0), value));
+                        }
+                    }
+                    self.items = Some(items);
                 }
                 let items = self.items.as_mut().expect("just made");
-                items.resize(items.len().max(end as usize), 0);
-                for at in bulk.from..end {
+                for at in bulk.from..bulk.from + bulk.count {
                     let value = machine.bulk_value(bulk, at);
-                    *max = value.as_whole().map_or(*max, |number| number.max(*max));
+                    *max = value
+                        .as_whole()
+                        .map_or(*max, |number| size(number).max(*max));
                     let new = mark(hash, (at, 0), value);
-                    let old = std::mem::replace(&mut items[at as usize], new);
+                    let old = items.put(at, new);
                     self.content = self.content.wrapping_add(new).wrapping_sub(old);
                 }
             }

@@ -125,7 +125,9 @@ pub fn told_elsewhere<G: Hash + Eq + Copy, O: Hash + Eq + Copy>(
         .collect();
     let (hits, total) = told(&fair);
     let all: Vec<((), O)> = list.iter().map(|one| ((), one.1)).collect();
-    let guess = (told(&all).0 as f64 / list.len().max(1) as f64).clamp(0.05, 0.95);
+    let count = list.len().max(1) as f64;
+    // Never all of them right or wrong, as if there were one more to come.
+    let guess = (told(&all).0 as f64 / count).clamp(0.05, 1.0 - 0.5 / (count + 1.0));
     let rate = if total > 0 {
         hits as f64 / total as f64
     } else {

@@ -4,8 +4,8 @@
 //! registers and many operations, the register that the instruction before wrote says
 //! more of what changes than the operation does. What decides is by which of them the
 //! instructions can be understood.
-use super::{Finder, Found, Reading, Sure, Verdict, code::Cut, roles};
-use crate::vm_state::{machine::Part, meaning::Meanings};
+use super::{Finder, Found, Reading, Sure, Verdict, code::Cut, roles, window::Map};
+use crate::vm_state::{machine::Part, meaning::Meanings, value::Value};
 
 /// Others that are looked at, and how far behind the best they can be.
 const OTHERS: usize = 5;
@@ -13,33 +13,61 @@ const BEHIND: f64 = 0.2;
 /// The share of the steps that has to be understood by one to decide, and how many
 /// times that of any other.
 const ENOUGH: f64 = 0.2;
+/// The same is asked of what speaks for a reading of another number or another list.
 const AHEAD: f64 = 1.5;
 
-/// That another number of an instruction can be its operation just as well.
+/// That another number can be the operation just as well.
 pub(super) struct Doubt {
     pub note: String,
-    /// How far from the position that one is.
-    pub offset: i64,
+    /// How far from the position that one is, when it is one of the same instruction.
+    pub offset: Option<i64>,
+}
+
+/// Which steps have the same operation, whatever that is.
+fn parted(ops: &[Option<Value>]) -> Vec<u32> {
+    let mut known: Map<Option<Value>, u32> = Map::default();
+    ops.iter()
+        .map(|op| {
+            let next = known.len() as u32;
+            *known.entry(*op).or_insert(next)
+        })
+        .collect()
 }
 
 impl Finder<'_> {
-    /// The one that is taken of those that read the same program at the same position,
-    /// and what to say when nothing tells which is right.
+    /// The one that is taken of those for which about as much speaks, and what to say when
+    /// nothing tells which is right.
     pub(super) fn choose(&self, all: &[Reading], best: usize) -> (usize, Option<Doubt>) {
         let first = &all[best];
+        let at_one = |a: &Reading, b: &Reading| (a.mover, a.list) == (b.mover, b.list);
         let mut others: Vec<usize> = (0..all.len())
             .filter(|nth| {
                 let one = &all[*nth];
-                *nth != best
-                    && (one.mover, one.list) == (first.mover, first.list)
-                    && one.weight >= first.weight * BEHIND
+                let close = if at_one(one, first) {
+                    one.weight >= first.weight * BEHIND
+                } else {
+                    one.weight * AHEAD > first.weight && !self.is_same(one, first)
+                };
+                *nth != best && close
             })
             .collect();
+        others.sort_by(|a, b| all[*b].weight.total_cmp(&all[*a].weight));
+        // Two that tell the same instructions apart are one reading.
+        let own = |one: &Reading| (one.mover, one.list, parted(&one.ops));
+        let mut known = vec![own(first)];
+        others.retain(|nth| {
+            let own = own(&all[*nth]);
+            // Of another number or another list the best is enough.
+            let new = !known.contains(&own)
+                && (at_one(&all[*nth], first)
+                    || !known.iter().any(|one| (one.0, one.1) == (own.0, own.1)));
+            known.extend(new.then_some(own));
+            new
+        });
+        others.truncate(OTHERS);
         if others.is_empty() {
             return (best, None);
         }
-        others.sort_by(|a, b| all[*b].weight.total_cmp(&all[*a].weight));
-        others.truncate(OTHERS);
         let nths = std::iter::once(best).chain(others);
         let mut shares: Vec<(f64, usize)> = nths.map(|nth| (self.share(&all[nth]), nth)).collect();
         // The best by weight stays in front of those that explain as much.
@@ -54,12 +82,15 @@ impl Finder<'_> {
             self.words(first),
             self.words(&all[other]),
         );
-        let offset = all[other].off;
+        let offset = at_one(&all[other], first).then_some(all[other].off);
         (best, Some(Doubt { note, offset }))
     }
 
     /// The share of the steps of the window that are understood by a reading.
     fn share(&self, one: &Reading) -> f64 {
+        if self.is_ended() {
+            return 0.0;
+        }
         let window = self.window;
         let verdict = Verdict::Vm(Sure::Likely);
         let (roles, constants) = roles::assign(self, Some(one), &verdict);
@@ -76,7 +107,7 @@ impl Finder<'_> {
         };
         let steps = window.from..window.from + self.moves() as u32;
         let (machine, end) = (window.machine, steps.end + 1);
-        let meanings = Meanings::of_steps(machine, &found, one, steps.start, end);
+        let meanings = Meanings::of_steps(machine, &found, one, (steps.start, end), self.ended);
         let sure = |step: &u32| meanings.at(machine, one, *step).is_sure();
         steps.clone().filter(sure).count() as f64 / steps.len().max(1) as f64
     }

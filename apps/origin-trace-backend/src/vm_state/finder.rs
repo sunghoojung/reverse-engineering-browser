@@ -10,6 +10,7 @@
 //! Every answer has what was counted for it, and how sure that makes it.
 pub mod code;
 pub mod codes;
+mod pairs;
 mod pieces;
 mod rivals;
 mod roles;
@@ -23,10 +24,17 @@ use super::{
 };
 use code::{Candidate, Code, Cut, Operand};
 use codes::Codes;
+use foldhash::fast::FixedState;
+use pairs::LeftOut;
 pub use pieces::Piece;
-pub use roles::{Role, Sure, What};
+pub use roles::{Role, Sure, Top, What};
 pub use slots::{Link, Turn};
-use std::{collections::BTreeSet, hash::BuildHasher};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeSet, HashSet},
+    hash::BuildHasher,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use tally::{Told, told_elsewhere};
 use window::{List, Map, Window, standing};
 
@@ -39,10 +47,19 @@ pub struct Chosen {
     pub offset: Option<i64>,
 }
 
+/// Lists that are held against the instructions, those with the most writes. A page that
+/// changes more of them on its way through a program would take minutes.
+const BUSY: usize = 128;
+
+/// What has to speak for a reading.
+const ENOUGH: f64 = 2.0;
+
 /// A number that moves on most steps.
 struct Mover {
     cell: Cell,
     at: Vec<i64>,
+    /// It goes up and down by one or two, as a number does that points into a stack.
+    points: bool,
 }
 
 /// A position, a program, and how the one reads the other.
@@ -87,6 +104,43 @@ impl Reading {
     }
 }
 
+/// How far a number went between two steps.
+fn went(pair: &[Value]) -> Option<i64> {
+    pair[1].as_whole()?.checked_sub(pair[0].as_whole()?)
+}
+
+/// Whether a number goes up and down by one or two, as one does that points into a stack.
+fn is_pointer(at: &[Value]) -> bool {
+    let ways = || at.windows(2).map(went);
+    ways().all(|way| way.is_some_and(|way| way.abs() <= 2))
+        && [1, -1]
+            .iter()
+            .all(|way| ways().flatten().any(|went| went.signum() == *way))
+}
+
+/// Puts another sentence behind what is said already.
+pub fn add_note(note: &mut String, more: &str) {
+    if !note.is_empty() {
+        note.push(' ');
+    }
+    note.push_str(more);
+}
+
+/// The lists with the most writes that an instruction may have named, by their numbers.
+fn busiest(window: &Window, most: usize) -> BTreeSet<usize> {
+    let lists = window.lists.iter().enumerate();
+    let mut all: Vec<(usize, &List)> = lists
+        .filter(|(_, list)| !list.text && !list.slots.is_empty())
+        .collect();
+    all.sort_by_key(|(_, list)| std::cmp::Reverse(list.slots.len()));
+    all.into_iter().take(most).map(|one| one.0).collect()
+}
+
+/// How many different ones there are.
+fn kinds(at: &[Value]) -> usize {
+    at.iter().collect::<HashSet<_, FixedState>>().len()
+}
+
 fn cut(value: Value, view: Cut) -> Value {
     match value.as_whole() {
         Some(number) if !view.is_whole() => Value::whole(view.of(number)),
@@ -114,12 +168,17 @@ pub struct Found {
     pub weight: f64,
 }
 
-/// Looks at the steps of `window`.
-pub fn find(window: &Window, chosen: Chosen) -> Found {
-    let finder = Finder::new(window);
-    let mut all = finder.candidates(chosen);
-    for reading in &mut all {
+/// Looks at the steps of `window`. `None` when `ended` was set before it was done.
+pub fn find(window: &Window, chosen: Chosen, ended: &AtomicBool) -> Option<Found> {
+    let finder = Finder::new(window, ended);
+    let (mut all, left_out) = finder.candidates(chosen);
+    for reading in all.iter_mut().take_while(|_| !finder.is_ended()) {
         finder.weigh(reading);
+    }
+    // Any list looks like a program to a number that comes back to the same few slots.
+    let points = |one: &Reading| finder.movers[one.mover].points;
+    if all.iter().any(|one| !points(one) && one.weight >= ENOUGH) {
+        all.retain(|one| !points(one));
     }
     let mut best: Option<usize> = None;
     for (nth, one) in all.iter().enumerate() {
@@ -127,18 +186,12 @@ pub fn find(window: &Window, chosen: Chosen) -> Found {
             best = Some(nth);
         }
     }
-    let mut second = 0.0f64;
-    for (nth, one) in all.iter().enumerate() {
-        if best.is_some_and(|best| best != nth && !finder.is_same(one, &all[best])) {
-            second = second.max(one.weight);
-        }
-    }
     let weight = best.map_or(0.0, |best| all[best].weight);
     // Someone said which two these are, so nothing is refused.
     let forced = chosen.position.is_some() && chosen.program.is_some();
     let taken = forced || chosen.offset.is_some();
     let reading = best
-        .filter(|_| taken || weight >= 2.0 && weight >= second * 1.5)
+        .filter(|_| taken || weight >= ENOUGH)
         .map(|best| finder.choose(&all, best));
     let (reading, doubt) = reading.map_or((None, None), |(best, doubt)| {
         (Some(all.swap_remove(best)), doubt)
@@ -147,20 +200,20 @@ pub fn find(window: &Window, chosen: Chosen) -> Found {
     let mut other_offset = None;
     if let (Some(doubt), Some(reading), Verdict::Vm(sure)) = (doubt, &reading, &mut verdict) {
         *sure = Sure::Unsure;
-        note = if note.is_empty() {
-            doubt.note
-        } else {
-            format!("{note} {}", doubt.note)
-        };
-        other_offset = Some(doubt.offset).filter(|offset| *offset != reading.off);
+        add_note(&mut note, &doubt.note);
+        other_offset = doubt.offset.filter(|offset| *offset != reading.off);
     }
     if reading.is_none() && (chosen.position.is_some() || chosen.program.is_some()) {
         note =
             "With what you chose, no number walks through a list and decides what each step does."
                 .into();
     }
+    if left_out != LeftOut::default() {
+        add_note(&mut note, &left_out.words());
+    }
     let (roles, constants) = roles::assign(&finder, reading.as_ref(), &verdict);
-    Found {
+    // What an ended search left out is not known here.
+    (!finder.is_ended()).then_some(Found {
         from: window.from,
         steps: window.steps as u32,
         verdict,
@@ -170,27 +223,38 @@ pub fn find(window: &Window, chosen: Chosen) -> Found {
         roles,
         constants,
         weight,
-    }
+    })
 }
 
 struct Finder<'a> {
     window: &'a Window<'a>,
+    /// Nobody waits for it any more.
+    ended: &'a AtomicBool,
     movers: Vec<Mover>,
     /// What each step changed, as a number, and the part of each place in it.
     effects: Vec<u64>,
+    /// The same of the lists alone.
+    written: Vec<u64>,
     parts: Map<u32, Vec<(usize, u64)>>,
+    /// Numbers that can point at a slot, once they were looked for.
+    pointers: OnceCell<Vec<roles::Pointer>>,
+    /// Different values of each variable.
+    kinds: Vec<usize>,
+    /// The lists that are written to most, by their numbers in the window.
+    busy: BTreeSet<usize>,
 }
 
 impl<'a> Finder<'a> {
-    fn new(window: &'a Window<'a>) -> Self {
+    fn new(window: &'a Window<'a>, ended: &'a AtomicBool) -> Self {
         let moves = window.moves();
         let mut movers = Vec::new();
-        let mut mover = |cell: Cell, at: &[Value]| {
-            let at: Option<Vec<i64>> = at.iter().map(|value| value.as_whole()).collect();
+        let mut mover = |cell: Cell, values: &[Value]| {
+            let at: Option<Vec<i64>> = values.iter().map(|value| value.as_whole()).collect();
             let Some(at) = at else { return };
             let moved = at.windows(2).filter(|pair| pair[0] != pair[1]).count();
             if moved * 10 >= moves * 6 && moved > 0 {
-                movers.push(Mover { cell, at });
+                let points = is_pointer(values);
+                movers.push(Mover { cell, at, points });
             }
         };
         for scalar in &window.scalars {
@@ -203,9 +267,14 @@ impl<'a> Finder<'a> {
         }
         let mut finder = Self {
             window,
+            ended,
             movers,
             effects: vec![0; moves],
+            written: vec![0; moves],
             parts: Map::default(),
+            pointers: OnceCell::new(),
+            kinds: window.scalars.iter().map(|one| kinds(&one.at)).collect(),
+            busy: busiest(window, BUSY),
         };
         finder.note_effects();
         finder
@@ -215,8 +284,12 @@ impl<'a> Finder<'a> {
         self.window.moves()
     }
 
+    fn is_ended(&self) -> bool {
+        self.ended.load(Ordering::Relaxed)
+    }
+
     fn note_effects(&mut self) {
-        let hash = foldhash::fast::FixedState::default();
+        let hash = FixedState::default();
         for list in self.window.lists.iter().filter(|list| !list.text) {
             let part = self.parts.entry(list.place).or_default();
             for (t, one) in &list.moves {
@@ -224,11 +297,17 @@ impl<'a> Finder<'a> {
                 part.push((*t, hash.hash_one((list.place, kind, one.grew.clamp(-3, 3)))));
             }
         }
+        for (t, one) in self.parts.values().flatten() {
+            self.written[*t] = self.written[*t].wrapping_add(*one);
+        }
         for scalar in &self.window.scalars {
             let part = self.parts.entry(scalar.place).or_default();
+            let points = is_pointer(&scalar.at);
             for (t, pair) in scalar.at.windows(2).enumerate() {
                 if pair[0] != pair[1] {
-                    part.push((t, hash.hash_one((scalar.place, u64::MAX))));
+                    // What is pushed and what is popped is told by the way it went.
+                    let went = went(pair).filter(|_| points);
+                    part.push((t, hash.hash_one((scalar.place, went.unwrap_or(i64::MAX)))));
                 }
             }
         }
@@ -237,35 +316,22 @@ impl<'a> Finder<'a> {
         }
     }
 
-    /// Every number that moves with every list it could be walking through.
-    fn candidates(&self, chosen: Chosen) -> Vec<Reading> {
+    /// Every number that moves with every list it is likely to be walking through, and
+    /// what was not looked at.
+    fn candidates(&self, chosen: Chosen) -> (Vec<Reading>, LeftOut) {
+        let (lists, pairs, left_out) = self.pairs(chosen);
         let mut out = Vec::new();
-        for one in code::programs(self.window) {
-            if chosen.program.is_some_and(|place| place != one.code.place) {
-                continue;
-            }
-            for mover in 0..self.movers.len() {
-                if chosen
-                    .position
-                    .is_some_and(|cell| cell != self.movers[mover].cell)
-                {
-                    continue;
+        for pair in pairs {
+            let one = &lists[pair.list];
+            let codes = self.codes(one, pair.mover);
+            for off in pair.offs {
+                if self.is_ended() {
+                    break;
                 }
-                let codes = self.codes(&one, mover);
-                let all = match chosen.offset {
-                    Some(off) => vec![off],
-                    None => {
-                        let mut all = vec![0, -1, -2, -3, 1, 2];
-                        all.extend(self.far_offsets(&one.code, mover));
-                        all
-                    }
-                };
-                for off in all {
-                    self.try_reading(&one, &codes, mover, off, &mut out);
-                }
+                self.try_reading(one, &codes, pair.mover, off, &mut out);
             }
         }
-        out
+        (out, left_out)
     }
 
     /// The programs that stood at a place of the window, and the number of the one at
@@ -323,7 +389,7 @@ impl<'a> Finder<'a> {
         }
         // One place of the program, however often it runs. Two programs made from one
         // pattern have most of their places in common.
-        let hash = foldhash::fast::FixedState::default();
+        let hash = FixedState::default();
         let spots: Vec<i64> = (0..self.moves())
             .map(|t| match codes.is_one() {
                 true => position.at[t],
@@ -339,7 +405,11 @@ impl<'a> Finder<'a> {
                 .iter()
                 .map(|value| value.map(|value| cut(value, view)))
                 .collect();
-            let kinds = ops.iter().collect::<std::collections::HashSet<_>>().len();
+            let kinds = ops
+                .iter()
+                .flatten()
+                .collect::<HashSet<_, FixedState>>()
+                .len();
             if !(2..=200).contains(&kinds) {
                 continue;
             }
@@ -380,6 +450,17 @@ impl<'a> Finder<'a> {
         if owns > 1 {
             // It cuts out several: the slots decide which one it is.
             out.extend(all.into_iter().filter(|one| one.own));
+            return;
+        }
+        // Where most instructions are one large number, each way to cut it can be the right
+        // one, and how the values move does not tell them apart. `choose` does.
+        let large = |value: &&Value| {
+            value
+                .as_whole()
+                .is_some_and(|number| !(0..=0xff).contains(&number))
+        };
+        if owns == 0 && seen.values().filter(large).count() * 2 >= seen.len() {
+            out.extend(all);
             return;
         }
         let top = |a: usize, b: usize| {
@@ -437,8 +518,8 @@ impl<'a> Finder<'a> {
     fn weigh(&self, one: &mut Reading) {
         let mut missed = 0.0f64;
         one.weight = one.got.weight;
-        for (nth, list) in self.window.lists.iter().enumerate() {
-            if nth == one.list || list.text || list.slots.is_empty() {
+        for (nth, list) in self.busy.iter().map(|nth| (*nth, &self.window.lists[*nth])) {
+            if nth == one.list {
                 continue;
             }
             let Some(link) = self.link(one, list) else {
@@ -512,7 +593,8 @@ impl<'a> Finder<'a> {
     ) -> (Verdict, String, Option<Reading>) {
         let machine = self.window.machine;
         let Some(one) = reading else {
-            let note = "No number walks through a list and decides what each step does.";
+            let note =
+                "No number was found that walks through a list and decides what each step does.";
             return (Verdict::No, note.into(), None);
         };
         // A program jumps about. Data is read from front to back, however often.
@@ -545,6 +627,10 @@ impl<'a> Finder<'a> {
                 format!("You chose {position} and {program}. The rest was worked out from that.");
             (Verdict::Vm(Sure::Unsure), note, Some(one))
         } else if sizes.len() <= 1 && away == 0 {
+            let named = one.links.iter().filter(|(_, link)| link.is_clear());
+            let named: Vec<String> = named
+                .map(|(place, _)| machine.path((*place, Part::Itself)))
+                .collect();
             let often = if back > 0 {
                 format!(", {} times", grouped(back + 1))
             } else {
@@ -554,10 +640,20 @@ impl<'a> Finder<'a> {
                 Some(1) | None => "one place".into(),
                 Some(size) => format!("{size} places"),
             };
-            let note = format!(
-                "{position} reads {program} from front to back{often}, always {size} at a time. That is a loop over data, not a program."
+            let how = format!(
+                "{position} reads {program} from front to back{often}, always {size} at a time."
             );
-            (Verdict::No, note, None)
+            if named.is_empty() {
+                let note = format!("{how} That is how a loop goes over data.");
+                return (Verdict::No, note, None);
+            }
+            let mut named = named;
+            named.sort();
+            let note = format!(
+                "{how} That is how a loop goes over data. But the numbers there name the slots of {} that change, as the instructions of a program without a jump do.",
+                named.join(" and ")
+            );
+            (Verdict::Vm(Sure::Unsure), note, Some(one))
         } else if away == 0 {
             let went = if back == 0 {
                 "never jumped back"

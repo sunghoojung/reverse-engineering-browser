@@ -1,5 +1,7 @@
 //! Which value says where in a list an operation writes.
-use super::*;
+use super::{super::code::Operand, *};
+use foldhash::fast::FixedState;
+use std::collections::HashSet;
 
 /// A number that says which slot changes and moves by one or two, as a stack's does.
 pub(super) fn best_pointer<'a>(
@@ -9,41 +11,42 @@ pub(super) fn best_pointer<'a>(
 ) -> Option<(&'a Pointer, usize)> {
     let mut best: Option<(&Pointer, usize)> = None;
     let position = search.reading.map(|one| one.position);
-    for pointer in search.pointers {
+    for pointer in search.pointers.iter().filter(|one| one.steady) {
         let own = pointer.cell.0 == list.place && pointer.cell.1 != Part::Itself;
-        if own || Some(pointer.cell) == position {
+        if own || Some(pointer.cell) == position || search.registers.contains(&pointer.cell.0) {
             continue;
         }
         for later in [0, 1] {
-            let at = |slot: &Slot| pointer.at[slot.t + later];
-            let apart: Tally<i64> = slots
-                .iter()
-                .filter_map(|slot| Some(slot.at as i64 - at(slot)?))
-                .collect();
-            let Some((gap, hits)) = apart.most() else {
+            let Some(hits) = beside(pointer, slots, later) else {
                 continue;
             };
-            let hits = hits as usize;
+            let at = |slot: &Slot| pointer.at(slot.t + later);
             let seen = slots.iter().map(at).collect::<BTreeSet<_>>().len();
             let enough = seen >= 3 || seen == 2 && hits >= 10 && hits == slots.len();
-            if enough
-                && gap.abs() <= 2
-                && hits * 10 >= slots.len() * 9
-                && best.is_none_or(|(_, most)| hits > most)
-            {
+            if enough && best.is_none_or(|(_, most)| hits > most) {
                 best = Some((pointer, hits));
             }
         }
     }
-    let (pointer, hits) = best?;
-    let pairs = || {
-        pointer
-            .at
-            .windows(2)
-            .filter_map(|pair| pair[0].zip(pair[1]))
-    };
-    let small = pairs().all(|(a, b)| (b - a).abs() <= 2) && pairs().any(|(a, b)| b < a);
-    (small && !search.registers.contains(&pointer.cell.0)).then_some((pointer, hits))
+    best
+}
+
+/// How many of the slots are always as far from a number, two at most. `None` when that
+/// is not nine of ten.
+fn beside(pointer: &Pointer, slots: &[Slot], later: usize) -> Option<usize> {
+    const WAY: i64 = 2;
+    let mut apart = [0usize; 2 * WAY as usize + 1];
+    for (nth, slot) in slots.iter().enumerate() {
+        let gap = pointer.at(slot.t + later).map(|at| slot.at as i64 - at);
+        if let Some(gap) = gap.filter(|gap| gap.abs() <= WAY) {
+            apart[(gap + WAY) as usize] += 1;
+        }
+        let most = apart.iter().max().expect("some ways");
+        if (nth + 1 - most) * 10 > slots.len() {
+            return None;
+        }
+    }
+    apart.into_iter().max()
 }
 
 /// Each instruction may have its own way: a slot it names, or the slot a pointer is
@@ -62,39 +65,63 @@ pub(super) fn mixed<'a>(
         .filter(|link| link.hits * 10 >= link.total * 8)
         .map_or(Turn::Same, |link| link.turn);
     let groups = by_op(one, slots);
-    let named: Vec<usize> = groups
+    let is_named = |slot: &Slot, which| {
+        let value = search.finder.operand(one, slot.t, which);
+        value.is_some_and(|value| turn.of(value) == slot.at as i64)
+    };
+    // The operand that names the most writes of each operation, and how many.
+    let named: Vec<(usize, Option<Operand>)> = groups
         .iter()
         .map(|group| {
-            let hits = |which| {
-                let fits = |slot: &&&Slot| {
-                    let value = search.finder.operand(one, slot.t, which);
-                    value.is_some_and(|value| turn.of(value) == slot.at as i64)
-                };
-                group.iter().filter(fits).count()
-            };
-            one.operands
+            let hits = |which| group.iter().filter(|slot| is_named(slot, which)).count();
+            let all = one
+                .operands
                 .iter()
-                .map(|which| hits(*which))
-                .max()
-                .unwrap_or(0)
+                .map(|which| (hits(*which), Some(*which)));
+            all.reduce(|a, b| if b.0 > a.0 { b } else { a })
+                .unwrap_or((0, None))
         })
         .collect();
+    // Some writes that no operand names, by which most numbers are left out at once.
+    let left: Vec<Slot> = groups
+        .iter()
+        .zip(&named)
+        .flat_map(|(group, (_, which))| {
+            let is_left = |slot: &&&Slot| !which.is_some_and(|which| is_named(slot, which));
+            group.iter().filter(is_left).map(|slot| **slot)
+        })
+        .collect();
+    let few = slots.len() / 20;
+    let other = |pointer: &Pointer, slot: &Slot| {
+        !(0..2).any(|later| {
+            pointer
+                .at(slot.t + later)
+                .is_some_and(|at| (at - slot.at as i64).abs() <= 1)
+        })
+    };
     let mut best: Option<(&Pointer, usize, usize)> = None;
     for pointer in search.pointers {
         let own = pointer.cell.0 == list.place && pointer.cell.1 != Part::Itself;
         if own
             || pointer.cell == one.position
-            || pointer.at.windows(2).all(|pair| pair[0] == pair[1])
+            || !pointer.moves
+            || left
+                .iter()
+                .filter(|slot| other(pointer, slot))
+                .nth(few)
+                .is_some()
         {
             continue;
         }
         let (mut direct, mut through, mut kinds) = (0, 0, 0);
-        for (group, named) in groups.iter().zip(&named) {
+        for (group, (named, _)) in groups.iter().zip(&named) {
             let mut most = 0;
             for later in [0, 1] {
                 for gap in [-1, 0, 1] {
                     let fits = |slot: &&&Slot| {
-                        pointer.at[slot.t + later].is_some_and(|at| at + gap == slot.at as i64)
+                        pointer
+                            .at(slot.t + later)
+                            .is_some_and(|at| at + gap == slot.at as i64)
                     };
                     most = most.max(group.iter().filter(fits).count());
                 }
@@ -159,39 +186,55 @@ pub(super) fn addressed(search: &Search, list: &List, slots: &[Slot]) -> Option<
     Some((registers, named))
 }
 
-/// Writes to a slot whose number the machine held anywhere, how many that would be by
-/// chance, and how many writes were looked at.
+/// Whether nearly all writes go to a slot whose number the machine held anywhere, and that
+/// is not by chance: how many of them, and how many were looked at.
 pub(super) fn near(
     search: &Search,
     list: &List,
     slots: &[Slot],
     known: &[u32],
-) -> (usize, f64, usize) {
+) -> Option<(usize, usize)> {
     let window = search.finder.window;
     let machine = window.machine;
+    let own = |cell: Cell| cell.0 == list.place && cell.1 != Part::Itself;
+    let moving: Vec<&Pointer> = search
+        .pointers
+        .iter()
+        .filter(|one| !own(one.cell))
+        .collect();
+    // What changes in the other lists is among those.
+    let still: Vec<i64> = known
+        .iter()
+        .flat_map(|other| {
+            let items = 0..machine.length(*other, window.from).min(ITEMS);
+            items.filter_map(|item| window.at((*other, Part::Item(item)), 0).as_whole())
+        })
+        .take(STILL)
+        .collect();
+    let slots = some_of(slots, NEAR);
     let (mut near, mut chance, mut looked) = (0, 0.0, 0);
-    let mut held = BTreeSet::new();
-    for slot in some_of(slots, NEAR) {
-        let step = window.from + slot.t as u32;
-        let length = machine.length(list.place, step) as i64;
+    let mut held: HashSet<i64, FixedState> = HashSet::default();
+    for (nth, slot) in slots.iter().enumerate() {
+        let length = machine.length(list.place, window.from + slot.t as u32) as i64;
         if length == 0 {
             continue;
         }
         held.clear();
-        let pointers = search
-            .pointers
-            .iter()
-            .filter(|one| !(one.cell.0 == list.place && one.cell.1 != Part::Itself));
-        held.extend(pointers.filter_map(|one| Some(one.at[slot.t]?.rem_euclid(length))));
-        for other in known {
-            for item in 0..machine.length(*other, step).min(ITEMS) {
-                let value = machine.at((*other, Part::Item(item)), step).as_whole();
-                held.extend(value.map(|value| value.rem_euclid(length)));
-            }
-        }
+        held.extend(
+            moving
+                .iter()
+                .filter_map(|one| Some(one.at(slot.t)?.rem_euclid(length))),
+        );
+        held.extend(still.iter().map(|value| value.rem_euclid(length)));
         looked += 1;
         near += usize::from(held.contains(&(slot.at as i64)));
         chance += held.len() as f64 / length as f64;
+        // The rest cannot turn it round, or it would be a wonder.
+        let missed = (looked - near) * 10 > slots.len();
+        if missed || nth % 32 == 31 && looked as f64 - chance < looked as f64 * 0.2 {
+            return None;
+        }
     }
-    (near, chance, looked)
+    let told = near * 10 >= looked * 9 && near as f64 - chance >= looked as f64 * 0.3;
+    told.then_some((near, looked))
 }

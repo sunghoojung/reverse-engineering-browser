@@ -361,6 +361,7 @@ impl<'a> Regions<'a> {
             let parts = pointers.chunks(each).map(|part| {
                 scope.spawn(move || {
                     part.iter()
+                        .take_while(|_| !self.window.is_ended())
                         .flat_map(|pointer| of(*pointer))
                         .collect::<Vec<_>>()
                 })
@@ -382,7 +383,7 @@ impl<'a> Regions<'a> {
         let fewest = (self.window.steps as f64 * 0.02).max(FEWEST as f64);
         let mut out: Vec<Region> = Vec::new();
         let mut told = 0;
-        for _ in 0..4 {
+        for _ in (0..4).take_while(|_| !self.window.is_ended()) {
             // The one that explains the most first: the rest can only score less.
             let mut own: Vec<(usize, usize)> = left
                 .iter()

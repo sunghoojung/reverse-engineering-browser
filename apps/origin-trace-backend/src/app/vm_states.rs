@@ -12,10 +12,7 @@ use crate::{
     vm_state::view::{Open, Wanted},
 };
 use serde_json::{Value, json};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 const SCHEMA: &str = "vm-states-v1";
 const POLL: Duration = Duration::from_millis(100);
@@ -149,7 +146,8 @@ impl App {
         Ok(answer)
     }
 
-    /// Asks one machine something, on a thread that may read its file first.
+    /// Asks one machine something. When this request goes away and no other waits for the
+    /// same machine, the search for what it is ends.
     async fn vm_machine(
         &self,
         q: &Query,
@@ -171,10 +169,15 @@ impl App {
             )));
         }
         let (session, states) = (self.session_folder()?, self.vm_replay.clone());
+        let site = asked.site;
+        let caller = self
+            .blocking(move || states.machines.ask(&session, &asked))
+            .await?;
+        // No reader slot is held while it is found out what the machine is.
+        let open = caller.found().await?;
         self.blocking(move || {
-            let open: Arc<Open> = states.machines.open(&session, &asked)?;
             let mut answer = ask(&open).map_err(Error::bad)?;
-            answer["site"] = json!(asked.site);
+            answer["site"] = json!(site);
             Ok(answer)
         })
         .await

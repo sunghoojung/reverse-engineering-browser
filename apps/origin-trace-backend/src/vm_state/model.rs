@@ -8,6 +8,7 @@ use super::{
     meaning::{Meanings, Told, wasm::WasmMeanings},
     value::{Tag, Value},
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Letters of a text that a line shows. The whole text is read on its own.
 pub const SHOWN: u64 = 120;
@@ -35,20 +36,21 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new(machine: &Machine, chosen: Chosen) -> Self {
+    /// `None` when `ended` was set before it was done.
+    pub fn new(machine: &Machine, chosen: Chosen, ended: &AtomicBool) -> Option<Self> {
         let last = machine.steps().saturating_sub(finder::window::STEPS);
         let starts = (0..WINDOWS)
             .map(|nth| (u64::from(last) * u64::from(nth) / u64::from(WINDOWS - 1)) as u32);
         let mut starts: Vec<u32> = starts.collect();
         starts.dedup();
         let kind = if machine.site.wasm {
-            of_wasm(machine, &starts, chosen.position)
+            of_wasm(machine, &starts, chosen.position, ended)?
         } else {
-            of_js(machine, &starts, chosen)
+            of_js(machine, &starts, chosen, ended)?
         };
         let mut model = Self { kind };
         model.settle(machine);
-        model
+        (!ended.load(Ordering::Relaxed)).then_some(model)
     }
 
     /// A reading by which half of the instructions are understood is not one by chance.
@@ -74,7 +76,8 @@ impl Model {
                 role.sure = Sure::Unsure;
             }
         }
-        found.note = "What most of its instructions do was not worked out, so this rests on how the values move.".into();
+        let more = "What most of its instructions do was not worked out, so this rests on how the values move.";
+        finder::add_note(&mut found.note, more);
     }
 
     pub fn verdict(&self) -> (&Verdict, &str) {
@@ -366,11 +369,11 @@ pub fn region_name(region: &Region) -> &'static str {
     }
 }
 
-fn of_js(machine: &Machine, starts: &[u32], chosen: Chosen) -> Kind {
+fn of_js(machine: &Machine, starts: &[u32], chosen: Chosen, ended: &AtomicBool) -> Option<Kind> {
     let mut best: Option<Found> = None;
     for from in starts {
         let window = Window::new(machine, *from, finder::window::STEPS);
-        let found = finder::find(&window, chosen);
+        let found = finder::find(&window, chosen, ended)?;
         let sure = matches!(found.verdict, Verdict::Vm(Sure::Strong));
         if best.as_ref().is_none_or(|best| found.weight > best.weight) {
             best = Some(found);
@@ -379,29 +382,39 @@ fn of_js(machine: &Machine, starts: &[u32], chosen: Chosen) -> Kind {
             break;
         }
     }
-    match best {
+    Some(match best {
         Some(mut found) => {
             if let Some(one) = &mut found.reading {
+                one.code.widen(machine);
                 let at = |step| machine.at(one.position, step).as_whole();
                 one.codes = one.code.codes(machine, at);
             }
             let meanings = found
                 .reading
                 .as_ref()
-                .map(|reading| Meanings::new(machine, &found, reading));
+                .map(|reading| Meanings::new(machine, &found, reading, ended));
             Kind::JavaScript {
                 found: Box::new(found),
                 meanings,
             }
         }
         None => Kind::Unread,
-    }
+    })
 }
 
-fn of_wasm(machine: &Machine, starts: &[u32], position: Option<Cell>) -> Kind {
+fn of_wasm(
+    machine: &Machine,
+    starts: &[u32],
+    position: Option<Cell>,
+    ended: &AtomicBool,
+) -> Option<Kind> {
     let mut best: Option<WasmFound> = None;
     for from in starts {
-        let Some(found) = finder_wasm::find(machine, *from, finder_wasm::STEPS, position) else {
+        if ended.load(Ordering::Relaxed) {
+            return None;
+        }
+        let Some(found) = finder_wasm::find(machine, (*from, finder_wasm::STEPS), position, ended)
+        else {
             continue;
         };
         let named = found
@@ -416,13 +429,14 @@ fn of_wasm(machine: &Machine, starts: &[u32], position: Option<Cell>) -> Kind {
             break;
         }
     }
-    match best {
+    let kind = match best {
         Some(mut found) => {
-            let meanings = WasmMeanings::new(machine, &mut found);
+            let meanings = WasmMeanings::new(machine, &mut found, ended);
             Kind::WebAssembly { found, meanings }
         }
         None => Kind::Unread,
-    }
+    };
+    Some(kind)
 }
 
 /// The place that holds what is inside a cell's object.

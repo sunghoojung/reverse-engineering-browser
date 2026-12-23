@@ -11,11 +11,13 @@ use crate::vm_state::{
     spread::spread,
     value::{Tag, Value},
 };
+use foldhash::fast::FixedState;
+use std::collections::HashSet;
 
 /// Places of an instruction behind and in front of the position that are looked at
 /// only when a variable has what stands there. A dispatcher that takes the operation
 /// and all operands before it chooses is that far on.
-const FAR: [i64; 12] = [-4, -5, -6, -7, -8, -9, -10, -11, -12, -13, 3, 4];
+pub(super) const FAR: [i64; 12] = [-4, -5, -6, -7, -8, -9, -10, -11, -12, -13, 3, 4];
 /// Steps by which that is told. What is taken is held against all of them.
 const PROBES: usize = 48;
 
@@ -43,8 +45,11 @@ impl Finder<'_> {
             .window
             .scalars
             .iter()
-            .filter(|scalar| (scalar.place, Part::Itself) != self.movers[mover].cell)
-            .map(|scalar| (&scalar.at, self.letters(&scalar.at, code.kind)))
+            .zip(&self.kinds)
+            .filter(|(one, kinds)| {
+                **kinds > 2 && (one.place, Part::Itself) != self.movers[mover].cell
+            })
+            .map(|(one, _)| (&one.at, self.letters(&one.at, code.kind)))
             .collect();
         let is_held = |off: &i64| {
             let read = |t: usize| {
@@ -52,12 +57,12 @@ impl Finder<'_> {
                 code.read(self.window.machine, step, at[t] + off)
             };
             let there: Vec<_> = steps.iter().map(|t| read(*t)).collect();
-            let kinds: std::collections::HashSet<_> = there.iter().collect();
+            let kinds: HashSet<_, FixedState> = there.iter().collect();
             kinds.len() > 2
                 && held.iter().any(|(own, letters)| {
                     let own = letters.as_ref().unwrap_or(own);
                     let other = |(t, value): &(&usize, &Option<Value>)| **value != Some(own[**t]);
-                    steps.iter().zip(&there).filter(other).count() <= 1
+                    steps.iter().zip(&there).filter(other).nth(1).is_none()
                 })
         };
         FAR.into_iter().filter(is_held).collect()
@@ -118,16 +123,8 @@ impl Finder<'_> {
             ));
         }
         let mut out = Vec::new();
-        for scalar in &self.window.scalars {
-            if (scalar.place, Part::Itself) == one.position {
-                continue;
-            }
-            let kinds = scalar
-                .at
-                .iter()
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            if kinds < 3 {
+        for (scalar, kinds) in self.window.scalars.iter().zip(&self.kinds) {
+            if (scalar.place, Part::Itself) == one.position || *kinds < 3 {
                 continue;
             }
             let own = self.letters(&scalar.at, one.code.kind);
@@ -139,7 +136,7 @@ impl Finder<'_> {
                     Some(Piece {
                         place: scalar.place,
                         key,
-                        kinds,
+                        kinds: *kinds,
                         late: lag == 1,
                         operand: *which,
                         main: *main,

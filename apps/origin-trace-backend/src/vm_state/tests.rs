@@ -9,6 +9,7 @@ use super::{
 use serde_json::{Value as Json, json};
 
 mod claims;
+mod limits;
 
 fn open(file: &guests::File) -> Open {
     Open::new(
@@ -375,7 +376,7 @@ fn a_loop_over_a_text_is_not_a_machine() {
         answer["note"]
             .as_str()
             .unwrap()
-            .contains("a loop over data")
+            .contains("a loop goes over data")
     );
     // Its states can be read all the same.
     assert_eq!(

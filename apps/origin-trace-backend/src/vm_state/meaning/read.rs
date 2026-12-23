@@ -39,8 +39,16 @@ impl Reader<'_> {
             }
             Source::Stack(from) => {
                 let stack = self.parts.stack?;
-                let length = self.machine.length(stack, step);
-                Some((stack, Part::Item(length.checked_sub(from)?)))
+                let length = self.machine.length(stack.list, step) as i64;
+                let at = match stack.top {
+                    None => length - from as i64,
+                    Some(top) if from == 1 => top.at(self.machine, step)?,
+                    Some(top) if top.way == 0 => return None,
+                    Some(top) => top.at(self.machine, step)? - top.way * (from as i64 - 1),
+                };
+                (0..length)
+                    .contains(&at)
+                    .then_some((stack.list, Part::Item(at as u64)))
             }
             Source::Single(place) => Some(whole(place)),
         }
@@ -255,5 +263,39 @@ impl Reader<'_> {
 
     pub(super) fn length(&self, list: u32, step: u32) -> i64 {
         self.machine.length(list, step) as i64
+    }
+
+    /// How many more items the stack has after a step, when that can be told.
+    pub(super) fn grew(&self, step: u32) -> Option<i64> {
+        let stack = self.parts.stack?;
+        match stack.top {
+            None => Some(self.length(stack.list, step + 1) - self.length(stack.list, step)),
+            Some(top) if top.way == 0 => None,
+            Some(top) => {
+                let at = |step| top.at(self.machine, step);
+                Some((at(step + 1)? - at(step)?) * top.way)
+            }
+        }
+    }
+
+    /// Whether an item of the stack's list is behind its top at a step.
+    fn is_off(&self, at: u64, step: u32) -> bool {
+        let Some(stack) = self.parts.stack else {
+            return false;
+        };
+        match stack.top {
+            None => at as i64 >= self.length(stack.list, step),
+            Some(top) => top
+                .at(self.machine, step)
+                .is_some_and(|top_at| (at as i64 - top_at) * top.way > 0),
+        }
+    }
+
+    /// Whether a step wrote to an item that is on the stack behind it.
+    pub(super) fn put_on(&self, step: u32) -> bool {
+        self.parts.stack.is_some_and(|stack| {
+            let mut changed = self.changed(stack.list, step);
+            changed.any(|at| !self.is_off(at, step + 1))
+        })
     }
 }

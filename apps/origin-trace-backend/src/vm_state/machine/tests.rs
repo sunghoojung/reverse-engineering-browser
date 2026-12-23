@@ -365,3 +365,33 @@ fn bytes_that_mean_nothing_are_damage_and_never_a_panic() {
         let _ = read(bytes.as_slice(), 0);
     }
 }
+
+#[test]
+fn an_item_that_is_in_no_list_is_damage() {
+    let mut file = File::new();
+    file.site(0, false).place(None, 0, 1, 3).step(0, None);
+    let read = read(file.end(1).0.as_slice(), 0);
+    let Err(Unread::Damaged { what, .. }) = read else {
+        panic!("it is read");
+    };
+    assert_eq!(what, "an item is in no list");
+}
+
+#[test]
+fn a_memory_takes_the_room_of_what_is_in_it() {
+    const LARGE: u64 = 1 << 33;
+    let mut file = File::new();
+    file.site(0, true).place(None, 0, MEMORY, 0);
+    for step in 0..2000 {
+        // It grows each time, and is written at its very end.
+        file.step(0, Some(1));
+        file.memory(0, LARGE + 4 * step, LARGE + 4 * step - 4, &[1, 2, 3, 4]);
+    }
+    let since = std::time::Instant::now();
+    let machine = read_all(file.end(2000));
+    let word = |at: u64, step| machine.at((0, Part::Item(at / 4)), step);
+    assert_eq!(word(LARGE + 4 * 9, 10).as_whole(), Some(0x0403_0201));
+    assert!(word(LARGE + 4 * 9, 9).is_absent());
+    assert_eq!(word(1 << 20, 1999).as_whole(), Some(0));
+    assert!(since.elapsed().as_secs() < 5, "{:?}", since.elapsed());
+}

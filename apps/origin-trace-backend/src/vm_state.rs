@@ -20,6 +20,9 @@ pub mod meaning;
 pub mod model;
 pub mod picture;
 pub mod rows;
+#[cfg(test)]
+#[path = "../tests/support/vm_shapes.rs"]
+pub(crate) mod shapes;
 pub mod silent;
 mod spread;
 #[cfg(test)]

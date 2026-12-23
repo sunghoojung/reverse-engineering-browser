@@ -96,10 +96,7 @@ impl Reader<'_> {
 
     /// Whether every run took one more off the stack than it put there.
     fn takes_two(&self, runs: &[u32]) -> bool {
-        self.parts.stack.is_some_and(|stack| {
-            let less = |step: &u32| self.length(stack, *step + 1) + 1 == self.length(stack, *step);
-            runs.iter().all(less)
-        })
+        runs.iter().all(|step| self.grew(*step) == Some(-1))
     }
 }
 

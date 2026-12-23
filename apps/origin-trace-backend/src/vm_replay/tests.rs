@@ -6,8 +6,10 @@ use super::{
     job::{Jobs, Only, Start},
     launch::Tools,
     list,
+    machines::Caller,
 };
 use crate::{
+    error::Result,
     recording_stream::{
         self,
         service::Service,
@@ -19,14 +21,17 @@ use crate::{
     vm_state::{
         guests::{self, File},
         known::{Recorder, json_reader, json_text},
+        shapes::many_lists,
+        view::Open,
     },
 };
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
+use tokio::runtime::Runtime;
 
 const LAUNCHER: &str = r#"
 import json, os, shutil, signal, subprocess, sys, time
@@ -164,6 +169,18 @@ impl Bench {
     }
 }
 
+/// Searches run in it as they do in the backend.
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new().unwrap());
+
+fn ask(machines: &Machines, bench: &Bench, asked: &Asked) -> Result<Caller> {
+    let _inside = RUNTIME.enter();
+    machines.ask(bench.session(), asked)
+}
+
+fn found(machines: &Machines, bench: &Bench, asked: &Asked) -> Result<Arc<Open>> {
+    RUNTIME.block_on(ask(machines, bench, asked)?.found())
+}
+
 fn anything() -> Start {
     Start {
         stream: None,
@@ -219,38 +236,77 @@ fn a_short_look_that_holds_every_step_is_kept() {
         site: 0,
         ..Asked::default()
     };
-    let open = machines.open(bench.session(), &first).unwrap();
+    let open = found(&machines, &bench, &first).unwrap();
     assert!(
-        Arc::ptr_eq(&open, &machines.open(bench.session(), &first).unwrap()),
+        Arc::ptr_eq(&open, &found(&machines, &bench, &first).unwrap()),
         "it is read once"
     );
-    let missed = machines
-        .open(
-            bench.session(),
-            &Asked {
-                replay: 1,
-                site: 1,
-                ..Asked::default()
-            },
-        )
-        .err()
-        .unwrap();
+    let missed = found(
+        &machines,
+        &bench,
+        &Asked {
+            replay: 1,
+            site: 1,
+            ..Asked::default()
+        },
+    )
+    .err()
+    .unwrap();
     assert!(
         missed.message.contains("this site was not reached"),
         "{}",
         missed.message
     );
     assert!(
-        machines
-            .open(
-                bench.session(),
-                &Asked {
-                    replay: 2,
-                    ..Asked::default()
-                }
-            )
-            .is_err()
+        found(
+            &machines,
+            &bench,
+            &Asked {
+                replay: 2,
+                ..Asked::default()
+            }
+        )
+        .is_err()
     );
+}
+
+#[test]
+fn a_search_is_shared_and_ends_with_the_last_that_waits_for_it() {
+    let bench = Bench::new(1, &guests::stack_machine(40).0);
+    guests::write_replay(bench.session(), &guests::stack_machine(40).0);
+    let slow = many_lists((400, 1000), 10, 5000);
+    guests::write_replay_as(bench.session(), 2, &slow);
+    let machines = Machines::default();
+    let of = |replay| Asked {
+        replay,
+        ..Asked::default()
+    };
+    // Both look for one machine: its search is one, and goes on when one of them left.
+    let (one, other) = (of(1), of(1));
+    let (first, second) = (
+        ask(&machines, &bench, &one).unwrap(),
+        ask(&machines, &bench, &other).unwrap(),
+    );
+    assert!(first.is_with(&second));
+    drop(first);
+    let machine = RUNTIME.block_on(second.found()).unwrap();
+    assert_eq!(machine.overview(1)["verdict"], "vm");
+
+    // This one takes a while. It ends when nobody waits for it, and is not kept.
+    let left = ask(&machines, &bench, &of(2)).unwrap();
+    let search = left.search();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(search.found().is_none(), "it is not done so soon");
+    let since = Instant::now();
+    drop(left);
+    while search.found().is_none() {
+        assert!(since.elapsed() < Duration::from_secs(20), "it goes on");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(search.found().unwrap().is_err());
+    // Another that asks for it does not wait for the one that ended.
+    let again = ask(&machines, &bench, &of(2)).unwrap();
+    assert!(!Arc::ptr_eq(&search, &again.search()));
 }
 
 #[test]
@@ -622,16 +678,13 @@ fn a_new_search_takes_the_place_of_the_one_before() {
         replay,
         ..Asked::default()
     };
-    machines.open(bench.session(), &asked(2)).unwrap();
+    found(&machines, &bench, &asked(2)).unwrap();
 
     let second = bench.run(anything());
     assert_eq!(second["replay"], 5, "{second:#}");
     assert_eq!(bench.numbers(), [json!(3), json!(5)]);
     let gone = |number: u64| {
-        let refused = machines
-            .open(bench.session(), &asked(number))
-            .err()
-            .unwrap();
+        let refused = found(&machines, &bench, &asked(number)).err().unwrap();
         assert_eq!(refused.status, 404);
         refused.message
     };

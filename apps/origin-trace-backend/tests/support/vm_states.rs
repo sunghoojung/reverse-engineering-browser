@@ -333,7 +333,12 @@ pub fn reader_loop(times: usize) -> File {
 /// The folder a replay leaves in a session: it followed two dispatchers and came to
 /// the first of them.
 pub fn write_replay(session: &Path, states: &File) {
-    let folder = session.join("recording-replays/1");
+    write_replay_as(session, 1, states);
+}
+
+/// The same with its number.
+pub fn write_replay_as(session: &Path, number: u64, states: &File) {
+    let folder = session.join(format!("recording-replays/{number}"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("states.bin"), &states.0).unwrap();
     let file = |name: &str, value: Value| {

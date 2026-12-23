@@ -5,15 +5,20 @@ use super::{
         value::{Tag, Value},
     },
     codes::{self, Change, Codes},
-    window::{List, Map, Window, behind, standing},
+    window::{List, Map, Window, behind, depth, standing},
 };
+use std::{ops::Range, sync::Arc};
 
 /// Parts of one instruction that is a list or an object of its own.
 pub const PARTS: usize = 8;
 /// Items looked at to say what a list holds.
 const LOOKED: u64 = 1 << 16;
-/// Letters of all the texts of one place that are kept.
+/// Those looked at first, which is enough to leave out most lists that hold no program.
+const FIRST: u64 = 64;
+/// Letters of the texts of one place that are kept.
 const LETTERS: usize = 32 << 20;
+/// Lists of a window that are looked into: those that stand nearest to the dispatcher.
+const TRIED: usize = 1024;
 
 /// Some bits of a number. One number can hold the operation and its operands side
 /// by side.
@@ -37,7 +42,7 @@ impl Cut {
         if self.is_whole() {
             number
         } else {
-            (number >> self.shift) % (1 << self.width)
+            (number >> self.shift) & ((1 << self.width) - 1)
         }
     }
 
@@ -80,11 +85,23 @@ pub struct Code {
     pub kind: Kind,
     /// The largest number in it.
     pub max: i64,
-    bodies: Vec<Body>,
+    bodies: Arc<Vec<Body>>,
     /// The first step from which on it is which of them, or none. Empty for a place
     /// that is always the first.
     turns: Vec<(u32, u32)>,
-    texts: Map<u64, Vec<u16>>,
+    texts: Arc<Texts>,
+    flat: Option<Flat>,
+}
+
+/// The letters of texts, by their numbers. Many places can have the same.
+type Texts = Map<u64, Arc<[u16]>>;
+
+/// The numbers of a program over steps on which nothing in it changed: a reading looks
+/// at each of them many times.
+#[derive(Clone)]
+struct Flat {
+    steps: Range<u32>,
+    items: Arc<[Value]>,
 }
 
 /// A list of a window that can be the program, and what was put there.
@@ -115,41 +132,53 @@ impl Code {
         list: &List,
         (longest, length): (u32, u64),
         max: i64,
+        (steps, texts): (Range<u32>, &mut Texts),
     ) -> Option<Self> {
         let mut code = Self {
             place: list.place,
             kind: Kind::Text,
             max,
-            bodies: Vec::new(),
+            bodies: Arc::default(),
             turns: Vec::new(),
-            texts: Map::default(),
+            texts: Arc::default(),
+            flat: None,
         };
         if length < 8 {
             return None;
         }
         if list.text {
-            code.read_texts(machine);
+            code.read_texts(machine, steps, texts);
             return Some(code);
         }
         code.read_turns(machine);
-        let looked = length.min(LOOKED);
-        // Of a very long list, items from all over it.
-        let apart = length / looked;
         let body = code.body(longest)?.place;
-        let (mut whole, mut held) = (0u64, 0u64);
-        for nth in 0..looked {
-            let value = machine.at((body, Part::Item(nth * apart)), longest);
-            if let Some(number) = value.as_whole() {
-                whole += 1;
-                code.max = code.max.max(number);
+        let mut max = max;
+        // Of a very long list, items from all over it.
+        let mut look = |most: u64| {
+            let looked = length.min(most);
+            let (mut whole, mut held) = (0u64, 0u64);
+            for nth in 0..looked {
+                let value = machine.at((body, Part::Item(nth * (length / looked))), longest);
+                if let Some(number) = value.as_whole() {
+                    whole += 1;
+                    max = max.max(codes::size(number));
+                }
+                held += u64::from(value.holds());
             }
-            held += u64::from(value.holds());
+            (looked, whole, held)
+        };
+        let (first, whole, held) = look(FIRST);
+        if whole.max(held) * 2 < first {
+            return None;
         }
+        let (looked, whole, held) = look(LOOKED);
+        let apart = length / looked;
+        code.max = max;
         if whole * 10 >= looked * 9 {
             code.kind = Kind::Numbers;
         } else if held * 10 >= looked * 9 {
             code.kind = Kind::Lists;
-            for body in &mut code.bodies {
+            for body in Arc::make_mut(&mut code.bodies) {
                 for child in machine.children(body.place) {
                     let place = machine.place(*child);
                     if place.kind == Key::Item {
@@ -170,48 +199,88 @@ impl Code {
         Some(code)
     }
 
-    /// The letters of every text that ever stood at the place.
-    fn read_texts(&mut self, machine: &Machine) {
+    /// The letters of the texts that stand at the place on these steps.
+    fn read_texts(&mut self, machine: &Machine, steps: Range<u32>, known: &mut Texts) {
         let own = standing(machine, self.place);
+        let first = machine.at(own, steps.start);
+        let later = machine.writes(own, steps.start, steps.end - 1);
         let mut letters = 0;
-        for write in machine.writes(own, 0, machine.steps() - 1) {
-            let number = write.value.bits();
-            if write.value.tag() == Tag::Text
-                && letters < LETTERS
-                && !self.texts.contains_key(&number)
-            {
-                let units = machine.texts.units(number);
-                letters += units.len();
-                self.texts.insert(number, units);
+        let mut texts = Texts::default();
+        for value in std::iter::once(first).chain(later.map(|write| write.value)) {
+            if value.tag() != Tag::Text || texts.contains_key(&value.bits()) {
+                continue;
             }
+            letters += machine.texts.len(value.bits()) as usize;
+            if letters > LETTERS {
+                break;
+            }
+            let units = known
+                .entry(value.bits())
+                .or_insert_with(|| machine.texts.units(value.bits()).into());
+            texts.insert(value.bits(), Arc::clone(units));
         }
+        self.texts = Arc::new(texts);
+    }
+
+    /// Gets it ready for every step of the run, not only for those of a window.
+    pub fn widen(&mut self, machine: &Machine) {
+        if self.kind == Kind::Text {
+            self.read_texts(machine, 0..machine.steps(), &mut Texts::default());
+        }
+    }
+
+    /// Reads the whole program at once, when nothing in it changes on these steps.
+    fn read_flat(&mut self, machine: &Machine, steps: Range<u32>, length: u64) {
+        let step = steps.start;
+        let items = match self.kind {
+            Kind::Numbers if length <= LOOKED && self.turns.is_empty() => {
+                let read = |at| self.read(machine, step, at as i64).unwrap_or(Value::ABSENT);
+                (0..length).map(read).collect()
+            }
+            Kind::Text => {
+                let text = machine.at(standing(machine, self.place), step);
+                let units = self
+                    .texts
+                    .get(&text.bits())
+                    .filter(|_| text.tag() == Tag::Text);
+                let Some(units) = units else { return };
+                units
+                    .iter()
+                    .map(|unit| Value::whole((*unit).into()))
+                    .collect()
+            }
+            _ => return,
+        };
+        self.flat = Some(Flat { steps, items });
     }
 
     /// The lists the place is over the run. One that stands nearer somewhere else is
     /// "the same as" there.
     fn read_turns(&mut self, machine: &Machine) {
         let mut turns: Vec<(u32, u32)> = Vec::new();
+        let mut bodies: Vec<Body> = Vec::new();
+        let mut known: Map<u32, u32> = Map::default();
         for write in machine.writes(standing(machine, self.place), 0, machine.steps() - 1) {
             let (place, value) = behind(machine, self.place, write.step);
             if !matches!(value.tag(), Tag::List | Tag::Object) {
                 turns.push((write.step, NONE));
                 continue;
             }
-            let known = self.bodies.iter().position(|body| body.place == place);
-            let nth = known.unwrap_or(self.bodies.len());
-            if known.is_none() {
-                self.bodies.push(Body {
+            let nth = *known.entry(place).or_insert(bodies.len() as u32);
+            if nth as usize == bodies.len() {
+                bodies.push(Body {
                     place,
                     below: Map::default(),
                 });
             }
-            turns.push((write.step, nth as u32));
+            turns.push((write.step, nth));
         }
         turns.dedup_by_key(|turn| turn.1);
         // Mostly it is one list at the place itself.
-        if self.bodies.iter().any(|body| body.place != self.place) {
+        if bodies.iter().any(|body| body.place != self.place) {
             self.turns = turns;
         }
+        self.bodies = Arc::new(bodies);
     }
 
     fn body(&self, step: u32) -> Option<&Body> {
@@ -243,7 +312,7 @@ impl Code {
     pub fn codes(&self, machine: &Machine, at: impl Fn(u32) -> Option<i64>) -> Codes {
         let run = (0, machine.steps());
         let length = |value: Value, step: u32| match self.kind {
-            Kind::Text => self.texts.get(&value.bits()).map_or(0, Vec::len) as u64,
+            Kind::Text => self.texts.get(&value.bits()).map_or(0, |text| text.len()) as u64,
             _ => length_of(machine, self.place, step),
         };
         let own = standing(machine, self.place);
@@ -260,6 +329,12 @@ impl Code {
     /// the first part of the instruction.
     pub fn read(&self, machine: &Machine, step: u32, at: i64) -> Option<Value> {
         let item = u64::try_from(at).ok()?;
+        if let Some(flat) = &self.flat
+            && flat.steps.contains(&step)
+        {
+            let value = *flat.items.get(item as usize)?;
+            return (!value.is_absent()).then_some(value);
+        }
         match self.kind {
             Kind::Numbers => {
                 let value = machine.at((self.body(step)?.place, Part::Item(item)), step);
@@ -379,18 +454,21 @@ impl Code {
     }
 }
 
-/// The lists of a window that can be programs.
-pub fn programs(window: &Window) -> Vec<Candidate> {
+/// The lists of a window that can be programs of so many items at least, and how many of
+/// them were not looked into.
+pub fn programs(window: &Window, shortest: u64, chosen: Option<u32>) -> (Vec<Candidate>, usize) {
     let few = window.moves() * 2 / 5;
     let machine = window.machine;
     let steps = (window.from, window.from + window.steps as u32);
     let lists = window.lists.iter().enumerate();
-    let quiet: Vec<(usize, &List)> = lists.filter(|(_, list)| list.touched() <= few).collect();
+    let quiet: Vec<(usize, &List)> = lists
+        .filter(|(_, list)| list.touched() <= few && chosen.is_none_or(|one| one == list.place))
+        .collect();
     let own: Vec<u32> = quiet.iter().map(|(_, list)| list.place).collect();
     let all = codes::changes(machine, &own, steps);
-    let mut out = Vec::new();
-    for ((nth, list), found) in quiet.into_iter().zip(all) {
-        let (mut changes, mut length) = (found.all, list.length);
+    let mut found = Vec::new();
+    for ((nth, list), put) in quiet.into_iter().zip(all) {
+        let (mut changes, mut length) = (put.all, list.length);
         if list.text || list.turns {
             let long = |value: Value, step: u32| match value.tag() {
                 Tag::Text if list.text => machine.texts.len(value.bits()),
@@ -401,14 +479,28 @@ pub fn programs(window: &Window) -> Vec<Candidate> {
             changes = turned(machine, own, steps, long);
             length = long(machine.at(own, window.from), window.from);
         }
-        if changes.len() > few {
-            continue;
-        }
         let longest = changes
             .iter()
             .map(|one| (one.step, one.length))
             .fold((window.from, length), |a, b| if b.1 > a.1 { b } else { a });
-        if let Some(code) = Code::new(machine, list, longest, found.max) {
+        if changes.len() <= few && longest.1 >= shortest {
+            found.push((nth, changes, length, longest, put.max));
+        }
+    }
+    let left_out = found.len().saturating_sub(TRIED);
+    if left_out > 0 {
+        found.sort_by_key(|one| depth(machine, window.lists[one.0].place));
+        found.truncate(TRIED);
+        found.sort_by_key(|one| one.0);
+    }
+    let mut texts = Texts::default();
+    let mut out = Vec::new();
+    for (nth, changes, length, longest, max) in found {
+        let (list, texts) = (&window.lists[nth], (steps.0..steps.1, &mut texts));
+        if let Some(mut code) = Code::new(machine, list, longest, max, texts) {
+            if changes.is_empty() {
+                code.read_flat(machine, steps.0..steps.1, length);
+            }
             out.push(Candidate {
                 list: nth,
                 code,
@@ -417,7 +509,7 @@ pub fn programs(window: &Window) -> Vec<Candidate> {
             });
         }
     }
-    out
+    (out, left_out)
 }
 
 /// What was put at a cell between two steps, when that says which text or which list

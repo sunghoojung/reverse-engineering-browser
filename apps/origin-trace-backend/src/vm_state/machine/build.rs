@@ -31,7 +31,45 @@ const END: u8 = 9;
 struct Now {
     length: u64,
     /// The bytes of a memory.
-    image: Vec<u8>,
+    image: Image,
+}
+
+/// The bytes of a memory that were written. A page says how large its memory is, so
+/// that alone takes no room.
+#[derive(Default)]
+struct Image(Map<u64, Box<[u8; IMAGE as usize]>>);
+
+/// Bytes of a part of it.
+const IMAGE: u64 = 1 << 16;
+
+impl Image {
+    fn write(&mut self, mut at: u64, mut bytes: &[u8]) {
+        while !bytes.is_empty() {
+            let inside = (at % IMAGE) as usize;
+            let count = bytes.len().min(IMAGE as usize - inside);
+            let part = self.0.entry(at / IMAGE);
+            let part = part.or_insert_with(|| Box::new([0; IMAGE as usize]));
+            part[inside..inside + count].copy_from_slice(&bytes[..count]);
+            (at, bytes) = (at + count as u64, &bytes[count..]);
+        }
+    }
+
+    /// Four bytes from a multiple of four on.
+    fn word(&self, at: u64) -> [u8; 4] {
+        let inside = (at % IMAGE) as usize;
+        let part = self.0.get(&(at / IMAGE));
+        part.map_or([0; 4], |part| {
+            part[inside..inside + 4].try_into().expect("four bytes")
+        })
+    }
+
+    /// Forgets what is behind the end: when the memory grows again it is zero.
+    fn cut(&mut self, size: u64) {
+        self.0.retain(|part, _| part * IMAGE < size);
+        if let Some(last) = self.0.get_mut(&(size / IMAGE)) {
+            last[(size % IMAGE) as usize..].fill(0);
+        }
+    }
 }
 
 struct Build<R> {
@@ -221,6 +259,9 @@ impl<R: Read> Build<R> {
             }
         };
         let kind = Key::read(self.source.byte()?);
+        if kind == Key::Item && parent == NONE {
+            return self.source.damaged("an item is in no list");
+        }
         let key = self.source.unsigned()?;
         if kind.is_text() && key >= self.texts.len() as u64 {
             return self.source.damaged("it names a text that did not come yet");
@@ -539,24 +580,18 @@ impl<R: Read> Build<R> {
         if size > 1 << 34 {
             return self.source.damaged("a memory is larger than any can be");
         }
-        let mut image = Vec::new();
+        let mut image = Image::default();
         if mine {
             let before = self.resize(place, size)?;
             image = std::mem::take(&mut self.now.entry(place).or_default().image);
             if size < before {
                 // It can grow again, and what comes back is zero.
-                image.truncate(size as usize);
+                image.cut(size);
                 let from = size.div_ceil(4);
                 if from * 4 < before {
                     let count = before.div_ceil(4) - from;
                     self.bulk(place, from, count, Data::Same(Value::word(0)))?;
                 }
-            }
-            // Not `resize`: the system gives zeroed pages only when they are used.
-            if size as usize > image.len() {
-                let mut larger = vec![0; size as usize];
-                larger[..image.len()].copy_from_slice(&image);
-                image = larger;
             }
         }
         let mut at = 0u64;
@@ -568,11 +603,11 @@ impl<R: Read> Build<R> {
                     .source
                     .damaged("a run of bytes is not inside its memory");
             }
-            let mut to = at as usize;
+            let mut to = at;
             self.source.bytes(count, |part| {
                 if mine {
-                    image[to..to + part.len()].copy_from_slice(part);
-                    to += part.len();
+                    image.write(to, part);
+                    to += part.len() as u64;
                 }
                 Ok(())
             })?;
@@ -588,22 +623,17 @@ impl<R: Read> Build<R> {
     }
 
     /// Notes the words from one up to another as the memory now has them.
-    fn words(&mut self, place: u32, image: &[u8], from: u64, to: u64) -> Result<()> {
-        let word = |at: u64| {
-            let mut bytes = [0; 4];
-            let own = &image[at as usize * 4..image.len().min(at as usize * 4 + 4)];
-            bytes[..own.len()].copy_from_slice(own);
-            u32::from_le_bytes(bytes)
-        };
+    fn words(&mut self, place: u32, image: &Image, from: u64, to: u64) -> Result<()> {
         if to - from >= BULK_WORDS {
             let start = self.packed.len() as u64;
-            let end = image.len().min(to as usize * 4);
-            self.packed.extend(&image[from as usize * 4..end])?;
-            self.packed.extend(&[0; 3][..to as usize * 4 - end])?;
+            for at in from..to {
+                self.packed.extend(&image.word(at * 4))?;
+            }
             return self.bulk(place, from, to - from, Data::Bytes(start));
         }
         for at in from..to {
-            self.set(place, Part::Item(at), Value::word(word(at)))?;
+            let word = u32::from_le_bytes(image.word(at * 4));
+            self.set(place, Part::Item(at), Value::word(word))?;
         }
         Ok(())
     }

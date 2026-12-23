@@ -31,7 +31,6 @@ use exchange::{ExchangeRequest, bounded_http_error, exchange, ignored_filters};
 use session::run_session;
 // The MCP server names these through `super::`.
 use catalog::{Operation, reference_target, resolve, schema_validator};
-use endpoint::probe_mcp_health;
 use exchange::{CompletedExchange, MEMORY_RESPONSE_BYTES};
 
 async fn run() -> Result<i32, Box<dyn std::error::Error>> {
@@ -116,7 +115,8 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 }
                 Err(error) => return Err(error),
             };
-            mcp::serve(&spec, &ops, base, admission, timeout, guard).await
+            let catalog = std::sync::Arc::new(mcp::Catalog { spec, ops });
+            mcp::serve(catalog, base, admission, timeout, guard).await
         }
         Action::Session { command } => run_session(command).await,
         Action::Describe {
@@ -163,9 +163,10 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
             // An existing output path is refused before any request, so no
             // call runs only to have its answer thrown away. The write itself
             // still refuses a file created in the meantime.
-            if let Some(path) = output.as_deref().filter(|path| *path != "-")
+            if let Some(path) = output.as_deref().filter(|path| *path != Path::new("-"))
                 && std::fs::symlink_metadata(path).is_ok()
             {
+                let path = path.display();
                 return Err(format!("--output {path} already exists. No request was sent").into());
             }
             let mut values = BTreeMap::new();
@@ -187,7 +188,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 let limit = definition["x-max-body-bytes"]
                     .as_u64()
                     .unwrap_or(2 * 1024 * 1024);
-                if path == "-" {
+                if path == Path::new("-") {
                     std::io::stdin().take(limit + 1).read_to_end(&mut raw)?;
                 } else {
                     std::fs::File::open(path)?
@@ -208,8 +209,8 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
             // or for stdout into an unnamed private file, and is published
             // only once it is complete and, unless binary, valid JSON.
             let mut destination = match output.as_deref() {
-                Some(path) if path != "-" => {
-                    Some(origin_trace_backend::NoclobberFile::new(Path::new(path))?)
+                Some(path) if path != Path::new("-") => {
+                    Some(origin_trace_backend::NoclobberFile::new(path)?)
                 }
                 _ => None,
             };

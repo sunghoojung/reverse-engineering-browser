@@ -69,13 +69,24 @@ const CUTS: [Cut; 7] = [
 
 /// What a cut answer says about the call it belongs to.
 pub(super) struct CutCall<'a> {
-    /// The arguments the answer was read with. `None` when the operation must
-    /// not be called again only to read more of its answer.
+    /// The arguments the answer was read with. `None` when the rest of it is
+    /// out of reach.
     pub(super) arguments: Option<&'a Map<String, Value>>,
+    /// The answer is kept here, as its operation must not be called again only
+    /// to read more of it.
+    pub(super) kept: Option<KeptAs>,
     /// What narrows the read, from the operation's parameters.
     pub(super) narrow: String,
     /// The page of an answer whose one row is itself too large.
     pub(super) page: Option<Value>,
+}
+
+/// What a cut answer that is kept says of that.
+pub(super) struct KeptAs {
+    /// Starts the name of each part.
+    pub(super) name: String,
+    /// The older answers that made room for this one.
+    pub(super) dropped: Vec<String>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -239,14 +250,29 @@ pub(super) fn compact_len(value: &Value) -> usize {
 pub(super) fn structural_summary(limit: usize, value: &Value, call: &CutCall<'_>) -> Value {
     let bytes = serde_json::to_vec(value).unwrap_or_default();
     let digest = sha256_hex(&bytes);
-    let next_step = match call.arguments {
-        Some(_) => format!(
+    let start = call
+        .kept
+        .as_ref()
+        .map(|kept| format!("{}:", kept.name))
+        .unwrap_or_default();
+    let next_step = match (call.arguments, &call.kept) {
+        (Some(_), Some(kept)) => format!(
+            "The answer is {} bytes and one result holds {limit}. This is its start: each cut list, object or text names its part. The call has effects, so it is not sent again: the whole answer is kept here as {}. To read on, call the tool again with these arguments and that part, which sends nothing; every part names the next one.{}",
+            bytes.len(),
+            kept.name,
+            if kept.dropped.is_empty() {
+                String::new()
+            } else {
+                format!(" It took the place of {}.", kept.dropped.join(", "))
+            }
+        ),
+        (Some(_), None) => format!(
             "The answer is {} bytes and one result holds {limit}. This is its start: each cut list, object or text names its part. To read on, call the tool again with these arguments and that part; every part names the next one.{}",
             bytes.len(),
             call.narrow
         ),
-        None => format!(
-            "The answer is {} bytes and one result holds {limit}. This is its start. The call has effects, so it is not repeated to read the rest.{}",
+        (None, _) => format!(
+            "The answer is {} bytes and one result holds {limit}. This is its start, and it has no parts.{}",
             bytes.len(),
             call.narrow
         ),
@@ -276,7 +302,7 @@ pub(super) fn structural_summary(limit: usize, value: &Value, call: &CutCall<'_>
     };
     fitted(
         value,
-        "",
+        &start,
         call.arguments.is_some(),
         limit / 4,
         limit,
@@ -285,7 +311,7 @@ pub(super) fn structural_summary(limit: usize, value: &Value, call: &CutCall<'_>
     .unwrap_or_else(|| {
         let mut envelope = envelope(Value::Null);
         if call.arguments.is_some() {
-            envelope["part"] = json!("@0");
+            envelope["part"] = json!(format!("{start}@0"));
         }
         envelope
     })
@@ -294,8 +320,14 @@ pub(super) fn structural_summary(limit: usize, value: &Value, call: &CutCall<'_>
 /// One part of an answer: `POINTER@OFFSET`, the rows of a list, the entries of
 /// an object or the bytes of a text from that offset, as many as one result
 /// holds. It says the part's total and names the next part, or null at its
-/// end. A row too large for one result is cut like a whole answer.
-pub(super) fn read_part(value: &Value, limit: usize, part: &str) -> Result<Value, String> {
+/// end. A row too large for one result is cut like a whole answer. `start` is
+/// what the name of each part starts with.
+pub(super) fn read_part(
+    value: &Value,
+    limit: usize,
+    start: &str,
+    part: &str,
+) -> Result<Value, String> {
     let digest = sha256_hex(&serde_json::to_vec(value).unwrap_or_default());
     let (pointer, offset) = part.rsplit_once('@').unwrap_or((part, "0"));
     let offset: usize = offset
@@ -304,15 +336,15 @@ pub(super) fn read_part(value: &Value, limit: usize, part: &str) -> Result<Value
     let target = value.pointer(pointer).ok_or(
         "This answer has no such part. Use a part that an answer to the same arguments named, or none to read its start",
     )?;
-    let named = |at: usize, total: usize| (at < total).then(|| format!("{pointer}@{at}"));
+    let named = |at: usize, total: usize| (at < total).then(|| format!("{start}{pointer}@{at}"));
     let mut result = json!({
         "mcp_projection": "part",
-        "part": format!("{pointer}@{offset}"),
+        "part": format!("{start}{pointer}@{offset}"),
         "sha256": digest,
         "offset": offset,
     });
     // Room for the fields around the rows, whose names carry the pointer.
-    let room = limit.saturating_sub(1024 + 2 * pointer.len());
+    let room = limit.saturating_sub(1024 + 2 * (start.len() + pointer.len()));
     let total = match target {
         Value::Array(items) => items.len(),
         Value::Object(fields) => fields.len(),
@@ -332,7 +364,7 @@ pub(super) fn read_part(value: &Value, limit: usize, part: &str) -> Result<Value
     let taken = match target {
         Value::Array(items) => {
             let rows = fill(room, items[offset..].iter().enumerate(), |(index, item)| {
-                (item, format!("{pointer}/{}", offset + index))
+                (item, format!("{start}{pointer}/{}", offset + index))
             });
             let taken = rows.len();
             result["rows"] = Value::Array(rows);
@@ -341,7 +373,7 @@ pub(super) fn read_part(value: &Value, limit: usize, part: &str) -> Result<Value
         Value::Object(fields) => {
             let names = fields.keys().skip(offset);
             let values = fill(room, fields.iter().skip(offset), |(name, item)| {
-                (item, format!("{pointer}/{}", escaped(name)))
+                (item, format!("{start}{pointer}/{}", escaped(name)))
             });
             let taken = values.len();
             result["entries"] = Value::Object(names.cloned().zip(values).collect());

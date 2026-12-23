@@ -7,9 +7,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::bodies::{self, Gap};
-use super::{har_headers, sequence, side, withheld};
+use super::{har_headers, rows, sequence, side, withheld};
 use crate::error::{Error, Result};
-use crate::event_query::{self, EventFilter, RecordRange};
+use crate::event_query::{Places, RequestBytes};
 use crate::request_headers::{self, Credentials, Drops};
 use crate::request_index;
 
@@ -99,20 +99,31 @@ pub(super) fn network<'a>(
     (answer, gaps)
 }
 
-/// The answer's own records, which the root request's do not include.
-pub(super) fn records(store: &Path, range: RecordRange, row: &Value) -> Result<Vec<Value>> {
-    let Some((session, request)) = member(row) else {
-        return Ok(Vec::new());
+/// The answer's request and the bytes its records are in, which are the row's.
+pub(super) fn bytes_of(row: &Value) -> Result<Option<RequestBytes>> {
+    let Some((root, (session, request))) = rows::bytes_of(row)?.zip(member(row)) else {
+        return Ok(None);
     };
     let id = |text: &str| {
         text.parse::<u64>()
             .map_err(|_| Error::new(500, "A request row has a malformed member"))
     };
-    let filter = EventFilter::exact(
-        &["response_started", "response_headers"],
-        vec![("session_id", id(session)?), ("request_id", id(request)?)],
-    );
-    Ok(event_query::read_request_range(store, range, &filter)?.records)
+    Ok(Some(RequestBytes {
+        session: id(session)?,
+        request: id(request)?,
+        ..root
+    }))
+}
+
+/// The answer's own records, which the root request's do not include.
+pub(super) fn records(store: &Path, places: &Places, row: &Value) -> Result<Vec<Value>> {
+    let Some(answer) = bytes_of(row)? else {
+        return Ok(Vec::new());
+    };
+    let mut records = places.records(store, answer)?;
+    records
+        .retain(|event| event["type"] == "response_started" || event["type"] == "response_headers");
+    Ok(records)
 }
 
 /// The answer's response header blocks among `records`, in record order.

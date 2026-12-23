@@ -130,6 +130,13 @@ struct Member {
     request: String,
     records: u64,
 }
+impl Member {
+    /// Whether its records are the answer a service worker gave.
+    fn answers_as_worker(&self) -> bool {
+        let number = self.request.parse::<u64>();
+        number.is_ok_and(|number| number > FIRST_WORKER_ANSWER)
+    }
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Target {
     pub(crate) scheme: Option<String>,
@@ -589,10 +596,7 @@ impl RequestIndex {
         let [row] = found[..] else { return Ok(None) };
         let members = sql::load(self.db(), row)?.members;
         let answer = members.into_iter().find(|member| {
-            let number = member.request.parse::<u64>();
-            member.session == session
-                && member.request != request
-                && number.is_ok_and(|number| number > FIRST_WORKER_ANSWER)
+            member.session == session && member.request != request && member.answers_as_worker()
         });
         Ok(answer.map(|member| (member.process, member.request)))
     }

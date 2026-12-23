@@ -186,7 +186,7 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
     {
         return Some(Dialog {
             holds_window: true,
-            ..browser_dialog(sheet.name())
+            ..browser_dialog(sheet.name(), Vec::new())
         });
     }
     if subrole.as_deref() == Some("AXStandardWindow") {
@@ -209,7 +209,7 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
         (true, 1, 0) => DialogKind::Alert,
         (true, 2, 0) => DialogKind::Confirm,
         (true, 2, 1) => DialogKind::Prompt,
-        _ => return Some(browser_dialog(title)),
+        _ => return Some(browser_dialog(title, parts.texts)),
     };
     // OK is the last button in the dialog's order and Cancel the one before
     // it, whatever language they are in.
@@ -243,11 +243,12 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
 /// cancelling one, and two lines of text.
 fn app_alert<N: Node>(window: &N) -> Dialog<N> {
     let parts = parts(window);
-    let (message, message_cut) = native_input::clean_text(&parts.texts.join(" "), MESSAGE_CHARS);
     match (window.default_button(), window.cancel_button()) {
         (Some(accept), Some(dismiss))
             if parts.buttons.len() == 2 && parts.texts.len() == 2 && parts.fields.is_empty() =>
         {
+            let (message, message_cut) =
+                native_input::clean_text(&parts.texts.join(" "), MESSAGE_CHARS);
             Dialog {
                 kind: DialogKind::BeforeUnload,
                 title: String::new(),
@@ -262,20 +263,20 @@ fn app_alert<N: Node>(window: &N) -> Dialog<N> {
             }
         }
         _ => Dialog {
-            message,
-            message_cut,
             holds_browser: true,
-            ..browser_dialog(window.name())
+            ..browser_dialog(window.name(), parts.texts)
         },
     }
 }
 
-fn browser_dialog<N>(title: String) -> Dialog<N> {
+/// What it asks is in its texts: a macOS alert has no title but "alert".
+fn browser_dialog<N>(title: String, texts: Vec<String>) -> Dialog<N> {
+    let (message, message_cut) = native_input::clean_text(&texts.join(" "), MESSAGE_CHARS);
     Dialog {
         kind: DialogKind::Browser,
         title: native_input::clean_name(&title),
-        message: String::new(),
-        message_cut: false,
+        message,
+        message_cut,
         default_text: None,
         accept: None,
         dismiss: None,

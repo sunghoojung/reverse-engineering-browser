@@ -136,13 +136,7 @@ fn agent_session_options_are_named_never_inherited() {
     std::fs::write(&garbage, "{}").unwrap();
     let refused = call(&mut mcp, json!({"js_invocation_sites": garbage}));
     assert!(tool_text(&refused).contains("not a native-js-invocation-sites-v1 file"));
-    assert!(
-        !fixture.sessions.exists()
-            || std::fs::read_dir(&fixture.sessions)
-                .unwrap()
-                .next()
-                .is_none()
-    );
+    assert!(!fixture.sessions.exists(), "a refused start leaves nothing");
 
     let launch_logs = || {
         let mut logs = std::fs::read_dir(fixture.agent_sessions())

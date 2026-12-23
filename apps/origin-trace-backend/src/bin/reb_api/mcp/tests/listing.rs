@@ -31,6 +31,66 @@ fn schemas_of_no_operation_are_sound_and_a_broken_one_sends_nothing() {
     }
 }
 
+/// What a start answers, with the paths of the CLI and as a tool gives it.
+#[cfg(unix)]
+#[test]
+fn the_answer_of_a_start_fits_its_contract() {
+    use origin_trace_backend::session_launch::{StartOptions, Started};
+    let spec = specification().unwrap();
+    let contract = jsonschema::validator_for(&json!({
+        "$ref": "#/components/schemas/LiveSessionStarted",
+        "components": spec["components"],
+    }))
+    .unwrap();
+    let started = Started {
+        session_id: "7".to_owned(),
+        session_dir: "/sessions/7".into(),
+        endpoint: "http://127.0.0.1:9".to_owned(),
+        endpoint_file: "/sessions/7/research-ui.endpoint".into(),
+        instance_id: "a1".to_owned(),
+        log_file: "/sessions/7.log".into(),
+        canonical_endpoint: false,
+        url_opened: None,
+        url_error: None,
+        page_state: None,
+        capture_observed: None,
+        js_invocation_sites_armed: None,
+        js_dispatch_sites_left_out: Some(0),
+        stores: json!({
+            "names_and_comments": "/sessions/local-analyst-workspace-v1.json",
+            "api_collection": "/sessions/api-collection-v1.json",
+            "invocation_sites": "/sessions/agent-sessions/js-invocation-sites-v1.json",
+            "browser_profile": "/sessions/agent-sessions/research-profiles/default",
+            "not_used": ["/local-analyst-workspace-v1.json"],
+        }),
+    };
+    let every = json!({
+        "url": "http://127.0.0.1:1/", "duration_seconds": 60, "shields_lists": "default",
+        "wasm_samples_per_function": 2, "wasm_samples_per_indirect_site": 3,
+        "wasm_function_allow": [4], "wasm_function_deny": [5, 6],
+        "wasm_module_allowlist": ["ab".repeat(32)], "guest_adapter": "/adapter.json",
+        "js_dispatch_sites": "/dispatch.json", "js_invocation_sites": "/sites.json",
+        "brave_binary": "/Brave", "confirm_sensitive_capture": true,
+    });
+    for given in [json!({"url": "http://127.0.0.1:1/"}), every] {
+        let options = StartOptions::from_json(&given);
+        for paths in [false, true] {
+            let answer = started.document(&options, paths);
+            let faults = contract
+                .iter_errors(&answer)
+                .map(|fault| format!("{}: {fault}", fault.instance_path))
+                .collect::<Vec<_>>();
+            assert!(faults.is_empty(), "{faults:?}");
+        }
+        // What was given is there, and all of it starts such a session again.
+        let answered = started.document(&options, false)["options"].take();
+        for (option, value) in given.as_object().unwrap() {
+            assert_eq!(&answered[option], value, "{option}");
+        }
+        assert_eq!(StartOptions::from_json(&answered).effective(), answered);
+    }
+}
+
 /// A refused tool names the flag and the levels that list it.
 #[test]
 fn a_refusal_names_the_level() {

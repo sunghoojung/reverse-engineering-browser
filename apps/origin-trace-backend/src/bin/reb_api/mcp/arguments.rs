@@ -12,29 +12,76 @@ const FAULTS: usize = 8;
 /// Taken, but not listed: no answer gives a model an ETag to send back.
 pub(super) const UNLISTED: &str = "If-None-Match";
 
-/// `arguments` with each parameter in the type its schema lists: `"10"` for an
-/// integer, `41` for an ID, `1` for a switch. A value the type cannot hold
-/// without loss is left as it came, for the schema to refuse. A request body
-/// is JSON of its own and is not read twice.
+/// `arguments` with each scalar in the type its schema lists, in a request body
+/// too: `"10"` for an integer, `41` for an ID, `1` for a switch. A value the
+/// type cannot hold without loss is left as it came, for the schema to refuse.
 pub(super) fn accepted(schema: &Value, arguments: &Value) -> Value {
     let mut accepted = arguments.clone();
-    for (name, value) in accepted.as_object_mut().into_iter().flatten() {
-        if name != "body"
-            && let Some(read) = read_as(&schema["properties"][name], value)
-        {
-            *value = read;
-        }
-    }
+    read(schema, &mut accepted);
     accepted
 }
 
-fn read_as(schema: &Value, value: &Value) -> Option<Value> {
-    match (kind(schema)?, value) {
+fn read(schema: &Value, value: &mut Value) {
+    let schema = form(schema, value).unwrap_or(schema);
+    match value {
+        // A document with a format of its own is judged as it came.
+        Value::Object(_) if !schema["properties"]["format"]["const"].is_null() => {}
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                let field = &schema["properties"][name];
+                read(
+                    match field {
+                        Value::Null => &schema["additionalProperties"],
+                        field => field,
+                    },
+                    value,
+                );
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                read(&schema["items"], item);
+            }
+        }
+        scalar => {
+            // A confirmation is given as itself or not at all.
+            if !schema["const"].is_boolean()
+                && let Some(read) = read_scalar(&kinds(schema), scalar)
+            {
+                *scalar = read;
+            }
+        }
+    }
+}
+
+fn read_scalar(kinds: &[&str], value: &Value) -> Option<Value> {
+    let listed = |kind| kinds.contains(&kind);
+    let as_it_came = match value {
+        Value::String(_) => listed("string"),
+        Value::Bool(_) => listed("boolean"),
+        Value::Number(number) => listed("number") || listed("integer") && !number.is_f64(),
+        _ => true,
+    };
+    if as_it_came {
+        return None;
+    }
+    kinds.iter().find_map(|kind| read_as(kind, value))
+}
+
+fn read_as(kind: &str, value: &Value) -> Option<Value> {
+    match (kind, value) {
         ("integer", Value::String(text)) => {
-            let number = text.parse::<u64>().ok()?;
-            (number.to_string() == *text).then(|| json!(number))
+            let number = text.parse::<i128>().ok()?;
+            (number.to_string() == *text).then_some(())?;
+            u64::try_from(number)
+                .map(Value::from)
+                .or_else(|_| i64::try_from(number).map(Value::from))
+                .ok()
         }
         ("integer", Value::Number(number)) => whole(number).map(Value::from),
+        ("number", Value::String(text)) if *text == *text.trim() => {
+            serde_json::from_str(text).ok().map(Value::Number)
+        }
         ("boolean", Value::String(text)) => match text.as_str() {
             "true" | "1" => Some(json!(true)),
             "false" | "0" => Some(json!(false)),
@@ -46,24 +93,29 @@ fn read_as(schema: &Value, value: &Value) -> Option<Value> {
             _ => None,
         },
         ("string", Value::Number(number)) => {
-            let number = number.as_u64().or_else(|| whole(number))?;
-            (number <= EXACT).then(|| json!(number.to_string()))
+            let number = number.as_i64().or_else(|| whole(number))?;
+            (number.unsigned_abs() <= EXACT).then(|| json!(number.to_string()))
         }
         _ => None,
     }
 }
 
 /// A whole number a client wrote as a float, such as 10.0.
-fn whole(number: &serde_json::Number) -> Option<u64> {
+fn whole(number: &serde_json::Number) -> Option<i64> {
     let float = number.as_f64().filter(|_| number.is_f64())?;
-    (float.fract() == 0.0 && (0.0..=EXACT as f64).contains(&float)).then_some(float as u64)
+    (float.fract() == 0.0 && float.abs() <= EXACT as f64).then_some(float as i64)
 }
 
-/// The type of a scalar parameter.
-pub(super) fn kind(schema: &Value) -> Option<&str> {
-    schema["type"]
-        .as_str()
-        .or_else(|| schema["enum"][0].is_string().then_some("string"))
+/// The JSON types a schema lists, those of its forms too.
+pub(super) fn kinds(schema: &Value) -> Vec<&str> {
+    let mut kinds = match &schema["type"] {
+        Value::String(kind) => vec![kind.as_str()],
+        Value::Array(kinds) => kinds.iter().filter_map(Value::as_str).collect(),
+        _ if schema["enum"][0].is_string() => vec!["string"],
+        _ => Vec::new(),
+    };
+    kinds.extend(forms(schema).flat_map(self::kinds));
+    kinds
 }
 
 /// What keeps `arguments` from the schema, as sentences, or `None` when they

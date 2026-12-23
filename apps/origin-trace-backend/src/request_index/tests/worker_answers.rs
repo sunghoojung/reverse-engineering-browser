@@ -239,3 +239,24 @@ fn an_answer_is_named_for_one_request_only() {
     };
     assert_eq!(of(&both, "44"), None);
 }
+
+/// An export walks the store once for many rows, so it has to know beforehand
+/// which records a row has under the answer's number.
+#[test]
+fn an_export_looks_for_the_answer_with_its_request() {
+    let (_root, mut index) = stopped::store(worker_answers);
+    let query = RequestQuery::parse_export(&Query::new(""), "", &[]).unwrap();
+    let (rows, read) = index.export_rows(&query).unwrap();
+    let epoch = read["epoch"].as_str().unwrap();
+    for (row, asked) in rows.iter().zip([1, 2, 3, 4]) {
+        let found = index.export_requests(epoch, &[*row]).unwrap();
+        let ids: Vec<u64> = found.iter().map(|of| of.request).collect();
+        // The row the race made has the browser's number of the attempt.
+        let root = if asked == 4 { 1260 } else { asked };
+        assert_eq!(ids, [root, ANSWER + asked]);
+        assert_eq!(
+            (found[0].first, found[0].end),
+            (found[1].first, found[1].end)
+        );
+    }
+}

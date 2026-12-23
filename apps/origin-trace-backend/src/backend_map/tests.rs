@@ -726,3 +726,104 @@ fn what_shields_added_is_left_out_of_the_map() {
     assert!(!left_out("network_response", "aa"));
     assert!(!left_out("stack_script", "bb"));
 }
+
+/// A map is put together from maps of its parts, so what the parts say has to
+/// be what one walk over all of them says, wherever they are cut.
+#[test]
+fn a_map_of_parts_is_the_map_of_one_walk() {
+    let row = |id: usize| -> (Value, Vec<Value>) {
+        let of = |names: &[&str]| names[id % names.len()].to_owned();
+        let host = of(&[
+            "app.example.com",
+            "api.example.com",
+            "abcdefghijklmnopqrst.supabase.co",
+        ]);
+        let path = of(&[
+            "/",
+            "/api/users/42",
+            "/_next/static/a.js",
+            "/rest/v1/todos?id=1",
+            "/x",
+        ]);
+        let mime = of(&["text/html", "application/json", "application/javascript"]);
+        let response = [
+            json!([{"name": "Server", "value": "Vercel"}, {"name": "X-Vercel-Id", "value": format!("iad{}::a", id % 3)},
+                {"name": "Content-Security-Policy", "value": format!("connect-src https://h{}.example.net *.wild.example.org", id % 5)},
+                {"name": "Set-Cookie", "value": "__session=SECRET"}]),
+            json!([{"name": "CF-Ray", "value": "8e1b2c3d4e5f6a7b-SJC"},
+                {"name": "Access-Control-Expose-Headers", "value": format!("x-one, x-{}", id % 4)},
+                {"name": "Access-Control-Allow-Headers", "value": "authorization, x-client-info"}]),
+            json!([]),
+        ][id % 3].clone();
+        let bodies = [
+            Some(
+                "<html><script>self.__next_f.push([1])</script><a href='https://cdn.example.net/'></html>",
+            ),
+            None,
+            Some("{\"next\":\"https://api.example.org/page\"}"),
+        ];
+        let mut first = entry(
+            &format!("https://{host}{path}"),
+            json!([{"name": "X-Client-Info", "value": "supabase-js-web/2.45.4"},
+                {"name": "Access-Control-Request-Headers", "value": format!("x-asked-{}", id % 2)}]),
+            response,
+            [Some("76.76.21.21"), None, Some("104.18.38.10")][id % 3],
+            bodies[(id / 2) % 3],
+        );
+        first["_reb"]["request_id"] = json!(id.to_string());
+        first["response"]["status"] = json!([200, 302, 404, 0][id % 4]);
+        let mut entries = vec![first.clone()];
+        if id % 4 == 1 {
+            first["_reb"]["hop"] = json!(1);
+            entries.push(first);
+        }
+        if id % 7 == 3 {
+            entries[0]["_reb"]["outcome"] = json!("unlinked");
+            entries[0]["request"]["url"] = json!("chrome://newtab/");
+        }
+        let mut row = json!({"id": id.to_string(), "type": of(&["doc", "xhr", "js"]),
+            "main_frame": id == 5, "mime_type": mime});
+        row["shields"] = [
+            Value::Null,
+            json!("replaced"),
+            json!("blocked"),
+            Value::Null,
+        ][id % 4]
+            .clone();
+        (row, entries)
+    };
+    let scripts = |map: &mut Map| {
+        for id in 0..3 {
+            let artifact = json!({"artifact_id": id.to_string(), "sha256": format!("{id}"), "url": "https://app.example.com/a.js"});
+            map.add_script(
+                &artifact,
+                "window.next={version:\"14.2.3\"};\"https://late.example.io/\"",
+            );
+        }
+        map.script_unreadable();
+        map.script_from_shields();
+    };
+    const ROWS: usize = 24;
+    let part = |rows: std::ops::Range<usize>| {
+        let mut map = Map::default();
+        for (row, entries) in rows.map(row) {
+            map.add_row(&row, &entries);
+        }
+        map
+    };
+    let mut whole = part(0..ROWS);
+    scripts(&mut whole);
+    let whole = whole.document(json!({}));
+    assert!(whole["technologies"].as_array().unwrap().len() > 5);
+    assert!(whole["coverage"]["declarations"].as_u64().unwrap() > 5);
+    let mut late = Map::default();
+    scripts(&mut late);
+    for size in [1, 2, 3, 5, 7, ROWS] {
+        let mut map = Map::default();
+        for start in (0..ROWS).step_by(size) {
+            map.append(&part(start..(start + size).min(ROWS)));
+        }
+        map.append(&late);
+        assert_eq!(map.document(json!({})), whole, "parts of {size} rows");
+    }
+}

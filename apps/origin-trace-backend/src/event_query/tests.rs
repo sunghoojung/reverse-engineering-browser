@@ -4,14 +4,14 @@ use super::*;
 use crate::evidence::ARTIFACT_KINDS;
 use std::fs;
 
-fn event(sequence: u64, kind: &str, frame: u64) -> Value {
+pub(super) fn event(sequence: u64, kind: &str, frame: u64) -> Value {
     json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
         "monotonic_time_ns":(sequence * 10).to_string(),"navigation_id":"1",
         "frame_id":frame.to_string(),"artifact_id":"0","request_id":"0","process_id":7,
         "tab_id":3,"category":"wasm","type":kind,"payload_encoding":"hex","payload":"",
         "payload_size":0})
 }
-fn store(events: &[Value]) -> (tempfile::TempDir, std::path::PathBuf, Vec<u64>) {
+pub(super) fn store(events: &[Value]) -> (tempfile::TempDir, std::path::PathBuf, Vec<u64>) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("events.jsonl");
     let mut bytes = Vec::new();

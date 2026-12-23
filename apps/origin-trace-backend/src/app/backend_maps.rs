@@ -4,10 +4,11 @@
 //! request without one waits for the map, and stops it by leaving.
 
 use super::recording::wait_of;
+use super::requests::places_taken;
 use super::response::{etag_json, matches_etag, not_modified};
 use super::{App, Query};
 use crate::{
-    backend_map,
+    backend_map::{self, PART_ROWS},
     config::Options,
     error::{Error, Result},
     event_query, evidence,
@@ -22,15 +23,18 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, watch},
+    sync::{Notify, OwnedSemaphorePermit, watch},
     time::Instant,
 };
 
+/// Rows whose records are looked for together: as many of them as run beside
+/// each other in most sessions.
+const WALK: usize = 1024;
 /// Maps kept, and answers kept for a caller that has not come back.
 const KEPT: usize = 4;
 
@@ -117,15 +121,29 @@ impl State {
     }
 }
 
+/// What is kept of one state of the evidence. A clear starts a new one, and a
+/// map that still runs ends in the old one, which goes with it.
 #[derive(Default, Clone)]
 pub(super) struct BackendMaps {
     /// Recent maps of requests that waited for them, by tag, so a repeated
     /// read of an unchanged session does not walk every row again.
     kept: Arc<result_cache::Cache<String, Value>>,
+    /// What recent maps were put together from, for the next one of a session
+    /// that has grown.
+    parts: Arc<backend_map::Parts>,
     state: Arc<Mutex<State>>,
+    /// Says that a map has started, to the requests that wait for a place.
+    started: Arc<Notify>,
 }
 
 impl BackendMaps {
+    #[cfg(test)]
+    pub(super) fn is_empty(&self) -> bool {
+        self.kept.lock().unwrap().is_empty()
+            && self.parts.is_empty()
+            && self.state().ended.is_empty()
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -139,7 +157,7 @@ struct Job {
     options: Options,
     requests: Arc<request_index::SharedIndex>,
     gaps: Arc<GapTally>,
-    kept: Arc<result_cache::Cache<String, Value>>,
+    maps: BackendMaps,
 }
 
 impl Job {
@@ -186,28 +204,25 @@ impl Job {
     fn walk(&self, progress: &Progress<Part>) -> Result<Value> {
         let (rows, index) = self.requests.with(|index| index.export_rows(&self.query))?;
         progress.start(Part::Requests, rows.len() as u64);
+        self.maps.parts.begin();
+        let epoch = index["epoch"].as_str().unwrap_or("").to_owned();
         let mut map = backend_map::Map::default();
-        // Cookie names need the cookie headers themselves; backend_map drops
-        // every credential value before a rule reads the entry and never
-        // returns one.
-        request_har::visit_rows(
-            &rows,
-            &request_har::Export {
-                requests: &self.requests,
-                gaps: &self.gaps,
-                store: &self.options.store,
-                artifacts: &self.options.artifacts,
-                credentials: request_headers::Credentials::Returned,
-                page: None,
-                source_bodies: false,
-                messages: false,
-            },
-            |row, entries| {
-                map.add_row(row, entries);
-                progress.advance()?;
-                Ok(true)
-            },
-        )?;
+        let mut drops = HashMap::new();
+        let mut parts = rows.chunk_by(|a, b| a / PART_ROWS == b / PART_ROWS);
+        loop {
+            // Requests that run beside each other are looked for together.
+            let (mut together, mut count) = (Vec::new(), 0);
+            while count < WALK
+                && let Some(rows) = parts.next()
+            {
+                count += rows.len();
+                together.push(rows);
+            }
+            if together.is_empty() {
+                break;
+            }
+            self.rows(&together, &epoch, &mut drops, &mut map, progress)?;
+        }
         // Scripts are kept as source artifacts rather than response bodies;
         // each distinct one on a mapped host is read whole and verified once.
         progress.start(Part::Scripts, 0);
@@ -243,15 +258,89 @@ impl Job {
             if !seen.insert(artifact["sha256"].as_str().unwrap_or("").to_owned()) {
                 continue;
             }
-            match evidence::read(&self.options.artifacts, &artifact)
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-            {
-                Some(text) => map.add_script(&artifact, &text),
-                None => map.script_unreadable(),
-            }
+            map.append(&self.script(&artifact));
         }
         Ok(map.document(index))
+    }
+
+    /// Adds what the rows of these parts say. A row is the same as long as its
+    /// document is: every record of its request moves the end of its bytes.
+    fn rows(
+        &self,
+        parts: &[&[i64]],
+        epoch: &str,
+        drops: &mut HashMap<String, request_headers::Drops>,
+        map: &mut backend_map::Map,
+        progress: &Progress<Part>,
+    ) -> Result<()> {
+        let mut found = Vec::with_capacity(parts.len());
+        let numbered = request_har::Rows {
+            requests: &self.requests,
+            epoch,
+        };
+        for rows in parts {
+            let documents = numbered.documents(rows)?;
+            let bytes: Vec<Vec<u8>> = documents
+                .iter()
+                .map(serde_json::to_vec)
+                .collect::<std::result::Result<_, _>>()?;
+            let of = std::iter::once(epoch.as_bytes()).chain(bytes.iter().map(Vec::as_slice));
+            let key = backend_map::part_key("rows", of);
+            found.push((key, documents, self.maps.parts.kept(&key)));
+        }
+        let new = found.iter().filter(|(_, _, kept)| kept.is_none());
+        let new = request_har::requests_of(new.flat_map(|(_, documents, _)| documents))?;
+        let mut places = event_query::Places::of(new.iter().copied());
+        places.walk(&self.options.store, new, || progress.wanted())?;
+        // Cookie names need the cookie headers themselves; backend_map drops
+        // every credential value before a rule reads the entry and never
+        // returns one.
+        let export = request_har::Export {
+            requests: &self.requests,
+            gaps: &self.gaps,
+            store: &self.options.store,
+            artifacts: &self.options.artifacts,
+            credentials: request_headers::Credentials::Returned,
+            page: None,
+            source_bodies: false,
+            messages: false,
+        };
+        for (key, documents, kept) in found {
+            if let Some(part) = kept {
+                map.append(&part);
+                for _ in documents {
+                    progress.advance()?;
+                }
+                continue;
+            }
+            let (mut part, mut done) = (backend_map::Map::default(), true);
+            request_har::visit_rows(&documents, &places, drops, &export, |row, entries| {
+                part.add_row(row, entries);
+                done &= !entries.iter().any(request_har::waits_for_artifact);
+                progress.advance()
+            })?;
+            map.append(&self.maps.parts.keep(key, part, done));
+        }
+        Ok(())
+    }
+
+    /// What one script says.
+    fn script(&self, artifact: &Value) -> Arc<backend_map::Map> {
+        let of = ["artifact_id", "sha256", "url"]
+            .map(|field| artifact[field].as_str().unwrap_or("").as_bytes());
+        let key = backend_map::part_key("script", of);
+        if let Some(part) = self.maps.parts.kept(&key) {
+            return part;
+        }
+        let mut part = backend_map::Map::default();
+        let text = evidence::read(&self.options.artifacts, artifact)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        match &text {
+            Some(text) => part.add_script(artifact, text),
+            None => part.script_unreadable(),
+        }
+        self.maps.parts.keep(key, part, text.is_some())
     }
 
     /// The whole map of the store as it ends now, however long that takes.
@@ -260,7 +349,7 @@ impl Job {
         self.read_index(progress)?;
         let index = self.requests.with(|index| index.progress_marker());
         let tag = self.tag(&stores, &index);
-        let map = result_cache::kept(&self.kept, tag.clone(), KEPT, || self.walk(progress))?;
+        let map = result_cache::kept(&self.maps.kept, tag.clone(), KEPT, || self.walk(progress))?;
         Ok(Built {
             tag,
             stores,
@@ -306,7 +395,7 @@ impl App {
             options: self.options.clone(),
             requests: self.requests.clone(),
             gaps: self.gaps.clone(),
-            kept: self.backend_maps.kept.clone(),
+            maps: self.backend_maps(),
         });
         if q.one("wait_ms")?.is_none() {
             let tag = job.tag(&job.stores(), &self.request_progress().await?);
@@ -342,26 +431,30 @@ impl App {
         }
     }
 
-    /// A map walks every selected row, like an export, so it shares the export
-    /// permits rather than holding a reader slot.
-    fn map_permit(&self) -> Result<OwnedSemaphorePermit> {
-        self.exports.clone().try_acquire_owned().map_err(|_| {
-            Error::new(
-                429,
-                "Two request exports or backend maps are already running; retry when one ends",
-            )
-        })
+    pub(super) fn backend_maps(&self) -> BackendMaps {
+        let maps = self.backend_maps.lock();
+        maps.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub(super) fn clear_backend_maps(&self) {
+        let maps = self.backend_maps.lock();
+        *maps.unwrap_or_else(PoisonError::into_inner) = BackendMaps::default();
     }
 
     /// The map of what the index has read. A reader that goes away stops the
-    /// walk and frees the permit; a stopped walk is not kept.
+    /// walk and frees the permit; a stopped walk is not kept. A map walks every
+    /// selected row, like an export, so it shares the export permits rather
+    /// than holding a reader slot.
     async fn whole_backend_map(&self, job: Arc<Job>, tag: String) -> Result<Arc<Value>> {
-        let permit = self.map_permit()?;
+        if let Some(map) = result_cache::find(&job.maps.kept, &tag) {
+            return Ok(map);
+        }
+        let permit = self.export_place_now()?;
         let progress = Arc::new(Progress::default());
         let _stop = StopOnDrop(progress.clone());
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            result_cache::kept(&job.kept, tag, KEPT, || job.walk(&progress))
+            result_cache::kept(&job.maps.kept, tag, KEPT, || job.walk(&progress))
         })
         .await
         .map_err(|_| Error::new(500, "The backend map stopped"))?
@@ -369,27 +462,43 @@ impl App {
 
     async fn bounded_backend_map(&self, job: Arc<Job>, wait: Duration) -> Result<Found> {
         let asked = Instant::now();
-        let maps = &self.backend_maps;
+        let maps = &job.maps;
         let ready = |built: Built, current: bool| Found::Ready {
             store_changed: !current && built.stores != job.stores(),
             built,
         };
-        let mut running = {
-            let mut state = maps.state();
-            if let Some(outcome) = state.take(&job.selection, &job.stores()) {
-                return Ok(ready(outcome?, false));
-            }
-            let found = state
-                .running
-                .iter()
-                .find(|run| run.selection == job.selection);
-            match found {
-                Some(running) => running.clone(),
-                None => {
-                    let running = self.start_backend_map(job.clone())?;
-                    state.running.push(running.clone());
-                    running
+        // The turn for a place is kept while other requests start their maps.
+        let turn = self.exports.clone().acquire_owned();
+        tokio::pin!(turn);
+        let mut place = None;
+        let mut running = loop {
+            let started = maps.started.notified();
+            tokio::pin!(started);
+            started.as_mut().enable();
+            {
+                let mut state = maps.state();
+                if let Some(outcome) = state.take(&job.selection, &job.stores()) {
+                    return Ok(ready(outcome?, false));
                 }
+                let found = state
+                    .running
+                    .iter()
+                    .find(|run| run.selection == job.selection);
+                if let Some(running) = found {
+                    break running.clone();
+                }
+                if let Some(place) = place.take() {
+                    let running = Self::start_backend_map(job.clone(), place);
+                    state.running.push(running.clone());
+                    maps.started.notify_waiters();
+                    break running;
+                }
+            }
+            tokio::select! {
+                biased;
+                permit = &mut turn => place = Some(permit.map_err(|_| places_taken())?),
+                () = started => {}
+                () = tokio::time::sleep_until(asked + wait) => return Err(places_taken()),
             }
         };
         let ended = running.done.wait_for(Option::is_some);
@@ -410,8 +519,7 @@ impl App {
     }
 
     /// Starts a map no request can stop.
-    fn start_backend_map(&self, job: Arc<Job>) -> Result<Running> {
-        let permit = self.map_permit()?;
+    fn start_backend_map(job: Arc<Job>, permit: OwnedSemaphorePermit) -> Running {
         let progress = Arc::new(Progress::default());
         let (sender, done) = watch::channel(None);
         let running = Running {
@@ -420,7 +528,7 @@ impl App {
             progress: progress.clone(),
             done,
         };
-        let (maps, selection) = (self.backend_maps.clone(), job.selection.clone());
+        let (maps, selection) = (job.maps.clone(), job.selection.clone());
         tokio::spawn(async move {
             let outcome = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
@@ -431,6 +539,6 @@ impl App {
             maps.state().end(selection, outcome.clone());
             sender.send_replace(Some(outcome));
         });
-        Ok(running)
+        running
     }
 }

@@ -47,6 +47,8 @@ pub enum Code {
     ConfirmationRequired,
     /// A dialog the page opened waits for an answer and blocks the page.
     DialogOpen,
+    /// The session's backend is closing, so nothing here answers any more.
+    SessionEnded,
 }
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,6 +224,22 @@ impl Error {
     pub fn storage(message: impl Into<String>) -> Self {
         Self::new(500, message).with_code(Code::StorageFailed)
     }
+    /// This backend is closing. `sent` says that the call may have changed
+    /// something, which nobody is left to say.
+    pub fn session_ended(sent: bool) -> Self {
+        let outcome = if sent {
+            " The action was under way, so what it did is not known."
+        } else {
+            ""
+        };
+        Self::new(
+            503,
+            format!(
+                "This session has ended: its backend is closing and gives no more answers.{outcome} What was recorded is kept."
+            ),
+        )
+        .with_code(Code::SessionEnded)
+    }
     /// The request that started this work went away. An analysis polls its
     /// flag where a deadline once stopped it, so a large input runs for as
     /// long as it needs and an abandoned one ends promptly.
@@ -301,6 +319,7 @@ mod tests {
             Code::StorageFailed,
             Code::ConfirmationRequired,
             Code::DialogOpen,
+            Code::SessionEnded,
         ];
         assert_eq!(
             serde_json::to_value(codes).unwrap(),

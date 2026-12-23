@@ -5,15 +5,15 @@ use super::listing::binary_response;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
-/// The argument that reads one part of an answer too large to inline. The
-/// projection answers it, so no request carries it.
+/// The argument that reads one part of an answer too large to inline. No
+/// request carries it: a read is sent again and its answer read from there,
+/// and the answer of a call with effects is kept (`kept`).
 pub(super) const PART: &str = "part";
 
 /// Whether reading more of an answer may call the operation again: every GET,
 /// and a POST that only analyzes what it is given.
-pub(super) fn reads_parts(spec: &Value, definition: &Value) -> bool {
-    !binary_response(definition)
-        && (definition.get("requestBody").is_none() || super::read_only_eligible(spec, definition))
+pub(super) fn reads_again(spec: &Value, definition: &Value) -> bool {
+    definition.get("requestBody").is_none() || super::read_only_eligible(spec, definition)
 }
 
 /// The arguments `x-reb-mcp-defaults` has the projection send when a call
@@ -179,7 +179,7 @@ fn assemble(spec: &Value, definition: &Value, documents: &Value) -> Result<Value
         );
         required.push(json!("body"));
     }
-    if reads_parts(spec, definition) {
+    if !binary_response(definition) {
         let part = json!({"type": "string", "maxLength": 4096});
         if properties.insert(PART.to_owned(), part).is_some() {
             return Err(format!(

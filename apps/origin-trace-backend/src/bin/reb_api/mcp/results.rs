@@ -161,6 +161,15 @@ pub(super) fn project_part(part: Value, document: &Value, limit: usize) -> Value
     result
 }
 
+/// The size of an answer as it is sent: with its `mcp_page`.
+pub(super) fn sent_len(document: &Value, page: Option<&Value>) -> usize {
+    let page = page.filter(|_| document.is_object()).map_or(0, |page| {
+        // The key, its quotes and colon, and the comma before it.
+        compact_len(page) + PAGE_KEY.len() + 4
+    });
+    compact_len(document).saturating_add(page)
+}
+
 fn whole_or_cut(mut document: Value, limit: usize, call: &CutCall<'_>) -> Value {
     let paged = match (&call.page, document.as_object_mut()) {
         (Some(page), Some(fields)) => {

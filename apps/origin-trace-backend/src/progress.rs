@@ -57,7 +57,8 @@ impl<P: Phases> Progress<P> {
         self.wanted()
     }
 
-    fn wanted(&self) -> Result<()> {
+    /// An error when the work is to end here.
+    pub(crate) fn wanted(&self) -> Result<()> {
         if self.stopped() {
             return Err(Error::new(503, format!("The {} was stopped", P::WORK)));
         }

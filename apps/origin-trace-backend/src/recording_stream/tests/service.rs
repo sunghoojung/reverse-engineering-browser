@@ -68,8 +68,8 @@ fn a_session_lists_its_streams_and_the_worker_indexes_them() {
     assert!(service.list(empty.path()).unwrap().is_none());
 }
 
-/// The folders a recorder prepared for threads that never started are asked for
-/// once and then cost nothing, while a stream that goes on is followed.
+/// The folders a recorder prepared for threads that never started are no
+/// streams and cost nothing, while a stream that goes on is followed.
 #[test]
 fn the_worker_rests_until_a_stream_has_news() {
     let (words, _) = looped(3, 2);
@@ -90,10 +90,9 @@ fn the_worker_rests_until_a_stream_has_news() {
         .unwrap();
     }
     let service = Service::new();
-    assert_eq!(
-        service.list(disk.session()).unwrap().unwrap().streams.len(),
-        40
-    );
+    let listing = service.list(disk.session()).unwrap().unwrap();
+    assert_eq!(listing.streams.len(), 1);
+    assert_eq!(listing.recording.waiting_folders.len(), 39);
     let reader = service.reader(disk.session(), 1).unwrap();
     let indexed = || reader.progress().unwrap().indexed_words;
     wait_until(|| indexed() > 0);

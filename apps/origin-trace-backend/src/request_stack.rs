@@ -387,18 +387,24 @@ fn stored_identities(
 /// A frame whose identity was not found cannot claim that it was never
 /// recorded when the identities were not all read.
 pub(crate) fn mark_identities_outside_scan(document: &mut Value) {
-    let mark = |frames: Option<&mut Vec<Value>>| {
-        for frame in frames.into_iter().flatten() {
-            if frame["resolution"]["reason"] == "script_identity_missing" {
-                frame["resolution"]["reason"] = json!("script_identity_outside_scan");
-            }
+    each_frame(document, |frame| {
+        if frame["resolution"]["reason"] == "script_identity_missing" {
+            frame["resolution"]["reason"] = json!("script_identity_outside_scan");
         }
-    };
-    mark(document["frames"].as_array_mut());
-    if let Some(segments) = document["task_segments"].as_array_mut() {
-        for segment in segments {
-            mark(segment["frames"].as_array_mut());
-        }
+    });
+}
+
+/// Calls `mark` with every frame of a stack document, of the stack itself and
+/// of its task segments. A document without a stack has neither list, and gets
+/// none: indexing a mutable value by a missing name adds the name with null.
+pub(crate) fn each_frame(document: &mut Value, mut mark: impl FnMut(&mut Value)) {
+    fn list<'a>(of: &'a mut Value, name: &str) -> impl Iterator<Item = &'a mut Value> {
+        let list = of.get_mut(name).and_then(Value::as_array_mut);
+        list.into_iter().flatten()
+    }
+    list(document, "frames").for_each(&mut mark);
+    for segment in list(document, "task_segments") {
+        list(segment, "frames").for_each(&mut mark);
     }
 }
 

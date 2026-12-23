@@ -37,7 +37,12 @@
     },
     "binary_inline": false,
     "oversized_json": "structural_summary",
-    "oversized_json_description": "A result still over inline_json_limit_bytes once every page parameter is 1, or of an operation without one, is cut instead: mcp_projection structural_summary with bytes, limit, sha256, next_step, the arguments it was read with, mcp_page when it is paged, and document, the start of the result. In document a cut list is {count, scalar_counts, rows, part}, a cut object {keys, entries, part} and a cut text {bytes, text, part}. Every GET and every read-only POST takes a part argument that no request carries: with the same arguments and a part such as /results@50, the projection reads the operation again and returns the rows, entries, text or value from there, with offset, total, returned and next_part, null at the end. sha256 is of the whole result, so a part whose sha256 differs belongs to a changed answer. A call with effects is not repeated and its cut result names no part. Content that withheld_content names is withheld from the whole result before it is paged, cut or read in parts.",
+    "oversized_json_description": "A result still over inline_json_limit_bytes once every page parameter is 1, or of an operation without one, is cut instead: mcp_projection structural_summary with bytes, limit, sha256, next_step, the arguments it was read with, mcp_page when it is paged, and document, the start of the result. In document a cut list is {count, scalar_counts, rows, part}, a cut object {keys, entries, part} and a cut text {bytes, text, part}. Every GET and every read-only POST takes a part argument that no request carries: with the same arguments and a part such as /results@50, the projection reads the operation again and returns the rows, entries, text or value from there, with offset, total, returned and next_part, null at the end. sha256 is of the whole result, so a part whose sha256 differs belongs to a changed answer. A call with effects is not repeated: its whole answer is kept for the connection (kept_answers), its parts are named kept1:/result@50, and a call with such a part reads them and sends nothing. Content that withheld_content names is withheld from the whole result before it is paged, cut or read in parts.",
+    "kept_answers": {
+      "answers": 16,
+      "bytes": 67108864,
+      "description": "The cut answers of calls with effects that a connection keeps, so that no message a Console poll took out of the page and no result of an evaluation is lost. The newest one is kept whatever its size. An older one makes room for it past answers or bytes, and the new answer names it. Kept answers stay readable after their session ended, and go with the connection. The messages of a cancelled Console poll are not among them: they come with the next poll of that document."
+    },
     "summary_string_chars": 160,
     "protocols": [
       "2024-11-05",
@@ -46,6 +51,34 @@
     ],
     "batching": false,
     "message_limit_bytes": 33554432,
+    "calls": {
+      "reads_in_flight": 8,
+      "waiting_calls": 256,
+      "own_order": [
+        "native_debugger_action",
+        "vm_debugger_action"
+      ],
+      "at_once": {
+        "analyst_action": [
+          "cancel_local_analyst_script"
+        ],
+        "browser_action": [
+          "answer_dialog"
+        ],
+        "native_console_action": [
+          "interrupt"
+        ],
+        "session_action": [
+          "end"
+        ],
+        "vm_debugger_action": [
+          "pause",
+          "stop",
+          "close"
+        ]
+      },
+      "description": "One connection may have several calls in flight, and each answer comes when it is ready, so answers may come in another order than the calls. A read starts at once, up to reads_in_flight of them at a time. A call with effects starts when every call with effects sent before it has ended, so effects happen one at a time in the order they were sent. A read does not wait for an effect: send a read that needs what an effect did after that effect is answered. An operation in own_order waits only for its own earlier calls, since a page that stands in the debugger holds up everything else. An action in at_once waits for nothing: it stops, answers or ends what another call waits for. start_live_session waits for the calls with effects sent before it and for the reads that have not started; a read in flight ends when the session it reads ends. A call sent after start_live_session, or after session_action end, waits until that is answered. A call that still waits when its session ends is answered with that and is never sent. While waiting_calls calls wait, or message_limit_bytes of them, the next message is read once one of them starts. notifications/cancelled takes a call that waits out, and leaves one in flight without an answer. A read in flight is dropped. A call with effects goes on to its end, and the calls behind it wait until then: a Console command runs until native_console_action interrupt, and session_action end still ends the session. What a cancelled Console poll took out of the page comes with the next poll of that document. A session whose start was cancelled is ended once it stands."
+    },
     "permission": {
       "flag": "--permission",
       "description": "One ordered setting for clients that let a model act. Each level names the individual flags it stands for, and the server applies exactly those. read-only, ask and auto leave captured content out of every result, as every connection without --allow-content does (withheld_content); --omit-content states that default and conflicts with --allow-content. ask and auto list the same tools: whether a person approves each effectful call is the client's own setting, and get_session_context reports the level so the model can say which applies. full adds starting, driving and ending its own live capture sessions and the content reads. Those sessions take the Origin Trace app's defaults, request content and its other sensitive capture included, so choosing full is the researcher's one consent to them; no start asks again. The levels are not authorization, and the individual flags keep working on their own.",
@@ -195,7 +228,7 @@
         "start"
       ],
       "title": "Start a live capture session",
-      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again first ends the session this connection started. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect (both off with complete_recording, whose stream holds every branch), quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic, fresh_profile and shields_lists (Shields' filter lists, by the name of a prepared folder). Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
+      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again ends the session this connection started, once the options are accepted. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect (both off with complete_recording, whose stream holds every branch), quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic, fresh_profile and shields_lists (Shields' filter lists, by the name of a prepared folder). Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. stores in the result names the files its Wasm names, comments, saved requests and saved sites go to, which every session of one session root shares. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
       "input": {
         "$ref": "#/components/schemas/LiveSessionStart"
       },
@@ -257,7 +290,7 @@
         "export_evidence_package": "58399fa835f4",
         "export_requests_har": "e414ff2d8fb8",
         "get_artifact_text": "4d250fbf2b10",
-        "get_backend_map": "87bd672fe22b",
+        "get_backend_map": "7a15b2e116ec",
         "get_browser_screenshot": "bc2e697bc18d",
         "get_browser_snapshot": "3d91a387f70b",
         "get_browser_tabs": "438b6980d927",
@@ -316,7 +349,7 @@
         "search_artifact_text": "c1c1e9873f94",
         "search_wasm_inspection": "7aa6dd46dd54",
         "session_action": "6047f08bb509",
-        "start_live_session": "901941d462b4",
+        "start_live_session": "aa691d484101",
         "start_live_session.brave_binary": "e3b0c44298fc",
         "start_live_session.browser_internal": "e3b0c44298fc",
         "start_live_session.canvas_images": "e3b0c44298fc",
@@ -362,7 +395,7 @@
         "get_session_completeness": "The verdict is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (the captures that were switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss, unproven or exclusion), a count, the stream and the evidence it touches. It checks the stop records of the broker and the artifact receiver, the browser's capture_stream_end records, sequence numbers, the capture configuration, the artifact manifest with its blobs, and the verification report of a complete recording. A burned number cannot be told from a lost event, and browsers through v0.6.0 burn one per request body, so it leaves a session unproven. Blob contents are compared only with verify=contents: before that a complete answer carries the qualifier \"stored files present, contents not checked\". A read that runs out of time says how far it got and the next call goes on. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
         "get_flow_graph": "One graph of every request, navigation, async task and script-cookie stack of a session. Nodes are functions (javascript, eval, wasm) and sinks (request, navigation, cookie_write), one per realm and code; contexts are realms with their frames, tabs and origins. Edges are call, await, task (from the stack that scheduled a timer, message or promise reaction to that task's first frame), omitted (the frames a stack past 1,024 dropped) and the edges to sinks; crosses marks a change of frame or language and a call into eval code. Pages hold the nodes by context, and each edge comes with its later end: read from cursor 0 along next_cursor and pass the generation. 409 means the graph has moved on, so start again. A call folds for at most 10 seconds: while coverage.caught_up is false call again, and complete is false until everything stored is folded. A frame that does not resolve keeps its script ID and a reason, a missing scheduling stack is chain_cut and never bridged, and not_shown lists what the records cannot hold. Next: get_flow_graph_paths for the stacks through a node.",
         "get_events": "Without filters: the newest events of the last 64 MiB and a separate network window; gap and drop counts then cover the whole store when event_window.scope is store. With any filter or cursor: up to limit matches, newest first unless after is given, with query.next_before and query.next_after to page on. Filters combine with AND. Gap fields of such a page describe only the bytes it scanned, so its sequence_gaps is no loss count, and network_events is empty. Payloads stay hex; Wasm samples also carry wasm_observation, refused samples wasm_overflow, armed calls js_invocation, and debugger observations debugger_observation with their site and stack_read, the arguments of get_request_stack. For the records of one request filter on session_id, process_id and request_id with category=network: request_body gives the body's length, type and digest, request_target the path and query, response_body whether the body was kept and as which artifact. Header blocks are read with get_request_headers. A cursor is a byte offset in this store and is invalid after a clear.",
-        "wait_for_events": "Takes the filters of get_events and answers in the shape of a filtered page, with wait. Without after only events written after the call count, so take a cursor first (timeout_ms 1), then act (session_action open_url or click, browser_action, a Console evaluate) and wait with that cursor. On timeout there are no events, wait.timed_out is true and query.next_after is for the next wait. Waiting for request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation or dom_mutation breaks on one without pausing. Such a wait can time out with nothing lost: rules match only the main thread of the documents they are armed on, and navigation clears them unless they were armed with keep; get_native_debugger watch says what is armed. At most eight waits run at once.",
+        "wait_for_events": "Takes the filters of get_events and answers in the shape of a filtered page, with wait. Without after only events written after the call count, so take a cursor first (timeout_ms 1), then act (session_action open_url or click, browser_action, a Console evaluate) and wait with that cursor. On timeout there are no events, wait.timed_out is true and query.next_after is for the next wait. Waiting for request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation or dom_mutation breaks on one without pausing. Such a wait can time out with nothing lost: rules match only the main thread of the documents they are armed on, and navigation clears them unless they were armed with keep; get_native_debugger watch says what is armed. At most eight reads wait at once on one session, over all its clients.",
         "get_request_stack": "Names one renderer request by process_id and request_id as its request_initiated record carries them, one browser navigation by navigation_sequence, or one debugger observation by observation_sequence; the stack_read of an observation holds these arguments. Frames come innermost first, then await frames, then task_segments, nearest first: the stacks that scheduled each timer, message or promise reaction. JavaScript frames resolve to a retained artifact with line, column, artifact_line, artifact_column and function name, Wasm frames to module_sha256, function index and module byte offset, with analyst_name when the researcher named the function. A frame that does not resolve keeps its raw identity and a reason; nothing is guessed. A stack deeper than 1,024 frames lost its middle after omitted_after_index, and task_chain_cut says an earlier caller was not recorded. With asked_earlier the browser started the load after its script had returned: frames is empty and the first of task_segments is the stack that asked. status not_recorded means the read covered every place the record could be, outside_scan that it did not.",
         "get_recording_dispatchers": "Without offset, a ranking of the places that went on in many different ways, the likeliest interpreter dispatcher first, each with its handlers and how often each was chosen: a call that entered many functions (form call), or a br_table, a switch or tests on one value (form branch). It is a ranking and no verdict: a tokenizer's switch and the one that resumes a generator look the same. With the sequence_call of a row (kind, id, function for Wasm, offset), what that place chose each time, in order, with the stack depth; handler is null when the call entered no recorded function. Pass next_cursor back as cursor until exhausted is true; 409 means the place is read another way by now, so start again. format=compact returns columns, with limit up to 10000. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and otherwise the recording does not prove it. source_call holds the arguments of get_recording_function_source. complete and incomplete say whether the answer covers the whole stream; wait_ms waits for the index.",
         "list_recording_streams": "Each stream with its state and verdict, and recording, the verdict of the recording as a whole: complete only when the manifest is closed and lists no incomplete reason and every stream is whole, as reb-recording-verify says. A verdict has five conditions, each with its state and the first failing word and bit; one is pending while the index still reads the stream. coverage says whether JavaScript, Wasm and outside inputs are recorded: whole needs the first two, and inputs is a verdict of its own for the outside inputs, with its marks counted by reason. A light stream (records inputs_only) holds the outside inputs and no step, so it is inputs_complete at best and never whole. recording.verdict_rests_on names the checks behind the verdict. recorded false means the session has no recording. index says how far the index is; pass wait_ms (30000 is a good value) to wait for it. replays lists the replays of the recording with their verdicts; replay opens one in the recording tools.",
@@ -406,7 +439,7 @@
         "get_xrefs": "What points at a selection and what it points at, from links the stores already hold: parent events, request initiators and lifecycle, host links of dispatch samples, artifact creators, and Wasm imports, exports and direct calls. A link that was not recorded is listed under gaps, and no caller is inferred. Rows come oldest first and are counted over the whole store; pass the snapshot of the first answer on later pages. A scan that passes 30 seconds answers coverage.status partial. A vm_handler selection needs a VM analysis this backend has already made and otherwise answers analysis-not-ready: call get_vm_analysis first.",
         "search_wasm_inspection": "Captured content: every case-insensitive occurrence of one line of text in the rows of inspect_wasm, with the same sections. total_matches is exact; match_offset and next_offset page. Each match names its row (a row_offset of inspect_wasm), the byte_offset of that row, and its UTF-16 column and length. Researcher names and raw bytes are not searched.",
         "get_session_context": "Read this first. live_admission ready means a live capture with its broker connected; it is availability, not authorization. capture_options says what the capture browser was started with, such as request_content, request_stacks, document_start and js_invocation. The 16 newest Wasm artifacts are listed with a count of the rest, which get_artifacts with kind=wasm pages. mcp_admission is what this connection may list and call. Next: get_session_summary.",
-        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again first ends the one this connection started. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console."
+        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again ends the one this connection started, once the new options are accepted. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console."
       },
       "fields": {
         "list_recording_streams": {
@@ -4131,7 +4164,7 @@
             "name": "wait_ms",
             "in": "query",
             "required": false,
-            "description": "Milliseconds to wait, 0..60000, for the index to read the store up to its end as of the call, before answering. Default 0 answers from what is indexed. index.wait says whether it got there.",
+            "description": "Milliseconds to wait, 0..60000, for the index to read the store up to its end as of the call, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight reads wait at once, those of wait_for_events included; an index that is there takes none of the eight.",
             "schema": {
               "type": "integer",
               "minimum": 0,
@@ -4426,7 +4459,7 @@
             }
           },
           "503": {
-            "description": "Too many waiting reads (code resource_limit).",
+            "description": "Eight reads already wait on this session (code resource_limit). Send it again when one of them ends.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4489,7 +4522,7 @@
       "get": {
         "operationId": "get_backend_map",
         "summary": "Guess the site's backend from its captured traffic",
-        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map. The first map of a long session reads every row's records and every script, which can take a minute: with wait_ms such a read answers 202 with its progress and is repeated until the map is done, and the map first reads the request index on to the end of the store.",
+        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map. The first map of a long session reads every row's records and every script, and a later one only what is new: with wait_ms a read that takes longer answers 202 with its progress and is repeated until the map is done, and the map first reads the request index on to the end of the store.",
         "tags": [
           "events"
         ],
@@ -4779,8 +4812,18 @@
               }
             }
           },
+          "409": {
+            "description": "The event store or its index was cleared or replaced while it was read. Ask again for a map of what is there now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
-            "description": "Two request exports or backend maps are already running. Retry when one ends.",
+            "description": "resource_limit: two request exports or backend maps were running for all of wait_ms, or when a request without it came. Retry when one ends.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4918,7 +4961,7 @@
             }
           },
           "503": {
-            "description": "Too many waiting reads; retry.",
+            "description": "Eight reads already wait on this session (code resource_limit). Send it again when one of them ends.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6677,7 +6720,7 @@
             }
           },
           "429": {
-            "description": "Two request exports are already running. Retry when one ends.",
+            "description": "resource_limit: two request exports or backend maps are already running, and a whole archive does not wait. Retry when one ends, or read pages: with limit or offset a request waits for its turn.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29747,7 +29790,8 @@
             ]
           },
           "url": {
-            "type": "string"
+            "type": "string",
+            "description": "Where the browser had it from: the own URL of a script or a body. A Wasm module compiled from a response stream has the URL of that response, one compiled from bytes in memory the URL of the page, so match such a module to its file by sha256."
           },
           "mime_type": {
             "type": "string"
@@ -33371,6 +33415,7 @@
           "closed",
           "incomplete",
           "unlisted_streams",
+          "waiting_folders",
           "streams",
           "whole_streams",
           "inputs_complete_streams",
@@ -33421,6 +33466,15 @@
               "type": "integer",
               "minimum": 0
             }
+          },
+          "waiting_folders": {
+            "x-reb-content": false,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Stream folders a running recorder made in advance, one for each thread that may still start. They hold no word, so they are no streams and nothing is missing from them."
           },
           "streams": {
             "type": "integer",
@@ -47022,9 +47076,10 @@
           "index_unavailable",
           "storage_failed",
           "confirmation_required",
-          "dialog_open"
+          "dialog_open",
+          "session_ended"
         ],
-        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. evidence_unavailable means a file of the session is missing, cannot be read or is not the plain file a capture stores; the error names it, and the same request is answered once the file or its permissions are restored. index_unavailable means an index made from the stores is behind them or could not be used; the evidence is whole, so ask again. storage_failed means a file the application keeps for itself, such as a saved document, an analysis or an answer in the temporary folder, could not be read, written or removed; the error says which and what to do, usually to free disk space or give write access, then repeat the call. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
+        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. evidence_unavailable means a file of the session is missing, cannot be read or is not the plain file a capture stores; the error names it, and the same request is answered once the file or its permissions are restored. index_unavailable means an index made from the stores is behind them or could not be used; the evidence is whole, so ask again. storage_failed means a file the application keeps for itself, such as a saved document, an analysis or an answer in the temporary folder, could not be read, written or removed; the error says which and what to do, usually to free disk space or give write access, then repeat the call. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. session_ended means the session's backend is closing: a read that waited is answered with it at once, every other call that is not done soon after, and what was recorded is kept. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
       },
       "ErrorDetails": {
         "type": "object",
@@ -59538,8 +59593,8 @@
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "type": "boolean",
+                "description": "False when the page the tab went to crashed, or could not be opened. page_state says which, and note what to do."
               },
               "action": {
                 "type": "string",
@@ -59556,6 +59611,14 @@
               "confirmed": {
                 "type": "boolean",
                 "description": "Whether a navigation was seen after the press: a page was requested, or the tab shows another one."
+              },
+              "page_state": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PageState"
+                  }
+                ],
+                "description": "What the tab showed of that page for the first moment. Absent when no navigation was seen."
               },
               "unconfirmed": {
                 "$ref": "#/components/schemas/InputUnconfirmed"
@@ -60342,7 +60405,7 @@
               "beforeunload",
               "browser"
             ],
-            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request, a sign-in or the question where to save a download, which answer_dialog refuses."
+            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request, a sign-in or the question where to save a download, or a macOS alert over the browser, which answer_dialog refuses; message says what it asks."
           },
           "title": {
             "type": "string",
@@ -60363,7 +60426,7 @@
             "x-reb-content": true,
             "type": "string",
             "maxLength": 8000,
-            "description": "What the dialog says, for one of the page's and one with holds_browser. It can hold page text, so only get_browser_snapshot with page_text returns it."
+            "description": "What the dialog says, the page's or the browser's; empty for one with holds_window. It can hold page text, so only get_browser_snapshot with page_text returns it."
           },
           "message_truncated": {
             "const": true,
@@ -61448,7 +61511,7 @@
           "fresh_profile": {
             "type": "boolean",
             "default": false,
-            "description": "Start signed out, in a new, empty browser profile kept in this session's folder. Off, the session uses the browser profile agent sessions share (~/.config/origin-trace/agent-sessions/research-profiles), so sign-ins and site data carry over; that profile is never the app's, and a session that finds it held by a running Brave is refused."
+            "description": "Start signed out, in a new, empty browser profile kept in this session's folder. Off, the session uses the browser profile agent sessions share (in ~/.config/origin-trace/agent-sessions, or in a session root of their own), so sign-ins and site data carry over; that profile is never the app's, and a session that finds it held by a running Brave is refused."
           },
           "shields_lists": {
             "type": "string",
@@ -61507,7 +61570,8 @@
           "options",
           "url_opened",
           "capture_observed",
-          "js_dispatch_sites_left_out"
+          "js_dispatch_sites_left_out",
+          "stores"
         ],
         "properties": {
           "session_id": {
@@ -61527,7 +61591,7 @@
           },
           "options": {
             "$ref": "#/components/schemas/LiveSessionStart",
-            "description": "The options this session runs with, defaults included. The launch log starts with the same line, and get_session_context capture_options reports what the launcher passed to Brave."
+            "description": "The options this session runs with, defaults included; one that was not given and has no default is left out. The launch log starts with the same line, and get_session_context capture_options reports what the launcher passed to Brave."
           },
           "url_opened": {
             "type": [
@@ -61538,7 +61602,7 @@
           },
           "session_dir": {
             "type": "string",
-            "description": "The folder that keeps this session's evidence, also after it ends. The MCP tool writes the home folder as ~."
+            "description": "The folder that keeps this session's evidence, also after it ends. The MCP tool writes the home folder as ~, and reb-api takes such a path back."
           },
           "endpoint_file": {
             "type": "string",
@@ -61547,6 +61611,37 @@
           "log_file": {
             "type": "string",
             "description": "CLI only."
+          },
+          "stores": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "description": "The files that outlive the session, which every session of one session root shares. Null when a launcher of an older build did not say.",
+            "properties": {
+              "names_and_comments": {
+                "type": "string",
+                "description": "Wasm names, comments and notes."
+              },
+              "api_collection": {
+                "type": "string"
+              },
+              "invocation_sites": {
+                "type": "string"
+              },
+              "browser_profile": {
+                "type": "string",
+                "description": "Sign-ins made in it carry over to the next session that uses it. A fresh profile is inside session_dir."
+              },
+              "not_used": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Stores an older build kept elsewhere for this root, each with the setting that goes on with it."
+              }
+            }
           },
           "page_state": {
             "oneOf": [

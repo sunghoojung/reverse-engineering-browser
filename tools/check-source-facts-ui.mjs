@@ -399,9 +399,9 @@ async function checkReader(ui, bytes) {
 }
 
 async function checkController(ui, {bytes, artifact, server, snowOffset}) {
-  let selected = artifact;
+  let selected = artifact, closed = [];
   const pending = [], navigations = [];
-  const controller = ui.createSourceFactsController({getSource:() => selected, protocol:'http:', onChange:() => {}, onNavigate:(...args) => navigations.push(args), cryptoApi:crypto,
+  const controller = ui.createSourceFactsController({getSource:() => selected, isOpen:source => !closed.includes(source.session_id), protocol:'http:', onChange:() => {}, onNavigate:(...args) => navigations.push(args), cryptoApi:crypto,
     fetcher:(url, options) => new Promise(resolve => pending.push({url, options, resolve}))});
   const next = async () => { for (let turn = 0; turn < 100 && !pending.length; turn++) await turns(); assert(pending.length, 'Expected a request'); return pending.shift(); };
   const deliver = (entry, source = selected) => entry.resolve(server.response(source, entry.url));
@@ -423,8 +423,22 @@ async function checkController(ui, {bytes, artifact, server, snowOffset}) {
   const stale = controller.load(), staleRequest = await next();
   selected = {...artifact, session_id:'12'}; controller.sync(selected);
   deliver(staleRequest, artifact); await stale;
-  assert.equal(controller.model.report, null, 'Switching source clears facts and rejects delayed responses');
+  assert.equal(controller.model.report, null, 'Another source starts without facts and rejects delayed responses');
+  // An open source keeps its report, its rows and the view they answer; closing it drops them.
   selected = artifact; controller.sync(selected);
+  assert.deepEqual([controller.model.report === retained, controller.model.status, controller.model.page?.table, controller.model.pageStatus], [true, 'ready', 'operations', 'ready'],
+    'Returning to an open source shows its facts again');
+  assert.equal(pending.length, 0, 'Returning reads nothing');
+  const chosen = controller.show({...controller.model.view, category:'scopes'}); deliver(await next()); await chosen;
+  selected = {...artifact, session_id:'12'}; controller.sync(selected); selected = artifact; controller.sync(selected);
+  assert.deepEqual([controller.model.view.category, controller.model.page.table], ['scopes', 'scopes'], 'The category on screen is kept');
+  selected = {...artifact, session_id:'12'}; controller.sync(selected); closed = ['11']; controller.sync(selected); closed = []; selected = artifact; controller.sync(selected);
+  assert.deepEqual([controller.model.report, controller.model.page, controller.model.view.category], [null, null, 'operations'], 'A closed source starts again');
+  // Rows still being read when the source was left are read on return.
+  const early = controller.load(); deliver(await next()); const firstRows = await next();
+  selected = {...artifact, session_id:'12'}; controller.sync(selected); assert.equal(firstRows.options.signal.aborted, true);
+  selected = artifact; controller.sync(selected); deliver(await next()); deliver(firstRows); await early; for (let turn = 0; turn < 100 && controller.model.pageStatus === 'loading'; turn++) await turns();
+  assert.equal(controller.model.page.table, 'operations'); assert.equal(controller.model.pageStatus, 'ready');
   const matching = controller.load(); deliver(await next()); deliver(await next()); await matching;
   const olderPage = controller.show({...controller.model.view, category:'scopes'}), older = await next();
   const newerPage = controller.show({...controller.model.view, category:'regions'}), newer = await next();

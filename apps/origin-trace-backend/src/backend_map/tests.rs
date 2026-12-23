@@ -116,8 +116,8 @@ fn entry(
 ) -> Value {
     let mut out = json!({
         "request": {"method": "GET", "url": url, "headers": request},
-        "response": {"status": 200, "httpVersion": "h2", "headers": response, "content": {}},
-        "_reb": {"request_id": "17", "hop": 0, "outcome": "complete"},
+        "response": {"status": 200, "httpVersion": "HTTP/2", "headers": response, "content": {}},
+        "_reb": {"request_id": "17", "hop": 0, "outcome": "complete", "protocol": "h2"},
     });
     if let Some(address) = address {
         out["serverIPAddress"] = json!(address);
@@ -511,6 +511,21 @@ fn shared_names_ranges_and_unlinked_rows_read_as_what_they_are() {
     assert_eq!(route["template"], "/api/users/{email}");
     assert_eq!(route["first"]["row_id"], "4");
     assert!(route["first"].get("request_id").is_none(), "{route}");
+}
+
+/// An archive names `HTTP/1.1` where the capture names no protocol; a host lists
+/// only what its responses named.
+#[test]
+fn a_host_lists_only_the_protocols_that_were_captured() {
+    let mut map = Map::default();
+    let row = json!({"id": "1", "type": "fetch"});
+    let mut plain = entry("http://app.example.com/", json!([]), json!([]), None, None);
+    plain["response"]["httpVersion"] = json!("HTTP/1.1");
+    plain["_reb"]["protocol"] = Value::Null;
+    let named = entry("https://app.example.com/", json!([]), json!([]), None, None);
+    map.add_row(&row, &[plain, named]);
+    let out = map.document(json!({"complete": true}));
+    assert_eq!(out["hosts"][0]["protocols"], json!({"h2": 1}));
 }
 
 /// A live capture of a large public site set `jwt-session`, which an

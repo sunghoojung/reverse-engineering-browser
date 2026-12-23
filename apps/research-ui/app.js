@@ -417,7 +417,9 @@ const sourceGraphPanel = createSourceGraphPanel({
   // Find carries into Graph, and a Find typed before a function is drawn runs once it is.
   findQuery: () => elements.sourceSearch.value,
   onFind: message => { if (elements.sourceSearch.value && message) elements.sourcePosition.textContent = message; },
-  onClosed: () => applySourceSearch(false, 0, {reveal: false})
+  onClosed: () => applySourceSearch(false, 0, {reveal: false}),
+  // The module's bytes may still be loading; Sources shows the function once it holds them.
+  onOpened: (source, offset) => { state.sourceReveal = {identity: sourceIdentity(source), byte: offset, beside: true}; renderSources(); }
 });
 // Run offline (wasm_runner.js): one function, only on an explicit confirmed run.
 const wasmRunDialog = typeof createWasmRunDialog === 'function'
@@ -434,7 +436,7 @@ const sourceReadablePanel = typeof createWasmReadablePanel === 'function' && doc
   })
   : null;
 const sourceFactsPanel = createSourceFactsPanel({
-  getSource: selectedSource, onNavigate: revealSourceFactRange,
+  getSource: selectedSource, onNavigate: revealSourceFactRange, isOpen: source => state.openArtifactIds.includes(source?.artifact_id),
   openSidebar() { state.sourceSidebarOpen = true; renderSourceSidebar(); }
 });
 const capturedExportPanel = installCapturedExportDialog({
@@ -485,7 +487,7 @@ const wasmIdentification = typeof createWasmIdentificationPanel === 'function' ?
 // Backend: the session's guessed backend (backend_map.js); its citations open Traffic rows.
 const backendMapPanel = typeof createBackendMapPanel === 'function' ? createBackendMapPanel({
   root: document.querySelector('#screen-backend'),
-  openRow: id => { if (typeof openBackendMapRow === 'function') openBackendMapRow(id); },
+  openRow: id => { if (typeof openTrafficRow === 'function') openTrafficRow(id); },
   openArtifact: id => {
     showScreen('sources');
     if (typeof selectArtifact === 'function' && selectArtifact(id) === false) {
@@ -800,6 +802,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           showScreen('traffic');
           if (!document.querySelector('#console-experiment-traffic').hidden) document.querySelector('#console-traffic-back').click();
           selectRequest(id);
+          revealTrafficRow(id);
           const revision = investigationRevision;
           requestAnimationFrame(() => {
             if (revision !== investigationRevision || investigationScreen() !== 'traffic' || state.selectedRequestId !== id) return;

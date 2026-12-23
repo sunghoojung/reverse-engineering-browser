@@ -137,7 +137,7 @@ const later = {id: 'later', origin: 'live', method: 'POST', path: 'https://echo.
   cookieLists: [record('sent', [sentCookies[0]])]};
 const selected = [];
 const opened = [];
-const ui = {requests: [request, later], events: [scriptEvent], selectRequest: id => selected.push(id),
+const ui = {requests: [request, later], events: [scriptEvent], openRequest: id => selected.push(id),
   openFrame: frame => opened.push(frame.artifact_id)};
 let renders = 0;
 const rerender = () => {renders += 1; api.renderTrafficCookies(panel, request, rerender, ui);};

@@ -225,6 +225,9 @@
           view.change = Math.max(0, Math.min(count - 1, view.change + delta));
           view.notice = ''; view.revealing = false;
           view.revealGeneration = (view.revealGeneration ?? 0) + 1;
+          // The code follows, in whichever of the two texts it shows.
+          const change = owner.payload.sourceInspection?.changes[view.change];
+          if (change) showSourcePlace({identity: sourceIdentity(owner.source), text: owner.payload.representation.text, offset: change.derived_start, original: change.original_start});
         } else view.pages[section] = Math.max(0, (view.pages[section] ?? 0) + delta);
         renderDeobfuscationReport(owner.source);
       }

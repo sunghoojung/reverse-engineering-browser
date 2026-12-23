@@ -523,3 +523,66 @@ async fn cli_read_only_malformed_response_is_not_replayed_and_default_calls_stil
         );
     }
 }
+
+/// A backend that never answers, or stops in the middle of its answer, ends
+/// with this client's own timeout. The message has to say so: "error sending
+/// request" reads as if the backend had failed.
+#[tokio::test]
+async fn cli_names_its_own_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn call(started: &'static str, args: &'static [&'static str]) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(started.as_bytes()).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let output = tokio::task::spawn_blocking(move || {
+            Command::new(env!("CARGO_BIN_EXE_reb-api"))
+                .arg("call")
+                .args(args)
+                .args(["--base-url", &url, "--timeout", "0.5"])
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        server.abort();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        String::from_utf8(output.stderr).unwrap()
+    }
+    for (started, args) in [
+        ("", &["get_requests"][..]),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{",
+            &["get_requests"],
+        ),
+        (
+            "HTTP/1.1 409 Conflict\r\nContent-Length: 9\r\n\r\n{",
+            &["get_requests", "--json-errors"],
+        ),
+    ] {
+        let said = call(started, args).await;
+        assert!(
+            said.contains("reb-api stopped waiting after 0.5 s, its own --timeout."),
+            "{said}"
+        );
+        assert!(said.contains("larger --timeout SECONDS"), "{said}");
+        assert!(said.contains("get_health"), "{said}");
+        assert!(!said.contains("error sending request"), "{said}");
+    }
+    // A wait the call asks for is added to the timeout, and named beside it.
+    let said = call("", &["wait_for_events", "--param", "timeout_ms=250"]).await;
+    assert!(
+        said.contains(
+            "after 0.75 s: its own --timeout of 0.5 s plus the 0.25 s this call asked to wait."
+        ),
+        "{said}"
+    );
+}

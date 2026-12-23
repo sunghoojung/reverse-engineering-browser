@@ -189,11 +189,20 @@ impl std::io::Read for BodyReader {
 pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) -> Response {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
+    // Health reports the calls that are not answered yet, but not itself.
+    let mut call = None;
     let result = async {
         if (path.starts_with("/api/") || parts.method == Method::POST)
             && !app.trusted(&parts.headers)
         {
             return Err(Error::new(403, "Local request origin rejected"));
+        }
+        if path.starts_with("/api/") && path != "/api/health" {
+            call = Some(app.api_calls.open(
+                parts.method.as_str(),
+                path,
+                parts.uri.query().unwrap_or(""),
+            ));
         }
         if path == "/api/debugger" || path.starts_with("/api/debugger/") {
             return Err(Error::new(
@@ -379,6 +388,9 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
         }
     }
     .await;
+    if let Some(call) = call {
+        call.answered();
+    }
     let mut response = match result {
         Ok(response) => response,
         Err(e) => e.into_response(),

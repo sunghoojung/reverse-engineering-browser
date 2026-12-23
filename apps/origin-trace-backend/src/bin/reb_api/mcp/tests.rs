@@ -10,7 +10,8 @@ use super::paging::{Pages, narrowing};
 use super::results::{
     image_policy, project_completed, project_document, project_image, project_part,
 };
-use super::session::START_TOOL;
+use super::schema::{client_schema, schema_violation};
+use super::session::{START_TOOL, session_start_tool};
 use super::summary::{CutCall, compact_len, read_part};
 use super::transport::{Frame, decode_request, read_frame};
 use super::{Admission, CompletedExchange, Connection, dispatch};

@@ -6,12 +6,14 @@
       // Rebuilding a page costs far more than scanning for a match, so a match
       // already mounted moves only the caret. A column cut from its row still needs the render.
       function moveSourceCaretInMountedPage(editor, line, column, length) {
+        if (editor.view.pageLoadingLine != null) return false;
         const excerpt = editor.window.rows[line - editor.window.start];
         if (excerpt?.line !== line || column < excerpt.columnStart || column + length > excerpt.columnEnd) return false;
         editor.window = {...editor.window, line, column};
         state.sourceWindow = {identity: editor.identity, representation: editor.representation, line, column};
         elements.sourceCode.querySelector('.current-line')?.classList.remove('current-line');
         elements.sourceCode.querySelector(`[data-local-line="${line}"]`)?.classList.add('current-line');
+        setSourceGutterStop(line);
         renderSourceWindowControls(editor);
         return true;
       }
@@ -157,10 +159,11 @@
           markRows();
           return;
         }
+        if (reveal) state.sourcePagedFind = null;
         if (reveal && !moveSourceCaretInMountedPage(editor, at.line, at.column, at.length)) {
           // Mount only the matched line/column window. Never enter the full
           // Sources route, which can start explicitly selected analysis.
-          renderSourceContent(source, editor.view, {line: at.line, column: at.column, search: false});
+          renderSourceContent(source, sourceViewOfShownLine(source, editor, at.line, at.column), {line: at.line, column: at.column, search: false});
           editor = state.sourceEditorView;
         }
         markRows();
@@ -237,8 +240,9 @@
           return;
         }
         const column = wasmInspectionTextColumn(row) + match.column;
+        if (reveal) state.sourcePagedFind = null;
         if (reveal && !moveSourceCaretInMountedPage(editor, match.row, column, match.length)) {
-          renderSourceContent(source, editor.view, {line: match.row, column, search: false});
+          renderSourceContent(source, sourceViewOfShownLine(source, editor, match.row, column), {line: match.row, column, search: false});
           editor = state.sourceEditorView;
         }
         markRows();
@@ -290,14 +294,14 @@
         elements.sourceWindowLine.max = String(index.lineCount);
       }
 
-      /** Keeps the graph's disassembly or hex pane on a block's offset without taking focus. */
-      function revealGraphByteOffset(offset) {
+      /** Shows an offset in the disassembly or hex pane beside a graph; only `focus: false` leaves the focus where it is. */
+      function revealGraphByteOffset(offset, {focus = true} = {}) {
         if (state.sourceEditorView?.view.wasm) {
           revealWasmInspectionByte(selectedSource(), offset, {graph: true});
           return;
         }
         const line = Math.floor(offset / 16);
-        moveSourceWindow(line);
+        moveSourceWindow(line, 0, {focus});
         const row = elements.sourceCode.querySelector(`[data-local-line="${line}"]`);
         if (row) { row.scrollIntoView({block: 'center'}); row.setAttribute('data-graph-reveal', 'true'); }
       }
@@ -326,6 +330,17 @@
         if (reveal.graph) row.setAttribute('data-graph-reveal', 'true');
       }
 
+      // The view for a line of the page on screen. Going there gives up the page
+      // an earlier Find or Go to line is still reading: it is kept when it
+      // arrives, and the editor stays where the researcher went.
+      function sourceViewOfShownLine(source, editor, line, column) {
+        state.sourcePlace = null;
+        if (state.sourcePagedReveal?.line !== line) state.sourcePagedReveal = null;
+        if (editor.view.pageLoadingLine == null) return editor.view;
+        state.sourceWindow = {identity: editor.identity, representation: editor.representation, line, column};
+        return sourceDisplayView(source);
+      }
+
       // Go to line and the pane controls move focus to the code; that move is
       // the researcher's own and drops a Find still waiting for its page. Find
       // passes focus: false so typing stays in its field.
@@ -340,6 +355,7 @@
           // Another page of a large layout; the editor moves once it is read,
           // and that render (applySourceSearch) writes the position. A page
           // read earlier is shown at once.
+          state.sourcePlace = null;
           state.sourceWindow = {identity: editor.identity, representation: editor.representation, line, column};
           if (state.sourcePagedReveal?.line !== line) state.sourcePagedReveal = {identity: editor.identity, line, graph: false};
           renderSourceContent(source, sourceDisplayView(source), {line, column, search: false});
@@ -349,11 +365,141 @@
           }
           // That render resumed a pending Find, which placed and marked its match.
           if (find && !state.sourcePagedFind) return true;
-        } else renderSourceContent(source, editor.view, {line, column, search: false});
+        } else renderSourceContent(source, sourceViewOfShownLine(source, editor, line, column), {line, column, search: false});
         applySourceSearch(false, 0, {reveal: false});
         elements.sourcePosition.textContent = sourcePositionText(state.sourceEditorView, line, column);
         const row = elements.sourceCode.querySelector(`[data-local-line="${line}"]`);
         revealSourceColumn(row, column, focus);
+        return true;
+      }
+
+      // The line numbers are one Tab stop: a line's own, or the nearest one that
+      // leads somewhere. The arrow keys move between them (sourceGutterKeydown).
+      function setSourceGutterStop(line) {
+        const editor = state.sourceEditorView, gutters = editor?.gutters ?? [];
+        const stop = gutters.find(value => value.line >= line) ?? gutters.at(-1);
+        if (!stop || stop === editor.gutterStop) return;
+        editor.gutterStop?.gutter.setAttribute('tabindex', '-1');
+        stop.gutter.setAttribute('tabindex', '0');
+        editor.gutterStop = stop;
+      }
+
+      function sourceGutterKeydown(event) {
+        const at = event.target.closest?.('.source-gutter');
+        if (!at || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const gutters = state.sourceEditorView?.gutters ?? [], from = gutters.findIndex(({gutter}) => gutter === at);
+        const to = {ArrowUp: from - 1, ArrowDown: from + 1, PageUp: from - 20, PageDown: from + 20, Home: 0, End: gutters.length - 1}[event.key];
+        if (from < 0 || to === undefined) return;
+        event.preventDefault();
+        const next = gutters[Math.max(0, Math.min(gutters.length - 1, to))];
+        setSourceGutterStop(next.line);
+        next.gutter.focus();
+      }
+
+      // The displayed position of an offset in one of the mounted text nodes.
+      function sourceTextPoint(editor, node, offset) {
+        const text = (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.('.source-text');
+        if (!editor || !text || !elements.sourceCode.contains(text)) return null;
+        const prefix = document.createRange();
+        prefix.setStart(text, 0);
+        prefix.setEnd(node, offset);
+        const row = text.closest('.source-line'), line = Number(row.dataset.localLine);
+        const column = Number(row.dataset.columnStart ?? 0) + prefix.toString().length, start = sourceDocumentOffset(editor.index, line);
+        return start === null ? null : {line, column, offset: start + column};
+      }
+
+      // Where the researcher reads: the caret while it is in view, else the
+      // line last moved to, else the first text in view. `top` is the line's
+      // height in the pane.
+      function sourceReadingPoint(editor) {
+        const pane = elements.sourceCodeWrap.getBoundingClientRect(), rows = [...elements.sourceCode.children];
+        const left = Math.max(pane.left, rows[0]?.querySelector('.source-gutter')?.getBoundingClientRect().right ?? pane.left);
+        const placed = point => {
+          const row = elements.sourceCode.querySelector(`[data-local-line="${point.line}"]`), box = row?.getBoundingClientRect();
+          if (!box || box.bottom <= pane.top || box.top >= pane.bottom) return null;
+          return {row, box, point: {line: point.line, column: point.column, top: box.top - pane.top}};
+        };
+        const across = ({row, box, point}) => {
+          const text = row.querySelector('.source-text'), length = text?.textContent.length ?? 0;
+          if (!length) return point;
+          const local = Math.max(0, Math.min(length - 1, point.column - Number(row.dataset.columnStart ?? 0)));
+          const glyph = sourceOccurrenceRange(text, {column: local, length: 1})?.getBoundingClientRect();
+          if (!glyph || glyph.right >= left && glyph.left <= pane.right) return point;
+          const range = document.caretRangeFromPoint?.(left + 2, (box.top + box.bottom) / 2);
+          const seen = range ? sourceTextPoint(editor, range.startContainer, range.startOffset) : null;
+          return seen?.line === point.line ? {...point, column: seen.column} : point;
+        };
+        const selection = globalThis.getSelection?.(), caret = selection?.rangeCount ? sourceTextPoint(editor, selection.focusNode, selection.focusOffset) : null;
+        const known = caret && placed(caret) || placed(editor.window);
+        if (known) return across(known);
+        const first = rows.find(row => {const box = row.getBoundingClientRect(); return (box.top + box.bottom) / 2 > pane.top;});
+        const shown = first && placed({line: Number(first.dataset.localLine), column: Number(first.dataset.columnStart ?? 0)});
+        return shown ? across(shown) : null;
+      }
+
+      // The reader's place, as an offset in the text the shown layout was made
+      // from and in the captured text, so any other layout of it can be placed.
+      function sourceReadingPlace(editor) {
+        const point = sourceReadingPoint(editor), {view, index} = editor, layout = view.formatted;
+        const start = point && sourceDocumentOffset(index, point.line);
+        if (start === null || start === undefined || layout && !layout.map) return null;
+        let offset = start + point.column;
+        if (layout) {
+          const visible = sourceFirstNonSpace(layout.text, offset, layout.text.length), input = layout.sourceInput ?? view.active;
+          const at = visible === null ? input.length : sourceWhitespaceWalker(layout.map, input, layout.text)(visible);
+          if (at === null) return null;
+          offset = at + (layout.base ?? 0);
+        }
+        if (!view.derived) return {identity: editor.identity, text: view.active, offset, original: offset, top: point.top};
+        const segments = sourceDerivedSegments(view);
+        // Text the cleanup added has no original; the code before it does.
+        const original = derivedOriginalOffset(segments, offset) ?? segments.findLast(segment => segment.derived_start <= offset && segment.original_start != null)?.original_end ?? null;
+        return {identity: editor.identity, text: view.active, offset, original, top: point.top};
+      }
+
+      function sourceDerivedSegments(view) {
+        return sourceSegmentsUTF16(view.mapOriginal, view.active, view.derived.segments ?? [], view.derived.offset_unit);
+      }
+
+      // The place to keep when this render shows the same source in another
+      // layout: pretty-printed or not, cleaned or not, or a layout that has
+      // just been read. A requested location wins.
+      function sourcePlaceToKeep(source, view) {
+        const pending = state.sourcePlace, editor = state.sourceEditorView, identity = source ? sourceIdentity(source) : null;
+        state.sourcePlace = null;
+        if (!view || view.wasm || view.hex || state.sourceReveal?.identity === identity) return null;
+        if (pending?.identity === identity) return pending;
+        if (editor?.identity !== identity || editor.view.wasm || editor.view.hex) return null;
+        const layout = shown => shown.formatted?.anchors ?? shown.formatted ?? null;
+        if (editor.representation === sourceRepresentation(source) && editor.view.active === view.active && layout(editor.view) === layout(view)) return null;
+        return sourceReadingPlace(editor);
+      }
+
+      // Moves the editor to a place without taking focus. One on another page of
+      // a large layout is kept until that page is read.
+      function showSourcePlace(place) {
+        const editor = state.sourceEditorView, view = editor?.view;
+        if (!place || editor?.identity !== place.identity || view.wasm || view.hex) return false;
+        const offset = view.active === place.text ? place.offset : place.original === null ? null
+          : view.derived ? originalDerivedOffset(sourceDerivedSegments(view), place.original) : place.original;
+        const layout = view.formatted;
+        if (offset === null || layout && !layout.map) return false;
+        if (layout?.paged) {
+          const block = sourceFormatBlock(layout.anchors, offset);
+          if (block !== layout.block) {
+            if (!moveSourceWindow(block * layout.stride, 0, {focus: false})) return false;
+            const shown = state.sourceEditorView.view;
+            if (shown.pageLoadingLine == null && shown.formatted?.block === block) return showSourcePlace(place);
+            state.sourcePlace = place;
+            return true;
+          }
+        }
+        const local = offset - (layout?.base ?? 0);
+        const shown = layout ? sourceWhitespaceInverse(layout.sourceInput ?? view.active, layout.text)(local) : local;
+        const at = shown === null ? null : sourceDocumentPosition(editor.index, shown);
+        if (!at || !moveSourceWindow(at.line, at.column, {focus: false})) return false;
+        const row = place.top === undefined ? null : elements.sourceCode.querySelector(`[data-local-line="${at.line}"]`);
+        if (row) elements.sourceCodeWrap.scrollTop += row.getBoundingClientRect().top - elements.sourceCodeWrap.getBoundingClientRect().top - place.top;
         return true;
       }
 

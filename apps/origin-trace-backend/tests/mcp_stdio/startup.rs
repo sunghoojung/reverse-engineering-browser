@@ -353,3 +353,47 @@ fn live_requirement_rejects_idle_unknown_and_disconnected_health_without_leaks()
         }
     }
 }
+
+/// An agent team runs one of these servers per agent. Checking every tool's
+/// schema against the JSON Schema meta-schema held 500 to 680 MB in each, from
+/// the start or, below Full access, from the first call of a large tool.
+#[test]
+fn a_server_stays_small_before_and_after_calling_every_tool() {
+    let server = Server::start();
+    for level in ["read-only", "ask", "full"] {
+        let mut mcp = Mcp::start_with(
+            ["mcp", "--base-url", &server.url, "--permission", level]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        let listed = mcp.request("tools/list", json!({}));
+        let idle = mcp.resident_megabytes();
+        assert!(idle < 100, "{level} holds {idle} MB before its first call");
+        for tool in listed["result"]["tools"].as_array().unwrap() {
+            // Compiles the tool's schema and is refused by it, so nothing runs.
+            let mut arguments = json!({"no_such_argument": true});
+            let required = tool["inputSchema"]["required"].as_array();
+            for name in required.into_iter().flatten() {
+                let name = name.as_str().unwrap();
+                arguments[name] = if name == "body" {
+                    json!({})
+                } else {
+                    json!("1")
+                };
+            }
+            let answer = mcp.request(
+                "tools/call",
+                json!({"name": tool["name"], "arguments": arguments}),
+            );
+            assert!(
+                answer.get("error").is_some() || answer["result"]["isError"] == true,
+                "{answer}"
+            );
+        }
+        let used = mcp.resident_megabytes();
+        assert!(
+            used < 100,
+            "{level} holds {used} MB after calling every tool"
+        );
+    }
+}

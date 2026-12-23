@@ -8,8 +8,10 @@
 //! expression over raw bytes so only candidate records are parsed. Rows outside
 //! the requested window are counted and dropped, so a selection with a million
 //! links costs the same memory as one with ten. The only state kept between
-//! requests is one small cursor entry for the current selection, so scrolling
-//! seeks close to a page instead of rereading the whole store.
+//! requests is one small cursor entry for the current selection: its totals and
+//! where its rows are. A later page seeks close to its rows and stops once it
+//! has them, in one read for both directions. The entry is of one length of the
+//! store, so a store that grew is counted again.
 use crate::{
     error::Result,
     store_scan::{Reader, Stopped, Stores, complete_end},
@@ -32,16 +34,18 @@ mod tests;
 mod wasm;
 
 use classify::classify_event;
-use coverage::{coverage_document, gaps_for};
+use coverage::{SCAN_DEADLINE_REASON, coverage_document, gaps_for};
 use plan::{Plan, build_plan, parse_event, static_rows};
 pub use query::{VmHandlerInput, XrefQuery, vm_handler_input};
 use row::Row;
 
 pub const DEFAULT_LIMIT: usize = 128;
 pub const MAX_LIMIT: usize = 512;
-/// One cursor per this many matching rows and direction. A hundred million
-/// links stay under a megabyte of anchors.
-const ANCHOR_EVERY: u64 = 2048;
+/// A new cursor after this many matching rows of a direction, or this many
+/// bytes of the store. At 40 bytes each, the cursors of a hundred million links
+/// take about 2 MB, and those of a terabyte of events 1.3 MB.
+const ANCHOR_ROWS: u64 = 2048;
+const ANCHOR_BYTES: u64 = 32 << 20;
 /// A pathological store is reported as a visible cut rather than an endless
 /// request. Reaching this is rare: the byte prefilter reads gigabytes in it.
 const SCAN_DEADLINE: Duration = Duration::from_secs(30);
@@ -74,7 +78,6 @@ struct Sink {
     matching: u64,
     rows: Vec<Value>,
     wanted: bool,
-    last_anchor: u64,
 }
 
 impl Sink {
@@ -86,7 +89,6 @@ impl Sink {
             matching: 0,
             rows: Vec::new(),
             wanted,
-            last_anchor: 0,
         }
     }
     fn push(&mut self, row: &Row<'_>, direction: Direction, needle: &str) {
@@ -99,16 +101,26 @@ impl Sink {
         }
         self.matching += 1;
     }
-    fn full(&self) -> bool {
-        self.wanted && self.rows.len() >= self.limit
+    fn counted(&self) -> Counted {
+        Counted {
+            total: self.total,
+            matching: self.matching,
+        }
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Anchor {
-    position: u64,
+/// The rows of one direction counted so far, and those the filter kept.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Counted {
     total: u64,
     matching: u64,
+}
+
+/// A record that adds a row, and what both directions had counted before it,
+/// so one read from here can serve both.
+struct Anchor {
+    position: u64,
+    before: [Counted; 2],
 }
 
 /// Counters of the first full pass, kept with the cursors.
@@ -136,11 +148,13 @@ pub struct Entry {
     key: String,
     snapshot: u64,
     plan: Arc<Plan>,
-    counts: [(u64, u64); 2],
-    static_counts: [(u64, u64); 2],
-    anchors: [Vec<Anchor>; 2],
+    counts: [Counted; 2],
+    static_counts: [Counted; 2],
+    anchors: Vec<Anchor>,
     gaps: [Vec<Value>; 2],
     coverage: Value,
+    /// Every record up to `snapshot` was read, so `counts` are the totals.
+    counted_all: bool,
     link_parents: Arc<HashSet<(u64, u64)>>,
 }
 
@@ -150,10 +164,11 @@ pub struct Entry {
 pub struct Cursors(Mutex<Option<Arc<Entry>>>);
 
 impl Cursors {
-    fn current(&self, key: &str, snapshot: Option<u64>) -> Option<Arc<Entry>> {
+    /// The entry of this selection at this length of the store. A store that
+    /// grew since has other totals, and can hold what the selection lacked.
+    fn current(&self, key: &str, snapshot: u64) -> Option<Arc<Entry>> {
         let entry = self.0.lock().ok()?.clone()?;
-        (entry.key == key && snapshot.is_none_or(|snapshot| snapshot == entry.snapshot))
-            .then_some(entry)
+        (entry.key == key && entry.snapshot == snapshot).then_some(entry)
     }
     fn store(&self, entry: Arc<Entry>) {
         if let Ok(mut slot) = self.0.lock() {
@@ -162,20 +177,8 @@ impl Cursors {
     }
 }
 
-fn anchor_positions(sinks: &[Sink; 2], position: u64, anchors: &mut [Vec<Anchor>; 2]) {
-    for (index, sink) in sinks.iter().enumerate() {
-        if sink.matching >= sink.last_anchor + ANCHOR_EVERY
-            || (sink.matching > 0 && anchors[index].is_empty())
-        {
-            let anchor = Anchor {
-                position,
-                total: sink.total,
-                matching: sink.matching,
-            };
-            anchors[index].push(anchor);
-        }
-    }
-}
+/// The rows of one page, by direction.
+type Rows = [Vec<Value>; 2];
 
 /// Serves a page. A new selection is scanned from the start of the store; a
 /// page of the selection already held resumes from its nearest cursor.
@@ -186,43 +189,51 @@ pub fn run(
     handler: Option<VmHandlerInput>,
     cancel: &AtomicBool,
 ) -> Result<Value> {
+    let deadline = Instant::now() + SCAN_DEADLINE;
+    run_until(deadline, query, stores, cursors, handler, cancel)
+}
+
+fn run_until(
+    deadline: Instant,
+    query: &XrefQuery,
+    stores: &Stores,
+    cursors: &Cursors,
+    handler: Option<VmHandlerInput>,
+    cancel: &AtomicBool,
+) -> Result<Value> {
     let reader = Reader {
         cancel,
-        deadline: Instant::now() + SCAN_DEADLINE,
+        deadline,
         cancelled: "The cross-reference request was cancelled",
     };
     let end = complete_end(&stores.events)?;
     let snapshot = query.snapshot.map_or(end, |value| value.min(end));
-    let key = query.cache_key();
-    let (entry, rows) = match cursors.current(&key, query.snapshot) {
-        Some(entry) => {
-            let rows = window_pass(query, stores, &entry, snapshot, &reader)?;
-            (entry, rows)
+    if let Some(entry) = cursors.current(&query.cache_key(), snapshot) {
+        let (rows, stopped_at) = window_pass(query, stores, &entry, &reader)?;
+        let mut document = document(query, &entry, rows);
+        if let Some(position) = stopped_at {
+            // The totals are known, but this page may lack rows.
+            document["coverage"]["status"] = json!("partial");
+            document["coverage"]["reason"] = json!(SCAN_DEADLINE_REASON);
+            document["coverage"]["scanned_bytes"] = json!(position.to_string());
         }
-        None => {
-            let plan = Arc::new(build_plan(query, stores, &reader, snapshot, handler)?);
-            let (entry, rows) = full_pass(query, stores, plan, snapshot, &reader)?;
-            cursors.store(entry.clone());
-            (entry, rows)
-        }
-    };
-    Ok(document(query, &entry, snapshot, rows))
+        return Ok(document);
+    }
+    let plan = Arc::new(build_plan(query, stores, &reader, snapshot, handler)?);
+    let (entry, rows) = full_pass(query, stores, plan, snapshot, &reader)?;
+    cursors.store(entry.clone());
+    Ok(document(query, &entry, rows))
 }
 
-/// The first page of a new selection, and what its later pages resume from.
 fn full_pass(
     query: &XrefQuery,
     stores: &Stores,
     plan: Arc<Plan>,
     snapshot: u64,
     reader: &Reader<'_>,
-) -> Result<(Arc<Entry>, [Vec<Value>; 2])> {
+) -> Result<(Arc<Entry>, Rows)> {
     let needle = query.filter.as_str();
-    let wants = |direction: Direction| query.directions.contains(&direction);
-    let mut sinks = [
-        Sink::new(wants(Direction::In), query.offset, query.limit),
-        Sink::new(wants(Direction::Out), query.offset, query.limit),
-    ];
+    let mut sinks = query.sinks();
     let mut facts = PassFacts {
         samples_recorded: crate::session_completeness::files::samples_left_to_recording(
             &stores.events,
@@ -233,27 +244,29 @@ fn full_pass(
         facts.link_parents = parents.clone();
     }
     static_rows(&plan, stores, &mut sinks, needle);
-    let static_counts = [
-        (sinks[0].total, sinks[0].matching),
-        (sinks[1].total, sinks[1].matching),
-    ];
-    let mut anchors = [Vec::new(), Vec::new()];
+    let static_counts = sinks.each_ref().map(Sink::counted);
+    let mut anchors = Vec::<Anchor>::new();
     if !matches!(plan.as_ref(), Plan::Unresolved { .. }) {
-        let prefilter = plan_filter(&plan);
         let scanned = reader.lines(
             &stores.events,
             0,
             snapshot,
-            prefilter,
+            plan_filter(&plan),
             &mut |position, record| {
                 let mut event = parse_event(record)?;
-                anchor_positions(&sinks, position, &mut anchors);
-                for sink in &mut sinks {
-                    if sink.matching >= sink.last_anchor + ANCHOR_EVERY {
-                        sink.last_anchor = sink.matching;
-                    }
-                }
+                let before = sinks.each_ref().map(Sink::counted);
                 classify_event(&plan, &mut event, &mut facts, &mut sinks, needle);
+                let added = (0..2).any(|index| sinks[index].matching > before[index].matching);
+                if added
+                    && anchors.last().is_none_or(|last| {
+                        position >= last.position + ANCHOR_BYTES
+                            || (0..2).any(|index| {
+                                before[index].matching >= last.before[index].matching + ANCHOR_ROWS
+                            })
+                    })
+                {
+                    anchors.push(Anchor { position, before });
+                }
                 Some(true)
             },
         )?;
@@ -267,25 +280,19 @@ fn full_pass(
         snapshot,
         matches!(plan.as_ref(), Plan::Unresolved { .. }),
     );
-    let counts = [
-        (sinks[0].total, sinks[0].matching),
-        (sinks[1].total, sinks[1].matching),
-    ];
-    let link_parents = Arc::new(std::mem::take(&mut facts.link_parents));
-    let [in_rows, out_rows] = sinks;
     let entry = Arc::new(Entry {
         key: query.cache_key(),
         snapshot,
         plan,
-        counts,
+        counts: sinks.each_ref().map(Sink::counted),
         static_counts,
         anchors,
         gaps,
         coverage,
-        link_parents,
+        counted_all: !facts.stopped_deadline,
+        link_parents: Arc::new(facts.link_parents),
     });
-    // Beside the entry, not in it, so that nothing retains the rows.
-    Ok((entry, [in_rows.rows, out_rows.rows]))
+    Ok((entry, sinks.map(|sink| sink.rows)))
 }
 
 fn plan_filter(plan: &Plan) -> Option<&Regex> {
@@ -298,93 +305,104 @@ fn plan_filter(plan: &Plan) -> Option<&Regex> {
     }
 }
 
-/// One page of a selection whose totals are already known. The nearest cursor
-/// is the only reason this does not read the store from the start.
+/// One page of a selection whose totals are already known, in one read for all
+/// of its directions. It starts at the nearest cursor before the first row any
+/// of them still needs and stops when each has its rows: a page that is not full
+/// has all there are. Also returns where the deadline stopped it, if it did.
 fn window_pass(
     query: &XrefQuery,
     stores: &Stores,
     entry: &Entry,
-    snapshot: u64,
     reader: &Reader<'_>,
-) -> Result<[Vec<Value>; 2]> {
+) -> Result<(Rows, Option<u64>)> {
     let needle = query.filter.as_str();
-    let mut pages = [Vec::new(), Vec::new()];
-    for direction in &query.directions {
-        let index = direction.index();
-        let (static_total, static_matching) = entry.static_counts[index];
-        let mut sinks = [Sink::new(false, 0, 0), Sink::new(false, 0, 0)];
-        sinks[index] = Sink::new(true, query.offset, query.limit);
-        let plan = &entry.plan;
-        if query.offset < static_matching {
-            static_rows(plan, stores, &mut sinks, needle);
+    let plan = &entry.plan;
+    let mut sinks = query.sinks();
+    let expected = entry.counts.map(|counted| {
+        if entry.counted_all {
+            let left = counted.matching.saturating_sub(query.offset);
+            query.limit.min(usize::try_from(left).unwrap_or(usize::MAX))
         } else {
-            sinks[index].total = static_total;
-            sinks[index].matching = static_matching;
+            query.limit
         }
-        let mut start = 0;
-        if query.offset >= static_matching
-            && let Some(anchor) = entry.anchors[index]
-                .iter()
-                .rev()
-                .find(|anchor| anchor.matching <= query.offset)
-        {
-            start = anchor.position;
-            sinks[index].total = anchor.total;
-            sinks[index].matching = anchor.matching;
-        }
-        if !sinks[index].full() && !matches!(plan.as_ref(), Plan::Unresolved { .. }) {
-            let mut facts = PassFacts {
-                link_parents: (*entry.link_parents).clone(),
-                ..PassFacts::default()
-            };
-            reader.lines(
-                &stores.events,
-                start,
-                snapshot,
-                plan_filter(plan),
-                &mut |_, record| {
-                    let mut event = parse_event(record)?;
-                    classify_event(plan, &mut event, &mut facts, &mut sinks, needle);
-                    Some(!sinks[index].full())
-                },
-            )?;
-        }
-        pages[index] = std::mem::take(&mut sinks[index].rows);
+    });
+    let found = |sinks: &[Sink; 2], index: usize| {
+        !sinks[index].wanted || sinks[index].rows.len() >= expected[index]
+    };
+    if (0..2)
+        .any(|index| !found(&sinks, index) && query.offset < entry.static_counts[index].matching)
+    {
+        static_rows(plan, stores, &mut sinks, needle);
     }
-    Ok(pages)
+    for index in 0..2 {
+        // A direction that has its rows would list them again.
+        sinks[index].wanted = !found(&sinks, index);
+    }
+    let mut stopped_at = None;
+    if sinks.iter().any(|sink| sink.wanted) && !matches!(plan.as_ref(), Plan::Unresolved { .. }) {
+        let anchor = entry.anchors.iter().rev().find(|anchor| {
+            (0..2).all(|index| {
+                let next = query.offset.max(entry.static_counts[index].matching);
+                !sinks[index].wanted || anchor.before[index].matching <= next
+            })
+        });
+        let counted = anchor.map_or(entry.static_counts, |anchor| anchor.before);
+        for (sink, counted) in sinks.iter_mut().zip(counted) {
+            sink.total = counted.total;
+            sink.matching = counted.matching;
+        }
+        let mut facts = PassFacts {
+            link_parents: (*entry.link_parents).clone(),
+            ..PassFacts::default()
+        };
+        let scanned = reader.lines(
+            &stores.events,
+            anchor.map_or(0, |anchor| anchor.position),
+            entry.snapshot,
+            plan_filter(plan),
+            &mut |_, record| {
+                let mut event = parse_event(record)?;
+                classify_event(plan, &mut event, &mut facts, &mut sinks, needle);
+                Some(!(0..2).all(|index| found(&sinks, index)))
+            },
+        )?;
+        stopped_at = (scanned.stopped == Stopped::Deadline).then_some(scanned.position);
+    }
+    Ok((sinks.map(|sink| sink.rows), stopped_at))
 }
 
-fn document(query: &XrefQuery, entry: &Entry, snapshot: u64, mut rows: [Vec<Value>; 2]) -> Value {
-    let [(in_total, in_matching), (out_total, out_matching)] = entry.counts;
+fn document(query: &XrefQuery, entry: &Entry, rows: Rows) -> Value {
     let mut pages = serde_json::Map::new();
-    for direction in Direction::ALL {
+    for (direction, rows) in Direction::ALL.into_iter().zip(rows) {
         if !query.directions.contains(&direction) {
             continue;
         }
-        let rows = std::mem::take(&mut rows[direction.index()]);
         let next = query.offset + rows.len() as u64;
+        // A full page of a list the deadline left uncounted can have more.
+        let more = entry.counts[direction.index()].matching > next
+            || (!entry.counted_all && rows.len() == query.limit);
         pages.insert(
             direction.key().to_owned(),
             json!({
                 "offset": query.offset,
                 "limit": query.limit,
                 "returned": rows.len(),
-                "next_offset": ([in_matching, out_matching][direction.index()] > next)
-                    .then_some(next),
+                "next_offset": more.then_some(next),
                 "rows": rows,
             }),
         );
     }
+    let counts = |index: usize| {
+        let Counted { total, matching } = entry.counts[index];
+        json!({"total": total, "matching": matching})
+    };
     json!({
         "contract_version": 1,
         "document_kind": "reb-xrefs",
         "selection": entry.plan.selection(),
         "filter": query.filter,
-        "snapshot": snapshot.to_string(),
-        "counts": {
-            "in": {"total": in_total, "matching": in_matching},
-            "out": {"total": out_total, "matching": out_matching},
-        },
+        "snapshot": entry.snapshot.to_string(),
+        "counts": {"in": counts(0), "out": counts(1)},
         "pages": pages,
         "gaps": {
             "in": entry.gaps[0],

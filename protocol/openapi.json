@@ -755,7 +755,7 @@
       "get": {
         "operationId": "get_health",
         "summary": "get health",
-        "description": "Existing local research UI operation.",
+        "description": "Backend identity, capture state, local store paths and, in api_calls, whether this backend is busy or stuck: the reader slots free now, the calls answered so far and the call that has waited longest for an answer. Read it twice: a busy backend answers more calls in between, a stuck one does not. It takes no reader slot and waits for no read, so it answers while every other call waits.",
         "tags": [
           "health"
         ],
@@ -25506,6 +25506,68 @@
               "lost"
             ],
             "description": "Live capture lifecycle, from the kernel lock the native event broker holds on its event store for its whole life. not_live: idle or demo backend. running: the broker is running. stop_requested: stop was delivered and the broker has not exited yet. stopped: the broker exited after this backend asked it to stop. ended: the broker exited through its own shutdown (session expiry, browser disconnect, or a failure in its log). lost: the broker is gone and left its socket behind, so it was killed or crashed. Exits are final for a backend."
+          },
+          "api_calls": {
+            "type": "object",
+            "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts, so a body that is still streaming is not listed, though it can hold a reader slot.",
+            "additionalProperties": false,
+            "required": [
+              "reader_slots",
+              "free_reader_slots",
+              "answered",
+              "unanswered",
+              "oldest_unanswered"
+            ],
+            "properties": {
+              "reader_slots": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many reads of the stores and artifacts run at once."
+              },
+              "free_reader_slots": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "answered": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Calls answered since the backend started, refusals and errors included."
+              },
+              "unanswered": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "oldest_unanswered": {
+                "description": "The call that has waited longest for an answer, or null. A call that waits on purpose, such as wait_for_events, counts only after the wait it asked for.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "method",
+                      "path",
+                      "waiting_ms"
+                    ],
+                    "properties": {
+                      "method": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string",
+                        "description": "The route, without its query."
+                      },
+                      "waiting_ms": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
           }
         },
         "required": [
@@ -25529,7 +25591,8 @@
           "decoder_available",
           "broker_connected",
           "capture_mode",
-          "capture_state"
+          "capture_state",
+          "api_calls"
         ]
       },
       "WasmObservationDecode": {
@@ -26403,7 +26466,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "The last completion or failure record's encoded_data_length: bytes received over the network, headers included."
+            "description": "The last completion or failure record's encoded_data_length: bytes received over the network, headers included. Null while the request is open, and when it was stopped after its response began and recorded no length."
           },
           "resource_size": {
             "type": [
@@ -26411,7 +26474,7 @@
               "null"
             ],
             "minimum": 0,
-            "description": "The same record's decoded_body_length."
+            "description": "The same record's decoded_body_length, or for a request stopped without one the decoded bytes its response_body record counted, else null."
           },
           "from_cache": {
             "type": "boolean",
@@ -26639,7 +26702,7 @@
           },
           "main_frame": {
             "type": "boolean",
-            "description": "A request_started record names a top-level document."
+            "description": "A request_started record names a top-level document, and the request was not a download: neither started as one nor answered with a MIME type the browser saves to disk. A page type sent with Content-Disposition: attachment is not told apart."
           },
           "browser_internal": {
             "type": "boolean",
@@ -26863,7 +26926,8 @@
                 "type": "string"
               },
               "httpVersion": {
-                "type": "string"
+                "type": "string",
+                "description": "HTTP/1.1, HTTP/2 or HTTP/3. HTTP/1.1 also stands for a request to an http: URL or a response that negotiated no protocol, whose exact HTTP/1.x version is not captured. Empty when nothing says which. _reb.protocol holds only what was captured."
               },
               "cookies": {
                 "type": "array",
@@ -26996,7 +27060,8 @@
                 "type": "string"
               },
               "httpVersion": {
-                "type": "string"
+                "type": "string",
+                "description": "The same as the request's."
               },
               "cookies": {
                 "type": "array",
@@ -27115,6 +27180,7 @@
               "hops",
               "outcome",
               "monotonic_time_ns",
+              "protocol",
               "url_complete",
               "request_body",
               "request_body_artifact_id",
@@ -27146,6 +27212,13 @@
               },
               "monotonic_time_ns": {
                 "$ref": "#/components/schemas/Uint64String"
+              },
+              "protocol": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The protocol TLS or QUIC negotiated for the final response, as the browser named it (h2), or null when it named none."
               },
               "url_complete": {
                 "type": "boolean",
@@ -27320,16 +27393,26 @@
             "type": "object",
             "required": [
               "transferred",
-              "resources"
+              "resources",
+              "transferred_unknown",
+              "resources_unknown"
             ],
             "additionalProperties": false,
-            "description": "Sums over the matching requests of transfer_size and resource_size; a request without one adds nothing.",
+            "description": "Sums over the matching requests of transfer_size and resource_size, and how many requests each sum leaves out because that size is null.",
             "properties": {
               "transferred": {
                 "type": "integer",
                 "minimum": 0
               },
               "resources": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "transferred_unknown": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "resources_unknown": {
                 "type": "integer",
                 "minimum": 0
               }

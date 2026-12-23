@@ -52,6 +52,28 @@ is skipped, counted and named by its line in `input_coverage.omissions`. The
 waits and the answer before a run ends are in
 [`protocol/http-api.md`](../../protocol/http-api.md#vm-analysis-runs).
 
+## Locks and reader slots
+
+Reads of the stores and artifacts run on blocking threads, four at a time: each
+holds a reader slot (`App::blocking`) until it is done. There is one order for
+everything a read can wait for: an async lock, then a reader slot, then the
+request index or a std lock. Whoever holds the request index or a std lock must
+never wait for a slot. With both orders in use, four reads that hold every slot
+and wait for the index, and one that holds the index and waits for a slot, stop
+the backend for good.
+
+- `src/request_index/shared.rs` keeps the lock of the request index private.
+  `with` runs a closure on it from a thread that may hold a slot; `run` runs one
+  without taking a slot. Neither closure can wait for a slot, because that takes
+  an `.await`.
+- [`clippy.toml`](clippy.toml) refuses `blocking_lock` on every other async
+  lock, and `block_on`, so `make lint` fails on the calls that would bring the
+  other order back.
+- `tests/http/concurrent_reads.rs` reads with more clients than there are slots
+  and fails when one gets no answer.
+- `src/app/api_calls.rs` lists the unanswered calls for `/api/health`, which
+  takes no slot and no lock that is held during a read.
+
 ## Graph layout
 
 `POST /api/graph-layout` lays out graphs the UI sends with Triskel, vendored

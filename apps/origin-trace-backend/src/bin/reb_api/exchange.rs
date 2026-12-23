@@ -127,6 +127,25 @@ pub(super) struct CompletedExchange {
     /// an operation that pages is asked for less.
     pub(super) too_large: bool,
 }
+/// Why a call got no whole answer. reqwest reports its own deadline as "error
+/// sending request for url", which reads as if the backend had failed.
+/// `waited` is the part of the limit that the call asked the server to wait.
+pub(super) fn transport_error(error: &reqwest::Error, timeout: f64, waited: f64) -> String {
+    if !error.is_timeout() {
+        return error.to_string();
+    }
+    let limit = if waited > 0.0 {
+        format!(
+            "{} s: its own --timeout of {timeout} s plus the {waited} s this call asked to wait",
+            timeout + waited
+        )
+    } else {
+        format!("{timeout} s, its own --timeout")
+    };
+    format!(
+        "reb-api stopped waiting after {limit}. The backend may still be working on the call, so check before you repeat an action. Start reb-api with a larger --timeout SECONDS (at most 3600) to wait longer. get_health shows the call that has waited longest and the free reader slots."
+    )
+}
 /// The most of a body read into memory: an error body, or a success body
 /// the MCP projection parses whole to omit content and summarize. A CLI
 /// success body is spooled instead, with no limit.
@@ -139,6 +158,7 @@ pub(super) struct ExchangeRequest<'a> {
     pub(super) base: &'a str,
     pub(super) params: &'a BTreeMap<String, String>,
     pub(super) body: Option<Vec<u8>>,
+    /// Seconds for the transport. A wait the call asks of the server is added.
     pub(super) timeout: f64,
     pub(super) json_errors: bool,
     pub(super) missing_body: &'a str,
@@ -163,20 +183,6 @@ pub(super) fn loopback_client() -> reqwest::Result<&'static reqwest::Client> {
     Ok(CLIENT.get_or_init(|| client))
 }
 
-/// What a request that got no answer in time says: how long it waited, and
-/// what to do. A read can be repeated; anything else may still take effect.
-pub(super) fn late_answer(definition: &Value, timeout: f64) -> String {
-    let name = definition["operationId"]
-        .as_str()
-        .unwrap_or("The operation");
-    let next = if definition.get("requestBody").is_none() {
-        "Origin Trace may still be working: call it again, narrow the read with its filters or limits, or start reb-api with a longer --timeout"
-    } else {
-        "It may still finish, so check what it changed before sending it again, or start reb-api with a longer --timeout"
-    };
-    format!("{name} did not answer within {timeout} seconds. {next}")
-}
-
 pub(super) async fn exchange(
     request: ExchangeRequest<'_>,
 ) -> Result<CompletedExchange, Box<dyn std::error::Error>> {
@@ -193,6 +199,8 @@ pub(super) async fn exchange(
         expected_instance,
         spool,
     } = request;
+    let waited = wait_allowance(definition, params);
+    let failed = |error: reqwest::Error| transport_error(&error, timeout, waited);
     let mut url = root_url(base)?;
     let mut route = path.to_owned();
     let definitions = definition["parameters"]
@@ -239,7 +247,7 @@ pub(super) async fn exchange(
     let export_package = definition["operationId"] == "export_evidence_package";
     let mut request = loopback_client()?
         .request(method.parse()?, url)
-        .timeout(Duration::from_secs_f64(timeout))
+        .timeout(Duration::from_secs_f64(timeout + waited))
         .header(
             "accept",
             if binary {
@@ -285,14 +293,7 @@ pub(super) async fn exchange(
     } else if body.is_some() {
         return Err("Operation does not accept a body".into());
     }
-    let late = |error: reqwest::Error| -> Box<dyn std::error::Error> {
-        if error.is_timeout() {
-            late_answer(definition, timeout).into()
-        } else {
-            error.into()
-        }
-    };
-    let mut response = request.send().await.map_err(late)?;
+    let mut response = request.send().await.map_err(failed)?;
     let status = response.status();
     let response_headers = response
         .headers()
@@ -317,7 +318,7 @@ pub(super) async fn exchange(
     let compare = definition["operationId"] == "compare_evidence_packages";
     if let Some(file) = spool.filter(|_| status.is_success() && !export_package && !compare) {
         let mut writer = std::io::BufWriter::new(&mut *file);
-        while let Some(chunk) = response.chunk().await.map_err(late)? {
+        while let Some(chunk) = response.chunk().await.map_err(failed)? {
             writer.write_all(&chunk)?;
         }
         writer.flush()?;
@@ -349,7 +350,7 @@ pub(super) async fn exchange(
     loop {
         let chunk = match response.chunk().await {
             Ok(chunk) => chunk,
-            Err(_) if json_errors && !status.is_success() => {
+            Err(error) if json_errors && !status.is_success() && !error.is_timeout() => {
                 return Ok(CompletedExchange {
                     status: status.as_u16(),
                     headers: response_headers,
@@ -359,7 +360,7 @@ pub(super) async fn exchange(
                     too_large: false,
                 });
             }
-            Err(error) => return Err(late(error)),
+            Err(error) => return Err(failed(error).into()),
         };
         let Some(chunk) = chunk else {
             break;

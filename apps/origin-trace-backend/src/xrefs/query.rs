@@ -3,7 +3,7 @@
 //! against.
 use serde_json::Value;
 
-use super::{DEFAULT_LIMIT, Direction, MAX_LIMIT};
+use super::{DEFAULT_LIMIT, Direction, MAX_LIMIT, Sink};
 use crate::{
     app::Query,
     error::{Error, Result},
@@ -172,6 +172,18 @@ impl XrefQuery {
             )),
             _ => None,
         }
+    }
+
+    /// An empty page of each direction, by `Direction::index`. A direction the
+    /// query does not list is counted without keeping rows.
+    pub(super) fn sinks(&self) -> [Sink; 2] {
+        Direction::ALL.map(|direction| {
+            Sink::new(
+                self.directions.contains(&direction),
+                self.offset,
+                self.limit,
+            )
+        })
     }
 
     pub(super) fn cache_key(&self) -> String {

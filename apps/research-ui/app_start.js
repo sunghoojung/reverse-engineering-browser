@@ -218,7 +218,7 @@
         const navigation = investigationRequestIdentity(matches[0]);
         if (navigation) return openInvestigation({kind: 'request', identity: navigation, relation: namedRelation});
         // Demo rows have no navigation identity; open them as a row click does.
-        showScreen('traffic'); selectRequest(matches[0].id); focusRequestRow(matches[0].id);
+        showScreen('traffic'); selectRequest(matches[0].id); revealTrafficRow(matches[0].id); focusRequestRow(matches[0].id);
         return true;
       }
       function openNamedSource(identity) {

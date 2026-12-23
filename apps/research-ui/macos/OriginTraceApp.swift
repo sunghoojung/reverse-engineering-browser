@@ -472,15 +472,27 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     if url.scheme != "reb" { contentHandler?.stopStoredBackend() }
   }
 
-  // The bundled backend's arguments: these evidence stores and the app's own.
+  // The bundled backend's arguments: these evidence stores, the app's own, and
+  // where the program that replays a recording is. That program belongs to one
+  // build of the browser and stands beside it. The backend gets none of the
+  // app's environment, so what names another one there goes along here.
   func storedBackendArguments(_ stores: EvidenceStores) -> [String] {
-    [
+    let environment = ProcessInfo.processInfo.environment
+    var arguments = [
       "--store", stores.events.path, "--trace-store", stores.trace.path,
       "--signal-store", stores.signals.path, "--artifacts", stores.artifacts.path,
       "--api-collection", configuredApiCollectionStore().path, "--local-analyst", configuredLocalAnalystStore().path,
       "--js-invocation-site-store", InvocationSiteSet.storeURL(
-        environment: ProcessInfo.processInfo.environment, applicationSupport: originTraceSupportURL()).path,
+        environment: environment, applicationSupport: originTraceSupportURL()).path,
     ]
+    for (flag, name) in [
+      ("--replay-program", "REB_REPLAY_PROGRAM"), ("--replay-launcher", "REB_REPLAY_LAUNCHER"),
+      ("--replay-global", "REB_REPLAY_GLOBAL"), ("--replay-worker-global", "REB_REPLAY_WORKER_GLOBAL"),
+    ] {
+      if let path = environment[name], !path.isEmpty { arguments += [flag, URL(fileURLWithPath: path).path] }
+    }
+    if let browser = customBraveApplicationURL() { arguments += ["--replay-browser", browser.path] }
+    return arguments
   }
 
   func presentOriginTraceWindow() {

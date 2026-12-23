@@ -18,11 +18,16 @@ const GRACE: Duration = Duration::from_secs(10);
 /// How much of what the launcher prints is kept.
 const MOST_SAID: u64 = 1 << 20;
 
+const PROGRAM: &str = "reb-replay/reb-replay";
+const LAUNCHER: &str = "replay-recording.py";
+
 /// The programs and dumps a replay takes.
 #[derive(Clone, Debug)]
 pub struct Tools {
     pub launcher: PathBuf,
     pub program: PathBuf,
+    /// The program was named, and not looked for.
+    pub named: bool,
     pub global: Option<PathBuf>,
     pub worker_global: Option<PathBuf>,
 }
@@ -46,26 +51,64 @@ fn plain(path: &Path) -> PathBuf {
     plain
 }
 
+/// The folder an executable is in, or the one its app bundle is in.
+fn beside(executable: &Path) -> Option<&Path> {
+    let bundle = executable
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|extension| extension == "app"));
+    bundle.unwrap_or(executable).parent()
+}
+
+/// Where the replay program is looked for, best first. It belongs to one build
+/// of the browser, so it stands beside the browser: in a folder `reb-replay` with
+/// its dumps, or as the build leaves it in its output folder.
+fn programs(own: Option<&Path>, browser: Option<&Path>) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    all.extend(own.and_then(Path::parent).map(|own| own.join(PROGRAM)));
+    for folder in [own, browser].into_iter().flatten().filter_map(beside) {
+        all.extend([folder.join(PROGRAM), folder.join("reb-replay")]);
+    }
+    all
+}
+
 impl Tools {
     pub fn new(options: &Options) -> Self {
-        let program = options.worker(
-            &options.replay_program,
-            "reb-replay/reb-replay",
-            "build/reb-replay/reb-replay",
-        );
+        let own = std::env::current_exe().ok();
+        let browser = options
+            .replay_browser
+            .as_ref()
+            .or(options.brave_binary.as_ref());
+        let source = |path: &str| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .join(path)
+        };
+        let first = |all: Vec<PathBuf>, last: PathBuf| {
+            all.into_iter().find(|path| path.is_file()).unwrap_or(last)
+        };
+        let program = options.replay_program.clone().unwrap_or_else(|| {
+            let all = programs(own.as_deref(), browser.map(PathBuf::as_path));
+            first(all, source("build/reb-replay/reb-replay"))
+        });
+        let launcher = options.replay_launcher.clone().unwrap_or_else(|| {
+            // Beside the backend, or in the resources of the app it is part of.
+            let folder = own.as_deref().and_then(Path::parent);
+            let all = folder.map(|own| ["", "../Resources"].map(|at| own.join(at).join(LAUNCHER)));
+            first(
+                all.into_iter().flatten().collect(),
+                source("tools/replay-recording.py"),
+            )
+        });
         // The dumps belong to one build of the browser, as the program does.
         let dump = |named: &Option<PathBuf>, name: &str| {
             let beside = || Some(program.with_file_name(name)).filter(|path| path.is_file());
             named.clone().or_else(beside)
         };
         Self {
-            launcher: options.worker(
-                &options.replay_launcher,
-                "replay-recording.py",
-                "tools/replay-recording.py",
-            ),
+            named: options.replay_program.is_some(),
             global: dump(&options.replay_global, "window.json"),
             worker_global: dump(&options.replay_worker_global, "worker.json"),
+            launcher,
             program,
         }
     }
@@ -73,10 +116,13 @@ impl Tools {
     /// Why no replay can be started here, when none can.
     pub fn missing(&self) -> Option<String> {
         if !self.program.is_file() {
-            return Some(format!(
-                "The replay program is not installed: there is no {}. It is built with the browser (docs/product/replay-tool-v1.md); name it with --replay-program or REB_REPLAY_PROGRAM",
-                plain(&self.program).display()
-            ));
+            return Some(match self.named {
+                true => format!(
+                    "The replay program is not here: there is no {}",
+                    plain(&self.program).display()
+                ),
+                false => "The replay program is not installed: there is no reb-replay beside the browser or beside Origin Trace. It is built with the browser and plays only what that build recorded (docs/product/vm-states-v1.md, Setting it up). Put it there, or name it with --replay-program or REB_REPLAY_PROGRAM".into(),
+            });
         }
         if !self.launcher.is_file() {
             return Some(format!(
@@ -251,5 +297,53 @@ impl Drop for Running {
         }
         unsafe { libc::kill(-launcher, libc::SIGKILL) };
         let _ = self.0.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_program_is_looked_for_beside_the_app_and_beside_the_browser() {
+        let own = Path::new("/Apps/Origin Trace.app/Contents/MacOS/OriginTraceBackend");
+        let browser = Path::new("/out/Brave Browser Development.app/Contents/MacOS/Brave");
+        let found = programs(Some(own), Some(browser));
+        let expected = [
+            "/Apps/Origin Trace.app/Contents/MacOS/reb-replay/reb-replay",
+            "/Apps/reb-replay/reb-replay",
+            "/Apps/reb-replay",
+            "/out/reb-replay/reb-replay",
+            "/out/reb-replay",
+        ];
+        assert_eq!(found, expected.map(PathBuf::from));
+        // A backend that is in no bundle looks in its own folder.
+        assert_eq!(
+            programs(Some(Path::new("/target/release/backend")), None)[0],
+            Path::new("/target/release/reb-replay/reb-replay")
+        );
+    }
+
+    #[test]
+    fn a_program_beside_the_browser_is_taken_with_its_dumps() {
+        use clap::Parser;
+        let folder = tempfile::tempdir().unwrap();
+        let at = |path: &str| folder.path().join(path);
+        let browser = at("Brave.app/Contents/MacOS/Brave");
+        for path in ["reb-replay/reb-replay", "reb-replay/window.json"] {
+            std::fs::create_dir_all(at(path).parent().unwrap()).unwrap();
+            std::fs::write(at(path), "").unwrap();
+        }
+        let mut options = Options::parse_from([Path::new("backend")]);
+        options.replay_program = None;
+        options.replay_browser = Some(browser);
+        let tools = Tools::new(&options);
+        assert_eq!(tools.program, at("reb-replay/reb-replay"));
+        assert_eq!(tools.global, Some(at("reb-replay/window.json")));
+        assert_eq!(tools.worker_global, None);
+        assert!(tools.launcher.is_file(), "{}", tools.launcher.display());
+        // A named one wins, and is not looked for elsewhere when it is not there.
+        options.replay_program = Some(at("other"));
+        assert!(Tools::new(&options).missing().unwrap().contains("other"));
     }
 }

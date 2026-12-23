@@ -84,6 +84,7 @@ impl Bench {
         file("program", b"");
         file("states.bin", &states.0);
         let tools = Tools {
+            named: false,
             launcher: folder.path().join("launcher.py"),
             program: folder.path().join("program"),
             global: None,

@@ -128,15 +128,30 @@ schedule, and never from an analysis. The values are captured content, so throug
 ## Setting it up
 
 The job needs `reb-replay`, which is built with the browser
-([where it lives](replay-tool-v1.md#where-it-lives)), and for a page's recording the
-dump of that browser's global. The backend looks for `reb-replay/reb-replay` beside
-itself, or `build/reb-replay/reb-replay` in a source checkout, and beside it for
-`window.json` and `worker.json`, the names `tools/global-shape/collect.mjs` gives
-its dumps. `--replay-program`, `--replay-global`, `--replay-worker-global` and
-`--replay-launcher` (or `REB_REPLAY_PROGRAM`, `REB_REPLAY_GLOBAL`,
-`REB_REPLAY_WORKER_GLOBAL` and `REB_REPLAY_LAUNCHER`) name others. Without the
-program every read still works on replays that are there, and `tools.missing` says
-why no job can start.
+([where it lives](replay-tool-v1.md#where-it-lives)) and plays only what that build
+recorded, and for a page's recording the dump of that browser's global. Neither is
+in the browser's ZIP or in the app, so put them beside the browser:
+
+```text
+Brave Browser Development.app
+Origin Trace.app
+reb-replay/
+  reb-replay
+  window.json          the dump of a document's global
+  worker.json          the dump of a worker's global
+```
+
+The backend looks for the folder beside Origin Trace, beside the browser the session
+uses (the app and `reb-api` say which), beside itself, and in `build/` of a source
+checkout. A program that stands where the browser's build left it, in the same output
+folder, is found too. The names of the dumps are the ones
+`tools/global-shape/collect.mjs` gives them. `--replay-program`, `--replay-global`,
+`--replay-worker-global` and `--replay-launcher` (or `REB_REPLAY_PROGRAM`,
+`REB_REPLAY_GLOBAL`, `REB_REPLAY_WORKER_GLOBAL` and `REB_REPLAY_LAUNCHER`, which the
+app passes on) name others. The launcher, `tools/replay-recording.py`, is in the app.
+It needs Python 3 at `/usr/bin/python3`, which comes with Apple's Command Line Tools.
+Without the program every read still works on replays that are there, and
+`tools.missing` says why no job can start.
 
 ## Where the code is
 

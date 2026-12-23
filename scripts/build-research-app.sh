@@ -197,6 +197,11 @@ chmod 755 "${resources_path}/run-live-session.sh"
 mkdir "${resources_path}/live-session"
 cp "${repo_root}/scripts/live-session/"*.sh "${resources_path}/live-session/"
 chmod 644 "${resources_path}/live-session/"*.sh
+# The backend runs a replay of a recording only through this launcher, which cuts
+# the replay program off from the network and from what it does not need. The
+# program itself belongs to one browser build and stands beside that browser.
+cp "${repo_root}/tools/replay-recording.py" "${resources_path}/replay-recording.py"
+chmod 755 "${resources_path}/replay-recording.py"
 cp "${decoder_binary}" "${macos_path}/OriginTraceDecoder"
 chmod 755 "${macos_path}/OriginTraceDecoder"
 cp "${repo_root}/build/reb-event-broker" "${macos_path}/OriginTraceEventBroker"

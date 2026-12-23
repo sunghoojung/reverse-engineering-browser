@@ -240,7 +240,7 @@ extension OriginTraceApp {
   // An explicit REB_BRAVE_BINARY names the one browser to use, as it does for
   // the launcher: one that is not Brave Browser Development fails the start
   // instead of quietly starting another build found elsewhere.
-  private func customBraveApplicationURL() -> URL? {
+  func customBraveApplicationURL() -> URL? {
     if let configuredBinary = configuredBraveBinary {
       let application = URL(fileURLWithPath: configuredBinary).standardizedFileURL
         .deletingLastPathComponent()

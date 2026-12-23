@@ -148,6 +148,10 @@ pub struct Options {
     /// The replay program, `reb-replay`. Without it no replay is started from here.
     #[arg(long, env = "REB_REPLAY_PROGRAM")]
     pub replay_program: Option<PathBuf>,
+    /// The browser that recorded, when it is not `--brave-binary`: the replay program
+    /// is looked for beside it. It is never started from here.
+    #[arg(long)]
+    pub replay_browser: Option<PathBuf>,
     /// The `tools/global-shape` dumps of the browser that recorded: of a document's
     /// global, and of a worker's.
     #[arg(long, env = "REB_REPLAY_GLOBAL")]
@@ -232,6 +236,7 @@ impl Options {
             &mut self.analyst_runner,
             &mut self.replay_launcher,
             &mut self.replay_program,
+            &mut self.replay_browser,
             &mut self.replay_global,
             &mut self.replay_worker_global,
             &mut self.ui_directory,

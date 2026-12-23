@@ -117,6 +117,69 @@ const layoutCases = {
     return {faults, looked: `${changes} width changes`};
   },
 
+  // Every screen in the least height the Console leaves it.
+  async console() {
+    const faults = [];
+    let looks = 0;
+    const main = one('#workspace > .main'), divider = one('#pane-divider-native-console');
+    one('#native-console-toggle').click();
+    await until(() => !one('#native-console-panel').hidden, 'the Console to open');
+    for (const [width, height] of SIZES) {
+      await resize(width, height);
+      for (let step = 0; step < 40 && main.getBoundingClientRect().height > 247; step += 1) { press(divider, 'ArrowUp', true); await frame(); }
+      const left = Math.round(main.getBoundingClientRect().height);
+      if (left !== 246) faults.push(`${width}x${height}: the tallest Console leaves the workspace ${left} px, not 246`);
+      for (const name of screens()) {
+        await show(name); looks += 1;
+        faults.push(...flaws('#workspace > .main').map(flaw => `${width}x${height} beside the tallest Console, ${name}: ${flaw}`));
+      }
+    }
+    return {faults, looked: `${looks} views`};
+  },
+
+  // A long list of WebSocket messages: the message chosen by key is in view
+  // though the pane it opens takes room from the list, and wherever the message
+  // has the whole tab the list under it is not drawn.
+  async messages() {
+    const faults = [];
+    let looks = 0;
+    await show('traffic');
+    one('#screen-traffic .type-filter[data-filter="socket"]').click();
+    for (const [width, height] of SIZES) {
+      await resize(width, height);
+      for (const name of ['chat', 'disk', 'beacon', 'ticks']) {
+        (await until(() => all('#screen-traffic .request-row').find(row => row.innerText.includes(name)), `the ${name} connection`)).click();
+        await settle();
+        one('#inspector-tab-messages').click();
+        await settle(); looks += 1;
+        faults.push(...flaws('#screen-traffic .detail-pane').map(flaw => `${width}x${height} ${name}: ${flaw}`));
+      }
+      const list = await until(() => one('.traffic-message-rows [data-direction]')?.closest('.traffic-message-rows'), 'the messages');
+      const judge = where => {
+        const row = one('.traffic-message-rows [aria-selected="true"]'), view = list.getBoundingClientRect(), box = row?.getBoundingClientRect();
+        looks += 1;
+        if (!row) faults.push(`${where}: the chosen row is not drawn`);
+        else if (box.top < view.top - 1 || box.bottom > view.bottom + 1) faults.push(`${where}: the chosen row ${row.dataset.index} is not in view`);
+        faults.push(...flaws('#screen-traffic .detail-pane').map(flaw => `${where}: ${flaw}`));
+        return row?.dataset.index;
+      };
+      for (const [key, index] of [['End', '499'], ['Home', '0'], ['PageDown'], ['End', '499']]) {
+        const where = `${width}x${height} ticks after ${key}`;
+        press(list, key);
+        await until(() => one('.traffic-message .traffic-response-code'), 'the message');
+        await settle();
+        const chosen = judge(where);
+        if (index && chosen !== index) faults.push(`${where}: row ${chosen} is chosen`);
+        if (key !== 'PageDown') { press(list, 'Escape'); await settle(); }
+      }
+      press(list, 'End');
+      await settle();
+      for (const lower of [60, 0]) { await resize(width, height - lower); await settle(); judge(`${width}x${height} ticks, ${lower} px lower`); }
+      press(list, 'Escape');
+    }
+    return {faults, looked: `${looks} views`};
+  },
+
   // The VM findings with one, two and many strong rows, at every window height:
   // no row's middle is under something else, the folded list ends on a whole
   // row, and the selected row is in view after the fold changes.

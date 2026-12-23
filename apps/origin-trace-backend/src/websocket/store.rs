@@ -13,7 +13,7 @@ use crate::{
 };
 use rusqlite::{Connection as Database, OptionalExtension, Transaction, params};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Which connection: its session, the process that wrote its records and the
 /// request ID they carry.
@@ -271,7 +271,10 @@ fn end(
     Ok(())
 }
 
-/// The receiver refused a segment after its record had named it.
+/// The transfer of a segment failed after its record had named it, or had no
+/// answer when the capture ended. The mark is kept as it is and `unstored` counts
+/// it, so that a reader looks; whether the segment is lost is for the list of
+/// stored artifacts to say (`marked`).
 fn failure(
     transaction: &Transaction<'_>,
     event: &Value,
@@ -408,6 +411,23 @@ pub(crate) fn owner(database: &Database, session: u64, artifact: u64) -> Result<
         .sql()
 }
 
+/// The segments an `artifact_capture_failed` names, with its reason. It says what
+/// the browser knew, which can be less than what became of the segment: whoever
+/// counts or reads a log asks the list of stored artifacts for them and passes
+/// those it holds on as `stored`.
+pub(crate) fn marked(database: &Database) -> Result<HashMap<u64, String>> {
+    database
+        .prepare_cached(
+            "SELECT f.artifact, f.reason FROM socket_failures f WHERE EXISTS
+                 (SELECT 1 FROM socket_segments s WHERE s.artifact = f.artifact AND s.artifact != 0)",
+        )
+        .sql()?
+        .query_map([], |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?)))
+        .sql()?
+        .collect::<rusqlite::Result<_>>()
+        .sql()
+}
+
 /// Why the bytes of a part of a log are not there. The names are those of
 /// the records, or one of the reader's own.
 pub(crate) const RECORD_MISSING: &str = "record_missing";
@@ -428,7 +448,7 @@ pub(crate) struct Part {
     /// The capture ended while it was being written.
     pub(crate) cut: bool,
     pub(crate) lost: Option<String>,
-    /// The browser counted the loss in its own `lost` already.
+    /// The browser counted it as lost in its own `lost` already.
     known: bool,
 }
 impl Part {
@@ -449,8 +469,13 @@ impl Part {
 }
 
 /// The log of a connection in order, with a part for every segment whose
-/// record is missing.
-pub(crate) fn parts(database: &Database, connection: &Connection) -> Result<Vec<Part>> {
+/// record is missing. A failure mark says why a segment is lost, unless it is one
+/// of `stored`.
+pub(crate) fn parts(
+    database: &Database,
+    connection: &Connection,
+    stored: &HashSet<u64>,
+) -> Result<Vec<Part>> {
     let key = connection.key;
     let mut statement = database
         .prepare_cached(
@@ -496,15 +521,17 @@ pub(crate) fn parts(database: &Database, connection: &Connection) -> Result<Vec<
         let refused = segment.refusal().map(str::to_owned);
         let known = refused.is_some()
             || failure.is_some_and(|sequence| sequence < connection.closed_sequence);
+        let artifact = row.get::<_, i64>(0).sql()? as u64;
+        let mark: Option<String> = row.get(3).sql()?;
         parts.push(Part {
             index,
             ranges,
             continues: open,
             first_ns: Some(segment.first_ns),
-            artifact: row.get::<_, i64>(0).sql()? as u64,
+            artifact,
             sha256: segment.sha256,
             cut: segment.state == 2,
-            lost: refused.or(row.get(3).sql()?),
+            lost: refused.or(mark.filter(|_| !stored.contains(&artifact))),
             known,
         });
         for (direction, range) in ranges.iter().enumerate() {
@@ -573,11 +600,13 @@ fn touched(parts: &[Part], lost: impl Fn(&Part) -> bool) -> [u64; 2] {
 
 /// What a connection lost: what the browser counted when it wrote the end, and
 /// what it could not know then: a segment the receiver refused later, a record
-/// that is missing, and an artifact `absent` says no store holds.
+/// that is missing, and an artifact `absent` says no store holds. A segment that
+/// is one of `stored` is none of it, whatever the browser thought.
 pub(crate) fn loss(
     database: &Database,
     connection: &Connection,
     absent: &HashSet<u64>,
+    stored: &HashSet<u64>,
 ) -> Result<Loss> {
     let counted = connection
         .closed
@@ -589,7 +618,7 @@ pub(crate) fn loss(
             segments: 0,
         });
     }
-    let parts = parts(database, connection)?;
+    let parts = parts(database, connection, stored)?;
     Ok(loss_of(connection, &parts, |part| {
         absent.contains(&part.artifact)
     }))
@@ -603,7 +632,9 @@ pub(crate) fn loss_of(
     gone: impl Fn(&Part) -> bool,
 ) -> Loss {
     let lost = |part: &Part| part.lost.is_some() || (part.artifact != 0 && gone(part));
-    let known = touched(parts, |part| part.lost.is_some() && part.known);
+    // Counted by the browser, which leaves it to say what else it counted: what
+    // was cut from a segment that is stored.
+    let known = touched(parts, |part| part.known);
     let all = touched(parts, lost);
     let counted = connection
         .closed
@@ -619,8 +650,8 @@ pub(crate) fn loss_of(
     Loss {
         messages: [0, 1].map(|d| {
             counted[d]
-                .max(known[d])
-                .saturating_add(all[d] - known[d].min(all[d]))
+                .saturating_sub(known[d])
+                .saturating_add(all[d])
                 .min(connection.messages[d])
         }),
         segments: listed - holes + unlisted,
@@ -663,7 +694,8 @@ pub(crate) struct Facts {
     pub(crate) loss: Loss,
 }
 
-pub(crate) fn facts(database: &Database) -> Result<Facts> {
+/// `stored` holds the marked segments that are not to count as lost.
+pub(crate) fn facts(database: &Database, stored: &HashSet<u64>) -> Result<Facts> {
     // sum() fails when it does not fit and total() cannot. It is exact up to MOST.
     let sum = |column: &str| format!("CAST(min(total({column}), {MOST}.0) AS INTEGER)");
     let mut facts = database
@@ -694,13 +726,17 @@ pub(crate) fn facts(database: &Database) -> Result<Facts> {
         )
         .sql()?;
     facts.recorder = recorder(database)?;
-    facts.loss = session_loss(database, &HashSet::new())?;
+    facts.loss = session_loss(database, &HashSet::new(), stored)?;
     Ok(facts)
 }
 
 /// What every connection of the session lost, with the segments whose artifact
-/// is in `absent` counted as lost too.
-pub(crate) fn session_loss(database: &Database, absent: &HashSet<u64>) -> Result<Loss> {
+/// is in `absent` counted as lost too, and none that is in `stored`.
+pub(crate) fn session_loss(
+    database: &Database,
+    absent: &HashSet<u64>,
+    stored: &HashSet<u64>,
+) -> Result<Loss> {
     let mut total = Loss::default();
     let mut add = |loss: Loss| {
         for direction in 0..2 {
@@ -744,7 +780,7 @@ pub(crate) fn session_loss(database: &Database, absent: &HashSet<u64>) -> Result
         affected.extend(load(database, key)?);
     }
     for held in &affected {
-        add(loss(database, held, absent)?);
+        add(loss(database, held, absent, stored)?);
     }
     Ok(total)
 }

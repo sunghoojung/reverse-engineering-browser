@@ -25,6 +25,78 @@ fn copy(from: &Path, to: &Path) {
     }
 }
 
+/// The session with content, where the browser's failure mark names every
+/// segment the store has, as it does for those the receiver had not answered
+/// when the capture ended. The list of stored artifacts has the last word, so
+/// every answer is that of the session without the marks.
+const MARKED: &str = "marked";
+/// The session with content, where the one segment the receiver had not answered
+/// for when the capture ended never came to it.
+const GONE: &str = "gone";
+
+fn rows(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Takes the segment whose mark says it had no answer out of the list.
+fn lose_unanswered(root: &Path) {
+    let events = rows(&root.join("events.jsonl"));
+    let mut marks = events
+        .iter()
+        .filter(|event| event["type"] == "artifact_capture_failed");
+    let (mark, None) = (marks.next().unwrap(), marks.next()) else {
+        panic!("one mark");
+    };
+    let path = root.join("artifacts/manifest.jsonl");
+    let stored = rows(&path);
+    let kept: Vec<String> = stored
+        .iter()
+        .filter(|artifact| artifact["artifact_id"] != mark["artifact_id"])
+        .map(|artifact| format!("{artifact}\n"))
+        .collect();
+    assert_eq!(kept.len() + 1, stored.len());
+    std::fs::write(path, kept.concat()).unwrap();
+}
+
+/// Adds the marks: one that only says no answer had come, and one that names
+/// another failure, by turns.
+fn mark_stored(root: &Path) {
+    let events = rows(&root.join("events.jsonl"));
+    let stored = rows(&root.join("artifacts/manifest.jsonl"));
+    let model = events
+        .iter()
+        .find(|event| event["type"] == "artifact_capture_failed")
+        .unwrap();
+    let mut marks = String::new();
+    let mut count = 0;
+    for segment in events.iter().filter(|event| {
+        event["type"] == "websocket_messages"
+            && stored
+                .iter()
+                .any(|artifact| artifact["artifact_id"] == event["artifact_id"])
+    }) {
+        let mut mark = model.clone();
+        if count % 2 == 1 {
+            mark["payload"] = hex::encode("completion_unobserved").into();
+            mark["payload_size"] = "completion_unobserved".len().into();
+        }
+        for name in ["artifact_id", "request_id", "parent_event_id"] {
+            mark[name] = segment[name].clone();
+        }
+        mark["sequence_number"] = (1_000 + count).to_string().into();
+        marks.push_str(&format!("{mark}\n"));
+        count += 1;
+    }
+    assert_eq!(count, 17);
+    let path = root.join("events.jsonl");
+    let events = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, events + &marks).unwrap();
+}
+
 struct Session {
     server: Server,
     truth: Value,
@@ -34,7 +106,10 @@ impl Session {
     /// The backend on a copy of one stored session of the fixture.
     async fn start(variant: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let fixture = fixture(variant);
+        let fixture = fixture(match variant {
+            MARKED | GONE => "content",
+            _ => variant,
+        });
         for (stored, named) in [
             ("events.jsonl", "events.jsonl"),
             ("origin-trace.jsonl", "trace.jsonl"),
@@ -43,6 +118,11 @@ impl Session {
             std::fs::copy(fixture.join(stored), root.path().join(named)).unwrap();
         }
         copy(&fixture.join("artifacts"), &root.path().join("artifacts"));
+        match variant {
+            MARKED => mark_stored(root.path()),
+            GONE => lose_unanswered(root.path()),
+            _ => {}
+        }
         let truth = std::fs::read(fixture.join("truth.json")).unwrap();
         let server = Server::start_in(root, &[]).await;
         server.wait_for_index().await;
@@ -103,7 +183,7 @@ impl Session {
 /// content the same list says so and gives none.
 #[tokio::test]
 async fn every_message_of_a_session_is_listed_in_order_and_reads_back_whole() {
-    for (variant, kept) in [("content", true), ("metadata", false)] {
+    for (variant, kept) in [("content", true), (MARKED, true), ("metadata", false)] {
         let session = Session::start(variant).await;
         for connection in session.truth["connections"].as_array().unwrap() {
             let name = connection["name"].as_str().unwrap();
@@ -123,6 +203,7 @@ async fn every_message_of_a_session_is_listed_in_order_and_reads_back_whole() {
                 });
                 if let Some(missing) = missing {
                     assert_ne!(missing["missing"], Value::Null, "{name}");
+                    assert_eq!(name, "lost-segment");
                     continue;
                 }
                 let found = held.next().unwrap_or_else(|| panic!("{name}: too few"));
@@ -382,52 +463,88 @@ async fn each_connection_is_a_row_that_says_how_it_ended() {
 /// that counts messages says so.
 #[tokio::test]
 async fn messages_that_are_not_stored_are_named_everywhere() {
-    let session = Session::start("content").await;
-    let place = session.place(session.connection("lost-segment"));
-    let items = session.messages(&place, 1, "").await;
-    let lost = items
-        .iter()
-        .filter(|item| !item["not_stored"].is_null())
-        .collect::<Vec<_>>();
-    assert_eq!(lost.len(), 1, "{items:?}");
-    assert_eq!(lost[0]["missing"], "disk_reserve");
-    assert_eq!(lost[0]["not_stored"]["sent"]["count"], 1);
-    assert_eq!(lost[0]["not_stored"]["received"]["count"], 1);
-    let detail = session.read("/api/websocket", &place).await;
-    assert_eq!(detail["connection"]["log"]["missing_count"], 1);
-    assert_eq!(detail["request"]["socket"]["segments_not_stored"], 1);
-
-    session.server.wait_for_summary().await;
-    let summary = session.read("/api/session/summary", "").await;
-    let connections = &summary["connections"];
-    assert_eq!(connections["recorded"], true);
-    assert_eq!(connections["websockets"], "13");
-    assert_eq!(connections["messages_lost"], "3");
-    let check = |code: &str| {
-        summary["checks"]
-            .as_array()
-            .unwrap()
+    for (variant, lost_messages, lost_segments) in
+        [("content", "2", "1"), (MARKED, "2", "1"), (GONE, "3", "2")]
+    {
+        let session = Session::start(variant).await;
+        let place = session.place(session.connection("lost-segment"));
+        let items = session.messages(&place, 1, "").await;
+        let lost = items
             .iter()
-            .find(|c| c["code"] == code)
-            .cloned()
-    };
-    assert!(
-        check("websocket_messages_lost").is_some(),
-        "{}",
-        summary["checks"]
-    );
-    assert!(
-        check("connections_not_recorded").is_none(),
-        "{}",
-        summary["checks"]
-    );
-    let completeness = session.read("/api/session/completeness", "").await;
-    let causes = completeness["causes"].as_array().unwrap();
-    let cause = causes
-        .iter()
-        .find(|c| c["code"] == "websocket_messages_lost")
-        .unwrap();
-    assert_eq!(cause["certainty"], "loss");
+            .filter(|item| !item["not_stored"].is_null())
+            .collect::<Vec<_>>();
+        assert_eq!(lost.len(), 1, "{variant}: {items:?}");
+        assert_eq!(lost[0]["missing"], "disk_reserve");
+        assert_eq!(lost[0]["not_stored"]["sent"]["count"], 1);
+        assert_eq!(lost[0]["not_stored"]["received"]["count"], 1);
+        let rows = session.read("/api/requests", "type=socket&limit=100").await;
+        for connection in session.truth["connections"].as_array().unwrap() {
+            let name = connection["name"].as_str().unwrap();
+            let (segments, messages) = match name {
+                "lost-segment" => (1, [1, 1]),
+                "still-open" if variant == GONE => (1, [0, 1]),
+                _ => (0, [0, 0]),
+            };
+            let detail = session
+                .read("/api/websocket", &session.place(connection))
+                .await;
+            assert_eq!(
+                detail["connection"]["log"]["missing_count"], segments,
+                "{variant} {name}"
+            );
+            let row = rows["requests"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["root"]["request_id"] == connection["request_id"])
+                .unwrap();
+            for socket in [&row["socket"], &detail["request"]["socket"]] {
+                assert_eq!(socket["segments_not_stored"], segments, "{variant} {name}");
+                assert_eq!(
+                    [&socket["sent"]["lost"], &socket["received"]["lost"]],
+                    messages,
+                    "{variant} {name}"
+                );
+            }
+        }
+
+        session.server.wait_for_summary().await;
+        let summary = session.read("/api/session/summary", "").await;
+        let connections = &summary["connections"];
+        assert_eq!(connections["recorded"], true);
+        assert_eq!(connections["websockets"], "13");
+        assert_eq!(connections["messages_lost"], lost_messages, "{variant}");
+        assert_eq!(
+            connections["segments_not_stored"], lost_segments,
+            "{variant}"
+        );
+        let check = |code: &str| {
+            summary["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["code"] == code)
+                .cloned()
+        };
+        assert!(
+            check("websocket_messages_lost").is_some(),
+            "{}",
+            summary["checks"]
+        );
+        assert!(
+            check("connections_not_recorded").is_none(),
+            "{}",
+            summary["checks"]
+        );
+        let completeness = session.read("/api/session/completeness", "").await;
+        let causes = completeness["causes"].as_array().unwrap();
+        let cause = causes
+            .iter()
+            .find(|c| c["code"] == "websocket_messages_lost")
+            .unwrap();
+        assert_eq!(cause["certainty"], "loss");
+        assert_eq!(cause["count"], lost_messages, "{variant}");
+    }
 }
 
 /// A session of a browser that did not look for WebSockets is never read as
@@ -482,7 +599,7 @@ async fn a_session_that_did_not_look_never_says_there_were_none() {
 #[tokio::test]
 async fn a_har_holds_what_every_websocket_said() {
     use base64::Engine;
-    for (variant, kept) in [("content", true), ("metadata", false)] {
+    for (variant, kept) in [("content", true), (MARKED, true), ("metadata", false)] {
         let session = Session::start(variant).await;
         let har = session.read("/api/requests/har", "").await;
         assert_eq!(har["log"]["_reb"]["index"]["websockets_recorded"], true);
@@ -534,11 +651,7 @@ async fn a_har_holds_what_every_websocket_said() {
                 assert_eq!(message["sha256"], digest, "{name} {number}");
             }
             assert_eq!(written.next(), None, "{variant} {name}: too many");
-            let lost = match name {
-                "lost-segment" => 2,
-                "still-open" => 1,
-                _ => 0,
-            };
+            let lost = if name == "lost-segment" { 2 } else { 0 };
             assert_eq!(absent, lost, "{variant} {name}");
             let missing = entry["_reb"]["missing"].as_array().unwrap();
             let reasons: Vec<&Value> = missing

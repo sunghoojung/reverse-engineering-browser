@@ -134,7 +134,7 @@ pub(super) fn names(
             }
         }
     }
-    let loss = store::session_loss(connection, &absent)?;
+    let loss = store::session_loss(connection, &absent, &manifest)?;
     if let Some(key) = key {
         *LAST_NAMES
             .lock()

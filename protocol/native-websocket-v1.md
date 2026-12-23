@@ -167,8 +167,11 @@ gap, the messages between them are missing with their record; where they overlap
 a message counts once.
 
 The record names the artifact before the receiver has confirmed it. When the
-transfer fails after that, an `artifact_capture_failed` names the same artifact
-and the store has the last word.
+transfer fails after that, or has no answer yet when the capture ends, an
+`artifact_capture_failed` names the same artifact. It says what the browser knew,
+and the list of stored artifacts (`artifacts/manifest.jsonl`) has the last word: a
+segment it holds is stored, whatever that record says. The last segment of every
+connection that is open when a session ends usually has such a mark and is stored.
 
 ### `websocket_closed` (type 58)
 
@@ -206,7 +209,8 @@ wire: it is not in `wire_bytes`, and bit 4 is then clear.
 `lost` counts messages of which no byte or not every byte is stored, each once.
 It is what the browser knew when it wrote the record: a segment the receiver
 refuses later is an `artifact_capture_failed`, and is counted in the recorder's
-totals.
+totals. A segment with an `artifact_capture_failed` before this record is in
+`lost`: take its messages off when the list of stored artifacts holds it.
 
 ### `websocket_recorder` (type 55)
 
@@ -458,8 +462,9 @@ different purpose, and nothing here changes it.
    carry its request, tab and frame. They are not row states.
 3. Read the messages of a connection from its 57 records in `index` order. A
    missing index is a lost record; a record without an artifact names why its
-   segment is not there; an artifact that is missing or failed is counted the same
-   way. Never number messages by position: use the number in the entry.
+   segment is not there; one whose artifact is not in the list of stored ones is
+   counted the same way, and an `artifact_capture_failed` that names it says why.
+   Never number messages by position: use the number in the entry.
 4. While a connection is open its last seconds are not stored yet. It has no 58.
    A session that ended has a 58 for each connection the recorder followed; one
    whose browser was killed does not, and the last segment may be missing.
@@ -486,4 +491,5 @@ writes them again. The cases: text and binary with compression, closed by the
 page, closed by the server, one large message over two segments, many small ones,
 a dedicated worker, a service worker, refused by the server (403), refused by
 Shields, refused by the page's policy, lost, the page gone, a segment the disk had
-no room for, and one still open at the end.
+no room for, and one still open at the end. The last segment of that one is stored
+and has a mark all the same, since no answer had come when the capture ended.

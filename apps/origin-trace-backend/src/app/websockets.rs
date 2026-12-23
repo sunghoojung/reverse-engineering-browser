@@ -143,19 +143,21 @@ fn mark_absent(root: &Path, parts: &mut [store::Part]) -> Result<()> {
 impl App {
     async fn socket(&self, q: &Query) -> Result<Socket> {
         let wanted = wanted(q)?;
-        self.requests
+        // As the list of stored artifacts was before it was asked for the log's
+        // segments: one that comes meanwhile gives the next answer another tag.
+        let listed = evidence::resource_etag(&self.options.artifacts.join("manifest.jsonl"), "");
+        let mut socket = self
+            .requests
             .run(move |index| index.websocket(&wanted))
-            .await
+            .await?;
+        socket.marker = format!("{listed}:{}", socket.marker);
+        Ok(socket)
     }
 
     fn socket_etag(&self, socket: &Socket, raw_query: &str) -> String {
         evidence::resource_etag(
             &self.options.store,
-            &format!(
-                "websocket:{}:{}:{raw_query}",
-                evidence::resource_etag(&self.options.artifacts.join("manifest.jsonl"), ""),
-                socket.marker
-            ),
+            &format!("websocket:{}:{raw_query}", socket.marker),
         )
     }
 

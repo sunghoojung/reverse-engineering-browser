@@ -12,6 +12,7 @@ use super::{
     },
 };
 use crate::{
+    artifact_lookup,
     error::{Error, Result},
     event_query::{RequestBytes, store_changed},
     event_window::unsigned_text,
@@ -20,7 +21,10 @@ use crate::{
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 /// Which connection a read is about.
 pub(crate) struct SocketQuery {
@@ -183,11 +187,39 @@ impl RequestIndex {
         Ok(None)
     }
 
+    /// Asks the list of stored artifacts for the segments of WebSocket logs that a
+    /// failure mark names. One it holds is stored, whatever the browser thought
+    /// when it wrote the mark. Every read of a connection asks first.
+    pub(super) fn settle_marks(&mut self) -> Result<()> {
+        let Some(artifacts) = &self.artifacts else {
+            return Ok(());
+        };
+        let open: Vec<String> = store::marked(self.db())?
+            .into_keys()
+            .filter(|id| !self.stored_segments.contains(id))
+            .map(|id| id.to_string())
+            .collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<&str> = open.iter().map(String::as_str).collect();
+        let deadline = Instant::now() + artifact_lookup::LOOKUP_DEADLINE;
+        let found = artifact_lookup::find_many(artifacts, &ids, deadline)?;
+        self.stored_segments
+            .extend(found.keys().filter_map(|id| id.parse::<u64>().ok()));
+        Ok(())
+    }
+
     fn socket(&self, row: &Row) -> Result<Value> {
         Ok(match self.connection(row)? {
             None => Value::Null,
             Some(connection) => {
-                let loss = store::loss(self.db(), &connection, &HashSet::new())?;
+                let loss = store::loss(
+                    self.db(),
+                    &connection,
+                    &HashSet::new(),
+                    &self.stored_segments,
+                )?;
                 document::connection(&connection, &loss)
             }
         })
@@ -210,7 +242,8 @@ impl RequestIndex {
         let Some(connection) = self.connection_of(keys)? else {
             return Ok(None);
         };
-        let parts = store::parts(self.db(), &connection)?;
+        self.settle_marks()?;
+        let parts = store::parts(self.db(), &connection, &self.stored_segments)?;
         Ok(Some((connection, parts)))
     }
 
@@ -218,6 +251,7 @@ impl RequestIndex {
     /// Either ID names it: the browser's, or the one the page's process gave.
     pub(crate) fn websocket(&mut self, wanted: &SocketQuery) -> Result<Socket> {
         self.read()?;
+        self.settle_marks()?;
         let mut statement = self
             .db()
             .prepare_cached(
@@ -262,7 +296,7 @@ impl RequestIndex {
         let (row, state) = self.document_of(ordinal)?;
         let connection = self.connection(&state)?;
         let parts = match &connection {
-            Some(connection) => store::parts(self.db(), connection)?,
+            Some(connection) => store::parts(self.db(), connection, &self.stored_segments)?,
             None => Vec::new(),
         };
         let (indexed_to, store_end) = self.extent();
@@ -279,8 +313,9 @@ impl RequestIndex {
     }
 
     #[cfg(test)]
-    pub(crate) fn connection_facts(&self) -> Result<store::Facts> {
-        store::facts(self.db())
+    pub(crate) fn connection_facts(&mut self) -> Result<store::Facts> {
+        self.settle_marks()?;
+        store::facts(self.db(), &self.stored_segments)
     }
 
     /// Adds to each match a search found in a message log the request of its
@@ -553,6 +588,7 @@ impl RequestIndex {
     /// ordinals an export reads in batches; and the index state they are from.
     pub fn export_rows(&mut self, query: &RequestQuery) -> Result<(Vec<i64>, Value)> {
         self.read()?;
+        self.settle_marks()?;
         let position = self.position.clone().expect("a refreshed index");
         let through = query.through.unwrap_or(self.total).min(self.total);
         let ordinals = if query.rows.is_empty() {

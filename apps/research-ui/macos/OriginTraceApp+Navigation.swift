@@ -255,7 +255,7 @@ extension OriginTraceApp {
             if (!isApiCollection(updated)) throw new Error('Collection POST returned a malformed document');
             state.apiCollection = updated;
             state.apiCollectionLoaded = true;
-            state.apiCollectionEtag = `"api-collection-${updated.generation}"`;
+            state.apiCollectionEtag = response.headers.get('ETag');
             setCollectionNotice('ready', 'Native API Collection write verified.');
             renderApiCollection();
           }
@@ -300,7 +300,7 @@ extension OriginTraceApp {
             }
             state.localAnalyst = updated;
             state.localAnalystLoaded = true;
-            state.localAnalystEtag = `"local-analyst-${updated.generation}"`;
+            state.localAnalystEtag = replacement.headers.get('ETag');
             window.__rebSmokeAnalyst = {workspace: updated, result};
             renderLocalAnalyst();
           }

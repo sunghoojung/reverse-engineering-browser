@@ -254,7 +254,7 @@
         if (chips.length > 1) {
           more.hidden = false;
           more.style.width = '';
-          more.replaceChildren(new Option(`+${chips.length - 1} tabs`, ''));
+          more.replaceChildren(new Option(`+${countText(chips.length - 1, 'tab')}`, ''));
           menuWidth = more.getBoundingClientRect().width;
         }
         // The strip at its narrowest: the selected tab whole and, beside other
@@ -442,7 +442,7 @@
         const items = [];
         // A null total is a session nothing has been read from yet: no counts, the note leads.
         if (totalCount !== null) {
-          items.push([`${visibleCount === null ? '' : `${visibleCount.toLocaleString('en-US')} / `}${totalCount.toLocaleString('en-US')} requests`, true]);
+          items.push([`${visibleCount === null ? '' : `${visibleCount.toLocaleString('en-US')} / `}${countText(totalCount, 'request')}`, true]);
           if (totals?.sizes) items.push([`${bytes(totals.sizes.transferred)} transferred`, true], [`${bytes(totals.sizes.resources)} resources`, true]);
           if (totals?.hiddenInternal) items.push([`${totals.hiddenInternal.toLocaleString('en-US')}\u00a0browser-internal hidden`, true]);
         }

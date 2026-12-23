@@ -7,7 +7,10 @@ use super::{
     fingerprint::{Context, Scratch, fingerprint},
     fnv,
 };
-use crate::error::{Error, Result};
+use crate::{
+    count_text::plural,
+    error::{Error, Result},
+};
 use std::collections::HashMap;
 use wasmparser::{
     CompositeInnerType, DataKind, Encoding, ExternalKind, KnownCustom, Name, Operator, Parser,
@@ -306,13 +309,14 @@ pub(super) fn analyze(
     }
     if parsing_stopped {
         omissions.push(format!(
-            "Module {label}: parsing stopped before the end of the module, so its function count is unknown; {} functions were fingerprinted.",
-            funcs.len()
+            "Module {label}: parsing stopped before the end of the module, so its function count is unknown; {} fingerprinted.",
+            plural(funcs.len(), "function was", "functions were")
         ));
     } else if truncated {
         omissions.push(format!(
-            "Module {label}: {} of its {total} functions were fingerprinted; the others were not compared.",
-            funcs.len()
+            "Module {label}: {} of its {} fingerprinted; the others were not compared.",
+            funcs.len(),
+            plural(total, "function was", "functions were")
         ));
     }
     let mut callers = vec![Vec::new(); funcs.len()];

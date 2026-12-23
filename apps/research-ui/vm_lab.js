@@ -55,7 +55,7 @@
         if (sampling.every_record) {
           parts.push('every record, with no per-second or per-function limit');
         } else {
-          parts.push(`up to ${count(sampling.records_per_window)} full records per stream ${period}`,
+          parts.push(`up to ${countText(sampling.records_per_window, 'full record')} per stream ${period}`,
             allowance(sampling.samples_per_function, 'function', 'no per-function limit', '64 per function (browser default)'));
         }
         if (sampling.streams.includes('call_indirect') && !sampling.every_record) {

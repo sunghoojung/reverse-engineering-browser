@@ -27,9 +27,24 @@ installs asynchronous results into the Analyst editor or changes its drafts.
 An Analyst save based on an older generation conflicts rather than overwriting
 new notebook data. A changed/deleted file under the same numeric ID is likewise
 protected by the generation and selected file owner. Cancellation retires UI
-ownership, not a committed disk write: a cancelled, timed-out, refused or malformed
-POST leaves its outcome unconfirmed and prevents another write until a successful
-explicit reload. Draft notes remain visible. No action executes saved code.
+ownership, not a committed disk write.
+
+A save has three outcomes, each in its own words:
+
+- **Saved**: the answer is the submitted library.
+- **Not saved**: the store answered with an error, whose reason is shown. The next
+  save may go out at once, except that a changed library (HTTP 409) needs a reload
+  first.
+- **Save could not be confirmed**: the save was cancelled, no readable answer came,
+  the answer is not the submitted library, or the store says
+  `command_outcome_unknown`. No other write goes out until a successful explicit
+  reload.
+
+The draft stays in every case, and a reload keeps it. It can be saved again when
+the saved notebook is still the one it started from. When the reload shows that
+the unconfirmed save had been stored, the notebook says so. When someone else
+changed the notebook, the draft stays visible but cannot replace it. No action
+executes saved code.
 
 ## Closed document
 
@@ -48,8 +63,8 @@ can repeat, because they are labels rather than identities. Notes contain at mos
 characters other than tab, newline and carriage return, invalid Unicode and
 unknown document fields are rejected. JSON input rejects duplicate object members,
 including escaped duplicates. Parsing bounds are 16 levels and 25,000 values.
-The serialized document is at most 32 KiB. The shared library retains its existing
-64-file, 512-KiB content and 1-MiB envelope limits.
+The serialized document is at most 32 KiB. The shared library has no file count or
+size limit, and the notebook sets none for it.
 
 A malformed or unsupported notebook is still an inert scratchpad. This view does
 not overwrite or repair it. Ordinary JSON files are not adopted by filename alone;
@@ -119,10 +134,10 @@ or runtime action is added.
 
 ## Transport and UI ownership
 
-GET and POST reuse `/api/local-analyst` and `/api/local-analyst/actions`. Responses
-are bounded to 1 MiB and 65,536 transport chunks with the existing cancellation-
-aware reader. The ten-second deadline includes fetch, body reads and validation.
-Cancellation does not wait for a stalled producer cleanup. Save receipts must
+GET and POST reuse `/api/local-analyst` and `/api/local-analyst/actions`. Answers
+are read whole, whatever their size, and have no deadline: a save waits while a long
+analysis holds the backend's readers. **Cancel operation** ends the wait at once,
+also while an answer stalls. Save receipts must
 match the submitted generation, complete file projections and folder metadata;
 object-key ordering is not semantic identity. A late result cannot replace a
 newer operation or steal its focus. Escape closes the modal, keeps unsaved notes
@@ -135,8 +150,9 @@ Cancel edits discards only the current local editor draft.
 existing `make lint` JavaScript gate. It covers closed schemas, exact limits,
 full-event fingerprints, protocol 3 and derived fields, records read from the
 store, cross-session ambiguity, asynchronous replacement,
-non-executable files, unrelated library preservation, quotas, corrupt data,
-receipt identity, deadlines and cancellation uncertainty.
+non-executable files, unrelated library preservation, a library above 1 MiB,
+corrupt data, receipt identity, refused and unconfirmed saves, and drafts kept
+across a reload.
 
 The existing `--investigation-ui-browser` mode additionally runs real pointer,
 keyboard and reload workflows through the complete product host, with a clearly

@@ -466,7 +466,8 @@ fn counters(record: &Value, named_in_drops: u64, causes: &mut Vec<Cause>) {
                 "refusals_unrecorded",
                 Certainty::Loss,
                 format!(
-                    "The broker refused {invalid} records and stored a refusal marker for only {recorded}; the rest left no trace in the store."
+                    "The broker refused {} and stored a refusal marker for only {recorded}; the rest left no trace in the store.",
+                    plural(invalid, "record", "records")
                 ),
             )
             .count(invalid - recorded),
@@ -545,8 +546,9 @@ fn size(record: &Value, inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 "store_truncated",
                 Certainty::Loss,
                 format!(
-                    "The event store holds {actual} bytes and the broker wrote {recorded}. {} are missing, with no clear recorded.",
-                    plural(recorded - actual, "byte", "bytes")
+                    "The event store holds {} and the broker wrote {recorded}. {} missing, with no clear recorded.",
+                    plural(actual, "byte", "bytes"),
+                    plural(recorded - actual, "byte is", "bytes are")
                 ),
             )
             .count(recorded - actual),
@@ -603,10 +605,14 @@ fn lines(record: &Value, inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 "store_lines_extra",
                 Certainty::Unproven,
                 format!(
-                    "The broker says it wrote {} to the event store and the store holds {}, so {} are not ones it wrote and its counts do not describe them.",
+                    "The broker says it wrote {} to the event store and the store holds {}, so {}.",
                     plural(written, "line", "lines"),
                     text(found),
-                    plural(found - written, "line", "lines")
+                    plural(
+                        found - written,
+                        "line is not one it wrote and its counts do not describe it",
+                        "lines are not ones it wrote and its counts do not describe them"
+                    )
                 ),
             )
             .count(found - written)

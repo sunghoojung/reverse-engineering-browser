@@ -3,6 +3,7 @@
 //! bytes, for a page, a byte lookup or a Find pass.
 use super::{bad, operators::instruction};
 use crate::{
+    count_text::plural,
     error::{Error, Result},
     vm::{
         dispatch_shape::Meter,
@@ -33,8 +34,8 @@ fn type_text(inner: &CompositeInnerType) -> String {
             )
         }
         CompositeInnerType::Struct(value) => format!(
-            "struct - {} fields (inspect original bytes for field layout)",
-            value.fields.len()
+            "struct - {} (inspect original bytes for field layout)",
+            plural(value.fields.len(), "field", "fields")
         ),
         CompositeInnerType::Array(_) => "array (inspect original bytes for element layout)".into(),
         CompositeInnerType::Cont(_) => {
@@ -174,8 +175,9 @@ impl ElementRow {
                     _ => String::new(),
                 };
                 format!(
-                    "element segment {}: {place}{why}, {} items",
-                    self.segment, self.items
+                    "element segment {}: {place}{why}, {}",
+                    self.segment,
+                    plural(self.items, "item", "items")
                 )
             }
             Some((position, entry)) => {
@@ -338,9 +340,9 @@ pub(super) fn decode(bytes: &[u8], unit: &Unit, emit: &mut Emit) -> Result<()> {
                     emit(&coord, &mut || {
                         let preview = hex::encode(&entry.data[..entry.data.len().min(32)]);
                         format!(
-                            "{:?} - {} bytes - hex {preview}{}",
+                            "{:?} - {} - hex {preview}{}",
                             entry.kind,
-                            entry.data.len(),
+                            plural(entry.data.len(), "byte", "bytes"),
                             if entry.data.len() > 32 {
                                 " [preview; Hex shows every byte]"
                             } else {

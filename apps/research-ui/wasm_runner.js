@@ -123,6 +123,13 @@ function createWasmRunDialog({button, getSource}) {
   document.body.append(dialog);
 
   let source = null, generation = 0, abort = null;
+  // A result is of the exact fields it ran with. An edit of any of them, also
+  // one made while the function runs, says so over the result.
+  const stale = el('p', 'wasm-run-stale', 'From earlier fields. Press Run to run the fields above.');
+  stale.setAttribute('role', 'status');
+  let edits = 0;
+  const edited = event => { if (event.target === confirm) return; edits += 1; stale.hidden = false; };
+  form.addEventListener('input', edited); form.addEventListener('change', edited);
   const isWasm = candidate => candidate?.kind === 'wasm' && candidate?.source_type === 'artifact';
   const sync = () => { run.disabled = !confirm.checked || !func.value || run.dataset.busy === 'true'; };
   confirm.addEventListener('change', sync);
@@ -149,7 +156,7 @@ function createWasmRunDialog({button, getSource}) {
         option.value = String(row[0]);
         func.append(option);
       }
-      funcStatus.textContent = rows.length ? `${rows.length.toLocaleString()} defined functions${doc.status === 'partial' ? ' · partial index' : ''}` : 'This module defines no functions.';
+      funcStatus.textContent = rows.length ? `${countText(rows.length, 'defined function')}${doc.status === 'partial' ? ' · partial index' : ''}` : 'This module defines no functions.';
     } catch (failure) {
       if (owner === generation) funcStatus.textContent = failure instanceof TypeError ? 'The evidence service is unreachable.' : failure.message;
     }
@@ -186,7 +193,7 @@ function createWasmRunDialog({button, getSource}) {
     fact('Results', record.results ? wasmRunTyped(record.results) : 'none (did not return)');
     fact('Fuel', `${Number(record.fuel_consumed ?? 0).toLocaleString()} of ${Number(record.provenance?.limits?.fuel ?? 0).toLocaleString()}`);
     fact('Elapsed', `${record.elapsed_ms} ms`);
-    if (record.memory_grow_denied) fact('Growth denied', `${record.memory_grow_denied} memory.grow call(s) past the limit returned -1`);
+    if (record.memory_grow_denied) fact('Growth denied', `${countText(record.memory_grow_denied, 'memory.grow call')} past the limit returned -1`);
     fact('Record', `${record.run_id}${record.stored === false ? ` · not stored: ${record.store_error}` : ' · stored as a derived run'}`);
     rows.push(facts);
     const calls = Array.isArray(record.import_calls) ? record.import_calls : [];
@@ -217,7 +224,7 @@ function createWasmRunDialog({button, getSource}) {
       });
       rows.push(list);
     }
-    output.replaceChildren(...rows);
+    output.replaceChildren(stale, ...rows);
     output.hidden = false;
     // The result follows the fields, below the dialog's visible area; bring
     // its outcome line into view.
@@ -235,7 +242,7 @@ function createWasmRunDialog({button, getSource}) {
     }
     let body;
     try { body = wasmRunRequest(source, fields); } catch (failure) { error.textContent = failure.message; error.hidden = false; return; }
-    const owner = ++generation;
+    const owner = ++generation, ranWith = edits;
     abort?.abort(); abort = new AbortController();
     // A run waits for the one before it and has no client deadline: its own
     // deadline ends it, and the button counts the seconds until it answers.
@@ -248,6 +255,7 @@ function createWasmRunDialog({button, getSource}) {
       if (owner !== generation) return;
       if (!response.ok) throw Error(record?.error || wasmRunFailureText(response.status));
       if (record?.schema !== 'wasm-run-v1' || record.provenance?.module_sha256 !== source.sha256) throw Error('The runner returned an invalid record.');
+      stale.hidden = ranWith === edits;
       renderRecord(record, owner);
     } catch (failure) {
       if (owner !== generation) return;

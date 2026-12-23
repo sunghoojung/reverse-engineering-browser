@@ -26,7 +26,7 @@
     } catch (error) {
       if (!response) throw new Error(error?.name === 'AbortError' ? 'The local service did not answer in time.' : 'The local service is unreachable.');
     }
-    if (!response.ok) throw Object.assign(new Error(typeof value?.error === 'string' ? value.error : `Local storage returned HTTP ${response.status}.`), {refused: response.status < 500});
+    if (!response.ok) throw Object.assign(new Error(typeof value?.error === 'string' ? value.error : `Local storage returned HTTP ${response.status}.`), {refused: saveRefusal(response, value) !== null});
     if (value?.schema !== 'wasm-annotation-carry-v1' || value.artifact_id !== from || value.compare_artifact_id !== to || value.dry_run !== dryRun ||
         !KINDS.every(([key]) => amount(value.copied?.[key])) || !amount(value.already_the_same) || !amount(value.annotated_functions) ||
         !value.skipped || !Array.isArray(value.skipped_functions)) throw new Error('The carry result is malformed.');

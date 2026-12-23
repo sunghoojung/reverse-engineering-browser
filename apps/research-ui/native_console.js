@@ -26,7 +26,7 @@
     if (value !== sizedSource) { sizedSource = value; sourceBytes = encoder.encode(value).length; }
     return sourceBytes;
   };
-  const formatBytes = n => n < 1024 ? `${n} bytes` : n < 1048576 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1048576).toFixed(1)} MiB`;
+  const formatBytes = n => n < 1024 ? countText(n, 'byte') : n < 1048576 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1048576).toFixed(1)} MiB`;
   const numberId = value => typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value) && BigInt(value) <= 18446744073709551615n;
   const documentStartActions = ['arm_document_start', 'add_document_start', 'remove_document_start', 'clear_document_start'];
   const validState = (value, version = 2) => value?.contract_version === version && ['ready', 'idle'].includes(value.state) &&
@@ -87,7 +87,7 @@
     const total = transcript.size(), visible = transcript.visible();
     element('empty').hidden = !!total;
     element('no-matches').hidden = !total || !!visible;
-    element('output-count').textContent = `${visible === total ? total : `${visible} / ${total}`} entries`;
+    element('output-count').textContent = `${visible === total ? '' : `${visible.toLocaleString('en-US')} / `}${countText(total, 'entry', 'entries')}`;
     element('latest').hidden = !total || atBottom();
     element('latest').textContent = unread ? `${unread} new · Latest ↓` : 'Latest output ↓';
   }

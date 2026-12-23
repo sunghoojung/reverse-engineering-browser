@@ -178,7 +178,7 @@ function createWasmIdentificationPanel({root, getSource, inspecting, reveal}) {
     toggle.addEventListener('click', () => { detailsOpen = !detailsOpen; render(); root.querySelector('.wasm-id-toggle')?.focus(); });
     const status = report.status === 'partial' ? element('span', 'wasm-id-partial', 'partial') : null;
     if (status) status.title = report.omissions.join('\n');
-    const counts = element('span', 'wasm-id-count', `${fns.labeled_functions.toLocaleString()} of ${total.toLocaleString()} functions labeled`);
+    const counts = element('span', 'wasm-id-count', `${fns.labeled_functions.toLocaleString()} of ${countText(total, 'function')} labeled`);
     return [row('Toolchain', values), row('Constants', constantValues), row('Functions', counts, ...(status ? [status] : []), toggle)];
   }
 
@@ -218,7 +218,7 @@ function createWasmIdentificationPanel({root, getSource, inspecting, reveal}) {
       return line;
     }));
     const listed = report.functions.suggestion_window.total_rows;
-    if (listed > rows.length) list.append(element('p', 'wasm-id-none', `First ${rows.length} of ${listed.toLocaleString()} suggestions shown.`));
+    if (listed > rows.length) list.append(element('p', 'wasm-id-none', `First ${rows.length} of ${countText(listed, 'suggestion')} shown.`));
     list.append(element('p', 'wasm-id-notice', 'Static suggestions from the cited bytes. They never replace captured or analyst names; a constant match is not proof an algorithm runs.'));
     return list;
   }

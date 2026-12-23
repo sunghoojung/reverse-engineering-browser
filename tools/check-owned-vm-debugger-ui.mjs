@@ -8,6 +8,7 @@ import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import debuggerUI from '../apps/research-ui/vm_debugger.js';
+import {countTextSource} from './count-text-source.mjs';
 
 const copy = value => JSON.parse(JSON.stringify(value));
 const unknown = () => ({bits: '0', evidence: 'unknown'});
@@ -216,7 +217,7 @@ export async function checkOwnedVmDebuggerDOM() {
   }
   doc.body = new Element('body');
   doc.createElement = tag => new Element(tag);
-  const clock = timers(), log = [], source = await readFile(new URL('../apps/research-ui/vm_debugger.js', import.meta.url), 'utf8');
+  const clock = timers(), log = [], source = countTextSource + await readFile(new URL('../apps/research-ui/vm_debugger.js', import.meta.url), 'utf8');
   const api = runInNewContext(`${source};({mountOwnedVmDebugger})`, {document: doc, TextEncoder, AbortController, crypto: webcrypto, ...clock});
   let current = envelope(session()), nextId = 0;
   const root = new Element('section'), ui = api.mountOwnedVmDebugger(root, {commandId: () => `dom-${++nextId}`, request: async (path, options) => {

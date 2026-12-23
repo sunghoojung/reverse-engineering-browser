@@ -1,5 +1,6 @@
 //! The shared work and retained-memory meter for classifier work on one
 //! artifact, and reservations that release their bytes when dropped.
+use crate::count_text::plural;
 use serde_json::{Value, json};
 use std::cell::Cell;
 
@@ -185,15 +186,22 @@ impl Meter {
         self.limited.set(self.limited.get() + u64::from(limited));
     }
 
-    /// `unit` names what was not examined: function regions or functions.
-    pub fn omissions(&self, unit: &str) -> Vec<Value> {
+    /// `one` and `many` name what was not examined: function regions or
+    /// functions.
+    pub fn omissions(&self, one: &str, many: &str) -> Vec<Value> {
         let mut omissions = Vec::new();
         let (unclassified, unexamined) = (self.unclassified.get(), self.unexamined.get());
         if unclassified > 0 || unexamined > 0 || self.exhausted.get() {
             let mut omission = json!({
                 "reason": "classification-work-limit",
                 "detail": format!(
-                    "A classification work, memory or site bound was reached: {unclassified} dispatch sites found were not classified and {unexamined} {unit} were not examined."
+                    "A classification work, memory or site bound was reached: {} not classified and {} not examined.",
+                    plural(unclassified, "dispatch site found was", "dispatch sites found were"),
+                    plural(
+                        unexamined,
+                        &format!("{one} was"),
+                        &format!("{many} were")
+                    )
                 ),
             });
             if unclassified > 0 {

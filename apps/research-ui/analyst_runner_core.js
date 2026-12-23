@@ -1,11 +1,22 @@
 "use strict";
 
-// The host leaves the run's input as globals: REBInput (the JSON header
-// text), REBSelectedText (the selected artifact as UTF-8 text, or null when it
-// is not) and REBSelectedBytes (its bytes, made in this realm). They are taken
+// The host leaves the run's input as globals: REBInput, which it builds by
+// calling REBAddInput with each JSON line of the runner's input,
+// REBSelectedText (the selected artifact as UTF-8 text, or null when it is
+// not) and REBSelectedBytes (its bytes, made in this realm). They are taken
 // and removed before the script runs.
+
+// The first line is the run without its evidence lists; each later line adds
+// records to one of them. A run's evidence can be larger than any one string.
+function REBAddInput(line) {
+  const value = JSON.parse(line);
+  if (globalThis.REBInput === undefined) { globalThis.REBInput = value; return; }
+  const list = globalThis.REBInput.evidence[value[0]];
+  for (const record of value[1]) list.push(record);
+}
+
 function REBTakeInput() {
-  const input = JSON.parse(globalThis.REBInput);
+  const input = globalThis.REBInput;
   const bytes = globalThis.REBSelectedBytes instanceof Uint8Array ? globalThis.REBSelectedBytes : null;
   const selected = input && input.evidence && input.evidence.selected_artifact;
   if (selected && typeof selected === "object") {
@@ -24,6 +35,17 @@ async function REBExecuteAnalyst(input, selectedBytes, userFunction) {
   const textOf = value => {
     try { return String(value); } catch { return "<unavailable>"; }
   };
+  // The host and the page read a run's answer as one string, and escaping can
+  // double its text; a string holds just under 2 ** 29 characters. A run that
+  // would pass that fails and says so, whatever its script catches.
+  const outputCharacters = 2 ** 28 - 2 ** 20;
+  let outputLeft = outputCharacters;
+  const take = count => {
+    outputLeft -= count;
+    if (outputLeft < 0) throw new RangeError("The analyst output is too large");
+  };
+  const outputFailure = () => failure(
+    `The result and log are over ${Math.floor(outputCharacters / 1e6)} million characters, more than a run can hand back. Return or log less.`);
   // Results and logs are kept whole at any depth. Values are copied and then
   // written as JSON with explicit stacks, not recursion, so nesting costs
   // heap rather than frames of this realm's stack.
@@ -78,24 +100,29 @@ async function REBExecuteAnalyst(input, selectedBytes, userFunction) {
     const comma = new Token(","), colon = new Token(":"), closeArray = new Token("]"), closeObject = new Token("}");
     const write = copied => {
       const parts = [];
+      const add = text => { take(text.length); parts.push(text); };
+      // Only a text too long for one string cannot be quoted.
+      const quote = leaf => {
+        try { return JSON.stringify(leaf) ?? "null"; } catch { return take(Infinity); }
+      };
       const pending = [copied];
       while (pending.length) {
         const next = pending.pop();
-        if (next instanceof Token) { parts.push(next.text); continue; }
-        if (next === null || typeof next !== "object") { parts.push(JSON.stringify(next) ?? "null"); continue; }
+        if (next instanceof Token) { add(next.text); continue; }
+        if (next === null || typeof next !== "object") { add(quote(next)); continue; }
         const items = [];
         if (Array.isArray(next)) {
-          parts.push("[");
+          add("[");
           for (let index = 0; index < next.length; index += 1) {
             if (index) items.push(comma);
             items.push(index in next ? next[index] : null);
           }
           items.push(closeArray);
         } else {
-          parts.push("{");
+          add("{");
           for (const key of Object.keys(next)) {
             if (items.length) items.push(comma);
-            items.push(new Token(JSON.stringify(key)), colon, next[key]);
+            items.push(new Token(quote(key)), colon, next[key]);
           }
           items.push(closeObject);
         }
@@ -106,7 +133,11 @@ async function REBExecuteAnalyst(input, selectedBytes, userFunction) {
     let text;
     try {
       text = write(copy(value));
-    } catch { text = '"[Unserializable]"'; truncated = true; }
+    } catch (error) {
+      if (outputLeft < 0) throw error;
+      text = '"[Unserializable]"';
+      truncated = true;
+    }
     return {text, truncated};
   };
   const deepFreeze = value => {
@@ -143,7 +174,7 @@ async function REBExecuteAnalyst(input, selectedBytes, userFunction) {
   });
 
   try {
-    if (!input || input.protocol_version !== 2 || !Number.isSafeInteger(input.run_id) || input.run_id <= 0 ||
+    if (!input || input.protocol_version !== 3 || !Number.isSafeInteger(input.run_id) || input.run_id <= 0 ||
         !Number.isSafeInteger(input.script_id) || input.script_id <= 0 ||
         !Number.isSafeInteger(input.library_generation) || input.library_generation < 0 ||
         !input.variables || typeof input.variables !== "object" || Array.isArray(input.variables) ||
@@ -198,6 +229,8 @@ async function REBExecuteAnalyst(input, selectedBytes, userFunction) {
     const logs = [];
     let logsTruncated = false;
     const capture = (level, values) => {
+      // The entry's own JSON and the spaces between its values.
+      take(32 + values.length);
       const serialized = values.map(value => serialize(value));
       if (serialized.some(value => value.truncated)) logsTruncated = true;
       logs.push({level, text: serialized.map(value => value.text).join(" ")});
@@ -211,7 +244,8 @@ async function REBExecuteAnalyst(input, selectedBytes, userFunction) {
 
     try {
       const result = await userFunction(WB, Utils, analystConsole);
-      const serialized = serialize(result);
+      const serialized = outputLeft < 0 ? null : serialize(result);
+      if (serialized === null) return {...outputFailure(), logs, logs_truncated: logsTruncated};
       return {
         protocol_version: 1,
         run_id: input.run_id,
@@ -228,7 +262,10 @@ async function REBExecuteAnalyst(input, selectedBytes, userFunction) {
         error: ""
       };
     } catch (error) {
-      const result = failure(error && error.message ? error.message : error);
+      const message = textOf(error && error.message ? error.message : error);
+      // Raw text, so a control character in it is escaped as six.
+      outputLeft -= 3 * message.length;
+      const result = outputLeft < 0 ? outputFailure() : failure(message);
       result.logs = logs;
       result.logs_truncated = logsTruncated;
       return result;

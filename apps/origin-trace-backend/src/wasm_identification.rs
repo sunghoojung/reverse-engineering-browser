@@ -18,6 +18,7 @@ mod symbols;
 mod tests;
 
 use crate::{
+    count_text::plural,
     error::{Error, Result, check_cancelled},
     wasm_constants, wasm_graph,
 };
@@ -372,8 +373,12 @@ fn identify_whole(bytes: &[u8], cancelled: &AtomicBool) -> Result<Report> {
     }
     if module.customs.len() > MAX_CUSTOM_SECTIONS {
         omissions.push(format!(
-            "Custom section limit of {MAX_CUSTOM_SECTIONS} reached; {} later custom sections are not listed.",
-            module.customs.len() - MAX_CUSTOM_SECTIONS
+            "Custom section limit of {MAX_CUSTOM_SECTIONS} reached; {} not listed.",
+            plural(
+                module.customs.len() - MAX_CUSTOM_SECTIONS,
+                "later custom section is",
+                "later custom sections are"
+            )
         ));
     }
     if declared.producers_cut {
@@ -418,8 +423,8 @@ fn identify_whole(bytes: &[u8], cancelled: &AtomicBool) -> Result<Report> {
     }
     if labeler.beyond_per_function > 0 {
         omissions.push(format!(
-            "Per-function label limit of {MAX_SUGGESTIONS_PER_FUNCTION} reached; {} further labels are counted, not listed.",
-            labeler.beyond_per_function
+            "Per-function label limit of {MAX_SUGGESTIONS_PER_FUNCTION} reached; {} counted, not listed.",
+            plural(labeler.beyond_per_function, "further label is", "further labels are")
         ));
     }
     let labeled_functions = labeler.per_function.len();
@@ -445,7 +450,12 @@ fn identify_whole(bytes: &[u8], cancelled: &AtomicBool) -> Result<Report> {
     let (merged, separate) = merge_segments(std::mem::take(&mut candidates.kept));
     if separate > 0 {
         omissions.push(format!(
-            "A table spans more than {MAX_MATCH_SEGMENTS} segments; {separate} later parts are listed as separate matches."
+            "A table spans more than {MAX_MATCH_SEGMENTS} segments; {}.",
+            plural(
+                separate,
+                "later part is listed as a separate match",
+                "later parts are listed as separate matches"
+            )
         ));
     }
     let mut data_matches = suppress_data(merged, cancelled)?;

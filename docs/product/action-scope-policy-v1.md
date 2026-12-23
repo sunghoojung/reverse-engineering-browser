@@ -1,5 +1,10 @@
 # Action Scope Policy v1
 
+> **Retired.** Action Scope chose which disposable pages Request
+> Interception and Automation Recipes could change. It was removed with them and
+> authored CDP execution in `2a52287`.
+> This page is kept as a historical record.
+
 Action Scope gives mutable browser tools one shared policy for either every
 disposable page or one exact disposable page. It completes the page-selector
 workflow pinned from WireBrowser commit

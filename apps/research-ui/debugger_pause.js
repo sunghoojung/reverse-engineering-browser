@@ -324,7 +324,7 @@ function createDebuggerPause(hooks = {}) {
     nodes.push(list);
     if (frames.length > DEBUGGER_PAUSE.documentRows) {
       nodes.push(pauseNode('p', 'debugger-pause-state',
-        `${frames.length - DEBUGGER_PAUSE.documentRows} more documents are listed in the Console.`));
+        `${countText(frames.length - DEBUGGER_PAUSE.documentRows, 'more document is', 'more documents are')} listed in the Console.`));
     }
     return nodes;
   }
@@ -540,7 +540,7 @@ function createDebuggerPause(hooks = {}) {
     }
     body.append(list);
     if (shown.length < frames.length) {
-      body.append(pauseButton(`Show all ${frames.length} frames`, 'debugger-pause-more',
+      body.append(pauseButton(`Show all ${countText(frames.length, 'frame')}`, 'debugger-pause-more',
         () => { state.allFrames = true; repaint(); }, frozen));
     }
     const counts = [`${pause.frames_recorded} recorded`];

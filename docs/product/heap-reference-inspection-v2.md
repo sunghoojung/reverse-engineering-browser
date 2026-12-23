@@ -1,5 +1,9 @@
 # Heap Reference Inspection v2
 
+> **Retired.** The Memory screen and its heap snapshots were removed with
+> authored CDP execution in `2a52287`. Origin Trace takes no heap snapshot.
+> This page is kept as a historical record.
+
 ## Purpose
 
 Heap Reference Inspection explains why a matching V8 heap node remains visible,

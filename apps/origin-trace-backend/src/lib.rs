@@ -13,6 +13,7 @@ mod capture_end;
 mod compiled_script;
 mod config;
 mod control_dependence;
+mod count_text;
 mod debugger_observation;
 mod debugger_watch;
 mod decoder;

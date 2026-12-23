@@ -11,6 +11,7 @@ mod operators;
 mod tests;
 
 use crate::{
+    count_text::plural,
     error::{Error, Result, check_cancelled},
     result_cache::{Cache, kept},
     vm::{
@@ -220,7 +221,11 @@ fn index(
                 start: range.start,
                 end: range.end,
                 function: None,
-                text: format!("{} section ({} bytes)", section_name(id), range.len()),
+                text: format!(
+                    "{} section ({})",
+                    section_name(id),
+                    plural(range.len(), "byte", "bytes")
+                ),
             })?;
         }
         let entries = |wanted: bool, kind: Entries, range: std::ops::Range<usize>| {
@@ -387,9 +392,9 @@ fn index(
                     end: range.end,
                     function: None,
                     text: format!(
-                        "{:?} - {} bytes (opaque custom data)",
+                        "{:?} - {} (opaque custom data)",
                         reader.name(),
-                        reader.data().len()
+                        plural(reader.data().len(), "byte", "bytes")
                     ),
                 }
             }),

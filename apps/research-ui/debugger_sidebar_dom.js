@@ -230,6 +230,6 @@ function debuggerGapFlag(view) {
   const gaps = view.hooks.sequenceGaps?.();
   return typeof gaps === 'bigint' && gaps > 0n
     ? debuggerFlag(`${debuggerCount(gaps)} sequence ${gaps === 1n ? 'gap' : 'gaps'}`,
-      `${debuggerCount(gaps)} sequence-gap IDs in the retained window: records may be missing, so a missing row is unknown rather than absent.`, 'gap')
+      `${countText(gaps, 'sequence-gap ID')} in the retained window: records may be missing, so a missing row is unknown rather than absent.`, 'gap')
     : null;
 }

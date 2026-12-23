@@ -36,7 +36,7 @@ function wasmDiffFunctionLabel(side) {
 function wasmDiffFunctionDetail(side) {
   const parts = [typeof side.type === 'string' ? side.type : ''];
   if (side.import) parts.push(`import ${side.import.module}.${side.import.name}`);
-  else parts.push(`bytes 0x${side.byte_offset.toString(16)}–0x${side.byte_end.toString(16)}`, `${side.instructions ?? 0} instructions`);
+  else parts.push(`bytes 0x${side.byte_offset.toString(16)}–0x${side.byte_end.toString(16)}`, countText(side.instructions ?? 0, 'instruction'));
   return parts.filter(Boolean).join(' · ');
 }
 
@@ -228,7 +228,7 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
     sideHeads[0].textContent = `A · #${pair.a}`; sideHeads[0].title = `This module: artifact ${pair.a} · ${doc.a.sha256 ?? ''}`;
     sideHeads[1].textContent = `B · #${pair.b}`; sideHeads[1].title = `Compared module: artifact ${pair.b} · ${doc.b.sha256 ?? ''}`;
     summary.textContent = `${wasmDiffSummaryText(doc)}${doc.status === 'partial' ? ' · partial' : ''}`;
-    summary.title = `${Number(doc.summary.matched).toLocaleString()} matched of ${Number(doc.a.analyzed_functions).toLocaleString()} functions in A and ${Number(doc.b.analyzed_functions).toLocaleString()} in B`;
+    summary.title = `${Number(doc.summary.matched).toLocaleString()} matched of ${countText(Number(doc.a.analyzed_functions), 'function')} in A and ${Number(doc.b.analyzed_functions).toLocaleString()} in B`;
     for (const [key, chip] of filterButtons) {
       if (key === 'unclassified') chip.hidden = !doc.summary.statuses.unclassified;
     }

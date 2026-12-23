@@ -151,7 +151,7 @@ const observations=observationPanelFixture();
 const observationRows=()=>observations.nodes['evidence-rows'].querySelectorAll('[data-evidence-key]');
 assert.equal(observationRows().length,7);
 assert.equal(observations.nodes['evidence-coverage-summary'].textContent,'1 missing parent · coverage unknown');
-assert.match(observations.nodes['evidence-gap-details'].textContent,/1 missing or ambiguous parent references/);
+assert.match(observations.nodes['evidence-gap-details'].textContent,/1 missing or ambiguous parent reference in view/);
 observationRows().find(row=>row.dataset.evidenceKey==='7:42:102').click();
 const stableObservationInspector=observations.nodes['evidence-inspector'].children[0];
 const provenanceSummary=observations.nodes['evidence-inspector'].querySelector('summary');

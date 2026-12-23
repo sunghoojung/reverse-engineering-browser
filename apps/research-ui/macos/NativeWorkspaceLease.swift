@@ -4,6 +4,8 @@ import Foundation
 struct LocalHTTPError: Error {
   let status: Int
   let message: String
+  /// The backend's reason code, where the page tells outcomes apart by it.
+  var code: String?
 }
 
 // Shared with workspace_lease.rs: every writer opens this permanent sibling independently
@@ -217,7 +219,13 @@ final class NativeWorkspaceLease {
     }
     renamed = true
     guard Darwin.fsync(directoryDescriptor) == 0 else {
-      throw failure("save may have occurred, but durability could not be confirmed; reload before saving again")
+      // The file is replaced, so this is not a refusal. workspace_lease.rs
+      // answers with the same code.
+      throw LocalHTTPError(
+        status: 500,
+        message: "\(label) save may have occurred, but durability could not be confirmed; reload before saving again",
+        code: "command_outcome_unknown"
+      )
     }
   }
 

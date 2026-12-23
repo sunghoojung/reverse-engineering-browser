@@ -140,6 +140,14 @@
       const vmHostRuntimes = new Map([[0, 'unknown'], [1, 'JavaScript'], [2, 'WebAssembly'], [3, 'mixed']]);
       const vmConfidences = new Map([[0, 'unknown'], [1, 'observed'], [2, 'inferred'], [3, 'heuristic']]);
 
+      // Why a store refused a save, or null while its outcome is unknown: no
+      // error document came, or the store says it replaced the file and only
+      // the disk did not confirm it.
+      function saveRefusal(response, body) {
+        return !response.ok && typeof body?.error === 'string' && body.code !== 'command_outcome_unknown'
+          ? body.error.replace(/\.$/u, '') : null;
+      }
+
       function isPlainObject(value) {
         return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
       }
@@ -533,8 +541,8 @@
       function fingerprintCoverageNotice(gapCount, reportedDrops, scope = 'the stored capture', namedGaps = []) {
         const limits = [];
         if (scope === 'the scanned tail') limits.push('gap counts cover only the newest 64 MiB');
-        if (gapCount > 0n) limits.push(`${state.sequenceGapsSaturated ? 'at least ' : ''}${RebEvidenceChips.formatCount(gapCount)} sequence-gap IDs were observed in ${scope}`);
-        if (reportedDrops > 0n) limits.push(`${state.queueDropsSaturated ? 'at least ' : ''}${RebEvidenceChips.formatCount(reportedDrops)} queue drops were reported in ${scope} (may overlap sequence gaps)`);
+        if (gapCount > 0n) limits.push(`${state.sequenceGapsSaturated ? 'at least ' : ''}${countText(gapCount, 'sequence-gap ID was', 'sequence-gap IDs were')} observed in ${scope}`);
+        if (reportedDrops > 0n) limits.push(`${state.queueDropsSaturated ? 'at least ' : ''}${countText(reportedDrops, 'queue drop was', 'queue drops were')} reported in ${scope} (may overlap sequence gaps)`);
         const filters = namedGaps.filter(gap => samplePolicyFilterGapLabels.has(gap.reason));
         const losses = namedGaps.filter(gap => !samplingBudgetGapLabels.has(gap.reason) && !samplePolicyFilterGapLabels.has(gap.reason));
         const budgets = namedGaps.filter(gap => samplingBudgetGapLabels.has(gap.reason));

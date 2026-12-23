@@ -496,8 +496,8 @@
         if (workspace.sample_count !== 0) return null;
         const omission = workspace.coverage.omissions.find(row => row?.reason === 'sampler-unavailable');
         if (!omission) return null;
-        if (omission.detail?.includes('complete recording')) return `Static only. ${omission.detail}`;
-        return 'Static only (sampler-unavailable). No runtime samples were retained for this artifact, so its handlers come from the code alone and no host call has a guest position.';
+        // The backend says why, and what records samples with the browser at hand.
+        return `Static only. ${omission.detail || 'No dispatch samples were kept, so the handlers come from the code alone.'} No host call has a guest position.`;
       }
 
       function vmSessionSourceGapText() {

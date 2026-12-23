@@ -2,6 +2,7 @@
 //! in the simulation, or the error that says why it cannot be.
 use super::{Seed, SeedInfo, texts::opens_handler};
 use crate::{
+    count_text::plural,
     error::{Error, Result},
     wasm_def_use::{EdgeKind, NONE, NodeKind, Simulation},
     wasm_value_slice::Roots,
@@ -56,8 +57,8 @@ pub(super) fn resolve_seed(
                 Some(position) => {
                     let Some(value) = inputs.get(position as usize).copied() else {
                         return Err(Error::bad(format!(
-                            "The instruction at byte 0x{offset:x} has {} operands; operand {position} does not exist",
-                            inputs.len()
+                            "The instruction at byte 0x{offset:x} has {}; operand {position} does not exist",
+                            plural(inputs.len(), "operand", "operands")
                         )));
                     };
                     let operand_edge = (node != NONE)
@@ -134,8 +135,8 @@ pub(super) fn resolve_seed(
         Seed::Local(local) => {
             if local >= sim.locals {
                 return Err(Error::bad(format!(
-                    "WASM function {function} has {} locals; local {local} does not exist",
-                    sim.locals
+                    "WASM function {function} has {}; local {local} does not exist",
+                    plural(sim.locals, "local", "locals")
                 )));
             }
             let defs: Vec<u32> = sim

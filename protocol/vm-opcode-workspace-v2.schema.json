@@ -106,6 +106,15 @@
         "unknown_count": {
           "type": "integer",
           "minimum": 0
+        },
+        "empty_reason": {
+          "enum": [
+            null,
+            "nothing-recorded",
+            "not-analyzed",
+            "no-interpreter-found"
+          ],
+          "description": "Producer 2.25.0 and later: why workspaces is empty, and null when it is not. nothing-recorded: the store holds no script or module. not-analyzed: at least one stored script or module could not be read or analyzed, and get_vm_analysis names it. no-interpreter-found: every one was analyzed and none has a dispatcher a workspace could be made of; get_vm_analysis lists weaker candidates."
         }
       }
     },

@@ -277,12 +277,32 @@ A VM analysis of a long session takes longer than one call may. Its three reads
 pass `wait_ms` and answer `status: running` with `progress` until it is done: see
 [VM analysis of a long session](#vm-analysis-of-a-long-session).
 
+### Tool schemas and arguments
+
 Each tool `inputSchema` is a closed JSON Schema. Component `$ref` values are
 inlined, and OpenAPI extension keywords are omitted, so a client does not need
-the components object. The server checks arguments against that schema before a
-request. A missing required parameter or object body is a tool error and sends
-no request. An unknown tool name, or a tool left out of the default list, is
-JSON-RPC error `-32602` and sends no request.
+the components object.
+
+A client reads the whole list before its first call, so the list says each fact
+once. The input schemas in it leave out what the type already says, such as the
+bounds of a 64-bit number, and what the instructions say for every tool. A long
+operation or parameter has a shorter text in `x-reb-mcp.list`, and a versioned
+request document, such as an evidence package, is named there and not spelled
+out. The server checks the arguments against the whole schema, so a listed one
+is never stricter, and `reb-api describe OPERATION` prints the operation with
+nothing left out.
+
+Counts and offsets are listed as integers. Identifiers, cursors and times are
+listed as decimal strings, since a 64-bit number does not fit every client's
+number type. The server reads a query or path value in either spelling, `10` or
+`"10"`, when the listed type holds it exactly: an identifier above 2^53 - 1 that
+arrives as a JSON number is refused, because the client may have rounded it.
+
+Arguments that do not fit send no request. The tool error names each parameter,
+the type, bounds or values it accepts, and for an unknown name the nearest known
+one. It never repeats a value of the caller. An unknown tool name, or a tool
+left out of the default list, is JSON-RPC error `-32602`; it names the nearest
+tool, or the permission level that lists the tool, and sends no request.
 
 A matching `If-None-Match` is a successful tool result,
 `{"http_status":304,"etag":"..."}`, not an error and not a response body. The
@@ -300,11 +320,10 @@ receive a response, because this server does not send requests. Logs stay on
 stderr. Captured content returned by a tool is untrusted data, not
 instructions.
 
-Each tool description is the operation summary, its description, its
-execution notes and, for a multiplexed body, every `action` with its fields,
-for example `connect_live(binding_id, confirm_live=true, target_id)`. A field
-fixed to `true` is a confirmation the researcher gives, not a default. An
-unknown argument is named in the refusal; its value is not echoed.
+Each tool description is the operation summary, its description or the shorter
+text of `x-reb-mcp.list` and, for a multiplexed body, every `action` with its
+fields, for example `connect_live(binding_id, confirm_live=true, target_id)`. A
+field fixed to `true` is a confirmation the researcher gives, not a default.
 
 An operation with `x-reb-wait-parameter` waits on the server for up to that
 many milliseconds. The client adds that wait to its own `--timeout`, so the
@@ -1319,7 +1338,7 @@ as well as their added reason. Success results are unchanged.
 
 For structured CLI errors, `reb-api call ... --json-errors` prints a bounded
 JSON object on stderr with the observed `http_status`, allowlisted `code` and
-`details`, a human `error` capped at 512 UTF-8 bytes, and `error_truncated`.
+`details`, a human `error` capped at 2,048 UTF-8 bytes, and `error_truncated`.
 Default stderr and successful stdout remain unchanged. Completed non-2xx
 responses exit 1; body-read/size failures after non-2xx headers produce a fixed
 safe JSON diagnostic and keep exit 2. Preflight/connection failures before
@@ -1694,7 +1713,12 @@ Any filter or cursor parameter turns `GET /api/events` into a filtered read
 that bypasses the polling cache. The unfiltered route remains that polling window.
 Filters combine with AND and compare stored fields exactly:
 
-- `type` and `category`: comma-separated lowercase names, at most 16;
+- `type` and `category`: comma-separated lowercase names, at most 16. A name
+  that this version does not write is refused with 400 and the names there are,
+  unless the store holds a record with it, as a recording of another version
+  can. While the index is still behind the store that is not known yet, and the
+  answer is 503 with the names so far: send the same read again. So an empty
+  page never stands for a misspelled name;
 - `session_id`, `navigation_id`, `frame_id`, `tab_id`, `process_id`,
   `artifact_id`, `request_id`, `parent_event_id`, `sequence_number`: canonical
   decimal integers. `session_id`, `process_id` and `sequence_number` together
@@ -1811,7 +1835,8 @@ unfiltered route, so a misspelled filter cannot return unfiltered records.
 `GET /api/artifacts` takes `kind`, `artifact_id`, `session_id`,
 `navigation_id`, `frame_id`, `execution_context_id`, `sha256` and `host`
 (case-insensitive URL host), with the same `after` and `before` cursors over
-`manifest.jsonl`. Records keep the public fields of the unfiltered route. A line
+`manifest.jsonl`. A `kind` is one of the fixed list in the contract, which the
+store validates as well, so another one is refused with 400 and that list. Records keep the public fields of the unfiltered route. A line
 of the scanned range that is no valid record, or repeats an artifact ID already
 read in it, is left out and counted in `query.malformed_lines`. Wasm
 modules usually have a `wasm://wasm/<hex>` URL, so select them with `kind=wasm`

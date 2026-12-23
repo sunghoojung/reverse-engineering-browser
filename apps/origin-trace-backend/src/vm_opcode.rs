@@ -55,7 +55,7 @@ pub(crate) fn annotate_wasm_observations(events: &mut [Value]) {
     }
 }
 
-const PRODUCER_VERSION: &str = "2.24.0";
+const PRODUCER_VERSION: &str = "2.25.0";
 const MAX_SAMPLES: usize = 4096;
 
 fn event_identity(event: &Value) -> Option<(String, u32, String)> {
@@ -112,7 +112,28 @@ fn event_payload_versions(event: &Value, kind: &str, versions: &[u8]) -> Option<
 /// Builds the workspace document. vm::store_documents publishes it with the
 /// analysis it names.
 /// Every workspace is kept; producers before 2.21.0 kept the first 256.
+/// Why the analysis behind it gave no workspace at all.
+fn empty_reason(analysis: &Value) -> &'static str {
+    let unread = analysis["input_coverage"]["omissions"]
+        .as_array()
+        .is_some_and(|omissions| {
+            omissions.iter().any(|omission| {
+                omission["reason"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains("artifact-manifest"))
+            })
+        });
+    if unread || analysis["summary"]["failed_count"] != 0 {
+        "not-analyzed"
+    } else if analysis["summary"]["analyzed_artifacts"] == 0 {
+        "nothing-recorded"
+    } else {
+        "no-interpreter-found"
+    }
+}
+
 pub(crate) fn document(analysis: &Value, workspaces: Vec<Value>) -> Result<Value> {
+    let empty_reason = workspaces.is_empty().then(|| empty_reason(analysis));
     let handler_count = workspaces
         .iter()
         .map(|workspace| workspace["handlers"].as_array().map_or(0, Vec::len))
@@ -146,6 +167,7 @@ pub(crate) fn document(analysis: &Value, workspaces: Vec<Value>) -> Result<Value
             "snapshot_count": snapshot_count,
             "sample_count": sample_count,
             "unknown_count": unknown_count,
+            "empty_reason": empty_reason,
         },
     });
     document["document_digest"] = json!(vm::digest(&document)?);

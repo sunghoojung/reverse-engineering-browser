@@ -252,7 +252,28 @@ fn an_unindexed_store_is_refused_and_a_damaged_line_is_named() {
         "{}",
         refused.message
     );
+    // Which names the store holds is not known yet either.
+    let asked =
+        crate::event_query::event_filter(&crate::app::Query::new("type=request_start")).unwrap();
+    let refused = asked
+        .unknown(indexes.event_names(Instant::now()).unwrap())
+        .unwrap();
+    assert_eq!(refused.status, 503);
+    for said in [
+        "still indexing",
+        "Unknown type.",
+        "request_started",
+        "so far",
+    ] {
+        assert!(refused.message.contains(said), "{}", refused.message);
+    }
     assert_eq!(steps(&mut indexes, root.path(), 7), ["7"]);
+    let held = indexes.event_names(far()).unwrap();
+    assert_eq!(
+        held.names,
+        [("network".to_owned(), "request_started".to_owned())]
+    );
+    assert_eq!(asked.unknown(held).unwrap().status, 400);
 
     let start = events_path.metadata().unwrap().len();
     let long = "x".repeat(RECORD_BYTES + 10);

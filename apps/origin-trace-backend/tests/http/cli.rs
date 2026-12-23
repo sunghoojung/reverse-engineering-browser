@@ -239,7 +239,7 @@ async fn cli_json_errors_handle_legacy_foreign_and_incomplete_http_responses() {
         server.await.unwrap();
         output
     }
-    let legacy = serde_json::to_vec(&json!({"error":"雪".repeat(300)})).unwrap();
+    let legacy = serde_json::to_vec(&json!({"error":"雪".repeat(700)})).unwrap();
     let output = call(legacy.clone(), 0, false).await;
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
@@ -255,7 +255,7 @@ async fn cli_json_errors_handle_legacy_foreign_and_incomplete_http_responses() {
     let output = call(legacy, 0, true).await;
     assert_eq!(output.status.code(), Some(1));
     let value: Value = serde_json::from_slice(&output.stderr).unwrap();
-    assert_eq!(value["error"].as_str().unwrap().len(), 510);
+    assert_eq!(value["error"].as_str().unwrap().len(), 2046);
     assert_eq!(value["error_truncated"], true);
     assert_eq!(value["code"], "unspecified");
     assert_eq!(value["http_status"], 409);

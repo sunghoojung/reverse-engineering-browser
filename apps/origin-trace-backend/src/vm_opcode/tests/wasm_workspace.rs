@@ -153,11 +153,13 @@ fn wasm_dispatch_workspaces_preserve_inferred_and_unknown_arms() {
             module_bytes[0]["detail"],
             "No runtime snapshot was retained for this captured module. The handler list comes from the module bytes, not an allocating script."
         );
+        assert!(document["summary"]["empty_reason"].is_null());
         assert_schema(&document);
     }
     let (_, analysis, document) = analyze_artifact(&wasm_fixture("non_vm"), "wasm", &[]);
     assert_eq!(analysis["summary"]["likely_vm_count"], 0);
     assert_eq!(document["summary"]["workspace_count"], 0);
+    assert_eq!(document["summary"]["empty_reason"], "no-interpreter-found");
     assert_schema(&document);
 }
 

@@ -144,6 +144,18 @@ pub fn switched() -> Vec<u64> {
     countdown(switch(), 6).finish().0
 }
 
+/// The cookbook test of `reb-api mcp` runs recipe 36 over this stream. Write
+/// the bytes there again when this changes.
+#[test]
+fn the_stream_of_the_cookbook_is_the_one_written_here() {
+    let bytes: Vec<u8> = switched()
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect();
+    let kept = include_bytes!("../../../tests/mcp_stdio/cookbook/js-switch.words");
+    assert!(bytes == kept, "write the {} bytes again", bytes.len());
+}
+
 #[test]
 fn a_switch_and_a_ladder_of_tests_are_one_choice_each() {
     // Zero is told from 1, 2 and 3 by three tests of register 0.

@@ -57,6 +57,11 @@ async fn filtered_artifacts_select_by_kind_frame_host_and_digest() {
     ] {
         assert_eq!(read(bad).await.0, 400, "{bad}");
     }
+    // The kinds are a closed list, so another name is a mistake.
+    let (status, unknown) = read("/api/artifacts?kind=wasm,script").await;
+    assert_eq!(status, 400);
+    let text = unknown["error"].as_str().unwrap();
+    assert!(text.contains("Unknown kind.") && text.contains("javascript, wasm, source_map"));
     // An unfiltered read is a cursor page as well.
     let (_, unfiltered) = read("/api/artifacts?limit=1").await;
     assert_eq!(ids(&unfiltered), vec!["6"]);

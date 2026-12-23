@@ -293,7 +293,11 @@
           // Every workspace since producer 2.21.0; earlier ones kept 256.
           !Array.isArray(document.workspaces) || !document.workspaces.every(workspace => isVmOpcodeWorkspace(workspace, vmProducerSumsNativeCounts(document.producer.version),
             vmProducerEmitsObservedClaims(document.producer.version))) ||
-          !vmWorkspaceExact(document.summary, ['workspace_count', 'handler_count', 'snapshot_count', 'sample_count', 'unknown_count'])) return false;
+          // Producer 2.25.0 says why a document has no workspace.
+          !vmWorkspaceExact(document.summary, ['workspace_count', 'handler_count', 'snapshot_count', 'sample_count', 'unknown_count',
+            ...(document.summary?.empty_reason === undefined ? [] : ['empty_reason'])]) ||
+          ![undefined, null, 'nothing-recorded', 'not-analyzed', 'no-interpreter-found'].includes(document.summary.empty_reason) ||
+          (document.workspaces.length > 0 && document.summary.empty_reason != null)) return false;
         const counts = {workspace_count: document.workspaces.length, handler_count: 0, snapshot_count: 0, sample_count: 0, unknown_count: 0};
         for (const workspace of document.workspaces) {
           counts.handler_count += workspace.handlers.length; counts.snapshot_count += workspace.snapshots.length;

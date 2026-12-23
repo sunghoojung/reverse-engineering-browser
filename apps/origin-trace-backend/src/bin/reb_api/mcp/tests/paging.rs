@@ -1,6 +1,6 @@
 //! Smaller pages for results too large to inline, the page each continues, and
 //! the arguments of the one after it.
-use super::super::schema::{PART, defaults, input_schema, reads_parts, schema_violation};
+use super::super::schema::{PART, defaults, input_schema, reads_parts};
 use super::*;
 use serde_json::{Map, Value};
 
@@ -244,7 +244,7 @@ async fn only_the_first_page_waits_for_the_index() {
     assert_eq!(query(&lines[1], "through").as_deref(), Some("9"));
     assert_eq!(
         result["structuredContent"]["mcp_page"]["next"],
-        json!({"offset": "2", "through": "9"})
+        json!({"offset": 2, "through": "9"})
     );
 }
 
@@ -312,7 +312,7 @@ async fn an_answer_without_pages_is_cut_and_not_lowered() {
             .iter()
             .all(|place| place["handlers"]["part"].is_string())
     );
-    assert_eq!(answer["arguments"]["limit"], "20");
+    assert_eq!(answer["arguments"]["limit"], 20);
 }
 
 #[test]
@@ -427,13 +427,13 @@ fn the_next_page_follows_the_answers_own_cursor() {
             "get_recording_steps",
             json!({"stream": "1", "from_word": "90"}),
             json!({"next": {"step": 40, "skip": 1}, "previous": {"step": 7, "skip": 0}}),
-            json!({"stream": "1", "from_step": "40", "skip": "1"}),
+            json!({"stream": "1", "from_step": "40", "skip": 1}),
         ),
         (
             "get_recording_steps",
             json!({"stream": "1", "before_step": "90"}),
             json!({"next": {"step": 90, "skip": 0}, "previous": {"step": 7, "skip": 2}}),
-            json!({"stream": "1", "before_step": "7", "before_skip": "2"}),
+            json!({"stream": "1", "before_step": "7", "before_skip": 2}),
         ),
         (
             "get_recording_steps",
@@ -443,9 +443,9 @@ fn the_next_page_follows_the_answers_own_cursor() {
         ),
         (
             "get_recording_dispatchers",
-            json!({"stream": "1", "kind": "js", "id": "4", "offset": "9", "after_step": "30"}),
+            json!({"stream": "1", "kind": "js", "id": "4", "offset": 9, "after_step": "30"}),
             json!({"sequence": {"next_cursor": "77.0123456789abcdef"}}),
-            json!({"stream": "1", "kind": "js", "id": "4", "offset": "9",
+            json!({"stream": "1", "kind": "js", "id": "4", "offset": 9,
                 "cursor": "77.0123456789abcdef"}),
         ),
         (
@@ -462,7 +462,7 @@ fn the_next_page_follows_the_answers_own_cursor() {
                 .clone();
         if !said.is_null() {
             let schema = input_schema(&spec, definition).unwrap();
-            assert_eq!(schema_violation(&schema, &said), Ok(None), "{name}: {said}");
+            assert_eq!(refusal(&schema, &said), Ok(None), "{name}: {said}");
         }
         assert_eq!(said, next, "{name} {arguments}");
     }

@@ -3743,7 +3743,7 @@
       "get": {
         "operationId": "get_recording_functions",
         "summary": "List the functions a recording stream ran, or summarize one",
-        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations, and outcome none is a switch that had no case for its value; a return is no branch), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text, and where the function stands in it, as source_range, with the name the source gives it; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations, and outcome none is a switch that had no case for its value; a return is no branch), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. A function that is not in the stream yet, while the index or the recording still grows, is no 404: its summary has counts of 0 and a top-level incomplete says why. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text, and where the function stands in it, as source_range, with the name the source gives it; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -3816,6 +3816,18 @@
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
+            }
           }
         ],
         "responses": {
@@ -3847,7 +3859,7 @@
             }
           },
           "404": {
-            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "description": "The session has no recording, the stream is not in it, or the finished stream does not show the function.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3887,7 +3899,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3901,6 +3913,7 @@
           "parameters": ["limit"],
           "next": [{"cursor": {"cursor": "/next_cursor"}}]
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -4145,7 +4158,7 @@
       "get": {
         "operationId": "get_recording_site_executions",
         "summary": "Find every execution of one instruction in a recording stream",
-        "description": "Every execution of the instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, in order, after after_step, with the stack depth and the decision a branch took. The index says which stretches of the stream the function ran in, so the rest are skipped. exhausted says every such stretch was read; otherwise continue with next_after_step. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "Every execution of the instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, in order, after after_step, with the stack depth and the decision a branch took. The index says which stretches of the stream the function ran in, so the rest are skipped. exhausted says every such stretch was read; otherwise continue with next_after_step. A function that is not in the stream yet, while the index or the recording still grows, is no 404: hits is empty, exhausted is false with next_after_step null, and a top-level incomplete says why. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -4236,6 +4249,18 @@
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
+            }
           }
         ],
         "responses": {
@@ -4260,7 +4285,7 @@
             }
           },
           "404": {
-            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "description": "The session has no recording, the stream is not in it, the finished stream does not show the function, or no instruction starts at that offset.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4300,7 +4325,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4314,6 +4339,7 @@
           "parameters": ["limit"],
           "next": [{"cursor": {"after_step": "/site/next_after_step"}}]
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -4345,7 +4371,7 @@
       "get": {
         "operationId": "get_recording_dispatchers",
         "summary": "Rank the places that chose between many handlers, or read what one chose",
-        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409. Each ranked row carries sequence_call and, for JavaScript, source_call, the arguments of the next calls; a JavaScript function has no function index, and 0 is accepted and ignored. A JavaScript handler has source_range (artifact, byte range, name); get_recording_function_source reads the text. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and for anything else the recording does not prove it. A ranking or a page read from part of a stream says so in incomplete. A sequence says total_choices; format=compact returns it as columns with limit up to 10000.",
+        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. A function that is not in the stream yet, while the index or the recording still grows, is no 404: form is null, choices is empty and a top-level incomplete says why. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409. Each ranked row carries sequence_call and, for JavaScript, source_call, the arguments of the next calls; a JavaScript function has no function index, and 0 is accepted and ignored. A JavaScript handler has source_range (artifact, byte range, name); get_recording_function_source reads the text. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and for anything else the recording does not prove it. A ranking or a page read from part of a stream says so in incomplete. A sequence says total_choices; format=compact returns it as columns with limit up to 10000.",
         "tags": [
           "recording"
         ],
@@ -4590,7 +4616,7 @@
       "get": {
         "operationId": "get_recording_function_source",
         "summary": "Read the source text of recorded JavaScript functions",
-        "description": "Captured content: the source text of one JavaScript function of a recording stream by its number (id), or, with offset, of every function the dispatcher at that offset of function id chose, ordered by number, the dispatcher itself included (role dispatcher) when some handlers are at: places inside it. Text comes in pages of at most limit bytes as JSON writes them; a function longer than a page goes on in the next one, and next_cursor is null at the end. total_functions counts the functions the request names. Each has the same source_range as get_recording_dispatchers, which stays available below this level. While the index grows a dispatcher can gain handlers with a lower number than the cursor: read again once complete. A Wasm function has no source text (400): read it with get_wasm_pseudocode or inspect_wasm. A light recording is refused with 409. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
+        "description": "Captured content: the source text of one JavaScript function of a recording stream by its number (id), or, with offset, of every function the dispatcher at that offset of function id chose, ordered by number, the dispatcher itself included (role dispatcher) when some handlers are at: places inside it. Text comes in pages of at most limit bytes as JSON writes them; a function longer than a page goes on in the next one, and next_cursor is null at the end. total_functions counts the functions the request names. A function that is not in the stream yet, while the index or the recording still grows, is no 404: functions is empty and a top-level incomplete says why. Each has the same source_range as get_recording_dispatchers, which stays available below this level. While the index grows a dispatcher can gain handlers with a lower number than the cursor: read again once complete. A Wasm function has no source text (400): read it with get_wasm_pseudocode or inspect_wasm. A light recording is refused with 409. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
         "tags": [
           "recording"
         ],
@@ -4661,6 +4687,18 @@
             "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
             }
           }
         ],
@@ -4740,6 +4778,7 @@
           "parameters": [],
           "next": [{"cursor": {"cursor": "/next_cursor"}}]
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -4771,7 +4810,7 @@
       "get": {
         "operationId": "locate_recording_event",
         "summary": "Find where an event happened in a recording stream's execution",
-        "description": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 when the stream holds no copy, or the index has not reached it yet. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 when the finished stream holds no copy. While the index or the recording still grows, located is null instead and a top-level incomplete says why. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -4803,6 +4842,18 @@
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
+            }
           }
         ],
         "responses": {
@@ -4827,7 +4878,7 @@
             }
           },
           "404": {
-            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "description": "The session has no recording, the stream is not in it, or the finished stream holds no copy of the event.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4867,7 +4918,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4877,6 +4928,7 @@
             }
           }
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -31828,6 +31880,11 @@
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
           },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+          },
           "artifact_lookup_error": {
             "x-reb-content": false,
             "type": "string",
@@ -31999,6 +32056,11 @@
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -32316,6 +32378,11 @@
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
           }
         }
       },
@@ -32609,8 +32676,10 @@
                   "form": {
                     "enum": [
                       "call",
-                      "branch"
-                    ]
+                      "branch",
+                      null
+                    ],
+                    "description": "null when the function is not in the stream yet, and can still come."
                   },
                   "choices": {
                     "type": "array",
@@ -32691,8 +32760,10 @@
                   "form": {
                     "enum": [
                       "call",
-                      "branch"
-                    ]
+                      "branch",
+                      null
+                    ],
+                    "description": "null when the function is not in the stream yet, and can still come."
                   },
                   "choices": {
                     "type": "array",
@@ -32763,7 +32834,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
           },
           "returned": {
             "type": "integer",
@@ -32879,7 +32950,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come."
           },
           "schema": {
             "const": "recording-function-source-v1"
@@ -32978,7 +33049,7 @@
             "minimum": 0
           },
           "located": {
-            "type": "object",
+            "type": ["object", "null"],
             "additionalProperties": false,
             "required": [
               "event",
@@ -33093,6 +33164,11 @@
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present only with located null: the event is not in the stream yet, and can still come."
           }
         }
       },

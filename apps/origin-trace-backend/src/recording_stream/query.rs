@@ -12,7 +12,7 @@ use super::{
     error::{Reason, Result, StreamError},
     index::{Checkpoint, Index},
     js_code::JClass,
-    reader::{Indexed, Place, StreamReader},
+    reader::{Indexed, Place, Progress, StreamReader},
     registry::{Registry, script_flag},
     stats::EventRow,
     verify::Verdict,
@@ -289,7 +289,8 @@ pub struct SitePage {
     pub function: FnDesc,
     pub offset: u32,
     pub hits: Vec<SiteHit>,
-    /// Ask again with this `after_step` for more.
+    /// Ask again with this `after_step` for more. `None` too when the function
+    /// is `not_yet` there: the same question is the one to ask again.
     pub next_after_step: Option<u64>,
     /// Every stretch of the stream the index says the function ran in was
     /// read.
@@ -297,6 +298,11 @@ pub struct SitePage {
     /// The index covers the whole stream, so the stretches skipped were
     /// skipped with reason.
     pub index_complete: bool,
+    /// The function is not in the index, and can still come.
+    #[serde(skip)]
+    pub not_yet: bool,
+    #[serde(skip)]
+    pub progress: Progress,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -357,15 +363,18 @@ pub struct FunctionSummary {
     pub indexed_words: u64,
 }
 
+pub const NOT_RUN: &str = "The stream does not show that function running";
+
 pub(super) fn limit_of(limit: usize) -> usize {
     limit.clamp(1, MAX_PAGE)
 }
 
 impl StreamReader {
-    /// Refuses a function the stream does not define. That is the request's
-    /// mistake, and what the decoder says about a missing definition is about
-    /// a stream that runs one.
-    pub(super) fn expect_function(&self, indexed: &Indexed, key: FuncKey) -> Result<()> {
+    /// Whether the indexed part of the stream defines a function. One it does
+    /// not define can still come while the index or the stream grows; after
+    /// that, naming it is the request's mistake, and what the decoder says
+    /// about a missing definition is about a stream that runs one.
+    pub(super) fn defines(&self, indexed: &Indexed, key: FuncKey) -> Result<bool> {
         let reg = &indexed.reg;
         let defined = if key.wasm {
             reg.module(key.id).is_some()
@@ -376,17 +385,10 @@ impl StreamReader {
         } else {
             reg.function(key.id).is_some()
         };
-        if defined {
-            return Ok(());
+        if defined || !indexed.settled() {
+            return Ok(defined);
         }
-        Err(StreamError::new(
-            Reason::Undefined,
-            if indexed.progress.complete {
-                "The stream does not show that function running"
-            } else {
-                "The part of the stream that is indexed does not show that function running"
-            },
-        ))
+        Err(StreamError::new(Reason::Undefined, NOT_RUN))
     }
 
     /// Every execution of the instruction at `offset` of one function, in
@@ -401,8 +403,19 @@ impl StreamReader {
     ) -> Result<SitePage> {
         let limit = limit_of(limit);
         let indexed = self.indexed()?;
-        self.expect_function(&indexed, key)?;
         let reg = indexed.reg.clone();
+        if !self.defines(&indexed, key)? {
+            return Ok(SitePage {
+                function: describe(&reg, key),
+                offset,
+                hits: Vec::new(),
+                next_after_step: None,
+                exhausted: false,
+                index_complete: indexed.progress.complete,
+                not_yet: true,
+                progress: indexed.progress,
+            });
+        }
         let ordinal = if key.wasm {
             self.codes
                 .wasm(&self.files, &reg, key.id, key.func)?
@@ -433,6 +446,8 @@ impl StreamReader {
             next_after_step: next,
             exhausted: next.is_none(),
             index_complete: indexed.progress.complete,
+            not_yet: false,
+            progress: indexed.progress,
         })
     }
 
@@ -570,6 +585,20 @@ impl StreamReader {
             bits: pos.bits,
             stack,
         }))
+    }
+
+    /// What is known of a function that is not in the index and can still come.
+    pub fn no_summary_yet(&self, key: FuncKey) -> Result<FunctionSummary> {
+        let indexed = self.indexed()?;
+        Ok(FunctionSummary {
+            function: describe(&indexed.reg, key),
+            entered: 0,
+            steps: 0,
+            branches: Vec::new(),
+            callers: Vec::new(),
+            callees: Vec::new(),
+            indexed_words: indexed.progress.indexed_words,
+        })
     }
 
     /// One function's counts, branch outcomes, loops and neighbours.

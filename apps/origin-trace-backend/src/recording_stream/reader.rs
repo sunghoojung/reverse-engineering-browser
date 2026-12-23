@@ -71,6 +71,13 @@ pub struct Indexed {
 }
 
 impl Indexed {
+    /// Nothing more can come: the index will not grow, and neither will the
+    /// stream unless the decoder stopped in it. What is not there now is not
+    /// in the recording.
+    pub fn settled(&self) -> bool {
+        self.progress.complete && (!self.growing || self.progress.error.is_some())
+    }
+
     /// The checkpoint to start from for a place in the stream, or for a step
     /// number.
     pub fn start_for(&self, place: Place) -> Result<Checkpoint> {

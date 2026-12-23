@@ -15,6 +15,8 @@
 //! With `replay`, a route reads what a replay of the recording wrote in place of
 //! the recording, and its answer carries `replay`, which says so.
 
+mod parameters;
+
 use super::{App, Query};
 use crate::{
     artifact_lookup::{self, Content},
@@ -23,7 +25,7 @@ use crate::{
     recording_stream::{
         dispatch::{Dispatcher, From, MAX_CHOICES, PageCursor, Sequence},
         error::{Reason, StreamError},
-        query::MAX_PAGE,
+        query::{MAX_PAGE, NOT_RUN},
         reader::{Place, Progress, StreamReader},
         replays,
         script_text::SourceRange,
@@ -34,6 +36,10 @@ use crate::{
     },
 };
 use hex::FromHex;
+pub(super) use parameters::wait_of;
+use parameters::{
+    budget_of, optional_kind, optional_step, optional_u32, parse_function_cursor, required_function,
+};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -128,6 +134,16 @@ impl Artifacts {
             Err(error) => Some(error.to_string()),
         }
     }
+}
+
+/// A stream to read, and what a request spent waiting for its index.
+struct Waited {
+    stream: u64,
+    reader: Arc<StreamReader>,
+    wait: Option<Duration>,
+    began: Instant,
+    /// Held until the answer is made, so that at most eight reads wait.
+    _slot: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl App {
@@ -243,7 +259,7 @@ impl App {
                     "recording": listing.recording, "streams": listing.streams,
                     "index": index_summary(&listing),
                 });
-                note_wait(&mut answer, wait, began);
+                wait_note(&mut answer, wait, began);
                 answer
             }
         };
@@ -271,35 +287,39 @@ impl App {
         .transpose()
     }
 
-    /// Waits until the index covers every word the stream holds, or `wait`
-    /// has gone by.
-    async fn wait_for_recording_index(
-        &self,
-        reader: &Arc<StreamReader>,
-        wait: Option<Duration>,
-        began: Instant,
-    ) -> Result<()> {
-        let Some(wait) = wait else {
-            return Ok(());
-        };
-        loop {
+    /// The reader a request names, after `wait_ms` was spent on its index: until
+    /// it covers every word the stream holds, or the time has gone by.
+    async fn waited_reader(&self, q: &Query) -> Result<Waited> {
+        let wait = wait_of(q, 0)?;
+        let began = Instant::now();
+        let slot = self.recording_waiter(wait)?;
+        let (stream, reader) = self.recording_reader(q).await?;
+        while let Some(wait) = wait {
             let asked = reader.clone();
             let progress = self
                 .blocking(move || asked.progress().map_err(failure))
                 .await?;
             if progress.complete || began.elapsed() >= wait {
-                return Ok(());
+                break;
             }
             tokio::time::sleep(WAIT_POLL).await;
         }
+        Ok(Waited {
+            stream,
+            reader,
+            wait,
+            began,
+            _slot: slot,
+        })
     }
 
     pub(super) async fn recording_functions_route(&self, q: Query) -> Result<Value> {
         q.only(
-            &["stream", "kind", "id", "function", "cursor", "limit"],
+            &[
+                "stream", "kind", "id", "function", "cursor", "limit", "wait_ms",
+            ],
             &["replay"],
         )?;
-        let (stream, reader) = self.recording_reader(&q).await?;
         let kind = optional_kind(&q)?;
         let id = optional_u32(&q, "id")?;
         // A JavaScript function has none, and 0 says nothing more.
@@ -326,73 +346,88 @@ impl App {
             _ => None,
         };
         let artifacts = self.stored_artifacts()?;
+        let after = q.one("cursor")?.map(parse_function_cursor).transpose()?;
+        if one.is_some() && after.is_some() {
+            return Err(Error::bad("A function summary takes no cursor"));
+        }
+        let asked = self.waited_reader(&q).await?;
+        let (stream, reader) = (asked.stream, asked.reader.clone());
         if let Some(key) = one {
-            if q.one("cursor")?.is_some() {
-                return Err(Error::bad("A function summary takes no cursor"));
-            }
-            return self
+            let mut answer = self
                 .blocking(move || {
+                    // Asked first: what is missing after that can only be late.
+                    let settled = reader.indexed().map_err(failure)?.settled();
                     let summary = reader.function_summary(key, EDGE_LIMIT).map_err(failure)?;
-                    let Some(summary) = summary else {
-                        return Err(Error::new(
-                            404,
-                            "The stream does not show that function running",
-                        ));
+                    let not_yet = summary.is_none();
+                    let (summary, lookup) = match summary {
+                        Some(summary) => {
+                            let mut summaries = [json!(summary)];
+                            let lookup = add_source_ranges(&reader, &artifacts, &mut summaries)?;
+                            let [summary] = summaries;
+                            (summary, lookup)
+                        }
+                        None if settled => return Err(Error::new(404, NOT_RUN)),
+                        None => (json!(reader.no_summary_yet(key).map_err(failure)?), None),
                     };
-                    let mut summaries = [json!(summary)];
-                    let lookup = add_source_ranges(&reader, &artifacts, &mut summaries)?;
-                    let [summary] = summaries;
+                    let progress = reader.progress().map_err(failure)?;
                     let mut answer = json!({
                         "schema": "recording-function-summary-v1",
                         "stream": stream,
                         "summary": summary,
-                        "index": reader.progress().map_err(failure)?,
+                        "index": progress,
                     });
                     if let Some(error) = lookup {
                         answer["artifact_lookup_error"] = json!(error);
                     }
+                    note_partial(&mut answer, &progress, not_yet.then_some("function"));
                     Ok(answer)
                 })
-                .await;
+                .await?;
+            note_wait(&mut answer, &asked);
+            return Ok(answer);
         }
-        let after = q.one("cursor")?.map(parse_function_cursor).transpose()?;
-        self.blocking(move || {
-            let mut found = reader
-                .functions(kind, id, after, limit + 1)
-                .map_err(failure)?;
-            let more = found.len() > limit;
-            found.truncate(limit);
-            let next = more
-                .then(|| found.last())
-                .flatten()
-                .map(|(function, _, _)| {
-                    format!(
-                        "{}:{}:{}",
-                        if function.kind == "wasm" { 1 } else { 0 },
-                        function.id,
-                        function.function.unwrap_or(0)
-                    )
-                });
-            let mut functions: Vec<Value> = found
+        let mut answer = self
+            .blocking(move || {
+                let mut found = reader
+                    .functions(kind, id, after, limit + 1)
+                    .map_err(failure)?;
+                let more = found.len() > limit;
+                found.truncate(limit);
+                let next = more
+                    .then(|| found.last())
+                    .flatten()
+                    .map(|(function, _, _)| {
+                        format!(
+                            "{}:{}:{}",
+                            if function.kind == "wasm" { 1 } else { 0 },
+                            function.id,
+                            function.function.unwrap_or(0)
+                        )
+                    });
+                let mut functions: Vec<Value> = found
                 .into_iter()
                 .map(|(function, entered, steps)| {
                     json!({"function": function, "entered": entered, "steps": steps})
                 })
                 .collect();
-            let lookup = add_source_ranges(&reader, &artifacts, &mut functions)?;
-            let mut answer = json!({
-                "schema": "recording-functions-v1",
-                "stream": stream,
-                "functions": functions,
-                "next_cursor": next,
-                "index": reader.progress().map_err(failure)?,
-            });
-            if let Some(error) = lookup {
-                answer["artifact_lookup_error"] = json!(error);
-            }
-            Ok(answer)
-        })
-        .await
+                let lookup = add_source_ranges(&reader, &artifacts, &mut functions)?;
+                let progress = reader.progress().map_err(failure)?;
+                let mut answer = json!({
+                    "schema": "recording-functions-v1",
+                    "stream": stream,
+                    "functions": functions,
+                    "next_cursor": next,
+                    "index": progress,
+                });
+                if let Some(error) = lookup {
+                    answer["artifact_lookup_error"] = json!(error);
+                }
+                note_partial(&mut answer, &progress, None);
+                Ok(answer)
+            })
+            .await?;
+        note_wait(&mut answer, &asked);
+        Ok(answer)
     }
 
     pub(super) async fn recording_steps_route(&self, q: Query) -> Result<Value> {
@@ -479,27 +514,38 @@ impl App {
                 "after_step",
                 "limit",
                 "budget_ms",
+                "wait_ms",
             ],
             &["replay"],
         )?;
-        let (stream, reader) = self.recording_reader(&q).await?;
         let key = required_function(&q)?;
         let offset = q.number("offset", None, 32, false)? as u32;
         let after = optional_step(&q)?;
         let limit = q.limit(100, MAX_PAGE)?;
         let budget = budget_of(&q)?;
-        self.blocking(move || {
-            let page = reader
-                .site(key, offset, after, limit, budget)
-                .map_err(failure)?;
-            Ok(json!({
-                "schema": "recording-site-v1",
-                "stream": stream,
-                "site": page,
-                "index": reader.progress().map_err(failure)?,
-            }))
-        })
-        .await
+        let asked = self.waited_reader(&q).await?;
+        let (stream, reader) = (asked.stream, asked.reader.clone());
+        let mut answer = self
+            .blocking(move || {
+                let page = reader
+                    .site(key, offset, after, limit, budget)
+                    .map_err(failure)?;
+                let mut answer = json!({
+                    "schema": "recording-site-v1",
+                    "stream": stream,
+                    "site": page,
+                    "index": page.progress,
+                });
+                note_partial(
+                    &mut answer,
+                    &page.progress,
+                    page.not_yet.then_some("function"),
+                );
+                Ok(answer)
+            })
+            .await?;
+        note_wait(&mut answer, &asked);
+        Ok(answer)
     }
 
     /// Without `offset`, the places that chose between many handlers, the
@@ -526,11 +572,8 @@ impl App {
             Some("compact") => true,
             Some(_) => return Err(Error::bad("format must be full or compact")),
         };
-        let wait = wait_of(&q, 0)?;
-        let began = Instant::now();
-        let _waiter = self.recording_waiter(wait)?;
-        let (stream, reader) = self.recording_reader(&q).await?;
-        self.wait_for_recording_index(&reader, wait, began).await?;
+        let asked = self.waited_reader(&q).await?;
+        let (stream, reader) = (asked.stream, asked.reader.clone());
         if q.one("offset")?.is_none() {
             if compact || q.any(&["kind", "id", "function", "after_step", "cursor"]) {
                 return Err(Error::bad(
@@ -570,11 +613,11 @@ impl App {
                     if let Some(error) = lookup {
                         answer["artifact_lookup_error"] = json!(error);
                     }
-                    note_partial(&mut answer, &ranking.progress);
+                    note_partial(&mut answer, &ranking.progress, None);
                     Ok(answer)
                 })
                 .await?;
-            note_wait(&mut answer, wait, began);
+            note_wait(&mut answer, &asked);
             return Ok(answer);
         }
         let key = required_function(&q)?;
@@ -611,14 +654,19 @@ impl App {
                     "sequence": if compact { compact_sequence(&sequence) } else { json!(sequence) },
                     "index": sequence.progress,
                 });
-                if !sequence.exhausted {
+                let not_yet = sequence.form.is_none();
+                if !sequence.exhausted && !not_yet {
                     answer["more"] = json!(rest_of_sequence(&sequence, compact, limit, budget));
                 }
-                note_partial(&mut answer, &sequence.progress);
+                note_partial(
+                    &mut answer,
+                    &sequence.progress,
+                    not_yet.then_some("function"),
+                );
                 Ok(answer)
             })
             .await?;
-        note_wait(&mut answer, wait, began);
+        note_wait(&mut answer, &asked);
         Ok(answer)
     }
 
@@ -626,7 +674,9 @@ impl App {
     /// handler of one dispatcher, in pages. Captured content.
     pub(super) async fn recording_source_route(&self, q: Query) -> Result<Value> {
         q.only(
-            &["stream", "kind", "id", "offset", "cursor", "limit"],
+            &[
+                "stream", "kind", "id", "offset", "cursor", "limit", "wait_ms",
+            ],
             &["replay"],
         )?;
         if optional_kind(&q)? == Some(true) {
@@ -634,7 +684,6 @@ impl App {
                 "A Wasm function has no source text: read it with get_wasm_pseudocode or inspect_wasm",
             ));
         }
-        let (stream, reader) = self.recording_reader(&q).await?;
         let key = required_function(&q)?;
         let offset = optional_u32(&q, "offset")?;
         let cursor = q
@@ -646,7 +695,9 @@ impl App {
             .transpose()?;
         let limit = q.limit(source_read::DEFAULT_TEXT, source_read::MAX_TEXT)?;
         let artifacts = self.stored_artifacts()?;
-        self.blocking(move || {
+        let asked = self.waited_reader(&q).await?;
+        let (stream, reader) = (asked.stream, asked.reader.clone());
+        let mut answer = self.blocking(move || {
             let mut page = reader
                 .source_page(key, offset, cursor, limit)
                 .map_err(failure)?;
@@ -673,33 +724,43 @@ impl App {
             if let Some(error) = lookup {
                 answer["artifact_lookup_error"] = json!(error);
             }
-            note_partial(&mut answer, &page.progress);
+            note_partial(&mut answer, &page.progress, page.not_yet.then_some("function"));
             Ok(answer)
         })
-        .await
+        .await?;
+        note_wait(&mut answer, &asked);
+        Ok(answer)
     }
 
     pub(super) async fn recording_locate_route(&self, q: Query) -> Result<Value> {
-        q.only(&["stream", "process_id", "sequence"], &[])?;
-        let (stream, reader) = self.recording_reader(&q).await?;
+        q.only(&["stream", "process_id", "sequence", "wait_ms"], &[])?;
         let process = q.number("process_id", None, 32, false)? as u32;
         let sequence = q.number("sequence", None, 64, false)?;
-        self.blocking(move || {
-            let located = reader.locate(process, sequence).map_err(failure)?;
-            let Some(located) = located else {
-                return Err(Error::new(
-                    404,
-                    "No copy of that event is in this stream, or the index has not reached it yet",
-                ));
-            };
-            Ok(json!({
-                "schema": "recording-locate-v1",
-                "stream": stream,
-                "located": located,
-                "index": reader.progress().map_err(failure)?,
-            }))
-        })
-        .await
+        let asked = self.waited_reader(&q).await?;
+        let (stream, reader) = (asked.stream, asked.reader.clone());
+        let mut answer = self
+            .blocking(move || {
+                // Asked first: what is missing after that can only be late.
+                let settled = reader.indexed().map_err(failure)?.settled();
+                let located = reader.locate(process, sequence).map_err(failure)?;
+                if located.is_none() && settled {
+                    return Err(Error::new(404, "No copy of that event is in this stream"));
+                }
+                let progress = reader.progress().map_err(failure)?;
+                let mut answer = json!({
+                    "schema": "recording-locate-v1",
+                    "stream": stream,
+                    "located": located,
+                    "index": progress,
+                });
+                if located.is_none() {
+                    note_partial(&mut answer, &progress, Some("event"));
+                }
+                Ok(answer)
+            })
+            .await?;
+        note_wait(&mut answer, &asked);
+        Ok(answer)
     }
 }
 
@@ -878,17 +939,29 @@ fn index_summary(listing: &Listing) -> Value {
 
 /// Marks an answer read from part of a stream, as an answer of the request
 /// index is marked: `reb-api mcp` repeats the sentence as its own text block.
-fn note_partial(answer: &mut Value, progress: &Progress) {
-    if !progress.complete {
-        answer["incomplete"] = json!(format!(
-            "{}% of the stream is indexed: counts and rankings will change. Ask again with wait_ms.",
-            percent(progress.indexed_words, progress.words)
-        ));
-    }
+/// `not_yet` names what was asked about when it is not in that part.
+pub(super) fn note_partial(answer: &mut Value, progress: &Progress, not_yet: Option<&str>) {
+    let percent = percent(progress.indexed_words, progress.words);
+    answer["incomplete"] = json!(match (progress.complete, not_yet) {
+        (true, None) => return,
+        (false, None) => format!(
+            "{percent}% of the stream is indexed: counts and rankings will change. Ask again with wait_ms."
+        ),
+        (false, Some(what)) => format!(
+            "That {what} is not in the {percent}% of the stream that is indexed so far. Ask again with wait_ms."
+        ),
+        (true, Some(what)) => format!(
+            "That {what} is not in the stream yet, and the recording is still being written. Ask again later."
+        ),
+    });
 }
 
 /// Adds to the answer's `index` what waiting for it came to.
-fn note_wait(answer: &mut Value, wait: Option<Duration>, began: Instant) {
+fn note_wait(answer: &mut Value, asked: &Waited) {
+    wait_note(answer, asked.wait, asked.began);
+}
+
+fn wait_note(answer: &mut Value, wait: Option<Duration>, began: Instant) {
     if let Some(wait) = wait {
         answer["index"]["wait"] = json!({
             "timed_out": answer["index"]["complete"] != true,
@@ -896,87 +969,4 @@ fn note_wait(answer: &mut Value, wait: Option<Duration>, began: Instant) {
             "waited_ms": began.elapsed().as_millis() as u64,
         });
     }
-}
-
-/// How long the request waits for what it reads, `default` milliseconds when
-/// it does not say, none when it does not wait.
-pub(super) fn wait_of(q: &Query, default: u64) -> Result<Option<Duration>> {
-    let ms = q.number("wait_ms", Some(&default.to_string()), 64, false)?;
-    if ms > event_query::MAX_WAIT_MS {
-        return Err(Error::bad(format!(
-            "wait_ms must be between 0 and {}",
-            event_query::MAX_WAIT_MS
-        )));
-    }
-    Ok((ms > 0).then(|| Duration::from_millis(ms)))
-}
-
-/// `kind=wasm` is true, `kind=js` is false, absent is none.
-fn optional_kind(q: &Query) -> Result<Option<bool>> {
-    match q.one("kind")? {
-        None => Ok(None),
-        Some("wasm") => Ok(Some(true)),
-        Some("js") => Ok(Some(false)),
-        Some(_) => Err(Error::bad("kind must be wasm or js")),
-    }
-}
-
-fn optional_u32(q: &Query, key: &str) -> Result<Option<u32>> {
-    q.one(key)?
-        .map(|_| q.number(key, None, 32, false).map(|n| n as u32))
-        .transpose()
-}
-
-/// The function a request about one place must name.
-fn required_function(q: &Query) -> Result<FuncKey> {
-    let wasm = optional_kind(q)?.ok_or_else(|| Error::bad("kind is required: wasm or js"))?;
-    let id = q.number("id", None, 32, false)? as u32;
-    let func = if wasm {
-        q.number("function", None, 32, false)? as u32
-    } else {
-        if q.one("function")?.is_some_and(|f| f != "0") {
-            return Err(Error::bad(
-                "A JavaScript function has no function index: leave function out",
-            ));
-        }
-        0
-    };
-    Ok(FuncKey { wasm, id, func })
-}
-
-fn optional_step(q: &Query) -> Result<Option<u64>> {
-    q.one("after_step")?
-        .map(|_| q.number("after_step", None, 64, false))
-        .transpose()
-}
-
-fn budget_of(q: &Query) -> Result<Duration> {
-    let ms = q.number("budget_ms", Some("2000"), 32, false)?;
-    if ms == 0 || ms > MAX_BUDGET_MS {
-        return Err(Error::bad(format!(
-            "budget_ms must be 1 to {MAX_BUDGET_MS} (default {DEFAULT_BUDGET_MS})"
-        )));
-    }
-    Ok(Duration::from_millis(ms))
-}
-
-/// `<1 for Wasm, 0 for JavaScript>:<id>:<function>`, the last function a
-/// listing returned.
-fn parse_function_cursor(text: &str) -> Result<FuncKey> {
-    let invalid = || Error::bad("cursor is not one this API returned");
-    let mut parts = text.split(':');
-    let (Some(kind), Some(id), Some(func), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(invalid());
-    };
-    Ok(FuncKey {
-        wasm: match kind {
-            "0" => false,
-            "1" => true,
-            _ => return Err(invalid()),
-        },
-        id: id.parse().map_err(|_| invalid())?,
-        func: func.parse().map_err(|_| invalid())?,
-    })
 }

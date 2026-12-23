@@ -194,7 +194,8 @@ pub struct Choice {
 pub struct Sequence {
     pub function: FnDesc,
     pub offset: u32,
-    pub form: &'static str,
+    /// `None` when the function is not in the index, and can still come.
+    pub form: Option<&'static str>,
     pub choices: Vec<Choice>,
     /// Choices of the whole stream that reached a handler, as the index counts
     /// them; a call that entered no recorded function is listed with a null
@@ -635,7 +636,7 @@ impl StreamReader {
             .plans
             .iter()
             .find(|p| places.offsets[p.root as usize] == offset)
-            .ok_or_else(|| Self::no_dispatcher(&places, offset))?;
+            .ok_or_else(|| Self::no_dispatcher(indexed, &places, offset))?;
         let mut wanted = BTreeMap::new();
         let mut wasm = 0;
         for target in places.counts(plan).into_keys() {
@@ -651,7 +652,7 @@ impl StreamReader {
         Ok((wanted.into_iter().collect(), wasm))
     }
 
-    fn no_dispatcher(places: &Places, offset: u32) -> StreamError {
+    fn no_dispatcher(indexed: &Indexed, places: &Places, offset: u32) -> StreamError {
         let offsets = Self::dispatching_offsets(places);
         let there = if offsets.is_empty() {
             "no offset of that function does".to_string()
@@ -659,9 +660,12 @@ impl StreamReader {
             let listed: Vec<String> = offsets.iter().map(u32::to_string).collect();
             format!("the offsets that do are {}", listed.join(", "))
         };
+        let so_far = if indexed.settled() { "" } else { " so far" };
         StreamError::new(
             Reason::Undefined,
-            format!("offset {offset} chooses between no handlers in that function; {there}"),
+            format!(
+                "offset {offset} chooses between no handlers in that function{so_far}; {there}"
+            ),
         )
     }
 
@@ -724,7 +728,20 @@ impl StreamReader {
         budget: Duration,
     ) -> Result<Sequence> {
         let indexed = self.indexed()?;
-        self.expect_function(&indexed, key)?;
+        if !self.defines(&indexed, key)? {
+            return Ok(Sequence {
+                function: describe(&indexed.reg, key),
+                offset,
+                form: None,
+                choices: Vec::new(),
+                total_choices: 0,
+                next_cursor: None,
+                exhausted: false,
+                budget_exhausted: false,
+                index_complete: indexed.progress.complete,
+                progress: indexed.progress,
+            });
+        }
         let places = self.places(&indexed, key)?;
         // A branch and a call never stand at one offset.
         let plan = places
@@ -746,7 +763,7 @@ impl StreamReader {
                 Some(cursor.step)
             }
         };
-        let plan = plan.ok_or_else(|| Self::no_dispatcher(&places, offset))?;
+        let plan = plan.ok_or_else(|| Self::no_dispatcher(&indexed, &places, offset))?;
         let mut sink = ChoiceSink {
             key,
             plan,
@@ -769,7 +786,7 @@ impl StreamReader {
         Ok(Sequence {
             function: describe(&indexed.reg, key),
             offset,
-            form: plan.form(),
+            form: Some(plan.form()),
             total_choices: places.counts(plan).values().sum(),
             choices: sink
                 .hits

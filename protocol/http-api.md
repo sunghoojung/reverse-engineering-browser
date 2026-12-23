@@ -2316,8 +2316,14 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   with `limit` 1 to 10000 (default 1000).
 
   While the index does not cover the stream, a ranking or a page has a top-level
-  `incomplete` sentence, which says how far it is. `wait_ms` (0 to 60000, default 0), here
-  and on `list_recording_streams`, waits on the server for the index to cover
+  `incomplete` sentence, which says how far it is, and so have the function
+  counts, the executions of a site and a source read. A function or event the
+  stream does not hold yet can still come while the index or the recording
+  grows, so naming one is not a 404: the answer has nothing in its place
+  (counts of 0, no `hits` with `exhausted` false and `next_after_step` null, a
+  null `form`, no `functions`, a null `located`) and `incomplete` says which of
+  the two is behind. `wait_ms` (0 to 60000, default 0), on these five and on
+  `list_recording_streams`, waits on the server for the index to cover
   every word the stream holds, and `index.wait` says whether it did
   (`timed_out`) and how long that took; at most eight waiting reads run at once,
   the event waits included (503 beyond).
@@ -2346,7 +2352,7 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
 
 Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
 404 for a session without a recording, a stream not in it, or a function, site
-or event it does not show; 409 for a dispatcher `cursor` whose reading the
+or event that a finished stream does not show; 409 for a dispatcher `cursor` whose reading the
 grown index no longer holds; 422 for a stream the reader cannot decode (the
 message names the reason, word and bit); 500 when the recording or the index
 cannot be read (500 also answers a request that needs a checkpoint the index

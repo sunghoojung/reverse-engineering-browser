@@ -598,7 +598,7 @@ void RelayHandsOver() {
       const auto read = ReadSocket(socket.record);
       std::uint64_t kept = 0;
       for (const auto& message : read.messages[1]) {
-        kept += message.whole && message.bytes == part ? 1 : 0;
+        kept += message.whole && message.bytes == part ? 1U : 0U;
       }
       Check(kept + closed.received.lost == 5 && kept == (headroom ? 5 : 2),
             "and says which of them it had no room for");

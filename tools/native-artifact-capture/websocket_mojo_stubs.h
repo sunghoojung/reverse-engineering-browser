@@ -12,6 +12,8 @@
 #include <cstdlib>
 #include <deque>
 #include <functional>
+#include <iterator>
+#include <list>
 #include <memory>
 #include <optional>
 #include <random>
@@ -126,8 +128,9 @@ struct HandleSignalsState {};
 struct TestPipeOrder {
   using Lane = std::pair<const void*, std::deque<base::OnceClosure>>;
   static inline std::mt19937* random = nullptr;
-  // In the order the pipes came up, since their addresses differ between runs.
-  static inline std::vector<Lane> lanes;
+  // In the order the pipes came up, since their addresses differ between runs. A
+  // list, as libstdc++ copies a pair with a deque when a vector grows.
+  static inline std::list<Lane> lanes;
 
   static std::size_t Below(const std::size_t limit) { return random ? (*random)() % limit : 0; }
   static void Post(const void* pipe, base::OnceClosure task) {
@@ -139,13 +142,13 @@ struct TestPipeOrder {
     auto lane = std::find_if(lanes.begin(), lanes.end(),
                              [pipe](const Lane& other) { return other.first == pipe; });
     if (lane == lanes.end()) {
-      lane = lanes.insert(lanes.end(), {pipe, std::deque<base::OnceClosure>()});
+      lane = lanes.emplace(lanes.end(), pipe, std::deque<base::OnceClosure>());
     }
     lane->second.push_back(std::move(task));
     runner.PostTask(base::Location(), &RunOne);
   }
   static void RunOne() {
-    const auto lane = lanes.begin() + static_cast<std::ptrdiff_t>(Below(lanes.size()));
+    const auto lane = std::next(lanes.begin(), static_cast<std::ptrdiff_t>(Below(lanes.size())));
     base::OnceClosure task = std::move(lane->second.front());
     lane->second.pop_front();
     if (lane->second.empty()) {

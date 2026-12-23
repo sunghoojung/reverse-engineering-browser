@@ -255,15 +255,16 @@ def program_slots(found: Fetch) -> tuple[int, int] | None:
     return None
 
 
-def choices(session: Session, site: Site, limit: int) -> tuple[list[tuple[str, int]], bool]:
-    """A recording's handlers in order, each with the depth of the stack, and whether that is all of them."""
+def choices(session: Session, site: Site, limit: int) -> tuple[list[tuple[str, int, int]], bool]:
+    """A recording's handlers in order, each with the depth of the stack and its step, and whether that is all of them."""
     out, cursor = [], {}
     while len(out) < limit:
         page = session.read("the handler order", "get_recording_dispatchers", **site.stream, **cursor,
                             limit=str(min(1000, limit - len(out))), budget_ms="10000")
         if page is None:
             return out, False
-        out += [(choice["handler"] or "unrecorded", choice.get("depth", 0)) for choice in page["sequence"]["choices"]]
+        out += [(choice["handler"] or "unrecorded", choice.get("depth", 0), choice["step"])
+                for choice in page["sequence"]["choices"]]
         if page["sequence"]["exhausted"]:
             return out, page["sequence"]["index_complete"]
         if page["sequence"]["next_cursor"] is None:
@@ -296,3 +297,29 @@ def summary(session: Session, stream: str, what: str, **function: str) -> dict:
     """What a recording says of one function: how often it ran, what it called, and which way its branches went."""
     page = session.read(what, "get_recording_functions", stream=stream, **function)
     return (page or {}).get("summary") or {}
+
+
+def call_order(session: Session, stream: str, step: int, handler: str, wanted: dict) -> list | None:
+    """In which order the function that a step calls makes these calls itself: `wanted` says how often it calls each.
+    None when the recording could not be read or its calls are not these."""
+    out: list = []
+    inside, at = None, {"from_step": str(step)}
+    while True:
+        page = session.read(f"in which order {handler} reads its operands", "get_recording_steps", stream=stream, detail="call",
+                            limit="1000", **at)
+        if page is None:
+            return None
+        for item in page["items"]:
+            callee = f"js:{(item.get('callee') or {}).get('id')}"
+            if inside is None:
+                inside = item["depth"] if item["kind"] == "call" and callee == handler else None
+            elif item["depth"] < inside:
+                return None         # it ended before it made them all
+            elif item["kind"] == "call" and item["depth"] == inside + 1 and callee in wanted:
+                out.append(callee)
+                if len(out) == sum(wanted.values()):
+                    return out if Counter(out) == Counter(wanted) else None
+        following = page["next"]
+        if following is None or page["at_end"]:
+            return None
+        at = {"from_step": str(following["step"]), "skip": str(following["skip"])}

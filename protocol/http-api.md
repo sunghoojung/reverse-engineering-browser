@@ -737,7 +737,11 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   `holds_window`: a box macOS puts on the window, such as the question where to
   save a download, takes every click and key, so `click`, `type` and `press`
   answer `dialog_open` until it closes. `press` with `Escape` cancels it, and
-  the download with it. `scroll`, `open_url` and the tab actions still work.
+  the download with it. `open_url` and the tab actions still work. `scroll`
+  turns the wheel at the page's center and answers 409 `target_unavailable`
+  while the box covers that.
+  A macOS alert over the whole browser has `holds_browser`: every input,
+  `back`, `forward` and `reload` answer `dialog_open` until it closes.
 
   The frameworks are loaded at run time, only in the backend process, never in
   its sandboxed analysis workers. The actions
@@ -970,7 +974,11 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   menu item with key equivalent Command-[, Command-] or Command-R, matched by
   key equivalent with modifiers read as Command alone; when several items
   match, only one in the History or View menu is pressed, otherwise none is
-  (409 `dependency_unavailable`). `switch_tab` brings the window of the tab or popup at `index` to the front and
+  (409 `dependency_unavailable`). A disabled one, such as `back` on a tab's
+  first page, is refused with 409 `target_unavailable`. The menu takes a press
+  even when the browser does nothing with it, so `confirmed` is true only when
+  a navigation was seen within 5 seconds: the browser requested a page, or the
+  tab shows another one. Otherwise `unconfirmed` says what is known. `switch_tab` brings the window of the tab or popup at `index` to the front and
   presses the tab,
   and answers 409 `command_outcome_unknown` when the browser does not show
   it selected in time, since the press was already sent; `close_tab` presses

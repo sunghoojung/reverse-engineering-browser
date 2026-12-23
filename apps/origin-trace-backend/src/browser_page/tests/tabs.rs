@@ -317,3 +317,44 @@ fn a_page_paused_in_the_debugger_is_said_beside_any_other_note() {
     assert!(note.contains("popup window") && note.contains("resume"));
     checked("BrowserActionResult", &click, "click");
 }
+
+#[test]
+fn a_history_command_says_what_followed_it() {
+    let page = |url: &'static str, loaded| state_of(vec![web("Demo", url, Some(loaded))]);
+    let own = state_of(vec![web("New Tab", "chrome://newtab/", Some(true))]);
+    let (first, second) = (
+        page("https://demo.example/", true),
+        page("https://demo.example/2", true),
+    );
+    // Another address, a load that began again, and a page of the browser.
+    assert!(first.moved(&second));
+    assert!(first.moved(&page("https://demo.example/", false)));
+    assert!(first.moved(&own) && own.moved(&first));
+    // The same page, a first load that ends, and a moment without a page.
+    assert!(!first.moved(&first.clone()) && !own.moved(&own.clone()));
+    assert!(!page("https://demo.example/", false).moved(&first));
+    assert!(!first.moved(&state_of(Vec::new())));
+
+    let result = |action: &str, before: &Sight, followed| {
+        let mut result = json!({"ok": true, "action": action, "pressed": true});
+        note_followed(&mut result, Some(before), followed);
+        let mut document = result.clone();
+        document["events_after"] = json!("7");
+        crate::validation::schema("BrowserActionResult", &document, 500).unwrap();
+        result
+    };
+    let moved = result("reload", &first, Followed::Navigation);
+    assert_eq!(moved["confirmed"], true);
+    assert!(moved.get("unconfirmed").is_none());
+    for (action, before, followed, said) in [
+        ("reload", &first, Followed::Nothing, "no navigation followed"),
+        ("back", &own, Followed::Nothing, "no navigation followed"),
+        ("reload", &own, Followed::Nothing, "is not known"),
+        ("back", &first, Followed::Asked, "answer_dialog"),
+    ] {
+        let result = result(action, before, followed);
+        assert_eq!(result["confirmed"], false, "{action}");
+        let reason = result["unconfirmed"].as_str().unwrap();
+        assert!(reason.contains(said), "{action}: {reason}");
+    }
+}

@@ -1152,6 +1152,8 @@ permission request or a sign-in; ask the researcher to answer that one. A
 download asks where to save its file: that box has `holds_window`, clicks and
 keys answer `dialog_open` while it is open, and `press` with `Escape` cancels
 it, and the download with it. What had arrived by then stays recorded.
+An alert of macOS over the whole browser has `holds_browser`: every input and
+`back`, `forward` and `reload` answer `dialog_open` until it closes.
 
 Every `browser_action` result has `events_after`, the store position before
 it. Pass it as `after` to `get_events` or `wait_for_events` to see the
@@ -1179,8 +1181,9 @@ shows: `loaded`, `loading`, `network_error` (then `ok` is false: check the
 address and that its server is up), `crashed` or `browser_page`. Each action
 says which tab is in front after it (`active_index`, `active_title`), so do not
 guess after `close_tab`: indexes after a closed tab move down by one. `back`,
-`forward` and `reload` press the browser's own menu items. The last tab is never
-closed (`state_conflict`); end the session instead.
+`forward` and `reload` press the browser's own menu items, and `confirmed` says
+whether a navigation followed. The last tab is never closed (`state_conflict`);
+end the session instead.
 
 A sign-in or a payment often opens a popup window. The click that opened it
 answers `tabs_changed` true with `active_popup` true, and every browser tool

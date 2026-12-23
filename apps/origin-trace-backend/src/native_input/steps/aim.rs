@@ -445,9 +445,16 @@ impl<D: Desk> Scene<D> {
         let Some(found) = self.found_at(place) else {
             return Ok(());
         };
+        // The largest thing it is in that the box is not in: a text of an
+        // overlay is as small as a drawing.
+        let up = |from: &D::Node| std::iter::successors(Some(from.clone_handle()), Live::parent);
+        let around = up(&mark.node).take(96).collect::<Vec<_>>();
+        let lies_there = up(&found)
+            .take(96)
+            .take_while(|node| !around.iter().any(|own| own.same(node)))
+            .last();
         let belongs = self.desk.owns(&found)
-            && (is_drawing(&frame_of(&found))
-                || mark.node.within(&found)
+            && (lies_there.is_none_or(|node| is_drawing(&frame_of(&node)))
                 || found.within(&label::own_group(&mark.node)));
         if belongs {
             Ok(())

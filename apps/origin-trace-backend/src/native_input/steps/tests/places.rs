@@ -114,6 +114,32 @@ fn what_a_heading_holds_gets_the_click_on_it() {
     assert_eq!(run(&world, point).pressed(), [Some(link)]);
 }
 
+/// The day of a date, the option a select shows and the text of a combobox have
+/// the role of a control, and are no other one.
+#[test]
+fn a_field_is_clicked_where_a_part_of_it_lies() {
+    let world = page();
+    // The middle of the field, where the year is.
+    let year = world.0.borrow().elements[DATE].children[2];
+    let ran = run(&world, click(DATE as u64));
+    assert_eq!(ran.pressed(), [Some(year)], "{:?}", ran.said);
+    for (role, part) in [
+        ("AXPopUpButton", "AXMenuItem"),
+        ("AXComboBox", "AXTextField"),
+    ] {
+        let world = page();
+        let part = {
+            let area = (20.0, 400.0, 200.0, 20.0);
+            let mut world = world.0.borrow_mut();
+            let whole = world.add(PAGE, element(role, "Size", area));
+            world.refs.insert(20, whole);
+            world.add(whole, element(part, "Small", area))
+        };
+        let ran = run(&world, click(20));
+        assert_eq!(ran.pressed(), [Some(part)], "{role}: {:?}", ran.said);
+    }
+}
+
 /// Chromium leaves the words of a plain label out of its tree and answers with
 /// the box where they are.
 #[test]
@@ -194,6 +220,32 @@ fn a_hidden_box_under_an_overlay_is_covered_as_a_button_is() {
         assert!(said.contains(&format!("covers {name}")), "{said}");
         assert_eq!(ran.element(HIDDEN).number, Some(0.0));
     }
+    // What lies right over the box is a short text of the overlay.
+    let world = page();
+    {
+        let mut world = world.0.borrow_mut();
+        let over = world.add(
+            PAGE,
+            element("AXGroup", "Cookies", (0.0, 100.0, 800.0, 600.0)),
+        );
+        let words = Thing {
+            text: Some("We use cookies".to_owned()),
+            ..element("AXStaticText", "", (0.0, 270.0, 120.0, 20.0))
+        };
+        world.add(over, words);
+    }
+    let ran = run(&world, click(HIDDEN as u64));
+    let said = ran.unsent(Code::TargetUnavailable);
+    assert!(said.contains("covers e5"), "{said}");
+    // What a page draws beside the box and over it is what it shows for it.
+    let world = page();
+    let drawn = Thing {
+        text: Some("Yes".to_owned()),
+        ..element("AXStaticText", "", (15.0, 275.0, 30.0, 16.0))
+    };
+    world.0.borrow_mut().add(PAGE, drawn);
+    let ran = run(&world, click(HIDDEN as u64));
+    assert_eq!(ran.answer()["checked"], true, "{:?}", ran.said);
 }
 
 #[test]

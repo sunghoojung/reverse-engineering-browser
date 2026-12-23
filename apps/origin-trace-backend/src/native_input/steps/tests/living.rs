@@ -92,7 +92,10 @@ fn a_refusal_never_holds_other_text_of_the_page() {
     let change = |world: &mut World| world.elements[heading].name = "Balance 9 EUR".into();
     let ran = after(&world, change, click(20));
     let said = ran.unsent(Code::StateConflict).to_owned();
-    assert!(said.contains("e20 is still a heading"), "{said}");
+    assert!(
+        said.contains("e20 is still a heading, but says something else now"),
+        "{said}"
+    );
     // It became a control, whose name can be told.
     let change = |world: &mut World| world.elements[heading].role = "AXButton";
     let other = after(&world, change, click(20));
@@ -158,6 +161,27 @@ fn a_control_that_is_renamed_on_the_way_is_not_used() {
     }));
     let ran = run(&world, typing(NAME as u64, "new"));
     assert_eq!(ran.answer()["confirmed"], true, "{:?}", ran.said);
+}
+
+/// A hidden box gets no click but a key, for which it is compared as well.
+#[test]
+fn a_hidden_box_that_is_renamed_on_the_way_is_not_ticked() {
+    let rename = |world: &mut World| world.elements[HIDDEN].name = "Delete all".into();
+    let whole = run(&page(), click(HIDDEN as u64));
+    let first = whole.asked_before(|did| matches!(did, Did::Typed(..)));
+    assert_eq!(whole.answer()["checked"], true);
+    for at in 1..=first {
+        let world = page();
+        world.change_at(at, rename);
+        let ran = run(&world, click(HIDDEN as u64));
+        // After the name lie: does it live, and what has the focus.
+        let too_late = ran.said.is_ok() && first - at < 6;
+        assert!(
+            too_late || ran.typed().is_empty() && ran.pressed().is_empty(),
+            "{at} of {first}: {:?}",
+            ran.said
+        );
+    }
 }
 
 /// The pointer alone can open a menu or a hint, so a hover does not go to what
@@ -296,6 +320,28 @@ fn a_button_of_a_row_is_not_used_once_the_row_is_about_something_else() {
     amount("9000")(&mut world.0.borrow_mut());
     assert_eq!(run(&world, click(21)).pressed(), [Some(buttons[1])]);
     after(&world, amount("5"), click(21)).unsent(Code::StateConflict);
+}
+
+/// The click into the field is what makes the row another one, as a page does
+/// that sorts its rows then.
+#[test]
+fn a_field_of_a_row_gets_no_text_once_the_row_is_about_something_else() {
+    let make = || {
+        let (world, buttons) = rows(&["Alice", "Bob", "Carol"]);
+        let field = row_of(&world.0.borrow(), buttons[1])[1];
+        world.0.borrow_mut().refs.insert(30, field);
+        (world, buttons[1], field)
+    };
+    let (world, _, field) = make();
+    let ran = run(&world, typing(30, "9"));
+    assert_eq!(ran.answer()["confirmed"], true, "{:?}", ran.said);
+    assert!(ran.typed().iter().all(|(to, _)| *to == Some(field)));
+    let (world, button, _) = make();
+    world.0.borrow_mut().clicked = Some(Box::new(move |world| say(world, button, "Mallory")));
+    let ran = run(&world, typing(30, "9"));
+    assert!(ran.typed().is_empty(), "{:?}", ran.events());
+    let said = &ran.refusal().message;
+    assert!(said.contains("Several controls read like e30"), "{said}");
 }
 
 /// The page writes the control anew, and all that is around it stays.

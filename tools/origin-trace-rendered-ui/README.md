@@ -727,3 +727,38 @@ Environment passed to the hosted bundle through the `.xctestrun`:
   copied backend with synthetic interpreter evidence. Its executable permission
   is removed to reproduce a real worker spawn failure, then restored to verify
   unchanged-input retry. Both window sizes must show the counted failure as text.
+
+## Layout without a window
+
+```sh
+make webkit-layout-check
+```
+
+[`check-webkit-layout.mjs`](../check-webkit-layout.mjs) opens the UI of the
+working tree, over the fixture above, in the offscreen WebKit view of
+[`webkit-layout/host.swift`](../webkit-layout/host.swift). It needs the Swift
+compiler of the command line tools, but no Xcode, app build, window or focus, so
+it can run while somebody uses the Mac. The cases are in
+[`webkit-layout/cases.js`](../webkit-layout/cases.js) and use the `probes.js` of
+these tests:
+
+- `screens`: every screen and its tabs, in both themes, at 760x560, 1180x679
+  and 1600x1000: nothing covered, cut off, overlapping or clipped;
+- `widths`: every box after the dock changed a screen's width stands where a
+  fresh layout at that width puts it. WebKit can keep the old height of a grid
+  row whose content wraps again;
+- `vm-fold`: one, two and all strong VM findings at many heights: the list ends
+  on whole rows, and the selected row is in view after every selection and
+  after the weak findings are opened and folded.
+
+`screens` and `vm-fold` run twice, with scrollbars that take width, as in CI,
+and with overlay ones. The first faults are printed and all of them are in
+`build/webkit-layout/<case>-<scrollbars>.txt`. To look at one, let the case
+write a PNG there with `await layoutHost.postMessage({shot: 'name'})`. After one
+full run, repeat a case with
+`node tools/check-webkit-layout.mjs --backend <origin-trace-backend> --case vm-fold`.
+`--ui <folder>` serves another UI, such as the one from before a change, and
+`--session <folder>` opens a stored session in place of the fixture.
+
+It has no native clicks, keys or focus rings and does not see the packaged app,
+so the hosted tests stay the acceptance.

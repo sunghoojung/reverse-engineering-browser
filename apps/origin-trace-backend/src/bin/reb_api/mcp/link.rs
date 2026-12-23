@@ -406,7 +406,7 @@ impl StartTask {
 
 impl Done {
     /// What a start leaves that brought this session up.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn of_start(started: origin_trace_backend::session_launch::Started) -> Self {
         Self {
             response: Value::Null,

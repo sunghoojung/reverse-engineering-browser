@@ -23,10 +23,12 @@ use std::{
 };
 
 mod detail;
+mod located;
 mod names;
 mod page;
 
 pub use detail::{read_newest_record, read_request_range, read_request_records, visit_records_at};
+pub use located::{RequestKey, RequestRecords};
 pub use names::{StoredNames, names, no_such};
 use page::last_boundary;
 pub use page::{Page, read_page};

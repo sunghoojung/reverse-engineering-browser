@@ -994,7 +994,7 @@ assert.match(mapText('.map-state-text'), /evidence store is unavailable/, 'a dis
 assert.equal(mapHidden('.map-retry'), false, 'disconnection offers Retry');
 await openMap(() => new context.Response(JSON.stringify(context.mapReady), {status: 200, headers: {'content-type': 'application/json'}}));
 assert.equal(mapHidden('.map-body'), false, `the map renders: ${mapText('.map-state-text')}`);
-assert.match(mapText('.map-stats'), /Hilbert 2×2 · 1\.0 KB per cell/, 'the header states grid and cell size');
+assert.match(mapText('.map-stats'), /Hilbert 2×2 · 1\.0 KiB per cell/, 'the header states grid and cell size');
 assert.match(mapText('.map-facts'), /≥ 7\.0 bits\/byte/, 'the threshold is stated beside the map');
 assert.equal(mapRoot.querySelectorAll('img, b').length, 0, 'captured-derived text stays inert');
 assert.match(mapText('.map-notes'), /onerror/, 'notes are shown as text');

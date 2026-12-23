@@ -128,6 +128,11 @@ enum SessionStorageChecks {
     precondition(SessionStorage.reserveBytes(environment: [:]) == 4 << 30)
     precondition(SessionStorage.reserveBytes(environment: ["REB_ARTIFACT_DISK_RESERVE_MIB": "1"]) == 1 << 20)
     precondition(SessionStorage.reserveBytes(environment: ["REB_ARTIFACT_DISK_RESERVE_MIB": "4G"]) == nil)
+    // The start panel calls the same reserve 4 GiB.
+    for (bytes, text) in [(0, "0 bytes"), (1, "1 byte"), (1023, "1023 bytes"), (1024, "1 KiB"), (1536, "1.5 KiB"),
+      (1_048_575, "1 MiB"), (4 << 30, "4 GiB"), (97_470_000_000, "90.8 GiB"), (3 << 50, "3072 TiB")] as [(Int64, String)] {
+      precondition(SessionStorage.sizeText(bytes) == text, "\(bytes): \(SessionStorage.sizeText(bytes)), not \(text)")
+    }
     precondition((SessionStorage.freeBytes(at: temporary.appendingPathComponent("none")) ?? 0) > 0)
     print("PASS session storage sizes and details: thousands of files, no linked bytes, partial sizes, mode and stop state")
 

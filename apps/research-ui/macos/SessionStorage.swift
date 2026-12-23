@@ -315,6 +315,18 @@ enum SessionStorage {
     return mib * 1_048_576
   }
 
+  // Binary units, as the start panel, the workspace and the reserve's own
+  // variable name them. ByteCountFormatter calls 1,024-based sizes GB too.
+  static func sizeText(_ count: Int64) -> String {
+    let units = ["KiB", "MiB", "GiB", "TiB"]
+    var value = Double(count) / 1024
+    guard value >= 1 else { return "\(count) byte\(count == 1 ? "" : "s")" }
+    var unit = 0
+    while value >= 1023.95, unit < units.count - 1 { value /= 1024; unit += 1 }
+    let text = String(format: "%.1f", value)
+    return "\(text.hasSuffix(".0") ? String(text.dropLast(2)) : text) \(units[unit])"
+  }
+
   // MARK: Trash
 
   struct Refusal: Equatable {

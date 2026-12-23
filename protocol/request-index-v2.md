@@ -186,7 +186,9 @@ long as the backend runs: it starts from a copy of the index the folder already
 has, `index.persisted` is false and `index.persist_error` says why. When that
 directory cannot hold it either, as on a machine whose only disk is full, the
 index is kept in memory. A disk that fills while the index grows does the same,
-and the read that met it is answered.
+and the read that met it is answered. The temporary directory goes when the
+backend stops. One that a killed backend left is removed by the next backend that
+starts, which knows by a lock in it (`owner.lock`) that no live process owns it.
 
 The index is a cache of the store, so it never stands in the way of it. A file
 that is damaged, cut off or another program's is deleted and built again, when

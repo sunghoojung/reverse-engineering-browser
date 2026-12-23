@@ -294,6 +294,58 @@ async fn a_read_only_session_is_read_whole() {
     }
 }
 
+/// A backend that was killed cannot take its temporary indexes with it. The
+/// next one that starts removes them, and never those of one that runs.
+#[tokio::test]
+async fn the_temporary_indexes_of_a_killed_backend_go_with_the_next_start() {
+    let session = tempfile::tempdir().unwrap();
+    fill(session.path());
+    let evidence = [
+        session.path().to_owned(),
+        session.path().join("artifacts"),
+        session.path().join("artifacts/blobs"),
+    ];
+    let mode = |mode| {
+        for folder in &evidence {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    mode(0o500);
+    // They share a temporary folder, as the backends of one user do.
+    let shared = tempfile::tempdir().unwrap();
+    let start = || {
+        let root = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(shared.path(), root.path().join("tmp")).unwrap();
+        Server::start_on(root, session.path(), &[])
+    };
+    let temporary = [shared.path().to_owned()];
+    let mut killed = start().await;
+    let expected = answers(&killed).await;
+    let left = names(&temporary);
+    assert_eq!(left.len(), INDEXES.len());
+    let running = start().await;
+    answers(&running).await;
+    let both = names(&temporary);
+    assert_eq!(both.len(), 2 * INDEXES.len(), "both are in use");
+    killed.child.kill().unwrap();
+    killed.child.wait().unwrap();
+    assert_eq!(names(&temporary), both, "nothing removed them yet");
+    let next = start().await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while left.iter().any(|folder| folder.exists()) {
+        assert!(std::time::Instant::now() < deadline, "they were left");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    for folder in both.iter().filter(|folder| !left.contains(folder)) {
+        assert!(folder.join("index.sqlite").exists(), "one in use is gone");
+    }
+    for server in [&running, &next] {
+        assert_same(&answers(server).await, &expected, "after the removal");
+    }
+    drop((running, next));
+    mode(0o700);
+}
+
 fn names(folders: &[PathBuf]) -> Vec<PathBuf> {
     let mut names: Vec<_> = folders
         .iter()

@@ -81,7 +81,10 @@ impl Server {
             .stderr(Stdio::inherit());
         if stores != root.path() {
             let temporary = root.path().join("tmp");
-            std::fs::create_dir(&temporary).unwrap();
+            // A test may have put a folder that other backends use there.
+            if !temporary.exists() {
+                std::fs::create_dir(&temporary).unwrap();
+            }
             child.env("TMPDIR", temporary);
         }
         if helper_canaries {

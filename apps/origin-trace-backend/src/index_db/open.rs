@@ -3,7 +3,10 @@
 //! is full, must not make the evidence unreadable, so the index then goes to a
 //! private temporary folder, and to memory when that cannot hold it either, as
 //! on a machine whose only disk is full.
-use super::{CACHE_KIB, META, drop_tables, health, health::Cause, new_epoch, remove, sidecar_path};
+use super::{
+    CACHE_KIB, META, drop_tables, health, health::Cause, new_epoch, remove, sidecar_path,
+    temporary::Folder,
+};
 use crate::error::{Code, Error, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
@@ -25,7 +28,7 @@ pub(super) enum Place {
     /// The folder lives as long as the index. `reason` says why it is not
     /// beside its store.
     Temporary {
-        _folder: tempfile::TempDir,
+        _folder: Folder,
         reason: String,
     },
     Memory {
@@ -276,26 +279,19 @@ fn temporary(
     refused: &Refused,
     format: &str,
     schema: &str,
-) -> std::result::Result<(Connection, bool, tempfile::TempDir), Refused> {
-    let directory = tempfile::Builder::new()
-        .prefix("reb-evidence-index-")
-        .tempdir()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
-    }
-    let fallback = directory.path().join("index.sqlite");
+) -> std::result::Result<(Connection, bool, Folder), Refused> {
+    let folder = Folder::new()?;
+    let fallback = folder.index();
     if refused.cause == Cause::Unwritable {
         if copy_index(path, &fallback).is_ok()
             && let Ok((connection, reopened)) = connect(&fallback, format, schema)
         {
-            return Ok((connection, reopened, directory));
+            return Ok((connection, reopened, folder));
         }
         remove(&fallback, "")?;
     }
     let (connection, reopened) = connect(&fallback, format, schema)?;
-    Ok((connection, reopened, directory))
+    Ok((connection, reopened, folder))
 }
 
 /// Copies an index nothing can write, with the transactions its write-ahead

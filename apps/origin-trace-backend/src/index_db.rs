@@ -32,6 +32,7 @@ use std::{
 mod anchors;
 mod health;
 mod open;
+mod temporary;
 #[cfg(test)]
 mod tests;
 pub mod unreadable;
@@ -40,6 +41,7 @@ use anchors::{Folded, anchors, ends};
 use health::Cause;
 pub use health::{again, distrust, failed, suspected};
 use open::{Place, Refused};
+pub use temporary::remove_abandoned;
 pub use unreadable::{Unreadable, leave_out};
 
 /// Bytes read from the file at a time while folding; the page cache, not

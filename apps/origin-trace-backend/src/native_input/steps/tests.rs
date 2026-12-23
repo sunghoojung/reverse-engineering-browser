@@ -542,6 +542,25 @@ fn a_hidden_box_is_ticked_and_nothing_beside_it() {
             assert_eq!(ran.element(radio).number, Some(0.0), "{number}");
         }
     }
+
+    // The words of one box are the first of another one's label, which is in
+    // two pieces, and nothing says which of the two they belong to.
+    let world = page();
+    let [long, short] = {
+        let mut world = world.0.borrow_mut();
+        let group = world.add(PAGE, element("AXGroup", "", (0.0, 400.0, 400.0, 100.0)));
+        let long = world.add(group, hidden("AXCheckBox", "News by mail", 400.0));
+        for (piece, x) in [("News", 40.0), ("by mail", 110.0)] {
+            let text = world.add(group, words(piece, x, 400.0));
+            world.elements[text].ticks = Some(long);
+        }
+        let short = world.add(group, hidden("AXCheckBox", "News", 430.0));
+        world.refs.insert(20, short);
+        [long, short]
+    };
+    let ran = run(&world, click(20));
+    assert_eq!(ran.element(long).number, Some(0.0), "{:?}", ran.said);
+    assert_eq!(ran.element(short).number, Some(1.0));
 }
 
 /// A page can load by itself just then.

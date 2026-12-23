@@ -705,7 +705,8 @@ the last map with a notice.
   policy, Link or CORS header or a body only named. A host's detail gives its
   methods, statuses, protocols, remote addresses with provider ranges, CORS
   header names and its route table with server-named templates. The table keeps
-  its citations in view while its other columns scroll. The party filter
+  its citations in view, one line each with the whole row identity in the tooltip,
+  while its other columns scroll. The party filter
   applies here.
 - The status line counts technologies, then requests, then hops: a redirected
   request is one request and one hop per response, and response headers are
@@ -989,7 +990,8 @@ says so while sharing is off.
 **Storage** ([`SettingsStoragePane.swift`](macos/SettingsStoragePane.swift),
 [`SessionStorage.swift`](macos/SessionStorage.swift)) shows the sessions folder,
 its size on disk, the free disk space and the reserve capture keeps free
-(`REB_ARTIFACT_DISK_RESERVE_MIB`, or 4 GiB). Nothing is deleted automatically
+(`REB_ARTIFACT_DISK_RESERVE_MIB`, or 4 GiB). Sizes are in binary units (KiB, MiB,
+GiB) here, in the start panel and in the web view. Nothing is deleted automatically
 and there is no retention timer.
 
 A session in the list is a real folder in the sessions folder, named with the
@@ -2896,7 +2898,9 @@ activity and are left out; Evidence lists them.
 
 The fingerprint workspace scopes Rendering and Activity to a captured browser
 tab, all tabs, or explicitly unattributed events. Chips, rows and details name a
-tab by the browser's own ID (`Tab 305`), the value `get_events` filters by. The
+tab as Traffic does, by its page, with the browser's own ID in the tooltip. A tab
+Traffic has no request of goes by that ID (`Tab 305`), the value `get_events`
+filters by. Chips that do not fit are in a menu, as in Traffic. The
 selected tab is a stable top-level frame-tree identifier; renderer events
 without a live frame context remain unattributed instead of being guessed from
 process ID. Activity keeps native probe operations newest first, calls out newly
@@ -2905,11 +2909,13 @@ draws 500 matching operations at a time; **Newer** and **Older** reach the rest.
 Latest jumps back to the top and marks the scoped new rows seen. The Stop probes
 button disables the native session through the local broker without closing the
 browser. Clear events is available after capture stops, requires confirmation,
-and truncates only this session's event, trace, and request-profile stores. One
-capture action runs at a time: while it does, both buttons stay disabled and the
+and truncates only this session's event, trace, and request-profile stores. Each
+of the two shows only while it can act. One
+capture action runs at a time: while it does, its button stays, disabled, and the
 notice says so, and an event poll that overlapped it is discarded and read
 again, so it cannot restore pre-stop or pre-clear evidence. A refused action, or
 one with no answer within 15 seconds, stays in the notice until the next action.
+A session with no fingerprint activity shows the notice alone, which says why.
 When the backend stops answering, both controls are withdrawn until a valid poll
 reports them again. Canvas artifact files and other saved files remain on disk.
 Detailed identifiers stay behind a disclosure. The captured-tab buttons are

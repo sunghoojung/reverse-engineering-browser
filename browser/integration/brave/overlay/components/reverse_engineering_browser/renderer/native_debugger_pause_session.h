@@ -132,6 +132,8 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
   // ends it never runs.
   struct ForeignStop {
     std::uint64_t lease = 0;
+    // The document it is in, which its two records name.
+    std::uint64_t frame_id = 0;
     base::TimeTicks started;
   };
 
@@ -142,7 +144,7 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
   bool AcceptsPauseIn(const blink::WebLocalFrame* frame) const override;
 
   void OnPaused(const base::DictValue* params);
-  void OnForeignPause();
+  void OnForeignPause(const blink::WebLocalFrame* frame);
   void OnResumed();
   void OnBreakpointResolved(const base::DictValue& params);
   void OnConditionFailed(const base::DictValue& params);
@@ -152,7 +154,10 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
   void EndStop(std::string_view method, std::uint8_t end, const char* lease_state);
   void EndForeignStop(std::uint64_t lease);
   void ForgetStop();
-  void ReportResumed(std::uint64_t lease, std::uint8_t end, base::TimeTicks started);
+  void ReportResumed(std::uint64_t lease,
+                     std::uint8_t end,
+                     base::TimeTicks started,
+                     std::uint64_t frame_id);
 
   Result State();
   Result Select();
@@ -183,12 +188,14 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
   base::DictValue StateBody(bool include_frames) const;
   base::DictValue PauseBody(bool include_frames) const;
   base::DictValue LeaseBody() const;
-  void EmitRecord(std::uint8_t record, const std::array<std::uint8_t, 48>& tail) const;
+  void EmitRecord(std::uint8_t record,
+                  const std::array<std::uint8_t, 48>& tail,
+                  std::uint64_t frame_id) const;
 
   // Null once the authorization has ended.
   base::raw_ptr<blink::WebLocalFrame> frame_;
-  // The selected document's own frame, so every record names it even when no
-  // V8 context is entered and the broker would otherwise refuse the record.
+  // The selected document's own frame, so a record names it even when no V8
+  // context is entered and the broker would otherwise refuse the record.
   const std::uint64_t frame_id_;
   const bool child_;
   const std::uint64_t target_id_;

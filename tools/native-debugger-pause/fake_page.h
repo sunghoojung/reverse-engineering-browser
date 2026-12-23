@@ -57,6 +57,8 @@ class Page {
   // a document the client does not accept runs on, unless memory ran out, which
   // is told of wherever it is.
   void Stop(Frame& at, std::string_view params);
+  // The same from a V8 that does not ask.
+  void StopUnasked(Frame& at, std::string_view params);
   // One statement of the frame's own script. A pause or a step that was asked
   // for stops here if the client accepts the frame, and waits on if not.
   void RunStatement(Frame& at);
@@ -104,6 +106,8 @@ class Page {
   friend class blink::WebNativeDebugger;
 
   std::string Answer(const std::string& method, const base::DictValue& params);
+  // `params` with every reason V8 has for this stop.
+  std::string WithReasons(std::string_view params);
   // Lets a stopped page go, which sets every frame still in the tree going.
   void Continue();
 
@@ -114,7 +118,12 @@ class Page {
   Inspector* inspector_ = nullptr;
   // V8 is in the loop of a stop, which it leaves after what let the page go.
   bool in_stop_ = false;
+  // That stop is one the client accepted.
+  bool stop_is_here_ = false;
   bool quit_ = false;
+  // V8 notes the reason "other" for a pause that is asked for while no script
+  // runs, and lists it beside the reason of the next stop it tells of.
+  bool noted_pause_ = false;
   int next_breakpoint_ = 1;
 };
 

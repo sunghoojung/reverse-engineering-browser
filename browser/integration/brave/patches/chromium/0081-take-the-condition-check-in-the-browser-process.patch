@@ -26,16 +26,17 @@ diff --git a/third_party/blink/public/web/web_native_debugger.h b/third_party/bl
 index 2db1b91..6a8ef1a 100644
 --- a/third_party/blink/public/web/web_native_debugger.h
 +++ b/third_party/blink/public/web/web_native_debugger.h
-@@ -48,6 +48,13 @@ class BLINK_EXPORT WebNativeDebugger {
+@@ -48,6 +48,14 @@ class BLINK_EXPORT WebNativeDebugger {
      // One complete inspector response or notification as UTF-8 JSON, on the
      // main thread, from inside Dispatch or while that thread is paused.
      virtual void OnInspectorMessage(std::string_view message) = 0;
 +    // Whether script of `frame` may stop for this client. The context group
 +    // has every same-process document of the local root in it, and the ones
 +    // refused here run on without a stop: a pause or a step the client asked
-+    // for waits for a frame it accepts. `frame` is null for script of no
-+    // document that is shown. Asked at every call while something waits, so it
-+    // must be cheap, and it must not run script.
++    // for waits for a frame it accepts. Only running out of memory is told of
++    // in any of them. `frame` is null for script of no document that is shown.
++    // Asked at every call while something waits, so it must be cheap, and it
++    // must not run script.
 +    virtual bool AcceptsPauseIn(const WebLocalFrame* frame) = 0;
    };
  
@@ -52,10 +53,11 @@ index ba29a04..9368fe7 100644
  
  namespace blink {
  
-@@ -53,6 +54,10 @@ class NativeDebuggerChannel final
+@@ -53,6 +54,11 @@ class NativeDebuggerChannel final
      Send(message.get());
    }
    void flushProtocolNotifications() override {}
++  bool limitsPauses() const override { return true; }
 +  bool acceptsPauseIn(v8::Local<v8::Context> context) override {
 +    return client_ &&
 +           client_->AcceptsPauseIn(WebLocalFrame::FrameForContext(context));

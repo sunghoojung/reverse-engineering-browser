@@ -20,6 +20,9 @@ class Inspector final : public blink::WebNativeDebugger {
       Crash("the inspector session was destroyed inside its own dispatch");
     }
     page_.inspector_ = nullptr;
+    page_.pause_requested = false;
+    page_.step_requested = false;
+    page_.noted_pause_ = false;
     // V8's debugger agent lets the page go when its session is disabled.
     page_.Continue();
   }
@@ -135,20 +138,24 @@ void Page::Tell(const std::string_view method, const std::string_view params) {
 }
 
 void Page::Stop(Frame& at, const std::string_view params) {
-  if (!inspector_) {
-    return;
+  if (inspector_ &&
+      (inspector_->Accepts(at) || params.find(R"("OOM")") != std::string_view::npos)) {
+    StopUnasked(at, params);
   }
-  if (inspector_->Accepts(at)) {
+}
+
+void Page::StopUnasked(Frame& at, const std::string_view params) {
+  stop_is_here_ = inspector_->Accepts(at);
+  if (stop_is_here_) {
     // Whatever it stopped for, it is the stop that was waited for.
     pause_requested = false;
     step_requested = false;
-  } else if (params.find(R"("OOM")") == std::string_view::npos) {
-    return;
   }
-  blink::WebLocalFrame* const outer = std::exchange(blink::WebLocalFrame::current_context, &at.web);
+  blink::WebLocalFrame* const outer =
+      std::exchange(blink::WebLocalFrame::current_context, at.shows_script ? &at.web : nullptr);
   stopped = true;
   ++World::Get().page_paused;
-  Tell("Debugger.paused", params);
+  Tell("Debugger.paused", WithReasons(params));
   // V8 enters the loop whatever the notification did, so a request to leave it
   // that was made before this line is lost.
   quit_ = false;
@@ -159,6 +166,30 @@ void Page::Stop(Frame& at, const std::string_view params) {
   if (!dead) {
     Tell("Debugger.resumed", "{}");
   }
+}
+
+std::string Page::WithReasons(const std::string_view params) {
+  std::optional<base::DictValue> stop = base::JSONReader::ReadDict(params);
+  if (!std::exchange(noted_pause_, false) || !stop || *stop->FindString("reason") == "other") {
+    return std::string(params);
+  }
+  base::DictValue first;
+  first.Set("reason", *stop->FindString("reason"));
+  if (const base::DictValue* data = stop->FindDict("data")) {
+    first.Set("auxData", data->Clone());
+  }
+  base::DictValue noted;
+  noted.Set("reason", "other");
+  base::ListValue reasons;
+  reasons.Append(std::move(first));
+  reasons.Append(std::move(noted));
+  base::DictValue data;
+  data.Set("reasons", std::move(reasons));
+  stop->Set("reason", "ambiguous");
+  stop->Set("data", std::move(data));
+  std::string text;
+  base::JSONWriter::Write(*stop, &text);
+  return text;
 }
 
 void Page::RunStatement(Frame& at) {
@@ -209,21 +240,27 @@ std::string Page::Answer(const std::string& method, const base::DictValue& param
     if (!stopped) {
       return R"("error":{"code":-32000,"message":"Can only perform operation while paused."})";
     }
-    step_requested = method != "Debugger.resume";
+    // One that waits is not used up by a stop in another document.
+    step_requested = step_requested || method != "Debugger.resume";
     Continue();
     return R"("result":{})";
   }
   if (method == "Debugger.pause") {
-    // V8 takes no pause while it is in one, not even after it was let go.
-    pause_requested = pause_requested || !in_stop_;
+    // V8 takes no pause while it is in one of this session, not even after it
+    // was let go.
+    if (!in_stop_ || !stop_is_here_) {
+      noted_pause_ = noted_pause_ || (!in_stop_ && World::Get().page_running == 0);
+      pause_requested = true;
+    }
     return R"("result":{})";
   }
   if (method == "Debugger.cancelPause") {
-    if (in_stop_ && !pause_requested && !step_requested) {
+    if (in_stop_ && stop_is_here_) {
       return R"("error":{"code":-32000,"message":"Can only perform operation while not paused."})";
     }
     pause_requested = false;
     step_requested = false;
+    noted_pause_ = false;
     return R"("result":{})";
   }
   if (const auto found = answers.find(method); found != answers.end()) {

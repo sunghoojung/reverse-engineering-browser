@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {countTextSource} from './count-text-source.mjs';
 
 // Facts are UI projections over the Rust contract. The backend admits a whole
 // report and answers summary and row-page queries; `sourceFactsServer` answers
@@ -171,7 +172,7 @@ class FactsReviewNode {
 }
 
 async function checkPanel(root, reference) {
-  const panelSource = await readFile(join(root, 'apps/research-ui/source_facts.js'), 'utf8');
+  const panelSource = countTextSource + await readFile(join(root, 'apps/research-ui/source_facts.js'), 'utf8');
   const roots = [], document = {activeElement: null};
   const element = tag => new FactsReviewNode(document, roots, tag);
   Object.assign(document, {createElement: element});
@@ -541,7 +542,7 @@ function checkLoneSurrogates(ui) {
 
 export async function checkSourceFactsUI(root) {
   const ui = runInNewContext(
-    (await readFile(join(root, 'apps/research-ui/source_facts.js'), 'utf8')) +
+    countTextSource + (await readFile(join(root, 'apps/research-ui/source_facts.js'), 'utf8')) +
     ';({sourceFactsIdentity,sourceFactsUnavailable,isSourceFactsReport,isSourceFactsPage,sourceFactsRequest,sourceFactsRowsURL,sourceFactsPosition,sourceLoneSurrogates,sourceLoneSurrogateNote,sourceFactsReadBytes,createSourceFactsController,sourceFactsReferenceTarget,sourceFactsOperationSummary})',
     {TextEncoder, TextDecoder, Uint8Array, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, fetch, crypto, Response},
   );

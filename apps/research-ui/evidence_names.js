@@ -224,7 +224,6 @@
         message: `${files[0].name} is malformed or uses an unsupported version. It stays an unchanged, inert Analyst scratchpad; no names are shown or saved.`};
   }
   const projection = file => Object.fromEntries(['id', 'folder_id', 'name', 'kind', 'language', 'content'].map(key => [key, file[key]]));
-  const folderProjection = folders => folders.map(folder => ({id: folder.id, name: folder.name, parent_id: folder.parent_id})).sort((a, b) => a.id - b.id);
 
   // Wasm names from the annotation store: one list of modules, answered 304
   // while nothing changed, then the names of each module whose tag moved. A
@@ -239,7 +238,7 @@
       const bytes = await evidencePackageReadBytes(response, MAX_BYTES, signal);
       let value = null;
       try {value = strictParse(new TextDecoder('utf-8', {fatal: true}).decode(bytes), MAX_BYTES);} catch {/* reported below */}
-      if (!response.ok) throw Object.assign(new Error(typeof value?.error === 'string' ? value.error : `Local storage returned HTTP ${response.status}.`), {refused: response.status < 500});
+      if (!response.ok) throw Object.assign(new Error(typeof value?.error === 'string' ? value.error : `Local storage returned HTTP ${response.status}.`), {refused: saveRefusal(response, value) !== null});
       return value;
     };
     const malformed = () => new Error('The Wasm names response is malformed.');
@@ -358,18 +357,13 @@
       finally {clearTimeout(timer); controller.signal.removeEventListener('abort', abort); active.delete(controller);}
     }
     const wasm = createWasmNames({fetcher, guarded, renamed, reachable});
-    async function documentOf(response, signal) {
-      const bytes = await evidencePackageReadBytes(response, 1024 * 1024, signal);
-      if (!response.ok) throw new Error(response.status === 409 ? 'Another window changed the local library first.' : `Local storage returned HTTP ${response.status}.`);
-      const value = strictParse(new TextDecoder('utf-8', {fatal: true}).decode(bytes), 1024 * 1024);
-      if (!validateLibrary(value)) throw new Error('The local library response is malformed.');
-      return value;
-    }
+    // One Analyst library and one set of answers: see investigation_notebook.js.
+    const documentOf = response => RebInvestigationNotebook.libraryAnswer(response, validateLibrary);
     // The library ETag lets the 2 s poll ask only whether anything changed;
     // the backend answers an unchanged file with 304 from one stat.
     let etag = null, polling = false;
     const remember = response => {etag = response.ok ? response.headers?.get?.('etag') ?? null : etag; return response;};
-    const read = signal => fetcher('/api/local-analyst', {cache: 'no-store', signal}).then(remember).then(response => documentOf(response, signal));
+    const read = signal => fetcher('/api/local-analyst', {cache: 'no-store', signal}).then(remember).then(documentOf);
     async function load() {
       if (model.busy) return false;
       model.busy = true; if (!model.library) model.status = 'loading'; changed();
@@ -413,21 +407,15 @@
           if (!Number.isSafeInteger(id)) return {ok: false, message: 'The local file identifier limit was reached.'};
           files.push({id, folder_id: 1, name: FILE_NAME, kind: 'scratchpad', language: 'json', content});
         }
-        if (files.length > 64 || files.reduce((sum, file) => sum + encoder.encode(file.content).length, 0) > 512 * 1024)
-          return {ok: false, message: 'The shared Analyst library is full. Existing files were preserved; nothing was saved.'};
         const request = {action: 'replace_local_analyst_workspace', expected_generation: library.generation, folders: library.folders, files};
         posted = true;
         const receipt = await guarded(async signal => documentOf(await fetcher('/api/local-analyst/actions', {method: 'POST', cache: 'no-store', signal,
-          headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)}), signal));
-        if (![library.generation, library.generation + 1].includes(receipt.generation) ||
-            JSON.stringify(folderProjection(receipt.folders)) !== JSON.stringify(folderProjection(library.folders)) || receipt.files.length !== files.length ||
-            files.some(expected => !receipt.files.some(actual => JSON.stringify(projection(actual)) === JSON.stringify(expected))))
-          throw new Error('The save receipt does not match the submitted library.');
-        adopt(receipt);
+          headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)})));
+        adopt(RebInvestigationNotebook.confirmSave(library, files, receipt));
         return {ok: true, name: normalized.name};
       } catch (error) {
         if (!posted) return {ok: false, message: `Names could not be read. ${error.message}`};
-        return {ok: false, message: /changed the local library first/.test(error.message)
+        return {ok: false, message: error.refused
           ? `Not saved. ${error.message} Press Enter to try again; the library is reread first.`
           : `The save could not be confirmed. ${error.message} Press Enter to check: the library is reread first and nothing is written twice.`};
       } finally {model.busy = false; changed();}
@@ -454,7 +442,7 @@
       try {
         const response = await fetcher('/api/local-analyst', {cache: 'no-store', signal: controller.signal, headers: {'If-None-Match': etag}});
         if (response.status === 304) return false;
-        const library = await documentOf(remember(response), controller.signal);
+        const library = await documentOf(remember(response));
         return observe(library);
       } catch {
         return false;

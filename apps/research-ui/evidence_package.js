@@ -283,10 +283,10 @@ function createEvidencePackagePanel({getContext, protocol = location.protocol}) 
     report.append(node('h4', 'Reference coverage'), facts(counts), paragraph('Included targets are selected. Outside selection means retained but omitted. Missing means absent from the scanned retained source. Not inspected and unknown identity cannot establish absence.'));
     const drops = value.gaps.filter(gap => gap.kind === 'queue_drop_marker');
     const holes = value.gaps.filter(gap => gap.kind === 'sequence_discontinuity');
-    report.append(node('h4', 'Loss observations'), facts([['Native queue-drop markers', `${drops.length} records; counts may be unknown`], ['Sequence discontinuities', `${holes.length} ranges`]]),
+    report.append(node('h4', 'Loss observations'), facts([['Native queue-drop markers', `${countText(drops.length, 'record')}; counts may be unknown`], ['Sequence discontinuities', countText(holes.length, 'range')]]),
       paragraph('Queue-drop counts and sequence holes can overlap. They are never added as a unique lost-event total. Sparse selection alone does not create sequence gaps.'));
     report.append(paged('Event metadata', value.records.events.map(event => `${evidencePackageKeyText('event', event.key)} · time ${event.monotonic_time_ns} ns (monotonic) · ${event.category}/${event.type} · ${event.operation ?? 'No recognized API operation'} · marker seen; outcome not recorded; placement unknown · navigation ${event.navigation_id}; frame ${event.frame_id}; thread ${event.thread_id}; tab ${event.tab_id ?? 'unknown'}; browser context ${event.browser_context_id_high === null ? 'unknown' : `${event.browser_context_id_high}:${event.browser_context_id_low}`}`)),
-      paged('Artifact metadata', value.records.artifacts.map(artifact => `${evidencePackageKeyText('artifact', artifact.key)} · ${artifact.kind} · ${artifact.byte_size} bytes · SHA-256 ${artifact.sha256} · navigation ${artifact.navigation_id}; frame ${artifact.frame_id}; execution context ${artifact.execution_context_id ?? 'unknown'}; capture origin ${artifact.capture_origin} · content omitted; ${model.origin === 'file' ? 'export-time verification is an untrusted claim' : 'bytes verified at this export'}`)),
+      paged('Artifact metadata', value.records.artifacts.map(artifact => `${evidencePackageKeyText('artifact', artifact.key)} · ${artifact.kind} · ${countText(artifact.byte_size, 'byte')} · SHA-256 ${artifact.sha256} · navigation ${artifact.navigation_id}; frame ${artifact.frame_id}; execution context ${artifact.execution_context_id ?? 'unknown'}; capture origin ${artifact.capture_origin} · content omitted; ${model.origin === 'file' ? 'export-time verification is an untrusted claim' : 'bytes verified at this export'}`)),
       paged('References', value.relationships.map(row => `${evidencePackageKeyText(row.from_kind, row.from_key)} → ${row.relation.replaceAll('_', ' ')} → ${evidencePackageKeyText(row.to_kind, row.to_key)} · ${evidencePackageResolutions[row.resolution]}`)),
       paged('Gaps', value.gaps.map(gap => gap.kind === 'queue_drop_marker'
         ? `Native queue drop · session ${gap.session_id} / process ${gap.process_id} / anchor ${gap.anchor_sequence} · count ${gap.reported_dropped_count ?? 'unknown'} · occurrences ${gap.occurrences}`
@@ -356,7 +356,7 @@ function createEvidencePackagePanel({getContext, protocol = location.protocol}) 
     const source = scope.value === 'artifacts' ? context.artifacts
       : scope.value === 'retained' ? rangeEvents ?? context.events : context.requestEvents ?? [];
     const describe = () => {
-      host.querySelector('[data-package-context]').textContent = `${rows.length} selectable keys in this view. ${scope.value === 'artifacts' ? 'Every descriptor of the loaded artifact catalog.'
+      host.querySelector('[data-package-context]').textContent = `${countText(rows.length, 'selectable key')} in this view. ${scope.value === 'artifacts' ? 'Every descriptor of the loaded artifact catalog.'
         : scope.value === 'request' ? 'The native records of the selected request.' : rangeEvents ? 'The stored range the investigation view shows.'
           : context.eventsLimited ? 'The newest stored records; Earlier and Oldest in the investigation view list older ones.' : 'Every stored record.'}`;
     };
@@ -368,7 +368,7 @@ function createEvidencePackagePanel({getContext, protocol = location.protocol}) 
       if (kind === 'event' && (![2, 3].includes(value.protocol_version) || value.type === 'gap')) continue;
       const key = evidencePackageKey(kind, value); if (!key) continue;
       const id = `${kind}:${JSON.stringify(key)}`;
-      next.set(id, {id, key, kind: `${kind}s`, label: `${evidencePackageKeyText(kind, key)} · ${kind === 'event' ? `${value.category}/${value.type}${value.type === 'api_call' ? ' · API marker seen; outcome unrecorded' : ''}` : `${value.kind} · ${value.byte_size} bytes`}`});
+      next.set(id, {id, key, kind: `${kind}s`, label: `${evidencePackageKeyText(kind, key)} · ${kind === 'event' ? `${value.category}/${value.type}${value.type === 'api_call' ? ' · API marker seen; outcome unrecorded' : ''}` : `${value.kind} · ${countText(value.byte_size, 'byte')}`}`});
     }
     const newSignature = JSON.stringify([scope.value, [...next.values()].map(row => [row.id, row.label])]);
     if (signature !== newSignature) { signature = newSignature; rows = [...next.values()]; renderCandidates(); }
@@ -580,7 +580,7 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
         const {found, unreadable} = await readEvidenceRecord(identity, options);
         if (rangeRead !== read) return {status: 'superseded', message: ''};
         if (!found.length) {
-          return {status: 'missing', message: `${name[0].toUpperCase()}${name.slice(1)} is not in the stored session${unreadable ? `, and ${unreadable} damaged lines could not be read` : ''}.`};
+          return {status: 'missing', message: `${name[0].toUpperCase()}${name.slice(1)} is not in the stored session${unreadable ? `, and ${countText(unreadable, 'damaged line')} could not be read` : ''}.`};
         }
         next = await readEvidenceRangeAt(found[0].end, options);
         if (rangeRead !== read) return {status: 'superseded', message: ''};
@@ -674,7 +674,7 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
     const source = node('section', '', 'evidence-detail-section'); source.append(node('h3', 'Referenced artifact'));
     if (row.artifact.artifact) {
       const artifact = row.artifact.artifact, card = node('div', '', 'evidence-artifact-card');
-      card.append(node('span', artifact.kind.replaceAll('_', ' '), 'evidence-eyebrow'), node('strong', artifact.url || 'Captured artifact'), node('p', `${artifact.byte_size.toLocaleString()} original bytes · ${artifact.capture_origin?.replaceAll('_', ' ') || 'capture origin unknown'}`));
+      card.append(node('span', artifact.kind.replaceAll('_', ' '), 'evidence-eyebrow'), node('strong', artifact.url || 'Captured artifact'), node('p', `${countText(artifact.byte_size, 'original byte')} · ${artifact.capture_origin?.replaceAll('_', ' ') || 'capture origin unknown'}`));
       const sourceButton = button('Open captured source ↗', () => {
         const current = evidenceObservationModel(viewContext()).rows.find(candidate => candidate.key === selectedKey);
         if (!current || current.key !== row.key || current.duplicate || current.artifact.status !== 'ready' || JSON.stringify(current.artifact.identity) !== JSON.stringify(row.artifact.identity)) {message('The selected event or its exact artifact is no longer unambiguous. No source was opened.'); sync(); return;}
@@ -798,12 +798,12 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
     find('evidence-context-kind').textContent = model.request ? model.related.length ? model.request.origin === 'demo' ? 'Demo native request' : 'Selected native request' : 'Selected request · native identity unavailable' : 'Stored evidence';
     find('evidence-context-title').textContent = model.request ? `${model.request.method} ${model.request.path}` : 'Explore recorded observations';
     find('evidence-context-title').title = find('evidence-context-title').textContent;
-    find('evidence-context-note').textContent = model.request ? `${model.request.hostOnly ? 'Host-only metadata · ' : ''}${evidenceLinkedCounts(model)}${{reading: ' · reading its other stored records…', failed: ` · its other stored records could not be read: ${requestRead?.error}`}[requestRead?.status] ?? ''}${requestRead?.unreadable ? ` · ${requestRead.unreadable} damaged stored lines were skipped` : ''}` : 'Choose a request in Traffic to separate recorded links from context-only correlations.';
-    find('evidence-count').textContent = `${model.rows.length.toLocaleString()} observations in view`;
+    find('evidence-context-note').textContent = model.request ? `${model.request.hostOnly ? 'Host-only metadata · ' : ''}${evidenceLinkedCounts(model)}${{reading: ' · reading its other stored records…', failed: ` · its other stored records could not be read: ${requestRead?.error}`}[requestRead?.status] ?? ''}${requestRead?.unreadable ? ` · ${countText(requestRead.unreadable, 'damaged stored line was', 'damaged stored lines were')} skipped` : ''}` : 'Choose a request in Traffic to separate recorded links from context-only correlations.';
+    find('evidence-count').textContent = `${countText(model.rows.length, 'observation')} in view`;
     find('evidence-coverage-summary').textContent = `${model.missingParents} missing parent${model.missingParents === 1 ? '' : 's'} · coverage unknown`;
     // Coverage is always unknown; the warning color is kept for retained loss observations.
     find('evidence-coverage-summary').dataset.kind = model.missingParents || model.queueMarkers || model.namedMarkers || model.refusalRecords || model.sequence.holes !== '0' || model.duplicates ? 'gap' : 'unknown';
-    find('evidence-gap-details').textContent = `${model.limited ? 'These counts cover the records in view; Oldest, Earlier and Later read the rest of the stored session. ' : 'Every stored record is in view; complete capture is not established. '}${model.queueMarkers} native queue-drop markers; ${model.namedMarkers} named capture-limit markers (sampling budgets, sample-policy exclusions, or reported losses in their own category); ${model.refusalRecords} broker refusal records (each stands in for a record the broker refused at validation); ${model.sequence.holes} absent sequence IDs between retained stream endpoints (not proof of capture loss); ${model.sequence.arrivalDiscontinuities} forward-jump observations in arrival order; ${model.sequence.outOfOrderArrivals} later arrivals below a prior high-water ID; ${model.missingParents} missing or ambiguous parent references in view; ${model.duplicates} duplicate identities; ${model.omitted} unsupported or unaddressable records omitted.${model.parentCycle ? ' A repeated parent identity stopped lookup.' : ''} Queue markers, refusals, sequence holes and missing references can overlap and are not added into a loss total.`;
+    find('evidence-gap-details').textContent = `${model.limited ? 'These counts cover the records in view; Oldest, Earlier and Later read the rest of the stored session. ' : 'Every stored record is in view; complete capture is not established. '}${countText(model.queueMarkers, 'native queue-drop marker')}; ${countText(model.namedMarkers, 'named capture-limit marker')} (sampling budgets, sample-policy exclusions, or reported losses in their own category); ${countText(model.refusalRecords, 'broker refusal record')} (each stands in for a record the broker refused at validation); ${countText(model.sequence.holes, 'absent sequence ID')} between retained stream endpoints (not proof of capture loss); ${countText(model.sequence.arrivalDiscontinuities, 'forward-jump observation')} in arrival order; ${countText(model.sequence.outOfOrderArrivals, 'later arrival')} below a prior high-water ID; ${countText(model.missingParents, 'missing or ambiguous parent reference')} in view; ${countText(model.duplicates, 'duplicate identity', 'duplicate identities')}; ${countText(model.omitted, 'unsupported or unaddressable record')} omitted.${model.parentCycle ? ' A repeated parent identity stopped lookup.' : ''} Queue markers, refusals, sequence holes and missing references can overlap and are not added into a loss total.`;
     find('evidence-trace').disabled = model.request?.origin !== 'live' || !model.related.length;
     find('evidence-trace').title = 'Inspect the selected request’s recorded predecessor chain.';
     refreshNotice = context.error ? `Evidence refresh ${context.error === 'malformed' ? 'returned malformed records' : 'is unavailable'}. Retained observations remain visible.` : '';

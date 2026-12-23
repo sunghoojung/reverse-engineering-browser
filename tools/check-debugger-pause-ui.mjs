@@ -9,11 +9,12 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {fakeDocument} from './check-command-palette.mjs';
+import {countTextSource} from './count-text-source.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = path => readFile(join(root, path), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
-const source = await read('apps/research-ui/debugger_pause.js');
+const source = countTextSource + await read('apps/research-ui/debugger_pause.js');
 
 function load(fetch) {
   const {document, create, fire} = fakeDocument();

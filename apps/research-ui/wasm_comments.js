@@ -32,7 +32,7 @@
       const response = await fetcher(url, {cache: 'no-store', signal: controller.signal, ...options});
       let value = null;
       try {value = await response.json();} catch {/* reported below */}
-      if (!response.ok) throw Object.assign(new Error(typeof value?.error === 'string' ? value.error : `Local storage returned HTTP ${response.status}.`), {refused: response.status < 500});
+      if (!response.ok) throw Object.assign(new Error(typeof value?.error === 'string' ? value.error : `Local storage returned HTTP ${response.status}.`), {refused: saveRefusal(response, value) !== null});
       if (!value || typeof value !== 'object') throw new Error('The local service answered with an unreadable response.');
       return value;
     } catch (error) {

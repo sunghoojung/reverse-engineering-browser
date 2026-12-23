@@ -61,8 +61,8 @@ A run names its selected artifact by `artifact_id` and `sha256` (analyst run
 protocol 2), never by its bytes. The host finds it in the manifest, refuses a
 kind that is not a source (canvas data, request and response headers, request
 targets and bodies, cookie lists and stacks) and a changed SHA-256, then reads
-and verifies the stored bytes and hands them to the runner after one JSON
-header line. Sensitivity comes from the manifest: selected sensitive artifact
+and verifies the stored bytes and hands them to the runner after the run's JSON
+lines. Sensitivity comes from the manifest: selected sensitive artifact
 bytes require a second visible confirmation. Through `reb-api mcp`, a run that
 names a selected artifact also needs `--allow-content`.
 
@@ -87,7 +87,7 @@ Scripts run inside an async function and receive `WB`, `Utils`, and a
 `artifacts()`, `traceEdges()`, `signalProfiles()`, `vmAnalysis()`,
 `selectedArtifact()`, `selectedArtifactBytes(start, end)`, `summary()`, and
 `capabilities()`. `selectedArtifact().content` is the artifact's text when it
-is UTF-8, otherwise null; `selectedArtifactBytes` returns a fresh `Uint8Array`
+is UTF-8 and short enough for one string, otherwise null; `selectedArtifactBytes` returns a fresh `Uint8Array`
 copy of any range. Returned values are read-only copies. Accessors from script-created values are never invoked during
 result or log serialization.
 
@@ -131,9 +131,21 @@ view. Past eight levels a folder's indent stays put so its name keeps room;
 its `aria-level` still gives the depth.
 The loopback API parses a library or run request as it arrives, with no size
 bound. The evidence snapshot is held once, as its parsed value, and is encoded
-into the runner's input while the runner reads it. The selected artifact is
-never in the request: the host reads and verifies it from the store, and frees
-it once the runner has it.
+into the runner's input while the runner reads it.
+
+A JavaScript string holds about 512 MiB at most, which a long session's records
+pass, so no string holds a whole run. The page keeps each page of records it
+reads as its own JSON text and sends the parts as one request. The host writes
+the runner's input as JSON lines: first the run with its four evidence lists
+empty, then lines such as `["events",[...]]`, each adding at most 16 MiB of
+records (or one longer record) to one list, then an empty line and the selected
+artifact's bytes (runner input v3). The runner hands each line to the script's
+realm on its own. A run's answer does go back as one string, so a result and
+log of more than about 267 million characters fail the run with that reason and
+what to do, instead of being cut.
+
+The selected artifact is never in the request: the host reads and verifies it
+from the store, and frees it once the runner has it.
 
 Each run exposes time, source file, operation, outcome, duration, generation,
 file, and run correlation identifiers. Cancellation, malformed runner output,

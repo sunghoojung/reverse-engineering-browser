@@ -7,9 +7,10 @@ import {readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {readResearchUiApp} from './research-ui-app.mjs';
 import {readResearchUiStylesheets} from './research-ui-stylesheets.mjs';
+import {countTextSource} from './count-text-source.mjs';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function checkFloat32Model(root) {
-  const ui=runInNewContext((await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'))+';({float32Bytes,float32ExpectedIdentity,isFloat32Report,createFloat32Controller,float32Unavailable})',
+  const ui=runInNewContext(countTextSource+(await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'))+';({float32Bytes,float32ExpectedIdentity,isFloat32Report,createFloat32Controller,float32Unavailable})',
     {TextEncoder,TextDecoder,Uint8Array,DataView,crypto,atob,btoa,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,fetch});
   const fixture=JSON.parse(await readFile(join(root,'tools/fixtures/float32-v1.json'),'utf8')),request=fixture.request,report=fixture.result;
   const identities=await Promise.all([ui.float32ExpectedIdentity(request.input),ui.float32ExpectedIdentity(request.reference)]);
@@ -213,7 +214,7 @@ async function checkFloat32HostLifecycle(root, fixture) {
   const section=(start,end)=>{const first=app.indexOf(start),last=app.indexOf(end,first);assert(first>=0&&last>first);return app.slice(first,last);};
   // refreshArtifacts ends source_loading.js.
   const loading=await readFile(join(root,'apps/research-ui/source_loading.js'),'utf8');
-  const api=runInNewContext((await readFile(join(root,'apps/research-ui/source_facts.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'))+'\n'+
+  const api=runInNewContext(countTextSource+(await readFile(join(root,'apps/research-ui/source_facts.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'))+'\n'+
     section('      function sourceIdentity(','      function capturedSources(')+section('      const float32Panel =','\n')+'\n'+section('      function syncFloat32Panel(','      function renderTools()')+loading.slice(loading.indexOf('      async function refreshArtifacts()'))+';({panel:float32Panel,refreshArtifacts,syncFloat32Panel})',env);
   const panel=api.panel,snapshot=panel.controller.snapshot,select=field('input','artifact');
   let refreshCalls=0;const refresh=panel.refresh;panel.refresh=()=>{refreshCalls++;refresh();};
@@ -274,7 +275,7 @@ async function checkFloat32NativeBridge(root, backendURL=null) {
   const report={profile:'binary32-finite-steps-v1',input:{sha256:await hash([0,0,0,128])},reference:{sha256:await hash([0,0,0,0])},
     detail:{rows:[{input:{bits:'80000000',sign_bit:1,class:'zero'},reference:{bits:'00000000',sign_bit:0,class:'zero'},difference:{absolute_delta:0,relative_delta:0,ulp_distance:0}}]},
     comparison:{raw_bytes_equal:false,all_bits_equal:false,all_numeric_equal:true,all_within_tolerance:true,finite_pairs:1,excluded_nonfinite_pairs:0,rms_delta:0}};
-  const prefix=(await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'));
+  const prefix=countTextSource+(await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'));
   for(const mode of ['offline','demo','fallback','live']) {
     const live=mode==='live';let calls=0;
     const env={TextEncoder,TextDecoder,Uint8Array,DataView,crypto,atob,btoa,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,window:{},location:{protocol:live?'http:':'reb:'},document:{querySelector:()=>({disabled:!live})},

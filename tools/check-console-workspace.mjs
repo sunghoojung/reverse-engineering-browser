@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {countTextSource} from './count-text-source.mjs';
 
 export function createConsoleFixture() {
   const fixture = {session:null, sequence:10, target:'101', calls:[], messages:[], pending:[], endless:[], inspectMode:'ok', stateMode:'ok', pollMode:'ok', propertyCount:48, request:0, receipts:[], receiptSequence:0, errors:[]};
@@ -342,14 +343,14 @@ export async function checkConsoleDOM(root) {
   // The Console's parts load before it, as index.html loads them.
   const [transcriptPart,resultsPart,documentStartPart,source]=await Promise.all(['native_console_transcript.js','native_console_results.js','native_console_document_start.js','native_console.js']
     .map(name=>readFile(join(root,'apps/research-ui',name),'utf8')));
-  const parts=`${transcriptPart}\n${resultsPart}\n${documentStartPart}\n`;
+  const parts=`${countTextSource}\n${transcriptPart}\n${resultsPart}\n${documentStartPart}\n`;
   // Animation frames run only when a check advances them, 16 ms apart.
   const animation=[];let clock=0;
   const frames=(count=1)=>{for(let frame=0;frame<count;frame+=1){clock+=16;for(const callback of animation.splice(0))callback(clock);}};
   const context={document,TextEncoder,console,setTimeout,clearTimeout,setInterval(){},requestAnimationFrame:callback=>animation.push(callback),ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},CustomEvent:class{},navigator:{clipboard:{writeText:async()=>{copies++;}}},createNativeConsoleCompletion:()=>({close(){},keydown(){return false;}}),codeViewColor:(node,text)=>{node.append(document.createTextNode(text));return node;},sourcePrettyTokens:()=>[],fetch:async(path,options)=>{const reply=await fixture.respond(path,options?.body?JSON.parse(options.body):null);return {ok:reply.status===200,status:reply.status,json:async()=>reply.body};}};
   // The layout extent becomes settable so a model transcript can pass it.
   const staged=transcriptPart.replace('const transcriptExtent = 1 << 24;','let transcriptExtent = 1 << 24; ctx.extent = value => { transcriptExtent = value; };');assert.notEqual(staged,transcriptPart,'the transcript extent is declared where the fixture expects it');
-  runInNewContext(`${staged}\n${resultsPart}\n${documentStartPart}\n`+source.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, logs, poll, renderControls, extent:value=>{ctx.extent(value);}, state:()=>({session,pending,submitting,generation,outputGeneration,entries:transcript.size()})};})();'),context);
+  runInNewContext(`${countTextSource}\n${staged}\n${resultsPart}\n${documentStartPart}\n`+source.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, logs, poll, renderControls, extent:value=>{ctx.extent(value);}, state:()=>({session,pending,submitting,generation,outputGeneration,entries:transcript.size()})};})();'),context);
   // Exercise production disclosure listeners separately from the scheduling
   // counterexample: positioning and inside pointers must never close the menu.
   get('connection').open=true;await get('connection').emit('toggle');
@@ -473,7 +474,7 @@ export async function checkConsoleDOM(root) {
     await get('clear').click();await settle();
     for(let i=0;i<12000;i+=1000)api.logs({messages:Array.from({length:1000},(_,j)=>({level:'info',text:`fixture message ${i+j}`,time:0})),dropped:0});
     await settle();
-    assert.match(get('output-count').textContent,/^12000 entries/);assert.equal(api.state().entries,12000);
+    assert.match(get('output-count').textContent,/^12,000 entries/);assert.equal(api.state().entries,12000);
     const drawn=()=>output.children.length<=2+(viewport+1600)/row;assert(drawn(),`only the window is rendered: ${output.children.length}`);
     assert.equal(numbers().at(-1),11999,'the newest message is in view');assert.equal(top,content()-viewport);assert(contiguous(numbers()));
     assert.equal(content(),12000*row,'the scroll extent covers every entry');
@@ -483,7 +484,7 @@ export async function checkConsoleDOM(root) {
     api.logs({messages:[{level:'info',text:'fixture message 12000',time:0}],dropped:0});await settle();
     assert.equal(top,6000*row,'new output never moves a reader who scrolled up');assert.match(get('latest').textContent,/1 new/);
     get('filter').value='message 42';await get('filter').emit('input');await settle();
-    assert.match(get('output-count').textContent,/^111 \/ 12001 entries/,'search covers rows that are not rendered');
+    assert.match(get('output-count').textContent,/^111 \/ 12,001 entries/,'search covers rows that are not rendered');
     await get('filter-close').click();await settle();
     scroll.scrollTop=0;await scroll.emit('scroll');assert.equal(numbers()[0],0,'the oldest message is still held');
     await get('latest').click();await settle();assert.equal(numbers().at(-1),12000);

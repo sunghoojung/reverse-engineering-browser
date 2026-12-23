@@ -60,7 +60,7 @@ let investigationRange = null;
 let investigationPendingReturn = null;
 let investigationPassiveSource = false;
 let investigationDecoderOrigin = null;
-const investigationNames = {traffic:'Requests', evidence:'Evidence', backtrace:'Flow', sources:'Sources', tools:'Decoder', signals:'Fingerprinting', 'api-collection':'Collection', analyst:'Analyst', vm:'VM candidates'};
+const investigationNames = {traffic:'Traffic', evidence:'Evidence', backtrace:'Flow', sources:'Sources', tools:'Decoder', signals:'Fingerprinting', 'api-collection':'Collection', analyst:'Analyst', vm:'VM candidates'};
 const investigationScreen = () => document.querySelector('.screen:not([hidden])')?.id.replace('screen-', '') ?? 'traffic';
 function investigationSelector(node, root = document, stableOnly = false) {
   if (!node || !root.contains(node)) return null;
@@ -126,7 +126,7 @@ function restoreInvestigation(entry) {
   if (['traffic','backtrace','evidence'].includes(entry.screen) && !entry.consoleScope && entry.request) {
     request = investigationResolve(entry.request, state.requests, investigationRequestIdentity);
     if (request.status !== 'ready') {investigationNotice(`Return unavailable: ${request.message}`, request.status); return false;}
-    if (state.requests.filter(item => item.id === request.record.id).length !== 1) {investigationNotice('Return unavailable: Requests cannot disambiguate this reused row identifier.', 'ambiguous'); return false;}
+    if (state.requests.filter(item => item.id === request.record.id).length !== 1) {investigationNotice('Return unavailable: Traffic cannot disambiguate this reused row identifier.', 'ambiguous'); return false;}
   }
   if (entry.screen === 'sources' && entry.artifact) {
     source = investigationResolve(entry.artifact, state.artifacts, investigationArtifactIdentity);
@@ -294,7 +294,7 @@ function openInvestigation({kind, identity, relation, inspectorTab, range}) {
   const artifact = kind === 'artifact';
   const result = investigationResolve(identity, artifact ? state.artifacts : state.requests, artifact ? investigationArtifactIdentity : investigationRequestIdentity);
   if (result.status !== 'ready') {investigationNotice(result.message, result.status); return false;}
-  if (!artifact && state.requests.filter(item => item.id === result.record.id).length !== 1) {investigationNotice('This row identifier is shared by multiple retained requests. Requests cannot disambiguate it.', 'ambiguous'); return false;}
+  if (!artifact && state.requests.filter(item => item.id === result.record.id).length !== 1) {investigationNotice('This row identifier is shared by multiple retained requests. Traffic cannot disambiguate it.', 'ambiguous'); return false;}
   if (artifact && state.artifacts.filter(item => item.artifact_id === result.record.artifact_id).length !== 1) {
     investigationNotice('This artifact identifier is shared by multiple retained records. The current Sources selector cannot disambiguate it.', 'ambiguous'); return false;
   }

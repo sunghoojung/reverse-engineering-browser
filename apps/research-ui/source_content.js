@@ -278,7 +278,7 @@
         if (!view?.wasm) return '';
         const inspection = wasmInspection.state(source), summary = inspection?.summary;
         if (!summary) return '';
-        const counts = `${summary.status === 'partial' ? 'Partial' : 'Decoded'} · ${summary.sections.toLocaleString()} sections · ${summary.imported_functions.toLocaleString()} imported · ${summary.defined_functions.toLocaleString()} defined · ${summary.instructions.toLocaleString()} instructions · ${inspection.totalRows.toLocaleString()} rows`;
+        const counts = `${summary.status === 'partial' ? 'Partial' : 'Decoded'} · ${countText(summary.sections, 'section')} · ${summary.imported_functions.toLocaleString()} imported · ${summary.defined_functions.toLocaleString()} defined · ${countText(summary.instructions, 'instruction')} · ${countText(inspection.totalRows, 'row')}`;
         return [`Static inspection; the module is never executed. ${counts}.`, ...summary.omissions, inspection.pageError ? `A page failed to load: ${inspection.pageError}` : ''].filter(Boolean).join(' ');
       }
 

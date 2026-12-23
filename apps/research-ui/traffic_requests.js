@@ -140,7 +140,7 @@
           const end = Number(coverage.store_end);
           notes.push(`indexing ${end ? Math.floor(Number(coverage.indexed_end) * 100 / end) : 0}%`);
         }
-        if (coverage.malformed_records !== '0') notes.push(`${globalThis.RebEvidenceChips?.formatCount(coverage.malformed_records) ?? coverage.malformed_records} unreadable records`);
+        if (coverage.malformed_records !== '0') notes.push(countText(coverage.malformed_records, 'unreadable record'));
         return notes.join(' · ');
       }
 

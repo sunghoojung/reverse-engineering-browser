@@ -259,7 +259,7 @@
         return {response, body: JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes))};
       }
 
-      function admitAnalystWorkspace(body, confirmed = false) {
+      function admitAnalystWorkspace({response, body}, confirmed = false) {
         if (body.generation < state.localAnalyst.generation) throw new Error('An older workspace generation was returned');
         const file = body.files.find(item => item.id === state.analystSelectedFileId);
         const folder = body.folders.find(item => item.id === state.analystSelectedFolderId);
@@ -284,21 +284,21 @@
         globalThis.RebEvidenceNames?.observeLibrary(body);
         state.localAnalystLoaded = true;
         state.localAnalystNeedsReload = false;
-        state.localAnalystEtag = `"local-analyst-${body.generation}"`;
+        state.localAnalystEtag = response.headers.get('ETag');
         if (!analystFolder()) state.analystSelectedFolderId = 1;
         if (!analystFile()) state.analystSelectedFileId = null;
         return true;
       }
 
-      function reconcileAnalystSave(body) {
-        const pending = state.localAnalystPendingSave;
+      function reconcileAnalystSave(answer) {
+        const {body} = answer, pending = state.localAnalystPendingSave;
         if (!pending) return null;
         if (body.generation < pending.request.expected_generation) throw new Error('Recovery returned an older generation');
         const contents = analystWorkspaceContents(body);
         if (contents === pending.contents && (body.generation > pending.request.expected_generation ||
             pending.contents === pending.baseContents)) {
           state.localAnalystPendingSave = null;
-          const admitted = admitAnalystWorkspace(body, true);
+          const admitted = admitAnalystWorkspace(answer, true);
           if (admitted) setAnalystNotice('ready', `${pending.message} Saved contents verified by reloading generation ${body.generation}.`);
           return admitted;
         }
@@ -306,14 +306,16 @@
           // A delayed original write and a deliberate retry still use this same
           // expected generation. Compare-and-swap can commit only one of them.
           state.localAnalystPendingSave = null;
-          const admitted = admitAnalystWorkspace(body);
-          if (admitted) setAnalystNotice('error', `Save could not be confirmed: ${pending.reason || 'acknowledgement unavailable'}. Reload still shows the original generation; your draft is retained. An explicit retry will use the same generation check.`);
+          const admitted = admitAnalystWorkspace(answer);
+          if (admitted) setAnalystNotice('error', pending.refusal
+            ? `Not saved: ${pending.refusal}. The saved files are unchanged and your draft is kept.`
+            : `Save could not be confirmed: ${pending.reason || 'acknowledgement unavailable'}. Reload still shows the original generation; your draft is retained. An explicit retry will use the same generation check.`);
           return false;
         }
         state.localAnalystPendingSave = null;
         state.localAnalystNeedsReload = true;
         state.localAnalystEtag = null;
-        setAnalystNotice('conflict', 'The workspace changed while this save was unconfirmed. Your draft and its original saved version remain here. Copy any edits you need, then discard changes and Retry load. Nothing was retried.');
+        setAnalystNotice('conflict', `${pending.refusal ? `Not saved: ${pending.refusal}.` : 'The workspace changed while this save was unconfirmed.'} Your draft and its original saved version remain here. Copy any edits you need, then discard changes and Retry load. Nothing was retried.`);
         return false;
       }
 
@@ -332,7 +334,7 @@
           try {
             const headers = !force && !state.localAnalystPendingSave && !state.localAnalystNeedsReload && state.localAnalystEtag
               ? {'If-None-Match': state.localAnalystEtag} : {};
-            const {response, body} = await analystReadJSON('/api/local-analyst', {cache: 'no-store', headers});
+            const answer = await analystReadJSON('/api/local-analyst', {cache: 'no-store', headers}), {response, body} = answer;
             if (version !== state.localAnalystVersion) return false;
             if (response.status === 304) {
               if (!headers['If-None-Match']) throw new Error('Recovery returned no workspace contents');
@@ -340,8 +342,8 @@
             } else {
               if (!response.ok) throw new Error(`Analyst workspace store returned ${response.status}`);
               if (!isLocalAnalystWorkspace(body)) throw new TypeError('Malformed analyst workspace response');
-              if (state.localAnalystPendingSave) loaded = reconcileAnalystSave(body);
-              else if (admitAnalystWorkspace(body)) {
+              if (state.localAnalystPendingSave) loaded = reconcileAnalystSave(answer);
+              else if (admitAnalystWorkspace(answer)) {
                 const count = body.files.length;
                 // Admit fresh data, but a routine load receipt must not erase a
                 // newer interaction warning. Conflicts and recovery errors above
@@ -397,9 +399,9 @@
         setAnalystNotice('saving', 'Saving one atomic analyst workspace generation…');
         renderLocalAnalyst();
         try {
-          const {response, body} = await analystReadJSON('/api/local-analyst/actions', {
+          const answer = await analystReadJSON('/api/local-analyst/actions', {
             method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)
-          });
+          }), {response, body} = answer;
           // A transport may replay a request after losing its acknowledgement.
           // Even a 409 can follow the first attempt's commit. Reconcile the exact
           // submitted contents instead of assuming this generation never saved.
@@ -410,25 +412,28 @@
             setAnalystNotice('error', `Not saved: ${body.error.replace(/\.$/u, '')}. The saved files are unchanged and your draft is kept.`);
             return false;
           }
-          if (!response.ok) throw new Error(body?.error || `Analyst workspace store returned ${response.status}`);
+          if (!response.ok) {
+            pending.refusal = saveRefusal(response, body);
+            throw new Error(body?.error || `Analyst workspace store returned ${response.status}`);
+          }
           const expectedGeneration = pending.contents === pending.baseContents
             ? request.expected_generation : request.expected_generation + 1;
           if (!isLocalAnalystWorkspace(body) || body.generation !== expectedGeneration ||
               analystWorkspaceContents(body) !== pending.contents) throw new TypeError('The save acknowledgement did not match the submitted generation and contents');
           state.localAnalystPendingSave = null;
-          if (!admitAnalystWorkspace(body, true)) return false;
+          if (!admitAnalystWorkspace(answer, true)) return false;
           setAnalystNotice('ready', successMessage);
           return true;
         } catch (error) {
           state.localAnalystEtag = null;
-          pending.reason = String(error.message).slice(0, 512);
-          setAnalystNotice('error', `Save outcome is uncertain: ${pending.reason}. Your draft is retained; checking the saved generation without retrying the write…`);
+          pending.reason = String(error.message).slice(0, 512).replace(/\.$/u, '');
+          setAnalystNotice('error', `${pending.refusal ? 'Not saved' : 'Save outcome is uncertain'}: ${pending.reason}. Your draft is retained; checking the saved generation without retrying the write…`);
           try {
-            const {response, body} = await analystReadJSON('/api/local-analyst', {cache: 'no-store'});
-            if (!response.ok || !isLocalAnalystWorkspace(body)) throw new Error('Recovery did not return a valid workspace');
-            return reconcileAnalystSave(body);
+            const answer = await analystReadJSON('/api/local-analyst', {cache: 'no-store'});
+            if (!answer.response.ok || !isLocalAnalystWorkspace(answer.body)) throw new Error('Recovery did not return a valid workspace');
+            return reconcileAnalystSave(answer);
           } catch (recoveryError) {
-            setAnalystNotice('error', `Save outcome remains uncertain: ${recoveryError.message}. Your draft is retained. Retry load before another write; nothing is retried automatically.`);
+            setAnalystNotice('error', `${pending.refusal ? `Not saved: ${pending.refusal}. The saved files could not be read back` : 'Save outcome remains uncertain'}: ${recoveryError.message}. Your draft is retained. Retry load before another write; nothing is retried automatically.`);
             return false;
           }
         } finally {

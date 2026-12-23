@@ -8,6 +8,7 @@ use super::{bump, clamp, counts_named};
 use crate::{
     artifact_lookup::{self, Content},
     compiled_script::{self, KINDS, ORIGINS, outcome_name},
+    count_text::plural,
     error::Result,
     event_window,
     index_db::{self, SqlResult},
@@ -285,8 +286,13 @@ pub(super) fn document(
             "script_join_limited",
             "info",
             format!(
-                "The script text join checked {} of {} distinct claimed texts; the rest are not counted as found or missing.",
-                join.checked, join.claimed
+                "The script text join checked {} of {}; the rest are not counted as found or missing.",
+                join.checked,
+                plural(
+                    join.claimed,
+                    "distinct claimed text",
+                    "distinct claimed texts"
+                )
             ),
         );
         item["count"] = json!((join.claimed - join.checked).to_string());

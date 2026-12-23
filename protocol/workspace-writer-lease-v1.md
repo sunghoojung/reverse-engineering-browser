@@ -56,8 +56,8 @@ competing writer. Filesystem I/O itself can still block.
   are replaced. Retrying an old request after another writer commits stays stale.
 - Corrupt, oversized or unsafe files remain unchanged and report a readable error.
 - Publication followed by failed directory synchronization is an uncertain save,
-  not a rollback. Rust reports `command_outcome_unknown`; native errors say the
-  save may have occurred. Reload must establish the saved contents before another
+  not a rollback. Rust and native handlers report `command_outcome_unknown`, which
+  is how the page tells it from a refused save. Reload must establish the saved contents before another
   decision. No failed response is permission to retry a mutation automatically.
 
 This is cooperative exclusion for updated Rust and Swift writers on supported

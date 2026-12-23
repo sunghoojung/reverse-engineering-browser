@@ -15,8 +15,8 @@
   const hash = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
   const empty = () => ({document_kind: KIND, contract_version: 1, scope: 'local-analyst-library', next_pin_id: 1, pins: []});
 
-  // Reject duplicate (including escaped) object members before JSON.parse. All
-  // notebook/library input is bounded before this nonrecursive-depth scan.
+  // Reject duplicate (including escaped) object members before JSON.parse. A
+  // notebook is bounded before this nonrecursive-depth scan.
   function strictParse(source, maximum = FILE_MAX) {
     // JSON permits DEL inside strings. Validate notebook text separately so
     // unrelated Analyst scratchpads keep their existing content contract.
@@ -184,50 +184,69 @@
     : `Session ${ref.session} · process ${ref.process} · event ${ref.sequence}`;
   const projection = file => Object.fromEntries(['id', 'folder_id', 'name', 'kind', 'language', 'content'].map(key => [key, file[key]]));
 
-  function createStore({fetcher = fetch, validateLibrary, changed = () => {}, timeout = 10000}) {
-    const model = {library: null, busy: false, uncertain: false, notice: '', operation: 0};
+  // The Analyst library in one answer of its store, whatever its size. An error
+  // without `refused` leaves open whether a save was stored.
+  async function libraryAnswer(response, validateLibrary) {
+    const sentence = value => value.replace(/\.?$/u, '.'), status = `Local storage returned HTTP ${response.status}.`;
+    let value;
+    try {value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(await response.arrayBuffer()));}
+    catch (error) {throw new Error(response.ok ? sentence(`The answer could not be read: ${error.message}`) : status);}
+    if (!response.ok) throw Object.assign(new Error(typeof value?.error === 'string' ? sentence(value.error) : status),
+      {refused: saveRefusal(response, value) !== null, status: response.status});
+    if (!validateLibrary(value)) throw new Error('The local library response is malformed.');
+    return value;
+  }
+  // The answer to a save is the submitted library, one generation on or, when
+  // nothing changed, the same one.
+  function confirmSave(library, files, value) {
+    const stored = new Map(value.files.map(file => [file.id, JSON.stringify(projection(file))]));
+    if (![library.generation, library.generation + 1].includes(value.generation) || value.files.length !== files.length ||
+        JSON.stringify(folderProjection(value.folders)) !== JSON.stringify(folderProjection(library.folders)) ||
+        files.some(file => stored.get(file.id) !== JSON.stringify(file))) throw new Error('The save receipt does not match the submitted library.');
+    return value;
+  }
+
+  // Loads and saves have no deadline and no size limit: the library grows with
+  // the researcher's files, and a save waits while a long analysis holds the
+  // backend's readers. Cancel ends the wait.
+  function createStore({fetcher = fetch, validateLibrary, changed = () => {}}) {
+    // `uncertain`: no usable answer came for a save, so it may be stored.
+    // `refused`: the store answered that it did not save.
+    const model = {library: null, busy: false, uncertain: false, refused: false, notice: '', operation: 0};
     let active = null;
     function cancel() {
       if (!active) return;
       const operation = active; active = null; model.operation++; model.busy = false;
       if (operation.write) model.uncertain = true;
-      model.notice = operation.write ? 'Save outcome is unknown. Reload the saved library before another write; cancellation cannot undo a committed save.' : 'Loading cancelled. Saved files are unchanged.';
+      model.notice = operation.write ? 'Save could not be confirmed: it was cancelled before the answer came, which does not undo it. Choose Reload library before saving again.' : 'Loading cancelled. Saved files are unchanged.';
       operation.controller.abort(); changed();
     }
     async function run(write, task) {
       if (model.busy || write && model.uncertain) return null;
-      const owner = {id: ++model.operation, write, controller: new AbortController()}; active = owner; model.busy = true;
+      const owner = {id: ++model.operation, write, controller: new AbortController()}; active = owner; model.busy = true; model.refused = false;
       model.notice = write ? 'Saving one local library generation…' : 'Loading the local Analyst library…'; changed();
-      let timer, abort;
-      const deadline = new Promise((_, reject) => {
-        abort = () => reject(new Error('Operation cancelled.'));
-        owner.controller.signal.addEventListener('abort', abort, {once: true});
-        timer = setTimeout(() => {reject(new Error('The local operation timed out.')); owner.controller.abort();}, timeout);
-      });
+      // Cancel does not wait for a stalled answer to end.
+      const cancelled = new Promise((_, reject) =>
+        owner.controller.signal.addEventListener('abort', () => reject(new Error('Operation cancelled.')), {once: true}));
       try {
-        const value = await Promise.race([task(owner.controller.signal), deadline]);
+        const value = await Promise.race([task(owner.controller.signal), cancelled]);
         if (active !== owner) return null;
         model.library = value; model.uncertain = false;
         model.notice = write ? 'Saved in the local Analyst library.' : 'Local library loaded. Saved references are checked only when opened.';
         return value;
       } catch (error) {
         if (active !== owner) return null;
-        if (write) model.uncertain = true;
-        model.notice = write ? `Save could not be confirmed. Reload before writing again. ${error.message}` : `Library unavailable. ${error.message}`;
+        const reason = String(error.message).replace(/\.$/u, '');
+        model.refused = write && error.refused === true; model.uncertain ||= write && !model.refused;
+        model.notice = !write ? `Library unavailable: ${reason}.` : model.refused
+          ? `Not saved: ${reason}.${error.status === 409 ? ' Choose Reload library, then save again.' : ''}`
+          : `Save could not be confirmed: ${reason}. Choose Reload library before saving again.`;
         return null;
       } finally {
-        clearTimeout(timer); owner.controller.signal.removeEventListener('abort', abort);
         if (active === owner) {active = null; model.busy = false; changed();}
       }
     }
-    async function responseDocument(response, signal) {
-      const bytes = await evidencePackageReadBytes(response, 1024 * 1024, signal);
-      if (!response.ok) throw new Error(response.status === 409 ? 'Another window changed this library.' : `Local storage returned HTTP ${response.status}.`);
-      const value = strictParse(new TextDecoder('utf-8', {fatal: true}).decode(bytes), 1024 * 1024);
-      if (!validateLibrary(value)) throw new Error('The local library response is malformed.');
-      return value;
-    }
-    const load = () => run(false, async signal => responseDocument(await fetcher('/api/local-analyst', {cache: 'no-store', signal}), signal));
+    const load = () => run(false, async signal => libraryAnswer(await fetcher('/api/local-analyst', {cache: 'no-store', signal}), validateLibrary));
     const save = (file, remove = false) => {
       const library = model.library;
       if (!library || model.uncertain || model.busy) return Promise.resolve(null);
@@ -240,19 +259,11 @@
       }
       const files = library.files.filter(value => value.id !== file.id).map(projection);
       if (!remove) files.push(projection(file));
-      if (files.length > 64 || files.reduce((sum, value) => sum + encoder.encode(value.content).length, 0) > 512 * 1024) {
-        model.notice = 'The shared Analyst library is full. Existing files were preserved.'; changed(); return Promise.resolve(null);
-      }
       const request = {action: 'replace_local_analyst_workspace', expected_generation: library.generation, folders: library.folders, files};
       return run(true, async signal => {
         const response = await fetcher('/api/local-analyst/actions', {method: 'POST', cache: 'no-store', signal,
           headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)});
-        const value = await responseDocument(response, signal);
-        if (![library.generation, library.generation + 1].includes(value.generation) ||
-            JSON.stringify(folderProjection(value.folders)) !== JSON.stringify(folderProjection(library.folders)) || value.files.length !== files.length ||
-            files.some(expected => !value.files.some(actual => JSON.stringify(projection(actual)) === JSON.stringify(expected))))
-          throw new Error('The save receipt does not match the submitted library.');
-        return value;
+        return confirmSave(library, files, await libraryAnswer(response, validateLibrary));
       });
     };
     return {model, load, save, cancel, writing: () => active?.write === true};
@@ -291,11 +302,13 @@
     editor.append(field('Pin name', label), field('Research note (your interpretation)', note), reference, assurance, editTools);
     split.append(left, editor); dialog.append(header, scope, controls, createForm, notice, split); document.body.append(dialog);
     let fileId = null, doc = null, selectedId = null, draft = null, baseContent = null, baseCreated = null;
+    let sent = null; // The notebook text of a save that has not been confirmed.
     let dirty = false, stale = false, revision = 0, verifying = false, deleteKind = null, localNotice = '', opener = button;
     let previousBusy = false, busyTrigger = null, interactionRevision = 0, reading = null;
     const supported = ['http:', 'https:', 'reb:'].includes(protocol);
     const store = createStore({fetcher, validateLibrary, changed: render});
     const currentFile = () => store.model.library?.files.find(file => file.id === fileId) ?? null;
+    const ownsDraft = () => {const file = currentFile(); return Boolean(file) && file.content === baseContent && file.created_at_ms === baseCreated;};
     const currentPin = () => doc?.pins.find(pin => pin.id === selectedId) ?? null;
     function say(message) {localNotice = message; render();}
     // A newer action also stops a stored record that is still being read.
@@ -308,7 +321,7 @@
     }
     function adopt(id) {
       fileId = id; const file = currentFile(); doc = readNotebook(file); baseContent = file?.content ?? null; baseCreated = file?.created_at_ms ?? null;
-      dirty = false; stale = false; draft = null; selectedId = null; label.value = ''; note.value = ''; assurance.textContent = ''; change();
+      dirty = false; stale = false; sent = null; draft = null; selectedId = null; label.value = ''; note.value = ''; assurance.textContent = ''; change();
       if (file && !doc) localNotice = 'This notebook is malformed or uses an unsupported version. It remains an unchanged, inert Analyst scratchpad.';
       else localNotice = '';
     }
@@ -323,8 +336,8 @@
         for (const file of files) {const option = element('option', '', file.name); option.value = String(file.id); select.append(option);}
         select.value = fileId === null ? '' : String(fileId);
       }
-      notice.textContent = !supported ? 'Open the local app or browser development UI to use the saved notebook.' : localNotice || store.model.notice;
-      notice.dataset.kind = stale || store.model.uncertain ? 'warning' : 'normal';
+      notice.textContent = !supported ? 'Open the local app or browser development UI to use the saved notebook.' : localNotice || store.model.notice + (dirty && (store.model.refused || store.model.uncertain) ? ' Your draft is kept.' : '');
+      notice.dataset.kind = stale || store.model.uncertain || store.model.refused ? 'warning' : 'normal';
       cancel.hidden = !busy; cancel.disabled = !busy;
       for (const node of [select, refresh, newName, create]) node.disabled = !supported || busy;
       create.disabled ||= !store.model.library || store.model.uncertain;
@@ -358,23 +371,37 @@
       }
       previousBusy = busy;
     }
+    // A pin draft survives a reload: after a refused or unconfirmed save it is
+    // the reload that makes saving it possible again.
     async function reload() {
-      if (dirty) {say('Cancel pin edits before reloading the saved library. Your draft is still here.'); return;}
       change(); const owner = revision; localNotice = '';
       const loaded = await store.load(); if (!loaded || revision !== owner) return;
+      if (dirty && currentFile() && currentFile().content === sent) {
+        const kept = draft; adopt(fileId); choosePin(kept.id);
+        dirty = kept.name.trim() !== draft.name || kept.note !== draft.note;
+        if (dirty) {draft = kept; label.value = kept.name; note.value = kept.note;}
+        say(`That save had been stored. ${dirty ? 'Your later edits are kept. Choose Save pin to save them.' : 'The pin and note are in the saved notebook.'}`);
+        return revision;
+      }
+      if (dirty) {
+        stale = !ownsDraft();
+        say(stale ? 'The saved notebook changed since you began this draft, so it cannot be saved over it. Copy what you need, then choose Cancel edits and Reload library.'
+          : 'Library reloaded. The saved notebook is unchanged and your draft is kept. Choose Save pin to save it.');
+        return revision;
+      }
       const files = candidates(loaded); adopt(files.some(file => file.id === fileId) ? fileId : null); render(); return revision;
     }
     async function show() {
       opener = document.activeElement ?? button; change(); const interaction = interactionRevision; dialog.showModal(); render();
       if (!supported) {close.focus(); return;}
-      if (dirty) {say('Your unsaved pin draft is preserved. Save or cancel its edits to reload.'); label.focus(); return;}
+      if (dirty) {say('Your unsaved pin draft is still here. Save it or cancel its edits.'); label.focus(); return;}
       const settled = await reload(); if (settled === revision && interaction === interactionRevision && dialog.open) (candidates(store.model.library).length ? select : newName).focus();
     }
     function hide() {
       change(); store.cancel(); dialog.close(); opener?.focus({preventScroll: true});
     }
     async function persist(candidate, message, removeFile = false) {
-      const owner = revision; localNotice = '';
+      const owner = revision; localNotice = ''; sent = dirty ? candidate.content : null;
       const result = await store.save(candidate, removeFile);
       if (!result || revision !== owner) {render(); return false;}
       const pinId = selectedId; adopt(removeFile ? null : candidate.id); if (!removeFile && doc?.pins.some(pin => pin.id === pinId)) choosePin(pinId);
@@ -430,7 +457,7 @@
     editor.addEventListener('submit', async event => {
       event.preventDefault(); if (save.disabled) return;
       const file = currentFile();
-      if (!file || file.content !== baseContent || file.created_at_ms !== baseCreated) {stale = true; say('The saved notebook owner changed. Cancel edits and reload before saving.'); return;}
+      if (!ownsDraft()) {stale = true; say('The saved notebook owner changed. Cancel edits and reload before saving.'); return;}
       const pin = {...structuredClone(draft), name: label.value.trim(), note: note.value};
       const candidate = structuredClone(doc); const existing = candidate.pins.findIndex(value => value.id === pin.id);
       if (existing < 0) {candidate.pins.push(pin); candidate.next_pin_id++;} else candidate.pins[existing] = pin;
@@ -487,5 +514,5 @@
     return {show, close: hide, model: store.model, dialog, hasUnsavedWork: () => dirty || store.writing()};
   }
   globalThis.RebInvestigationNotebook = Object.freeze({empty, validate, validReference, strictParse, readNotebook, candidates,
-    eventCanonical, eventReference, artifactReference, resolve, stillMatches, describe, createStore, mount});
+    eventCanonical, eventReference, artifactReference, resolve, stillMatches, describe, libraryAnswer, confirmSave, createStore, mount});
 }());

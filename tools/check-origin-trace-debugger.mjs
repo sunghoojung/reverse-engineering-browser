@@ -11,7 +11,7 @@ import {checkNativeConsoleLiveDocuments} from './check-native-console-live-docum
 import {checkFloat32Model} from './check-float32-ui.mjs';
 import {checkCollectionController} from "./check-origin-trace-collection.mjs";
 import {checkInvestigationCore} from "./check-investigation-navigation.mjs";
-import {checkAnalystController} from './check-analyst-editor.mjs';
+import {checkAnalystController, checkAnalystRunner} from './check-analyst-editor.mjs';
 import {checkNotebookCore} from './check-investigation-notebook.mjs';
 import {checkCommandPalette} from './check-command-palette.mjs';
 import {checkSourceTreeModel} from "./check-source-tree-model.mjs";
@@ -27,6 +27,7 @@ await checkInvestigationCore(root);
 await checkCommandPalette(root);
 await checkNotebookCore(root);
 await checkAnalystController(root);
+await checkAnalystRunner(root);
 await checkFloat32Model(root);
 
 await import('./origin-trace-debugger-check/app-shell.mjs');

@@ -219,6 +219,8 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-wasm-identification-ui.mjs
 	node tools/check-backend-map-ui.mjs
 	node tools/check-flow-workspace-ui.mjs
+	node tools/check-jwt-verdict-ui.mjs
+	node tools/check-count-text.mjs
 	node tools/check-value-flow-ui.mjs
 	node tools/check-debugger-pause-ui.mjs
 	node tools/check-native-only-startup.cjs

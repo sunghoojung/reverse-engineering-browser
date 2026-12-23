@@ -361,7 +361,7 @@
           nodes.push(textElement('p', 'deobfuscation-notice', 'Recovery is partial in scope: unsupported decoding and runtime-dependent behavior remain unresolved. No safe rewrites does not mean the source is unobfuscated.'));
           if (summary.truncated || payload.representation.truncated) nodes.push(textElement('p', 'deobfuscation-notice', 'Partial result: a transformation budget was reached. Unreduced source remains.'));
           if (!inspection.byteRanges) nodes.push(textElement('p', 'deobfuscation-notice', 'Legacy code-point map. Exact UTF-8 change inspection is unavailable for this report.'));
-          if (inspection.synthetic) nodes.push(textElement('p', 'deobfuscation-note', `${inspection.synthetic} synthetic insertion segments are separate from replacement spans. Verbatim segments preserve identical source slices.`));
+          if (inspection.synthetic) nodes.push(textElement('p', 'deobfuscation-note', `${countText(inspection.synthetic, 'synthetic insertion segment is', 'synthetic insertion segments are')} separate from replacement spans. Verbatim segments preserve identical source slices.`));
           if (changes.length && inspection.byteRanges) {
             view.change = Math.max(0, Math.min(view.change, changes.length - 1));
             const change = changes[view.change], wire = payload.representation.segments[change.index];
@@ -417,14 +417,14 @@
           if (view.notice) {const notice = textElement('p', 'deobfuscation-notice', view.notice); notice.setAttribute('role', 'status'); nodes.push(notice);}
           const transformations = summary.transformations ?? [];
           const total = transformations.reduce((sum, entry) => sum + entry.count, 0);
-          const transformRows = transformations.map(entry => deobfuscationRow(entry.id, `${entry.count} rewrites · ${entry.detail}`));
-          nodes.push(deobfuscationDisclosure(reference, view, 'transformations', `Transformation summary · ${Array.isArray(summary.transformations) ? `${total} reported rewrites` : 'not supplied'}`, transformRows));
+          const transformRows = transformations.map(entry => deobfuscationRow(entry.id, `${countText(entry.count, 'rewrite')} · ${entry.detail}`));
+          nodes.push(deobfuscationDisclosure(reference, view, 'transformations', `Transformation summary · ${Array.isArray(summary.transformations) ? countText(total, 'reported rewrite') : 'not supplied'}`, transformRows));
           const classificationRows = [deobfuscationRow('Heuristic label', analysis.classification?.label ?? 'unclassified'),
             deobfuscationRow('Meaning', 'Source-shape signals, not a probability or a semantic guarantee.'),
             ...(analysis.classification?.evidence ?? []).map(entry => deobfuscationRow(entry.id, entry.detail))];
           nodes.push(deobfuscationDisclosure(reference, view, 'classification', 'Why this classification', classificationRows));
           const tableRows = (analysis.string_tables ?? []).map(table => deobfuscationRow(`${table.kind} · code-point offset ${table.offset}`,
-            `${table.entry_count} reported entries · ${(table.encodings ?? []).join(', ')}${table.decoded_preview ? ` · preview: ${table.decoded_preview}` : ''}`));
+            `${countText(table.entry_count, 'reported entry', 'reported entries')} · ${(table.encodings ?? []).join(', ')}${table.decoded_preview ? ` · preview: ${table.decoded_preview}` : ''}`));
           nodes.push(deobfuscationDisclosure(reference, view, 'tables', 'Recovered tables', tableRows));
           const limits = [deobfuscationRow('Engine', payload.engine === 'rust-oxc' ? 'Rust / Oxc static rewriting' : 'Legacy lexical analysis'),
             deobfuscationRow('Assumption', analysis.assumptions.length ? 'Standard intrinsics requested. Visible conflicts may suppress the model; this is not evidence of pristine runtime prototypes.' : 'Standard-intrinsics modeling is off.'),

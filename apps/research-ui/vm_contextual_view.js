@@ -49,13 +49,13 @@ function mountVmContextual(root, model = vmContextual, evidenceModel = vmContext
   }
   function draw() {
     listing.replaceChildren(); detail.replaceChildren(); diagnostics.replaceChildren(); detailPanels = {};
-    summary.textContent = report ? `${report.identity.build_id} · ${report.coverage.instruction_count} decoded contexts · ${report.coverage.undecoded_bytes} undecoded bytes · ${report.diagnostics.length} stopped contexts` : 'Import a build definition and hash-bound image. Evidence is optional. No imported code runs here.';
+    summary.textContent = report ? `${report.identity.build_id} · ${countText(report.coverage.instruction_count, 'decoded context')} · ${countText(report.coverage.undecoded_bytes, 'undecoded byte')} · ${countText(report.diagnostics.length, 'stopped context')}` : 'Import a build definition and hash-bound image. Evidence is optional. No imported code runs here.';
     reveal.disabled = !selected;
     if (!report) { listing.append(node('h2','PC + decoder state'),node('p','Analyze a definition and image to list decoder contexts.')); detail.append(node('h2','Selected context'),node('p','Select a decoded context to inspect its declared operations and supplied evidence.')); return; }
     listing.append(node('h2','PC + decoder state'));
     const contexts = filtered();
     page = Math.min(page,Math.max(0,Math.ceil(contexts.length/size)-1));
-    listing.append(node('p',`${contexts.length}/${report.instructions.length} contexts${selected && !contexts.some(item=>item.id===selected) ? ' · selection hidden by filter' : ''}`));
+    listing.append(node('p',`${contexts.length}/${countText(report.instructions.length, 'context')}${selected && !contexts.some(item=>item.id===selected) ? ' · selection hidden by filter' : ''}`));
     paginate(listing,contexts.length,page,next=>{page=next;draw();},'contexts');
     if (!contexts.length) listing.append(node('p','No matching contexts. Clear the filter or reveal the selected context.'));
     for (const instruction of contexts.slice(page*size,(page+1)*size)) {
@@ -79,7 +79,7 @@ function mountVmContextual(root, model = vmContextual, evidenceModel = vmContext
     }
     detail.append(tabBar); for (const [key] of tabs) section(key); section('instruction');
     if (instruction) {
-      field('Instruction',`${instruction.mnemonic} · ${instruction.bytes_hex} · ${instruction.size} bytes`);
+      field('Instruction',`${instruction.mnemonic} · ${instruction.bytes_hex} · ${countText(instruction.size, 'byte')}`);
       field('Next declared decoder state',instruction.next_decoder_state ?? 'unknown');
       field('Semantics',`${instruction.semantics_status}; supplied declaration, unverified`);
       detailBody.append(node('h3','Ordered macro operations'));

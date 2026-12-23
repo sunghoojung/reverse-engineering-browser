@@ -35,6 +35,47 @@ fn summarize(store: &Path, artifacts: &Path, state: &CaptureState<'_>) -> Value 
 }
 
 #[test]
+fn content_that_was_not_retained_is_named_for_one_and_for_many() {
+    for (category, reason, one, many) in [
+        (
+            "response_body",
+            "captured_truncated",
+            "1 response body was longer than 16 MiB, so only its first",
+            "2 response bodies were longer than 16 MiB, so only their first",
+        ),
+        (
+            "request_body",
+            "not_captured_disk_reserve",
+            "1 request body was refused because storing it would",
+            "2 request bodies were refused because storing them would",
+        ),
+        (
+            "request_body",
+            "not_captured_body_kind",
+            "1 request body had a part the browser does not read, so it is described",
+            "2 request bodies had a part the browser does not read, so they are described",
+        ),
+        (
+            "cookie_list",
+            "not_captured_block_limit",
+            "1 cookie list was longer than",
+            "2 cookie lists were longer than",
+        ),
+        (
+            "request_target",
+            "not_retained_transfer_refused",
+            "1 full request target was refused",
+            "2 full request targets were refused",
+        ),
+    ] {
+        for (count, text) in [(1, one), (2, many)] {
+            let message = content_meaning(category, reason, count);
+            assert!(message.starts_with(text), "{message}");
+        }
+    }
+}
+
+#[test]
 fn response_body_cases_are_counted_with_their_meaning() {
     let mut summary = json!({"checks": []});
     add_response_bodies(

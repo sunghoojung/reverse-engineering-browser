@@ -111,7 +111,7 @@ function mountVmStatic(root, modelOrOptions = vmStatic, options = {}) {
     const rowFocused = inside(listingRows, document.activeElement);
     listingRows.replaceChildren(); listingPager.replaceChildren();
     reveal.disabled = selected === null;
-    listingStatus.textContent = report ? `${rows.length}/${instructions().length} decoded instructions${selected !== null && !rows.some(instruction => instruction.offset === selected) ? ' · selected instruction hidden by filter' : ''}` : 'No analysis loaded';
+    listingStatus.textContent = report ? `${rows.length}/${countText(instructions().length, 'decoded instruction')}${selected !== null && !rows.some(instruction => instruction.offset === selected) ? ' · selected instruction hidden by filter' : ''}` : 'No analysis loaded';
     if (!rows.length) listingRows.append(node('p', report ? 'No matching decoded instructions. Clear the filter or inspect Inputs and limits.' : 'No bytecode is decoded until you choose Analyze.', 'vm-static-empty'));
     const visible = rows.slice(page * pageSize, (page + 1) * pageSize);
     for (const instruction of visible) {
@@ -138,7 +138,7 @@ function mountVmStatic(root, modelOrOptions = vmStatic, options = {}) {
   function renderInstruction(instruction) {
     if (!instruction) { detail.append(node('p', 'No decoded instruction is selected. Undecoded bytes have no inferred instruction or semantics.')); return; }
     const fields = node('dl');
-    field(fields, 'Byte range', `[${instruction.offset}, ${instruction.offset + instruction.size}) · ${instruction.size} bytes`);
+    field(fields, 'Byte range', `[${instruction.offset}, ${instruction.offset + instruction.size}) · ${countText(instruction.size, 'byte')}`);
     field(fields, 'Complete instruction bytes', instruction.bytes_hex.match(/.{1,2}/g).join(' '));
     field(fields, 'Opcode', instruction.opcode);
     field(fields, 'Semantics', instruction.semantics_status === 'declared' ? `${instruction.operation} · supplied declaration, unverified` : 'Unknown · pseudocode unavailable');
@@ -194,7 +194,7 @@ function mountVmStatic(root, modelOrOptions = vmStatic, options = {}) {
       field(fields, 'Canonical definition SHA-256', report.provenance.definition_canonical_sha256);
       field(fields, 'Exact image JSON SHA-256', report.provenance.image_source_sha256 ?? 'Unavailable: no exact source text');
       field(fields, 'Decoded image bytes SHA-256', report.provenance.image_bytes_sha256);
-      field(fields, 'Decode coverage', `${report.coverage.decoded_bytes}/${report.coverage.total_bytes} bytes · ${report.coverage.instruction_count} instructions · stop: ${report.coverage.stop_reason} · ${report.coverage.undecoded_bytes} bytes undecoded`);
+      field(fields, 'Decode coverage', `${report.coverage.decoded_bytes}/${countText(report.coverage.total_bytes, 'byte')} · ${countText(report.coverage.instruction_count, 'instruction')} · stop: ${report.coverage.stop_reason} · ${countText(report.coverage.undecoded_bytes, 'byte')} undecoded`);
       field(fields, 'CFG completeness', 'Unknown. Declared reachability does not prove actual control flow.');
     }
     detail.append(fields);
@@ -256,7 +256,7 @@ function mountVmStatic(root, modelOrOptions = vmStatic, options = {}) {
     analyze.disabled = !inputs.definition || !inputs.image || pending.definition || pending.image || analyzing;
     analyze.textContent = analyzing ? 'Analyzing…' : 'Analyze';
     for (const kind of ['definition', 'image']) inputStatus[kind].textContent = pending[kind] ? 'Reading…' : inputs[kind] ? 'Loaded' : 'Not loaded';
-    sourceSummary.textContent = report ? `${report.definition.definition_id} / ${report.image.image_id} · ${report.coverage.decoded_bytes}/${report.coverage.total_bytes} bytes decoded · ${report.coverage.undecoded_bytes ? 'Unsupported bytes remain' : 'Declared semantics remain unverified'} · No code runs here.` :
+    sourceSummary.textContent = report ? `${report.definition.definition_id} / ${report.image.image_id} · ${report.coverage.decoded_bytes}/${countText(report.coverage.total_bytes, 'byte')} decoded · ${report.coverage.undecoded_bytes ? 'Unsupported bytes remain' : 'Declared semantics remain unverified'} · No code runs here.` :
       `${inputs.definition ? 'Definition ready' : 'Definition required'} · ${inputs.image ? 'Bytecode ready' : 'Bytecode required'} · Local static analysis only`;
     if (report && report.coverage.stop_reason !== 'end') sourceSummary.textContent += ` · stopped: ${report.coverage.stop_reason}`;
   };
@@ -288,7 +288,7 @@ function mountVmStatic(root, modelOrOptions = vmStatic, options = {}) {
       const result = await model.analyze(definition.text, image.text);
       if (owner !== analysisSerial || definition !== inputs.definition || image !== inputs.image) return;
       report = result; selected = instructions()[0]?.offset ?? null; page = graphPage = auditPage = diagnosticPage = 0; auditText = ''; filter.value = '';
-      renderListing(); renderDetails(); blockGraph?.refresh(); notice.textContent = `${result.coverage.instruction_count} instructions decoded. ${result.coverage.undecoded_bytes ? `${result.coverage.undecoded_bytes} bytes unavailable; see Inputs and limits.` : 'Pseudocode and CFG reflect declarations only.'}`;
+      renderListing(); renderDetails(); blockGraph?.refresh(); notice.textContent = `${countText(result.coverage.instruction_count, 'instruction')} decoded. ${result.coverage.undecoded_bytes ? `${countText(result.coverage.undecoded_bytes, 'byte')} unavailable; see Inputs and limits.` : 'Pseudocode and CFG reflect declarations only.'}`;
     } catch (error) { if (owner === analysisSerial) notice.textContent = `Analysis unavailable: ${error.message}. Inputs remain available; no code was executed.`; }
     finally { if (owner === analysisSerial) { analyzing = false; update(); } }
   }

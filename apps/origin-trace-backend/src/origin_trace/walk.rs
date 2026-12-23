@@ -4,7 +4,7 @@
 use super::{
     Evidence, RELATIONS, Reference, RequestBodies, RetainedBody, SOURCES, gap, reference, step,
 };
-use crate::{error::Result, evidence, validation};
+use crate::{count_text::plural, error::Result, evidence, validation};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
@@ -368,7 +368,8 @@ pub(crate) fn trace(
                 "capture_gap",
                 0,
                 &format!(
-                    "The stored evidence contains {marker_count} native queue-drop markers in this trace's session/process streams. Counts may overlap; these markers do not identify a missing predecessor or prove value flow."
+                    "The stored evidence contains {} in this trace's session/process streams. Counts may overlap; these markers do not identify a missing predecessor or prove value flow.",
+                    plural(marker_count, "native queue-drop marker", "native queue-drop markers")
                 ),
             ));
         }

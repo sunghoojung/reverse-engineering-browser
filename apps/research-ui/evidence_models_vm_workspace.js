@@ -343,7 +343,7 @@
         return `Native Wasm byte ${row.module_byte_offset} · function ${row.function_index} · ${row.instruction} table ${row.table_index} · slot ${row.slot} · ${callee} · guest PC unknown`;
       }
       function vmNativeGuestPositionText(row) {
-        return `PC ${row.instruction_pointer} bytes · opcode ${row.opcode} · instance ${row.instance_id} · ${row.interpretation}`;
+        return `PC ${countText(row.instruction_pointer, 'byte')} · opcode ${row.opcode} · instance ${row.instance_id} · ${row.interpretation}`;
       }
       function vmNativeIsGuestRow(row) {
         return row?.instance_id !== undefined && row?.instruction_pointer !== undefined;
@@ -376,7 +376,7 @@
         return Number.isSafeInteger(value) && value >= retained ? value : retained;
       }
       function vmOpcodeSamplePositions(samples) {
-        return samples.slice(0, 4).map(sample => sample.instruction_pointer_units === 'byte-offset' && sample.instance_id !== undefined ? `PC ${sample.instruction_pointer} bytes · instance ${sample.instance_id}` : sample.module_byte_offset !== undefined ? vmNativeWasmPositionText(sample) :
+        return samples.slice(0, 4).map(sample => sample.instruction_pointer_units === 'byte-offset' && sample.instance_id !== undefined ? `PC ${countText(sample.instruction_pointer, 'byte')} · instance ${sample.instance_id}` : sample.module_byte_offset !== undefined ? vmNativeWasmPositionText(sample) :
           `${sample.provenance ? 'Caller-reported ' : ''}PC ${sample.instruction_pointer} (${sample.instruction_pointer_units}) · handler ${sample.handler_index} · bytecode ${sample.bytecode_artifact_id}`);
       }
 
@@ -426,7 +426,7 @@
           positions: vmOpcodeSamplePositions(retainedSamples),
           retainedPositions: retainedSamples.length,
           notes: handler.notes || 'No handler notes recorded.',
-          source: `${handler.source.byte_offset} + ${handler.source.byte_size} bytes`,
+          source: `${handler.source.byte_offset} + ${countText(handler.source.byte_size, 'byte')}`,
           range: {start: handler.source.byte_offset, end: handler.source.byte_offset + handler.source.byte_size}
         };
       }
@@ -447,7 +447,7 @@
         const brTable = handlers.every(handler => typeof handler.label === 'string' && handler.label.startsWith('br_table'));
         const selectorCount = handlers.filter(handler => handler.opcode !== null).length;
         const defaultCount = handlers.length - selectorCount;
-        const countLabel = brTable && defaultCount ? `${selectorCount} selectors + default` : `${handlers.length} selectors`;
+        const countLabel = brTable && defaultCount ? `${countText(selectorCount, 'selector')} + default` : countText(handlers.length, 'selector');
         return {
           key: `span:${offset}:${size}`,
           opcode: 'shared',
@@ -459,7 +459,7 @@
           positions: vmOpcodeSamplePositions(retainedSamples),
           retainedPositions: retainedSamples.length,
           notes: `${notes} ${countLabel} share this instruction and are not separate handler bodies.`,
-          source: `${offset} + ${size} bytes`,
+          source: `${offset} + ${countText(size, 'byte')}`,
           range: {start: offset, end: offset + size}
         };
       }

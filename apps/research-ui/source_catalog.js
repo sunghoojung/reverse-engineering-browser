@@ -291,7 +291,7 @@
         ];
         const wasm = source.kind === 'wasm' ? wasmInspection.state(source) : null;
         if (wasm?.summary) facts.push(['Inspection', wasm.summary.notice], ['Coverage', wasm.summary.status === 'partial' ? wasm.summary.omissions.join(' ') : 'All sections and function bodies decoded.'],
-          ['Rows', `${wasm.totalRows.toLocaleString()} rows, read a page at a time.`]);
+          ['Rows', `${countText(wasm.totalRows, 'row')}, read a page at a time.`]);
         facts.forEach(([label, value]) => {
           const term = document.createElement('dt'); term.textContent = label;
           const detail = document.createElement('dd'); detail.textContent = String(value);

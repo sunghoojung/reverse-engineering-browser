@@ -349,7 +349,7 @@ function createFlowGraphPipeline(post) {
 if (typeof importScripts === 'function' && typeof document === 'undefined') {
   // flow_graph_layout.js loads graph_layout_client.js and installs its own
   // handler for the layout-only worker; this one replaces it.
-  importScripts('request_stack.js', 'flow_graph_model.js', 'flow_graph_layout.js');
+  importScripts('count_text.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout.js');
   const pipeline = createFlowGraphPipeline((message, transfer = []) => self.postMessage(message, transfer));
   self.onmessage = event => pipeline.handle(event.data);
 }

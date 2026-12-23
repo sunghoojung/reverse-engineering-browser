@@ -117,8 +117,11 @@ static score, or a retained buffer that does not match these shapes does not
 produce a program counter.
 
 A workspace with no admitted samples and no dispatch-budget loss retains static
-handlers and the explicit `sampler-unavailable` omission, leading with the
-observed absence of retained samples and the automatic sampler limitation.
+handlers and the explicit `sampler-unavailable` omission. Its detail says that
+no samples were kept and what a person can do with a released browser: start a
+session with Wasm dispatch sampling on, or arm the script's sites. It names the
+case where the sites were armed and recorded nothing, and the one where the
+browser can sample no site of the script.
 A budget gap records that observations were dropped after the writer admitted
 its 16-sample cap. That omission is present when the capped trace still holds
 some samples, and it replaces `sampler-unavailable` when every observation was

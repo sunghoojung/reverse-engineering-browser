@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
+import {countTextSource} from './count-text-source.mjs';
 
 // Mounts the production panel in a minimal DOM. The fixture owns `fetch`.
 async function mount(root, fetch) {
@@ -95,7 +96,7 @@ async function mount(root, fetch) {
     codeViewColor: (node, text) => { node.append(document.createTextNode(text)); return node; },
     sourcePrettyTokens: () => [], fetch,
   };
-  runInNewContext(`${transcriptPart}\n${resultsPart}\n${documentStartPart}\n` + source.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, refreshLiveDocuments, runtime, poll, watchSession: typeof watchSession === "function" ? watchSession : undefined};})();'), context);
+  runInNewContext(`${countTextSource}\n${transcriptPart}\n${resultsPart}\n${documentStartPart}\n` + source.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, refreshLiveDocuments, runtime, poll, watchSession: typeof watchSession === "function" ? watchSession : undefined};})();'), context);
   const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
   const select = async id => { get('target').value = id; await get('target').emit('change'); };
   const consent = async () => { get('live-consent').checked = true; await get('live-consent').emit('change'); };

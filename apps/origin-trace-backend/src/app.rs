@@ -68,7 +68,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 180] = [
+const UI_ASSETS: [&str; 181] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -140,6 +140,7 @@ const UI_ASSETS: [&str; 180] = [
     "agent_runtime_claude.js",
     "agent_runtime_chatgpt.js",
     "command_palette.js",
+    "count_text.js",
     "evidence_chips.js",
     "evidence_chips.css",
     "app_state.js",
@@ -750,12 +751,9 @@ impl App {
     /// The analyst actions take their request whole: a library replacement
     /// or a run's evidence snapshot moves into the work instead of being
     /// copied.
-    async fn analyst_action(&self, value: Value) -> Result<Value> {
-        match value["action"].as_str().unwrap_or("") {
-            "replace_local_analyst_workspace" => {
-                let store = self.workspace.clone();
-                self.blocking(move || store.replace(&value)).await
-            }
+    async fn analyst_action(&self, value: Value) -> Result<Response> {
+        let answer = match value["action"].as_str().unwrap_or("") {
+            "replace_local_analyst_workspace" => return self.library_save(true, value).await,
             "run_local_analyst_script" => {
                 let store = self.workspace.clone();
                 let workspace = self.blocking(move || store.load()).await?;
@@ -797,7 +795,8 @@ impl App {
                 Ok(json!({"ok":true,"run_id":value["run_id"],"cancel_requested":cancelled}))
             }
             _ => Err(Error::bad("Analyst workspace action is invalid")),
-        }
+        };
+        answer.map(|value| axum::Json(value).into_response())
     }
     async fn post(&self, path: &str, value: &Value) -> Result<Value> {
         match path {

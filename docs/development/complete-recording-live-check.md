@@ -74,7 +74,7 @@ and only the sessions of failed cases are kept there.
 | `--case NAME` | Run one case (`plain`, `js-vm`, `wasm-vm`, `dom`, `fetch`, `worker`, `iframe`), repeatable |
 | `--replay-program PATH` | Replay the page's streams with `tools/replay-recording.py` and this `reb-replay`. It runs the recorded code of these owned pages again. Without it, replay is not checked |
 | `--replay-global PATH` | The `tools/global-shape` dump of the browser under test, passed to the replay |
-| `--light` | A light recording instead ([below](#the-light-recording)). A case passes when nothing failed and every outside input is held; it shows as `inputs held`, never `complete`, and no replay is tried |
+| `--light` | A light recording instead ([below](#the-light-recording)). A case passes when nothing failed and every outside input is held; it shows as `inputs held`, never `complete`. With `--replay-program` the replay is checked too; the program must have V8 patch `0045` |
 
 The time column is the page's own clock from its script's start to its answer. The
 pages are small, so read the ratio as a rough size of the slowdown, not a
@@ -264,7 +264,11 @@ differences:
 - `get_session_completeness` answers `complete_with_named_exclusions` at best;
 - the page should feel close to normal. Time the same action with and without the
   recording, note the size of `recording/`, and report both: the numbers in the
-  contract come from V8's own test build, with no page, no DOM and no recorder.
+  contract come from V8's own test build, with no page, no DOM and no recorder;
+- a `reb-replay` with V8 patch `0045` [plays it](../product/replay-tool-v1.md#a-light-recording).
+  The steps below are the same, and so is the command of
+  [the Wasm VM page](#the-wasm-vm-page), with `--light` added. In `replay.json`,
+  `compares` reads `inputs and call places`, and `light` has the counts.
 
 ## Replay it
 

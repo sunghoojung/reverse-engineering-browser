@@ -1148,11 +1148,15 @@ with `OnCorsPreflightRequest`, `OnCorsPreflightResponse` and
   `response_started` with the status, protocol and address.
 - One end. `request_completed` says only that the server answered: a refusal the
   CORS check found in that answer fails the asking request, not the preflight.
-  `request_failed` has the net error (a redirected preflight ends with
-  `ERR_INVALID_REDIRECT` and no response). When the asking request ended and
-  no end arrived for two seconds, the preflight ends as `proxy_destroyed`.
+  `request_failed` has the net error. A redirected preflight ends with
+  `ERR_INVALID_REDIRECT` and has no `response_started`: its row takes the
+  redirect's status from the `network` response block
+  ([redirects that are not followed](#redirects-that-are-not-followed)). When
+  the asking request ended and no end arrived for two seconds, the preflight
+  ends as `proxy_destroyed`.
 - No `response_body`: the network service drops the body unread, and the row's
-  body case is `preflight`. An older browser recorded none of this.
+  body case is `preflight`, or `redirected` for a redirected one. An older
+  browser recorded none of this.
 
 A preflight sent for a service worker's request, which has no tab of its own,
 is linked like that worker's script fetch: by a `request_tab_link` to the

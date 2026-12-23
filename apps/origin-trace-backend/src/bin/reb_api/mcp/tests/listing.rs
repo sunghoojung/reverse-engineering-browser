@@ -62,16 +62,30 @@ fn the_answer_of_a_start_fits_its_contract() {
             "not_used": ["/local-analyst-workspace-v1.json"],
         }),
     };
-    let options = StartOptions::from_json(&json!({"url": "http://127.0.0.1:1/"}));
-    for paths in [false, true] {
-        let answer = started.document(&options, paths);
-        let faults = contract
-            .iter_errors(&answer)
-            .map(|fault| format!("{}: {fault}", fault.instance_path))
-            // An option that was not given is null or an empty list.
-            .filter(|fault| !fault.starts_with("/options/"))
-            .collect::<Vec<_>>();
-        assert!(faults.is_empty(), "{faults:?}");
+    let every = json!({
+        "url": "http://127.0.0.1:1/", "duration_seconds": 60, "shields_lists": "default",
+        "wasm_samples_per_function": 2, "wasm_samples_per_indirect_site": 3,
+        "wasm_function_allow": [4], "wasm_function_deny": [5, 6],
+        "wasm_module_allowlist": ["ab".repeat(32)], "guest_adapter": "/adapter.json",
+        "js_dispatch_sites": "/dispatch.json", "js_invocation_sites": "/sites.json",
+        "brave_binary": "/Brave", "confirm_sensitive_capture": true,
+    });
+    for given in [json!({"url": "http://127.0.0.1:1/"}), every] {
+        let options = StartOptions::from_json(&given);
+        for paths in [false, true] {
+            let answer = started.document(&options, paths);
+            let faults = contract
+                .iter_errors(&answer)
+                .map(|fault| format!("{}: {fault}", fault.instance_path))
+                .collect::<Vec<_>>();
+            assert!(faults.is_empty(), "{faults:?}");
+        }
+        // What was given is there, and all of it starts such a session again.
+        let answered = started.document(&options, false)["options"].take();
+        for (option, value) in given.as_object().unwrap() {
+            assert_eq!(&answered[option], value, "{option}");
+        }
+        assert_eq!(StartOptions::from_json(&answered).effective(), answered);
     }
 }
 

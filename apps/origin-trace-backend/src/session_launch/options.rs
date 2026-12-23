@@ -521,7 +521,9 @@ impl StartOptions {
         Ok(())
     }
 
-    /// The options the session actually ran with, defaults included.
+    /// The options the session actually ran with, defaults included. One that
+    /// was not given and has no default is left out, so this is what a start
+    /// takes (`LiveSessionStart`).
     pub fn effective(&self) -> Value {
         let mut value = json!({
             "wasm_dispatch": self.wasm_dispatch,
@@ -552,6 +554,9 @@ impl StartOptions {
             "publish_canonical_endpoint": self.publish_canonical_endpoint,
             "timeout_seconds": self.timeout(),
         });
+        let named = |option: &Value| !option.is_null() && *option != json!([]);
+        let options = value.as_object_mut().expect("an object");
+        options.retain(|_, option| named(option));
         for (key, path) in [
             ("guest_adapter", &self.guest_adapter),
             ("js_dispatch_sites", &self.js_dispatch_sites),

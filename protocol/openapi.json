@@ -58362,7 +58362,7 @@
           },
           "options": {
             "$ref": "#/components/schemas/LiveSessionStart",
-            "description": "The options this session runs with, defaults included. The launch log starts with the same line, and get_session_context capture_options reports what the launcher passed to Brave."
+            "description": "The options this session runs with, defaults included; one that was not given and has no default is left out. The launch log starts with the same line, and get_session_context capture_options reports what the launcher passed to Brave."
           },
           "url_opened": {
             "type": [

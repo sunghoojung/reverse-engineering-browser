@@ -59426,7 +59426,7 @@
           "crashed",
           "browser_page"
         ],
-        "description": "What a tab shows. loading: a web page that has not finished, or no page yet; wait for it with wait until load, or reload. network_error: the browser's error page, since the address could not be opened; check it, then reload or navigate. crashed: the page's process ended; reload loads it again. browser_page: one of the browser's own, such as New Tab; navigate opens a website."
+        "description": "What a tab shows. loading: a web page that has not finished, or no page yet; wait for it with wait until load, or reload. network_error: the browser's error page, since the address could not be opened or its certificate is not trusted (the title says which); check it, then reload or navigate. crashed: the page's process ended; reload loads it again. browser_page: one of the browser's own, such as New Tab; navigate opens a website."
       },
       "ActiveTabIndex": {
         "type": [

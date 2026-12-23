@@ -281,6 +281,11 @@ sent no response (`kSentBody`), has not ended the request already
 - Its `URLLoader` pipe closing (the page cancelled or went away):
   `request_failed` with `ERR_ABORTED`.
 
+Either way the worker may have answered with a redirect that nothing followed,
+as a page that fetches with `redirect: "manual"` does not. The end then has the
+redirect's status and the payload `failed; redirect_not_followed`
+([redirects that are not followed](#redirects-that-are-not-followed)).
+
 Requests the loader hands to the network (fallback, a lost controller) are
 finished by the browser proxy, so the loader records nothing for them.
 
@@ -312,7 +317,8 @@ start whose ID is a multiple of 1,024 away replaces a slot. Each slot is a
 Boehm-style sequence lock with atomic fields: a reader keeps only a copy that
 no writer touched. The end then emits, from the loader's thread, the same
 records as above: a `request_target` child in content sessions and the
-completion, with the start's frame, flags `from_service_worker` and status 0.
+completion, with the start's frame, flags `from_service_worker` and status 0, or
+that of a redirect nothing followed.
 
 A slot that holds another start of the same configuration, or that a writer is
 filling, loses that end: the renderer emits a `gap` of category `network` and
@@ -1077,6 +1083,10 @@ response from the network:
   Sources and a `script_compiled` record finds it; any other body is a
   `response_body` in a session with request content.
 
+A redirect the worker answers with is handed over when the request ends there,
+with nothing having asked for its target. Its body record is `redirected`, as one
+of the network's is: nothing read the body.
+
 The page never waits for this copy:
 
 - A body the worker's renderer sends as a Blob (text, a buffer, a Blob, Cache
@@ -1126,7 +1136,7 @@ request stack of payload version 4), and otherwise counted as
 `worker_race_undecided`, unproven. Not covered are a
 navigation a worker answers
 ([why](#service-worker-answers-the-browser-proxy-never-sees)) and a redirect a
-worker answers with, whose target's answer is recorded.
+worker answers with and the page follows, whose target's answer is recorded.
 
 `make native-probe-admission-check` drives the renderer's copy: room, a browser
 that stopped reading, no pipe, a replaced start. `make
@@ -1253,16 +1263,21 @@ request says that it was never asked for:
   gave an ID stays without one.
 - The proxy refuses a scheme with -311 too, where the network service let it
   through. It records that redirect first, and marks it as above.
+- A redirect a [service worker answered with](#what-a-service-worker-answers)
+  never reaches the proxy. The renderer's end of the request marks it (Chromium
+  patch `0080`) and has its status. It too has no `request_redirected`: the
+  `location` header of the worker's answer says where it went.
 
 The row is then the request that was made: the method, host and path of the last
 hop that was asked for, with the redirect's own status. The request index field
 `unfollowed_redirect` names where it went, `{path, url_truncated}` as the row's own
-fields do, with a null `path` when only the network service knew it. Such a row
-is `failed` only when the redirect was refused with an error of its own: -3, and
--2 for a redirect the browser recorded, are how it ends a request whose redirect
-nobody wanted. Traffic, `get_requests`, its search and filters, the HAR archive
-and the Backend map read the same row. A target that was asked for and failed (a
-closed port, or a blocked one, -312) is a request, and the row is its own.
+fields do, with a null `path` when only the network service or a service worker
+knew it. Such a row is `failed` only when the redirect was refused with an error
+of its own: -3, and -2 for a redirect the browser recorded, are how it ends a
+request whose redirect nobody wanted. Traffic, `get_requests`, its search and
+filters, the HAR archive and the Backend map read the same row. A target that was
+asked for and failed (a closed port, or a blocked one, -312) is a request, and
+the row is its own.
 
 A browser before these patches marks nothing, so a redirect that was not followed
 still shows as a request to its target there, `cancelled_before_response` or

@@ -159,6 +159,94 @@ fn a_service_workers_answer_is_the_response_of_the_row_it_answered() {
     );
 }
 
+/// Redirects a service worker answered with and nothing followed. The renderer's
+/// end says so, whether or not the browser kept the answer, and whatever a
+/// network attempt that raced the worker got.
+pub(super) fn worker_redirects(store: &mut Store) {
+    let ask = |store: &mut Store, request: u64| {
+        let set = json!({"tab_id": 20, "loader_kind": 16, "scheme_class": 2});
+        store.push(53, request, "request_initiated", b"GET moved.test", set);
+    };
+    let link = |request: u64, extra: Value| {
+        merge(
+            json!({"tab_id": 20, "initiator_process_id": 53, "initiator_request_id": request}),
+            extra,
+        )
+    };
+    let answer = |store: &mut Store, request: u64| {
+        let set = link(request, json!({"status_code": 302, "flags": 4}));
+        let mime = b"text/javascript";
+        store.push(7, ANSWER + request, "response_started", mime, set)
+    };
+    let end = |store: &mut Store, request: u64, error: i64| {
+        let set = json!({"tab_id": 20, "status_code": 302, "flags": 4, "error_code": error});
+        let payload = b"failed; redirect_not_followed";
+        store.push(53, request, "request_failed", payload, set);
+    };
+    ask(store, 11);
+    let made = answer(store, 11);
+    let set = link(11, json!({"parent_event_id": made}));
+    store.push(7, ANSWER + 11, "response_body", &body(8, 0, 0, 0), set);
+    end(store, 11, -3);
+    // A session without contents keeps no body record, of a script either.
+    ask(store, 12);
+    end(store, 12, -3);
+    answer(store, 12);
+    // The answer was lost.
+    ask(store, 13);
+    end(store, 13, -3);
+    // One redirect too many.
+    ask(store, 14);
+    answer(store, 14);
+    end(store, 14, -310);
+    // The network attempt was redirected too, and elsewhere.
+    ask(store, 15);
+    let raced = |extra: Value| {
+        let context = json!({"browser_context_id_high": "5", "browser_context_id_low": "6"});
+        link(15, merge(context, extra))
+    };
+    let set = raced(json!({"resource_type": 13, "scheme_class": 2}));
+    store.push(7, 1265, "request_started", b"GET moved.test", set);
+    let set = raced(json!({"status_code": 307}));
+    store.push(7, 1265, "request_redirected", b"GET other.test", set);
+    end(store, 15, -3);
+}
+
+#[test]
+fn a_redirect_a_service_worker_answered_with_is_the_response_of_its_row() {
+    let (_root, mut index) = stopped::store(worker_redirects);
+    let answer = page(&mut index, "limit=50");
+    let rows: Vec<_> = answer["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            assert_eq!(
+                row["unfollowed_redirect"],
+                json!({"path": null, "url_truncated": false})
+            );
+            assert_eq!(row["from_service_worker"], true);
+            json!([
+                row["status"],
+                row["failed"],
+                row["error_code"],
+                row["race_network"],
+                row["response_body"]["case"],
+            ])
+        })
+        .collect();
+    assert_eq!(
+        json!(rows),
+        json!([
+            [302, false, -3, false, "redirected"],
+            [302, false, -3, false, "redirected"],
+            [302, false, -3, false, "redirected"],
+            [302, true, -310, false, "redirected"],
+            [302, false, -3, true, "redirected"],
+        ])
+    );
+}
+
 /// Renderers and the browser count their requests apart, so one number can be
 /// several requests: the browser's own is meant, and of others none is chosen.
 #[test]

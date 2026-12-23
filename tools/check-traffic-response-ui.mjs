@@ -115,6 +115,8 @@ for (const [input, expected] of [
   [{redirected: true, failed: true, errorCode: -3, ...ended}, 'cancelled_before_response'],
   // One that was not followed is the answer the request got, whatever ended it.
   [{redirected: true, unfollowedRedirect: {path: 'b.test/', urlTruncated: false}, failed: true, errorCode: -20, ...ended}, 'redirected'],
+  // A service worker's redirect is recorded as its answer, with no body record in a session without contents.
+  [{fromServiceWorker: true, responseStarted: {}, mimeType: 'text/javascript', unfollowedRedirect: {path: null, urlTruncated: false}, errorCode: -3, ...ended}, 'redirected'],
   [{redirected: true, interrupted: true, ...ended}, 'interrupted'], [{redirected: true, rank: 3, events: [{}]}, 'pending'],
   [{failed: true, errorCode: -105, ...ended}, 'failed_before_response'], [{failed: true, errorCode: -3, ...ended}, 'cancelled_before_response'],
   [{failed: true, fromServiceWorker: true, errorCode: -2, ...ended}, 'failed_before_response'],
@@ -141,6 +143,8 @@ for (const [input, pattern] of [
   [{redirected: true, failed: true, errorCode: -105, ...ended}, /^Failed before any response/],
   [{redirected: true, unfollowedRedirect: {path: 'https://b.test/<b>', urlTruncated: true}, errorCode: -3, ...ended},
     /^The server answered with a redirect, and its redirect to https:\/\/b\.test\/<b>… was not followed\. Chromium discards redirect bodies\.$/],
+  [{fromServiceWorker: true, unfollowedRedirect: {path: null, urlTruncated: false}, errorCode: -3, ...ended},
+    /^The service worker answered with a redirect, and its redirect was not followed\. Chromium discards redirect bodies\.$/],
   [{interrupted: true, ...ended}, /^Observation ended before any response/],
   [{endLost: true, rank: 1, events: [{}]}, /reused the slot that held its start/],
   [{rank: 1, events: [{}]}, /^No response yet/],

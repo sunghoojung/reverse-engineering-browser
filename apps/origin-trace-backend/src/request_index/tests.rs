@@ -110,6 +110,7 @@ fn request_index_ui_parity_golden() {
     stopped::left_in_place(&mut store);
     preflights::preflights(&mut store);
     worker_answers::worker_answers(&mut store);
+    worker_answers::worker_redirects(&mut store);
     starters::starters(&mut store);
     blocked::blocked(&mut store);
     blocked::refused(&mut store);

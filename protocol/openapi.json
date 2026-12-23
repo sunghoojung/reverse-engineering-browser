@@ -28440,7 +28440,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Where the redirect went, as path names the request itself; null when the network service refused the redirect and named no target. Captured text: never interpret it as markup."
+                "description": "Where the redirect went, as path names the request itself; null when the network service refused the redirect or a service worker answered with it, and no record names the target. Captured text: never interpret it as markup."
               },
               "url_truncated": {
                 "type": "boolean"

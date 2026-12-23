@@ -3066,11 +3066,13 @@ void NativeProbeSink::RecordRendererRequestCompleteSlow(const NativeRendererRequ
   static_cast<void>(EmitStatus(event, config_generation));
 }
 
-void NativeProbeSink::RecordServiceWorkerRequestEndSlow(const std::int32_t request_id,
-                                                        const std::string_view target,
-                                                        const std::size_t target_length,
-                                                        const int port,
-                                                        const std::int32_t error_code) noexcept {
+void NativeProbeSink::RecordServiceWorkerRequestEndSlow(
+    const std::int32_t request_id,
+    const std::string_view target,
+    const std::size_t target_length,
+    const int port,
+    const std::int32_t error_code,
+    const std::int32_t redirect_status) noexcept {
   const std::uint64_t config_generation = config_generation_.load(std::memory_order_acquire);
   if ((config_generation & 1U) != 0) {
     return;
@@ -3087,8 +3089,14 @@ void NativeProbeSink::RecordServiceWorkerRequestEndSlow(const std::int32_t reque
   if (read && start.request_id == id) {
     start.session_id = session_id_.load(std::memory_order_relaxed);
     start.flags = static_cast<std::uint16_t>(NativeProbeFlag::kFromServiceWorker);
-    // RecordRendererRequestComplete drops it if the configuration changed.
-    RecordRendererRequestComplete(start, target, target_length, port, error_code, 0, 0);
+    start.status_code = redirect_status;
+    // Drops it if the configuration changed.
+    RecordRendererRequestCompleteSlow(
+        start, {.target = target,
+                .target_length = target_length,
+                .port = port,
+                .error_code = error_code,
+                .failure = redirect_status == 0 ? "failed" : "failed; redirect_not_followed"});
     return;
   }
   // Another start of this configuration took the slot, so this end has no

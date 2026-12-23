@@ -90,10 +90,14 @@ pub(super) fn answered(row: &mut Row, hop: u32, status: u32) {
 }
 
 /// The status of the redirect a row's chain stopped at, and where that went.
-/// The network service names no target for one it refused itself.
+/// The network service names no target for one it refused itself, and neither
+/// does the end of a request a service worker redirected.
 pub(super) fn stopped(row: &Row) -> Option<(i64, Option<&Hop>)> {
+    if let Some(answer) = &row.worker_answer {
+        return answer.redirected.then_some((answer.code, None));
+    }
     let chain = row.redirects.as_ref()?;
-    if row.response.is_some() || row.worker_answer.is_some() {
+    if row.response.is_some() {
         return None;
     }
     if let Some(target) = &chain.target {

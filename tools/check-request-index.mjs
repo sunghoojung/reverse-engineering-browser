@@ -72,7 +72,7 @@ const lost = shownRows.find(row => row.endLost);
 assert(lost && lost.status === 'incomplete' && view.trafficStatusCell(lost).text === 'End lost');
 const raced = shownRows.find(row => row.raceNetwork);
 assert(raced && raced.status === 'failed' && raced.fromServiceWorker && view.trafficStatusCell(raced).text === 'Failed');
-assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 3);
+assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 4);
 // A request the renderer refused says why, in both models, and never reads as
 // one the network failed.
 const refusals = shownRows.filter(row => row.blockedReason);
@@ -82,9 +82,15 @@ for (const row of refusals) {
   assert.match(view.trafficStatusCell(row).title, row.socket ? /^Refused in the page: .+\. The browser was never asked\.$/
     : /^Blocked before it was sent: .+\. It never reached the network\.$/);
 }
-// A redirect that nothing followed is the answer of the request that got it.
+// A redirect that nothing followed is the answer of the request that got it,
+// a service worker's as well as a server's.
 const unfollowed = shownRows.filter(row => row.unfollowedRedirect);
-assert.deepEqual(unfollowed.map(row => [row.method, view.trafficStatusCell(row).text, view.trafficStatusCell(row).title]), [
+const byWorker = unfollowed.filter(row => row.fromServiceWorker);
+assert.deepEqual(byWorker.map(row => view.trafficStatusCell(row).title), [
+  ...Array(3).fill('HTTP 302; its redirect was not followed.'),
+  'HTTP 302; its redirect was refused: there were too many redirects · net::ERR_TOO_MANY_REDIRECTS (-310).',
+  'HTTP 302; its redirect was not followed.']);
+assert.deepEqual(unfollowed.filter(row => !row.fromServiceWorker).map(row => [row.method, view.trafficStatusCell(row).text, view.trafficStatusCell(row).title]), [
   ['POST', '302', 'HTTP 302; its redirect to http://b.test/end was not followed.'],
   ['GET', '301', 'HTTP 301; its redirect to http://b.test/third was not followed.'],
   ['GET', '302', 'HTTP 302; Shields blocked its redirect to http://b.test/tracker.js.'],

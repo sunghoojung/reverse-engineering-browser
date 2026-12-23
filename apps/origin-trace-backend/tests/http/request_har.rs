@@ -594,6 +594,73 @@ async fn a_service_workers_answer_is_the_response_of_its_har_entry() {
     }
 }
 
+/// A redirect a service worker answered with and the page did not follow is the
+/// entry's response, and its `location` header the only record of where it went.
+#[tokio::test]
+async fn a_redirect_of_a_service_worker_names_where_it_went() {
+    let mut store = Store::default();
+    let page = |extra: Value| {
+        let mut value = json!({"process_id": 9});
+        for (key, field) in extra.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        value
+    };
+    let start = store.event(
+        44,
+        "request_initiated",
+        0,
+        b"GET example.test",
+        page(json!({})),
+    );
+    let mut target = vec![0u8; 128];
+    (target[0], target[2], target[8]) = (2, 128, 2);
+    target[4..8].copy_from_slice(&5u32.to_le_bytes());
+    target[12..17].copy_from_slice(b"/sent");
+    store.event(44, "request_target", start, &target, page(json!({})));
+    let id = (1 << 52) + (1 << 51) + 4;
+    let link = |extra: Value| {
+        let mut link = json!({"initiator_process_id": 9, "initiator_request_id": 44});
+        for (key, field) in extra.as_object().unwrap() {
+            link[key] = field.clone();
+        }
+        link
+    };
+    let head = link(json!({"status_code": 302, "flags": 4}));
+    let response = store.event(id, "response_started", 0, b"", head);
+    let block = b"Location: /to?a=1\r\n";
+    let mut headers = vec![0u8; 128];
+    (headers[0], headers[2], headers[4], headers[5]) = (2, 128, 1, 1);
+    headers[8] = 1;
+    headers[12] = block.len() as u8;
+    headers[20..22].copy_from_slice(&302u16.to_le_bytes());
+    headers[48..80].copy_from_slice(&Sha256::digest(block));
+    let creator = store.next();
+    let artifact = store.artifact("response_headers", "network_request", creator, block);
+    let set = link(json!({"artifact_id": artifact}));
+    store.event(id, "response_headers", response, &headers, set);
+    let mut out = vec![0u8; 128];
+    (out[0], out[2], out[4]) = (3, 128, 8);
+    store.event(id, "response_body", response, &out, link(json!({})));
+    let set = json!({"status_code": 302, "flags": 4, "error_code": -3});
+    let ended = b"failed; redirect_not_followed";
+    store.event(44, "request_failed", start, ended, page(set));
+
+    let server = Server::start().await;
+    store.write(&server);
+    let log = archive(&server, "").await;
+    let entry = &log["entries"][0];
+    assert_eq!(entry["request"]["url"], "https://example.test/sent");
+    let response = &entry["response"];
+    assert_eq!(response["status"], 302, "{entry}");
+    assert_eq!(response["redirectURL"], "https://example.test/to?a=1");
+    assert_eq!(entry["_reb"]["redirect_not_followed"], true);
+    assert_eq!(entry["_reb"]["response_body"], "redirected");
+    assert_eq!(entry["_reb"]["from_service_worker"], true);
+    assert_eq!(reasons(entry, "response_body"), Vec::<String>::new());
+    assert_eq!(log["entries"].as_array().unwrap().len(), 1);
+}
+
 /// The memory of the backend in megabytes.
 fn resident(server: &Server) -> u64 {
     let output = std::process::Command::new("ps")

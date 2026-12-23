@@ -2247,7 +2247,8 @@ transfer ends as HTTP ends one is whole.
   status and `redirectURL`, the next hop's URL. One that
   [nothing followed](native-network-v3.md#redirects-that-are-not-followed) has
   no next hop: its entry is the last, `redirectURL` still names the target, from
-  its record or the `location` header, and `_reb.redirect_not_followed` is true.
+  its record or the `location` header (all there is of one a service worker
+  answered with), and `_reb.redirect_not_followed` is true.
   A request that failed or was interrupted keeps its entry with status 0, and
   so does one still open that had no answer yet; one that had begun to answer
   has the status of that answer. `_reb.outcome` says which: `redirect`,

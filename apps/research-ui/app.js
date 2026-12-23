@@ -415,7 +415,9 @@ const sourceGraphPanel = createSourceGraphPanel({
   // Find carries into Graph, and a Find typed before a function is drawn runs once it is.
   findQuery: () => elements.sourceSearch.value,
   onFind: message => { if (elements.sourceSearch.value && message) elements.sourcePosition.textContent = message; },
-  onClosed: () => applySourceSearch(false, 0, {reveal: false})
+  onClosed: () => applySourceSearch(false, 0, {reveal: false}),
+  // The module's bytes may still be loading; Sources shows the function once it holds them.
+  onOpened: (source, offset) => { state.sourceReveal = {identity: sourceIdentity(source), byte: offset, beside: true}; renderSources(); }
 });
 // Run offline (wasm_runner.js): one function, only on an explicit confirmed run.
 const wasmRunDialog = typeof createWasmRunDialog === 'function'
@@ -432,7 +434,7 @@ const sourceReadablePanel = typeof createWasmReadablePanel === 'function' && doc
   })
   : null;
 const sourceFactsPanel = createSourceFactsPanel({
-  getSource: selectedSource, onNavigate: revealSourceFactRange,
+  getSource: selectedSource, onNavigate: revealSourceFactRange, isOpen: source => state.openArtifactIds.includes(source?.artifact_id),
   openSidebar() { state.sourceSidebarOpen = true; renderSourceSidebar(); }
 });
 const capturedExportPanel = installCapturedExportDialog({

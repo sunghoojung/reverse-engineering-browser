@@ -166,6 +166,22 @@
         return segment.original_start + (derivedOffset - segment.derived_start);
       }
 
+      // The derived offset that shows an original one, or that of the next
+      // original character the derived text keeps. The segments follow the
+      // derived text, so the original's order is not assumed.
+      function originalDerivedOffset(segments, originalOffset) {
+        let next = null, end = 0;
+        for (const segment of segments) {
+          end = Math.max(end, segment.derived_end);
+          if (segment.original_start === null || segment.original_start === undefined) continue;
+          if (segment.original_start <= originalOffset && originalOffset < segment.original_end) {
+            return ['synthetic', 'replacement'].includes(segment.kind) ? segment.derived_start : segment.derived_start + (originalOffset - segment.original_start);
+          }
+          if (segment.original_start > originalOffset && (!next || segment.original_start < next.original_start)) next = segment;
+        }
+        return next ? next.derived_start : end;
+      }
+
       // Wire offsets name their encoding. JavaScript and CDP use UTF-16 units.
       // Build maps only for segment boundaries, in one scan of each source.
       function sourceOffsetBoundaries(text, offsets, unit) {

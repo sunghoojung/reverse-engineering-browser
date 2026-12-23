@@ -378,7 +378,8 @@ for the identity boundary, retained limits and integration points.
 
 The cross-references button at the right end of the title bar, or X outside a
 text field, opens a dock on the right that follows the current selection: a request in Traffic, a source in
-Sources (or one Wasm inspection row, by click or by tabbing to its gutter), a
+Sources (or one Wasm inspection row, by click or by moving to its gutter from
+the keyboard), a
 handler in VM, or an API call in Fingerprinting. It lists the evidence pointing
 at that selection and the evidence it points at, using only recorded links:
 request initiator and lifecycle, parent events, host links from retained dispatch
@@ -2915,13 +2916,14 @@ selected file's ancestor never reads source bytes or runs analysis. Catalog
 refresh keeps keyed rows, focus and the first visible row in place, returning a
 removed focused row to its closest surviving ancestor.
 
-The navigator holds at most 400,000 metadata nodes, counted before one-folder
-chains collapse, which 20,000 sources cannot exceed in any folder layout. It rejects URLs above 4,096
-characters and identities above 8,192 characters, shortens directory structure
-after 16 levels, and discloses each limit rather than implying omitted sources
-are absent. A source the list leaves out is named above the rows with its reason
-(the first three artifact IDs of each kind, then a count); choosing one opens it. Selection markers are withheld when the catalog is capped, a source
-identity repeats, or an omitted record shares the selected ID. Empty path
+Every retained source has a row; only what the row shows is shortened. A name is
+cut at 512 characters and a tooltip's URL at 4,096, with its full length beside
+it. Folders stop after 16 levels, and once the tree holds 400,000 entries
+(counted before one-folder chains collapse, which 20,000 sources cannot exceed in
+any folder layout) a file is listed under its origin without its folders. A
+notice above the rows counts both. Selection markers are withheld when the
+catalog is capped, a source identity repeats, or two records share the selected
+ID. Empty path
 segments remain distinct, explicitly labeled folders. **Open file** lists the
 first 200 matches: Up/Down and Page Up/Page Down choose a row while typing stays
 in the field, Enter opens it, and Escape, Tab, a press outside or leaving Sources
@@ -2984,7 +2986,11 @@ the built backend over a real store with a 17 MiB file.
 
 The editor mounts at most 1,000 lines. A row above and below them reaches the
 previous and next 1,000 lines, and **Go to line** (Ctrl+G, or **More**) takes a
-line and column. The target line retains at most 16,384 UTF-16 units (one
+line and column. Going to a line of the page on screen gives up any other page
+an earlier Find or Go to line is still reading: when it arrives it is kept, and
+the editor stays put. Line numbers that lead to the original source, or to a
+module's bytes, are one Tab stop: Up/Down, Page Up/Page Down and Home/End move
+between those of the mounted lines, and Enter follows one. The target line retains at most 16,384 UTF-16 units (one
 additional unit may preserve a surrogate pair); other lines retain at most 512
 each. Omitted-column markers sit outside source text. Find and original-byte
 links reveal an excerpt containing the requested absolute location, rather than
@@ -3108,6 +3114,9 @@ never splits a surrogate pair. Full-source SHA-256 values identify the
 original and cleaned UTF-8 text; the cleaned hash is computed locally after
 source-map admission and is not an equivalence proof. The existing changed-span
 inspector retains exact original/derived ranges beyond those previews.
+**Previous change** and **Next change** move the code to that change, in the
+cleaned or the captured text, whichever is shown, and keep the focus in the
+report.
 **Original**, and **Show original** on the **{ }** toggle, return the editor to
 the captured text. **Discard cleaned result**
 removes the current option's cached derivation, retires a pending retry and
@@ -3121,7 +3130,11 @@ The status-bar **{ }** toggle pretty prints JavaScript, JSON, CSS, and HTML usin
 the detected source type. JavaScript, CSS and JSON with a line over 16 KiB open
 pretty-printed, shown as **Pretty-printed · Show original**; the choice either
 way is remembered per artifact for the session. **Show original** always shows
-the captured text: over a cleaned result it ends the cleanup as well as the layout. The gutter numbers formatted
+the captured text: over a cleaned result it ends the cleanup as well as the layout. Both ways, and turning static
+cleanup on or off, keep the reader's place: the line that holds the same code
+is shown at the same height. The place is the caret while it is in view, else
+the line last moved to, else the first text in view; on another page of the
+layout it is shown once that page is read. The gutter numbers formatted
 lines; its tooltip names the original line and column. A complete JavaScript artifact is laid out by the
 backend's Oxc formatter (`get_source_format`, [Source format v2](../../protocol/source-format-v2.md)):
 Prettier's layout at 80 columns, with every token printed as captured. Sources
@@ -3279,9 +3292,10 @@ Response readers copy each body into one buffer that grows with it; an
 original-source chunk must be exactly its declared length. They yield every 256
 chunks so fragmented responses cannot starve cancellation, and cancelling does
 not wait for producer cleanup. Retries are explicit, and a failed retry
-preserves the last successful report for the same exact source. Only one
-report summary, one page and one verified original source are retained by this
-view.
+preserves the last successful report for the same exact source. Each open
+source keeps its report summary, its page and the view it answers, so another
+tab and back shows them again without a read; closing the source drops them. One
+verified original source is retained.
 
 The native app's live workspace loads the bundled Rust HTTP backend and shares
 this feature with browser development. The `reb://` stored-evidence window
@@ -3337,8 +3351,8 @@ into view, by a click target or by Tab, stop below the sticky header. Each row s
 each side's function as `name · func N` (the index alone when unnamed), the
 method and the score. Each member of a tie is its own ambiguous row, and its
 empty side names the tie and how many functions of the other module are in it
-(`tie 1 · 2 in B`); no pair is chosen. Selecting a function opens **Graph** on that function in its own module
-and records the step, so Back returns. Imports have no body and are not
+(`tie 1 · 2 in B`); no pair is chosen. Selecting a function opens **Graph** on that function in its own module,
+with the hex pane beside it at the function's first byte, and records the step, so Back returns. Imports have no body and are not
 links. Omissions from a partial comparison are listed above the table,
 including that its pages can repeat or skip rows (Show more says so too), and
 a partial table is never kept, so reopening or choosing the pair again

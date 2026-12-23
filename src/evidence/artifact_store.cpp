@@ -199,7 +199,8 @@ ArtifactReceiveStatus ArtifactReceiver::Publish(const ArtifactHeader& header,
                                                 const std::string& url,
                                                 const std::string& mime_type,
                                                 const std::string& temporary_name,
-                                                const std::array<std::uint8_t, 32>& digest) {
+                                                const std::array<std::uint8_t, 32>& digest,
+                                                const ArtifactCompletion completion) {
   const int directory = evidence_guard_.Directory();
   const auto remove_temporary = [&] { return unlinkat(directory, temporary_name.c_str(), 0) == 0; };
   if (store_state_ == StoreState::kFailed) {
@@ -257,7 +258,11 @@ ArtifactReceiveStatus ArtifactReceiver::Publish(const ArtifactHeader& header,
                  << "\",\"byte_size\":" << header.content_size << ",\"sha256\":\"" << digest_hex
                  << "\",\"sensitive\":"
                  << ((header.flags & kArtifactFlagSensitive) != 0 ? "true" : "false")
-                 << ",\"content_path\":\"blobs/" << digest_hex << ".bin\"}\n";
+                 << ",\"content_path\":\"blobs/" << digest_hex << ".bin\"";
+  if (completion != ArtifactCompletion::kWhole) {
+    manifest_entry << ",\"completion\":\"" << ArtifactCompletionName(completion) << '"';
+  }
+  manifest_entry << "}\n";
   const std::string manifest_line = manifest_entry.str();
 
   EvidenceFile manifest;

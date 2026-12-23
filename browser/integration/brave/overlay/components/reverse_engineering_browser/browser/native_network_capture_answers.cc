@@ -134,7 +134,7 @@ void NativeNetworkCaptureSink::EndServiceWorkerAnswer(const std::uint32_t proces
   }
   const auto [id, frame_id] = found->second;
   process.awaiting.erase(found);
-  NativeArtifactCaptureSink::Get().EndWorkerAnswer(id, error_code);
+  NativeArtifactCaptureSink::Get().EndResponse(id, error_code);
   NativeResponseBodyCapture::Get().OnCompleted(id, frame_id, error_code);
 }
 
@@ -160,7 +160,7 @@ void NativeNetworkCaptureSink::ForgetServiceWorkerAnswers(const std::uint32_t pr
   std::erase_if(open_answers_,
                 [&](const auto& answer) { return answer.second.first == process_id; });
   for (const auto& [request_id, answer] : process.mapped().awaiting) {
-    NativeArtifactCaptureSink::Get().EndWorkerAnswer(answer.first, net::ERR_FAILED);
+    NativeArtifactCaptureSink::Get().EndResponse(answer.first, net::ERR_FAILED);
   }
 }
 

@@ -60,6 +60,7 @@ HEADERS = (
     "services/network/public/cpp/data_element.h",
     "services/network/public/cpp/resource_request_body.h",
     "url/gurl.h",
+    "net/base/net_errors.h",
     "mojo/public/cpp/base/big_buffer.h",
     "mojo/public/cpp/bindings/receiver.h",
     "mojo/public/cpp/bindings/shared_remote.h",

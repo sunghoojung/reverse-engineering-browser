@@ -178,7 +178,7 @@ void ServiceWorkerAnswers() {
 
   // The page stopped reading a script or a module, so its copy ended early,
   // which looks as a whole one does: the request's end tells the two apart,
-  // before the copy's end and after it.
+  // before the copy's end and after it. What arrived is kept, marked.
   const auto failed = [&](const std::uint32_t request_id, const std::string_view reason) {
     const auto& record = LastOf(NativeProbeType::kArtifactCaptureFailed);
     return transfers.size() == 1 && Payload(record) == reason &&
@@ -188,15 +188,29 @@ void ServiceWorkerAnswers() {
   };
   const WorkerAnswer js{.mime = "text/javascript", .resource_type = 3};
   const auto half = std::span(script).first(script.size() / 2);
+  using Completion = reb::NativeArtifactBodyCompletion;
+  // The newest artifact is `half`, stored with that end; its record says it.
+  const auto cut_as = [&](const Completion completion, const std::string_view payload) {
+    const auto newest = std::prev(transfers.end());
+    const std::uint64_t artifact = newest->first;
+    const bool kept = newest->second->ended && newest->second->completion == completion &&
+                      std::ranges::equal(newest->second->content, half);
+    NativeArtifactCaptureSink::TransferCompleted(artifact,
+                                                 reb::NativeArtifactReceiveStatus::kAccepted);
+    transfers.erase(artifact);
+    const auto& record = LastOf(NativeProbeType::kArtifactCaptured);
+    return kept && record.header.artifact_id == artifact && Payload(record) == payload;
+  };
   deliver(answer(70, js), half);
   end(70, -3);
   host->EventsAvailable();
-  Check(failed(70, "body_incomplete"), "A script cut short is never stored as whole");
+  Check(cut_as(Completion::kCancelled, "cancelled"), "A script cut short is stored as that");
   const int module_pipe = answer(71, {.mime = "application/wasm"});
   end(71, -2);
   host->EventsAvailable();
+  Check(!transfers.rbegin()->second->ended, "Bytes on their way are waited for");
   deliver(module_pipe, half);
-  Check(failed(71, "body_incomplete"), "Nor is a module, whichever end comes first");
+  Check(cut_as(Completion::kAborted, "aborted"), "So is a module, whichever end comes first");
   // The browser hears the page's end before it has read the whole copy.
   const int behind = answer(72, js);
   end(72, 0);
@@ -211,15 +225,16 @@ void ServiceWorkerAnswers() {
   answer(73, {.mime = "text/javascript", .resource_type = 3, .refused = true});
   Check(failed(73, "tee_unavailable"), "A script without a copy is named");
   // A second answer to a request leaves the first one no end.
-  answer(74, js);
-  const auto first = LastOf(NativeProbeType::kResponseStarted).header.request_id;
-  answer(74, js);
-  Check(LastOf(NativeProbeType::kArtifactCaptureFailed).header.request_id == first &&
-            Payload(LastOf(NativeProbeType::kArtifactCaptureFailed)) == "body_incomplete",
+  deliver(answer(74, js), half);
+  const int newer_pipe = answer(74, js);
+  const auto second = transfers.extract(std::prev(transfers.end()));
+  Check(cut_as(Completion::kCancelled, "cancelled"),
         "The first answer is not held for an end that names the second");
+  transfers.emplace(second.key(), std::move(second.mapped()));
   end(74, -3);
   host->EventsAvailable();
-  Check(failed(74, "body_incomplete"), "The second one ends as its request does");
+  deliver(newer_pipe, half);
+  Check(cut_as(Completion::kCancelled, "cancelled"), "The second one ends as its request does");
 
   // The ring and the answers are read apart, so an end can be read before its
   // answer: with an answer that came sooner, or because the ring was full.
@@ -255,7 +270,8 @@ void ServiceWorkerAnswers() {
   end(83, -3);
   host->EventsAvailable();
   deliver(answer(83, js), half);
-  Check(failed(83, "body_incomplete"), "An end that was read first says as well that it failed");
+  Check(cut_as(Completion::kCancelled, "cancelled"),
+        "An end that was read first says as well that it failed");
 
   // An end the full ring refused never comes: the text is kept after the wait of
   // any body, and its record says that nothing confirmed it.
@@ -368,8 +384,8 @@ void ServiceWorkerAnswers() {
   Check(count(NativeProbeType::kArtifactCaptureFailed) == refusals + 2,
         "And gives it once the wait for that end is over");
 
-  // The end of the process is the end of its answers: what arrived of a body is
-  // kept and not said to be whole, and a script waiting for its end is not kept.
+  // The end of the process is the end of its answers: what arrived of a body or
+  // a script is kept and not said to be whole.
   end(1003, -3);
   end(1004, -3);
   host->EventsAvailable();
@@ -377,15 +393,9 @@ void ServiceWorkerAnswers() {
   deliver(fourth_pipe, half);
   const int orphan = answer(63);
   const int orphan_script = answer(64, js);
-  const auto script_answer = LastOf(NativeProbeType::kResponseStarted).header.request_id;
   deliver(orphan_script, half);
   host.reset();
-  Check(std::ranges::any_of(events,
-                            [&](const NativeProbeEvent& event) {
-                              return event.header.type == NativeProbeType::kArtifactCaptureFailed &&
-                                     event.header.request_id == script_answer &&
-                                     Payload(event) == "body_incomplete";
-                            }),
+  Check(cut_as(Completion::kAborted, "aborted"),
         "A script whose process ended is not known to be whole");
   deliver(orphan, text);
   // Its pipes close with it, and each reader is over with its pipe.

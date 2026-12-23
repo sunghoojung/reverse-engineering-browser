@@ -214,7 +214,21 @@ bool ParseManifestRecord(const std::string_view line,
     return false;
   }
   position += digest.size();
-  return line.substr(position) == ".bin\"}";
+  if (!ConsumePrefix(line, position, ".bin\"")) {
+    return false;
+  }
+  // Only a script or a module that the network sent, and not one that is whole.
+  if (ConsumePrefix(line, position, ",\"completion\":\"")) {
+    const std::size_t end = line.find('"', position);
+    const std::string_view completion = line.substr(position, end - position);
+    if (end == std::string_view::npos ||
+        (completion != "aborted" && completion != "cancelled" && completion != "unobserved") ||
+        capture_origin != "network_response" || (kind != "javascript" && kind != "wasm")) {
+      return false;
+    }
+    position = end + 1;
+  }
+  return line.substr(position) == "}";
 }
 
 // Returns the length of the manifest prefix that ends in a newline: `size`

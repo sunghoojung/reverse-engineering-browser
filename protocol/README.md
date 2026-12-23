@@ -247,9 +247,9 @@ frame. The receiver identifies the artifact and reports an accepted, invalid,
 too-large, policy, conflict, or I/O status only after storage processing is
 complete. Browser capture reports `artifact_captured` after an accepted
 acknowledgment and `artifact_capture_failed` for every other local or receiver
-outcome. Its detail is `accepted`, or `completion_unobserved` for a script or
-module of a [service worker](native-network-v3.md#what-a-service-worker-answers)
-that nothing says is whole. These event types use the `artifact` category in the normal event
+outcome. Its detail is `accepted`, or `aborted`, `cancelled` or
+`completion_unobserved` for a script or module that was
+[cut short](native-network-v3.md#scripts-and-modules-cut-short). These event types use the `artifact` category in the normal event
 stream, so a missing artifact is explicit evidence rather than silent loss.
 A capture that ends (a stop, a deadline or a new configuration) names each
 transfer the receiver has not yet answered with `artifact_capture_failed` and the

@@ -166,6 +166,8 @@ Request Start(std::uint64_t id, std::uint64_t context = 11) {
   Check(response == events.back().header.sequence_number, "Response returns its emitted sequence");
   return {id, root, response};
 }
+// The request each open body answers, which says how it ended.
+std::map<int, std::uint64_t> pipe_requests;
 int Begin(const Request& request,
           bool has_creator = true,
           const network::ResourceRequest& resource = {},
@@ -174,13 +176,15 @@ int Begin(const Request& request,
   const auto returned = NativeArtifactCaptureSink::Get().MaybeCaptureResponse(
       request.id, kFrame, has_creator ? request.response : 0, resource, head, {pipe});
   Check(returned.id == pipe, "Adapter preserves the original response body handle");
+  pipe_requests[pipe] = request.id;
   return pipe;
 }
 bool Settled(const reb::NativeArtifactTransfer& transfer) {
   return transfer.stream_id == 0 &&
          (transfer.op == reb::NativeArtifactTransferOp::kWhole || transfer.ended);
 }
-// The artifact a body completion queued whole or ended, or zero.
+// The artifact a body completion queued whole or ended, or zero. Its request
+// ends as the proxy ends one, after the last byte.
 std::uint64_t Finish(int pipe, bool complete = true, std::span<const std::uint8_t> body = source) {
   auto& transfers = NativeArtifactSocketClient::Get().transfers;
   std::set<std::uint64_t> settled;
@@ -190,6 +194,9 @@ std::uint64_t Finish(int pipe, bool complete = true, std::span<const std::uint8_
     }
   }
   NativeArtifactBodyTee::Complete(pipe, complete, body);
+  if (const auto request = pipe_requests.extract(pipe); complete && !request.empty()) {
+    NativeArtifactCaptureSink::Get().EndResponse(request.mapped(), 0);
+  }
   for (const auto& [id, transfer] : transfers) {
     if (Settled(*transfer) && !settled.contains(id)) {
       return id;
@@ -513,6 +520,7 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 #include "probe_host_test.h"
 #include "websocket_test.h"
 
+#include "cut_sources_test.h"
 #include "service_worker_answers_test.h"
 #include "websocket_fixture.h"
 #include "websocket_pump_test.h"
@@ -691,6 +699,7 @@ int main(int argc, char** argv) {
     SessionDeadlineEndsStreams();
     NativeProbeHostRendererTargets();
     NativeProbeHostArtifactCredit();
+    CutSources(output);
     ServiceWorkerAnswers();
     NativeProbeHostRecordingRings();
     RequestBodyPolicy(output);

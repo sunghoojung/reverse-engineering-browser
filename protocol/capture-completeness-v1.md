@@ -602,10 +602,10 @@ it does not hold once the receiver has stopped is counted as
 `artifact_capture_failed` (loss) with that reason; and while the capture runs or
 the ids cannot be compared it is `artifact_answers_missing` (unproven).
 
-A script or module a service worker answered can be stored without the end of its
-request, with `completion_unobserved` in its `artifact_captured`
-([why](native-network-v3.md#what-a-service-worker-answers)). It is there, so it
-is no cause; a full ring that refused that end is one of its own.
+A script or module that was cut short is stored as it arrived and says so
+([how](native-network-v3.md#scripts-and-modules-cut-short)). What the network
+broke off is no loss of the capture, so it is no cause; a full ring that refused
+the end of a service worker's answer is one of its own.
 
 The reverse (a manifest entry no event names) is not a cause: an artifact the
 analyzers wrote, or one whose event was refused, is still stored.

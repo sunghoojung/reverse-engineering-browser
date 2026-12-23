@@ -1350,6 +1350,9 @@ void NativeNetworkCaptureSink::RecordRequestCompleted(
     return;
   }
   unreported_cors_.erase(request_id);
+  // A session keeps scripts and modules without request content, and without
+  // this category.
+  NativeArtifactCaptureSink::Get().EndResponse(request_id, status.error_code);
   if (capture_content_.load(std::memory_order_relaxed)) {
     base::AutoLock lock(header_lock_);
     // The blocks of a request answered at once can come after its end, so it

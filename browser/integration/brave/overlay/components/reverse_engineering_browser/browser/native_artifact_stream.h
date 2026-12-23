@@ -66,8 +66,11 @@ class NativeArtifactStream final {
   void WaitForSpace(base::OnceClosure resume);
   // Publishes the bytes so far as `snapshot_id`; the stream stays open.
   [[nodiscard]] bool Checkpoint(std::uint64_t snapshot_id);
-  // `creator_event_id` names a creator the open header left zero.
-  [[nodiscard]] bool End(std::uint64_t creator_event_id = 0);
+  // `creator_event_id` names a creator the open header left zero. `completion`
+  // says how the response ended that these bytes are, for a script or a module.
+  [[nodiscard]] bool End(
+      std::uint64_t creator_event_id = 0,
+      NativeArtifactBodyCompletion completion = NativeArtifactBodyCompletion::kWhole);
   // `reason` says why nothing is lost, when nothing is.
   void Abort(NativeArtifactStreamAbortReason reason = NativeArtifactStreamAbortReason::kUnstated);
 
@@ -87,7 +90,10 @@ class NativeArtifactStream final {
   [[nodiscard]] std::array<std::uint8_t, 32> Digest() const;
 
  private:
-  [[nodiscard]] bool Control(NativeArtifactStreamOp op, std::uint64_t value);
+  [[nodiscard]] bool Control(
+      NativeArtifactStreamOp op,
+      std::uint64_t value,
+      NativeArtifactBodyCompletion completion = NativeArtifactBodyCompletion::kWhole);
   void Fail(NativeArtifactStreamState state);
 
   raw_ptr<NativeArtifactMemoryPool> pool_ = nullptr;

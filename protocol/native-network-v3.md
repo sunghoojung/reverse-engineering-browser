@@ -1084,14 +1084,8 @@ kept with `completion_unobserved`. A body the renderer could make no pipe for is
 `not_captured_transfer_refused`.
 
 A script or a Wasm module waits for that same end, for a renderer closes the
-pipe of an answer that was cut short as it closes that of a whole one. One that
-failed, or whose process ended first, is no source artifact but an
-`artifact_capture_failed` with `body_incomplete`. One whose end has not come ten
-seconds after its last byte, or when the session's time is up, is stored as it
-arrived, and its `artifact_captured` has the payload `completion_unobserved` in
-place of `accepted`: nothing says whether the page got all of it. A capture
-stopped by hand has read every end the ring held, and ends the few that still
-wait with `capture_ended_before_acknowledgment`.
+pipe of an answer that was cut short as it closes that of a whole one. It is
+stored as it arrived, and [says how it ended](#scripts-and-modules-cut-short).
 
 The ring and the answers reach the browser apart, so an end can be read before
 its answer. The browser keeps the newest 1,024 ends of a process that found no
@@ -1337,6 +1331,38 @@ to `browser/native_response_body_capture.cc`:
   record, or `not_captured_artifact_unavailable` when no byte has arrived. The
   record of the ended body supersedes every snapshot.
 
+### Scripts and modules cut short
+
+Scripts and Wasm modules have no `response_body` record, so their artifact says
+itself that its answer did not end with its last byte. The bytes that arrived
+are kept, as those of any other body are, and the manifest record has a
+`completion`, which every answer that names the artifact repeats:
+
+| `completion` | `artifact_captured` payload | The answer |
+| --- | --- | --- |
+| none | `accepted` | Was whole |
+| `aborted` | `aborted` | Broke off: any error but the next, such as `ERR_CONTENT_LENGTH_MISMATCH` (-354) or `ERR_INCOMPLETE_CHUNKED_ENCODING` (-355) |
+| `cancelled` | `cancelled` | Was stopped: `ERR_ABORTED`, or the page let go of it |
+| `unobserved` | `completion_unobserved` | Had no end ten seconds after its last byte, or when the capture ended |
+
+This holds for a classic script, a module, a worker's script, `importScripts`
+and a module compiled from a response, whether the network or a service worker
+answered. The bytes may be only the start of the file: a chunked answer can
+break off after its last byte. A capture that ends keeps the scripts that wait
+for their end, as it keeps every open body.
+
+Traffic says it under Response, Sources above the code, in the status bar and
+in the file tree. The artifact list, a page of its text, a search's `files` and
+the session summary carry `completion`; the HAR export lists the body in
+`_reb.missing` with that reason; the VM analysis is `partial` with the omission
+`artifact-cut-short`; and a Wasm inspection says it among its omissions, or in
+its error when the module does not decode.
+
+Browsers up to v0.6.1 stored half a script with nothing on it. There only the
+request says it, by its failure after `response_started`; Traffic and the HAR
+export read that. They dropped the cut answer of a service worker, which reads
+as `artifact_capture_failed` with `body_incomplete`.
+
 ### Partial bodies
 
 Server-sent events, long polling and slow downloads stay open for minutes or
@@ -1573,7 +1599,7 @@ this order:
 | Case | The request |
 | --- | --- |
 | `websocket` | Is a [WebSocket](native-websocket-v1.md), which has no response body whatever its state: its messages are in its log |
-| `source_artifact` | A script or Wasm response: kinds 1 and 2 are its body |
+| `source_artifact` | A script or Wasm response: kinds 1 and 2 are its body, which say themselves that they were [cut short](#scripts-and-modules-cut-short) |
 | `preflight` | Is a [CORS preflight](#cors-preflights) with a response: the network service reads its status and headers and drops any body |
 | `no_record` | Has a response but no body record: a metadata session, a body still arriving, or a record outside what was read |
 | `memory_cache` | Is a `memory_cache_reuse`: Blink answered from a resource it held and made no request |

@@ -117,6 +117,12 @@ metadata, never substituted into production evidence. `in-process-artifacts`
 also contains independent lifecycle-test artifacts that are deliberately excluded
 from the corpus sent to the optional production services.
 
+Scripts and modules cut short (protocol/native-network-v3.md): scripts and Wasm
+answers are ended through the proxy's calls in every order (an error before or
+after the last byte, a stop, a closed page pipe, no end, a capture that ends) and
+sent to the production receiver, whose manifest must keep every byte and say how
+each ended.
+
 Request content (protocol/native-network-v2.md): the unchanged network sink in a
 content session emits `request_target` and `request_body` children of
 `request_started` and hands an 816-byte JSON body, a 5 MiB body and an 8 KB

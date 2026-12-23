@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import packs from '../apps/research-ui/vm_analysis_packs.js';
+import {countTextSource} from './count-text-source.mjs';
 const root = new URL('../', import.meta.url);
 const fixture = name => readFile(new URL(`tools/fixtures/vm-analysis-packs/${name}`, root), 'utf8');
 const inputs = {pack: await fixture('pack.json'), left: await fixture('build-a.workspace.json'), right: await fixture('build-b.workspace.json')};
@@ -31,7 +32,7 @@ console.log('VM pack request text, bounds, exact integer preservation and agent 
 
 // Exercise the mounted controller with the shipped bounded response reader.
 const {runInNewContext} = await import('node:vm');
-const source = await readFile(new URL('apps/research-ui/vm_analysis_packs.js', root), 'utf8');
+const source = countTextSource + await readFile(new URL('apps/research-ui/vm_analysis_packs.js', root), 'utf8');
 const readerSource = await readFile(new URL('apps/research-ui/evidence_package.js', root), 'utf8');
 function harness({native = false, fetcher, clipboard} = {}) {
   class Element {

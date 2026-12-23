@@ -148,6 +148,24 @@ assert.equal(pages.length, fetched);
 assert.match(output.textContent, /0:4 · read · bytes not stored/);
 assert.match(output.textContent, /No import was called/);
 
+// The result is of the fields it ran with: an edit marks it, the confirmation
+// does not, and a run of the edited fields is current again.
+const stale = () => { const mark = output.querySelector('.wasm-run-stale'); return mark && !mark.hidden ? mark.textContent : ''; };
+const editField = (field, value) => { field.value = value; field.dispatchEvent(new window.Event('input', {bubbles: true})); };
+assert.equal(stale(), '', 'a fresh result is current');
+confirm.dispatchEvent(new window.Event('change', {bubbles: true}));
+assert.equal(stale(), '');
+editField(byLabel('Arguments'), 'i32 9, i32 5');
+assert.match(stale(), /^From earlier fields\. Press Run/);
+runButton.dispatchEvent(new window.Event('click'));
+for (let i = 0; i < 10; i += 1) await nextTurn();
+assert.equal(stale(), '');
+// Edited while the function runs, the answer is already an earlier input's.
+runButton.dispatchEvent(new window.Event('click'));
+editField(byLabel('Arguments'), 'i32 7, i32 5');
+for (let i = 0; i < 10; i += 1) await nextTurn();
+assert.match(stale(), /^From earlier fields/);
+
 // A refusal is shown as the server words it; nothing is rendered as a result.
 answer = {status: 409, body: {error: 'The artifact’s SHA-256 differs from the request; nothing ran'}};
 runButton.dispatchEvent(new window.Event('click'));
@@ -161,7 +179,7 @@ assert.equal(output.textContent, '', 'A failed run leaves no stale result behind
 byLabel('Arguments').value = 'seven';
 runButton.dispatchEvent(new window.Event('click'));
 for (let i = 0; i < 5; i += 1) await nextTurn();
-assert.equal(posts.length, 5);
+assert.equal(posts.length, 7);
 assert.match(error.textContent, /Argument 1/);
 // Without a server message, the status decides whether code may have run.
 assert.match(wasmRunFailureText(409), /Nothing ran/);
@@ -172,7 +190,7 @@ byLabel('Arguments').value = 'i32 7, i32 5';
 answer = {status: 500, body: {}};
 runButton.dispatchEvent(new window.Event('click'));
 for (let i = 0; i < 10; i += 1) await nextTurn();
-assert.equal(posts.length, 6);
+assert.equal(posts.length, 8);
 assert.match(error.textContent, /may have run/);
 assert.doesNotMatch(error.textContent, /Nothing ran/);
 console.log('Run offline dialog: confirmation gate, request, outcome, read previews and inert captured text verified');

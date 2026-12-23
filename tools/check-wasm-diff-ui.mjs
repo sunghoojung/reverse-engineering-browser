@@ -7,8 +7,9 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {runInNewContext} from 'node:vm';
+import {countTextSource} from './count-text-source.mjs';
 
-const script = await readFile(new URL('../apps/research-ui/wasm_diff_view.js', import.meta.url), 'utf8');
+const script = countTextSource + await readFile(new URL('../apps/research-ui/wasm_diff_view.js', import.meta.url), 'utf8');
 const {parseHTML} = createRequire(new URL('ui-startup-deps/', import.meta.url))('linkedom');
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const HOSTILE = '<img src=x onerror="globalThis.__injected=1">';

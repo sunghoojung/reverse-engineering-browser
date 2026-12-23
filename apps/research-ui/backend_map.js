@@ -422,7 +422,7 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
     if (limits && limits.dataset?.digest !== map.rule_set?.sha256) {
       limits.replaceChildren(...map.limitations.map(text => element('li', null, text)));
       setData(limits, 'digest', map.rule_set?.sha256 ?? '');
-      $('.backend-map-rules').textContent = `Rules ${map.rule_set.format} reviewed ${map.rule_set.reviewed}: ${map.rule_set.technologies} technologies, ${map.rule_set.signals} signals. Address ranges retrieved ${map.rule_set.ranges.retrieved}. No request is sent and nothing is looked up.`;
+      $('.backend-map-rules').textContent = `Rules ${map.rule_set.format} reviewed ${map.rule_set.reviewed}: ${countText(map.rule_set.technologies, 'technology', 'technologies')}, ${countText(map.rule_set.signals, 'signal')}. Address ranges retrieved ${map.rule_set.ranges.retrieved}. No request is sent and nothing is looked up.`;
     }
   }
 

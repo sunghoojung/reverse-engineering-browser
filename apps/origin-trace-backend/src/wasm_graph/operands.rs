@@ -1,5 +1,6 @@
 //! The operand text of one basic-block row: an instruction's decoded fields
 //! without their names, short enough for a card.
+use crate::count_text::plural;
 use std::fmt::Write as _;
 use wasmparser::Operator;
 
@@ -40,7 +41,11 @@ pub(crate) fn operands(op: &Operator<'_>) -> String {
             relative_depth.to_string()
         }
         Operator::BrTable { targets } => {
-            format!("[{} targets] default {}", targets.len(), targets.default())
+            format!(
+                "[{}] default {}",
+                plural(targets.len(), "target", "targets"),
+                targets.default()
+            )
         }
         Operator::Block { blockty }
         | Operator::Loop { blockty }

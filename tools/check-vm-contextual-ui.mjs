@@ -10,6 +10,7 @@ import {pathToFileURL} from 'node:url';
 import model from '../apps/research-ui/vm_contextual.js';
 import evidenceModel from '../apps/research-ui/vm_contextual_evidence.js';
 import {execute,capabilities} from './vm-agent.mjs';
+import {countTextSource} from './count-text-source.mjs';
 const sha=hex=>createHash('sha256').update(Buffer.from(hex,'hex')).digest('hex');
 export async function contextualFixture() {
   const definition={format:'reb-vm-contextual-definition-v1',build_id:'authored-ui-build',definition_id:'authored-ui-definition',image_sha256:sha('1003ff10'),architecture:'stack',opcode_bytes:1,operand_endianness:'little',register_count:0,
@@ -20,7 +21,7 @@ export async function contextualFixture() {
   const evidence={format:'reb-vm-contextual-evidence-v1',identity:analysis.identity,capture_id:'authored-not-captured',run_id:'authored-run',context_id:'authored-context',mapping_provenance:{kind:'supplied',reference:'authored-ui-fixture'},events:[{event_id:'authored-jump',sequence:0,kind:'jump',pc:0,decoder_state:'start',raw_opcode:'10',to:{pc:3,decoder_state:'done'}}],gaps:[]};
   return {definition,image,evidence};
 }
-const source=await readFile(new URL('../apps/research-ui/vm_contextual_view.js',import.meta.url),'utf8');
+const source=countTextSource+await readFile(new URL('../apps/research-ui/vm_contextual_view.js',import.meta.url),'utf8');
 const descendants=e=>[e,...e.children.flatMap(descendants)];
 function harness(selectedModel=model) {
   const document={activeElement:null};

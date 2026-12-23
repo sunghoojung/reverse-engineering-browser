@@ -5,6 +5,7 @@ use super::{
     text::joined,
 };
 use crate::{
+    count_text::plural,
     error::{Error, Result},
     wasm,
     wasm_stack::Kind,
@@ -389,7 +390,7 @@ impl<'m> Lifter<'m> {
                 };
                 if label.len() + piece.len() + 2 > MAX_CASE_TEXT {
                     let more: u32 = runs[shown..].iter().map(|(a, b)| b - a + 1).sum();
-                    let _ = write!(label, ", ... (+{more} cases)");
+                    let _ = write!(label, ", ... (+{})", plural(more, "case", "cases"));
                     break;
                 }
                 if !label.is_empty() {

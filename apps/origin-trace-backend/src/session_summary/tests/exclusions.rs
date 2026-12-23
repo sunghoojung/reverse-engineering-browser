@@ -105,7 +105,7 @@ fn browser_internal_exclusions_are_named_counts_not_gaps() {
         checks[0]["message"]
             .as_str()
             .unwrap()
-            .starts_with("1 requests have no tab (no_loader_kind 1).")
+            .starts_with("1 request has no tab (no_loader_kind 1).")
     );
     assert_eq!(checks[0]["count"], "1");
     let no_document = checks
@@ -202,6 +202,12 @@ fn buffers_left_out_on_purpose_are_not_reported_as_losses() {
         assert_eq!(check["severity"], severity, "{check}");
         let message = check["message"].as_str().unwrap();
         assert!(message.contains(text), "{message}");
+        let one = if severity == "info" {
+            "1 record of buffers left out on purpose ("
+        } else {
+            "1 artifact capture failed ("
+        };
+        assert!(message.starts_with(one), "{message}");
         assert_eq!(
             message.contains("not a loss"),
             severity == "info",

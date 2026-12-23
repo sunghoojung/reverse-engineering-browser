@@ -104,7 +104,7 @@
 .flow-graph { --graph-canvas: var(--code-bg); }
 
 .flow-graph[hidden], .flow-graph-state[hidden], .flow-graph-banner[hidden], .flow-graph-tooltip[hidden], .flow-graph-menu[hidden], .flow-graph-inspector[hidden] { display: none; }
-.flow-graph { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) 26px; background: var(--graph-canvas); container: flow-graph / size; }
+.flow-graph { flex: 1; min-width: 0; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto 26px; background: var(--graph-canvas); container: flow-graph / size; }
 .flow-graph-body { position: relative; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .flow-graph[data-details] .flow-graph-body { grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); }
 .flow-graph-stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--graph-canvas); container: flow-stage / size; }
@@ -239,7 +239,11 @@ ol.flow-inspector-list { padding-left: 18px; list-style: decimal; color: var(--t
 .flow-inspector-realms span { font: 10.5px var(--mono); }
 
 /* Status bar: where the selection is, then what the graph rests on. */
-.flow-graph-status { position: relative; min-width: 0; display: flex; align-items: center; gap: 16px; padding: 0 12px; border-top: 1px solid var(--line); background: var(--panel); color: var(--muted); font: 11.5px var(--mono); white-space: nowrap; }
+/* What this graph is missing has a row of its own over the status bar, whole at
+ * every width: nothing beside it can squeeze or hide it. */
+.flow-graph-limits { grid-row: 2; margin: 0; padding: 5px 12px; border-top: 1px solid var(--line); background: var(--panel); color: var(--amber); font: 11.5px/1.45 var(--sans); overflow-wrap: anywhere; }
+.flow-graph-limits:empty { display: none; }
+.flow-graph-status { grid-row: 3; position: relative; min-width: 0; display: flex; align-items: center; gap: 16px; padding: 0 12px; border-top: 1px solid var(--line); background: var(--panel); color: var(--muted); font: 11.5px var(--mono); white-space: nowrap; }
 .flow-graph-status > * { flex: 0 0 auto; }
 /* The selection takes the room it needs before the summary: its name and
  * location give way, its count never does. */
@@ -257,8 +261,6 @@ ol.flow-inspector-list { padding-left: 18px; list-style: decimal; color: var(--t
 .flow-graph-engine:empty { display: none; }
 .flow-graph-engine-run { flex: 0 0 auto; color: var(--muted); font-family: var(--sans); }
 .flow-graph-engine-run[hidden], .flow-graph-triskel[hidden] { display: none; }
-.flow-graph-status > .flow-graph-limits { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--amber); font-family: var(--sans); text-overflow: ellipsis; }
-.flow-graph-status > .flow-graph-limits:empty { flex: 1 1 0; }
 .flow-graph-key-toggle { margin-left: auto; }
 .flow-graph-request-again { color: var(--accent); }
 .flow-graph-request-again[hidden] { display: none; }
@@ -333,7 +335,6 @@ ol.flow-inspector-list { padding-left: 18px; list-style: decimal; color: var(--t
   .flow-graph[data-details] .flow-graph-body { grid-template-columns: minmax(0, 1fr); }
   /* A drawer over the right of the canvas: the graph keeps its height. */
   .flow-graph-inspector { position: absolute; z-index: 6; top: 0; right: 0; bottom: 0; width: min(300px, 62%); border-left: 1px solid var(--line); box-shadow: -10px 0 26px var(--shadow); }
-  .flow-graph-status > .flow-graph-limits { display: none; }
 }
 /* A short canvas keeps its room for the graph. */
 @container flow-stage (max-height: 380px) {

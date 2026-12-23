@@ -386,7 +386,7 @@ pub(super) fn parsed(
         }
         handlers.insert((offset, table), verdict);
     }
-    let mut omissions = meter.omissions("JavaScript artifacts");
+    let mut omissions = meter.omissions("JavaScript artifact", "JavaScript artifacts");
     omissions.extend(refusals.into_iter().map(|(reason, (count, detail))|
         json!({"reason": reason, "omitted_records": count, "detail": detail})));
     Some(Classified {

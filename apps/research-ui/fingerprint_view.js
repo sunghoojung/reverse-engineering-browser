@@ -273,9 +273,9 @@
           card.className = 'signal-surface-card';
           card.dataset.category = category;
           card.dataset.present = String(familyEvents.length > 0);
-          card.title = `${operations.size} unique operations${top ? ` · ${top[0]} × ${top[1]}` : complete ? ' · Not observed' : ' · None read yet'}`;
+          card.title = `${countText(operations.size, 'unique operation')}${top ? ` · ${top[0]} × ${top[1]}` : complete ? ' · Not observed' : ' · None read yet'}`;
           card.setAttribute('aria-label', `${label}, ${signalCountText(familyEvents.length) === '…' ? 'none read yet'
-            : `${familyEvents.length} events`}. Open activity.`);
+            : countText(familyEvents.length, 'event')}. Open activity.`);
           card.append(
             textElement('span', 'signal-surface-name', label),
             textElement('strong', '', signalCountText(familyEvents.length))

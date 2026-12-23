@@ -12,6 +12,7 @@ import client from '../apps/research-ui/captured_client.js';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
 import {readResearchUiApp} from './research-ui-app.mjs';
+import {countTextSource} from './count-text-source.mjs';
 const copy=x=>JSON.parse(JSON.stringify(x));
 const initial=()=>({pc:0,halted:false,registers:[0,0,0],stack:[],memory:[]});
 // Independently authored tiny interpreters. No call to vm.predict when generating evidence.
@@ -53,7 +54,7 @@ class Element {
  setAttribute(k,v){this.attributes[k]=v;}addEventListener(k,v){this.events[k]=v;}focus(){document.activeElement=this;}
 }
 document.createElement=tag=>new Element(tag);
-const source=await readFile(new URL('../apps/research-ui/vm_semantics.js',import.meta.url),'utf8');
+const source=countTextSource+await readFile(new URL('../apps/research-ui/vm_semantics.js',import.meta.url),'utf8');
 const api=runInNewContext(source+';({mountVmSemantics})',{document,TextEncoder,TextDecoder,crypto:webcrypto,capturedClientJSON:client.capturedClientJSON});
 const mountedRoot=new Element('details');const ui=api.mountVmSemantics(mountedRoot);
 const polishNodes=e=>[e,...e.children.flatMap(polishNodes)];
@@ -203,7 +204,7 @@ ui.viewButtons.listing.events.keydown({key:'ArrowRight',preventDefault(){}});ass
 const filteredPath=copy(dense);filteredPath.steps.forEach((s,index)=>{s.opcode=index%2?'bb':'aa';});
 ui.input.files=[file(filteredPath)];await ui.input.events.change();ui.go(64,null,'listing');
 ui.filter.value='aa';ui.filter.events.input();const sequences=listingRows().map(row=>Number(row.attributes['data-vm-sequence']));
-assert.equal(listingRows().length,64);assert.equal(pathEdges().length,0);assert(ui.listingBody.textContent.includes('retained rows hidden by filter'));
+assert.equal(listingRows().length,64);assert.equal(pathEdges().length,0);assert(ui.listingBody.textContent.includes('1 retained row hidden by filter'));
 for(const edge of pathEdges()){const [from,to]=edge.attributes['data-vm-path-edge'].split(':').map(Number);assert.equal(to,from+1);assert(sequences.includes(from)&&sequences.includes(to));}
 const menuCapabilities={};mountedRoot.events['vm-workspace-query']({detail:menuCapabilities});assert(menuCapabilities.next&&menuCapabilities.previous&&menuCapabilities.search);
 mountedRoot.events['vm-workspace-next']();assert.equal(ui.selector.value,'66');assert.equal(ui.filter.value,'aa');

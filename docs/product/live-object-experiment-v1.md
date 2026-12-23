@@ -1,5 +1,10 @@
 # Live Object Experiment v1
 
+> **Retired.** Object Lab and the live object search were removed with
+> authored CDP execution in `2a52287`. An explicit native Console command can
+> read or change an object of one selected document.
+> This page is kept as a historical record.
+
 ## Purpose
 
 Live Object Experiment lets an authorized researcher search and patch JavaScript

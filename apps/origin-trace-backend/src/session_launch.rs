@@ -9,6 +9,7 @@
 //! `options`, the launcher and helper set in `kit`, the session's private
 //! files in `session_files`, the launcher process and its log in `launcher`,
 //! and the started session's backend in `backend`.
+use crate::count_text::plural;
 use serde_json::{Value, json};
 use std::{
     io::Read,
@@ -426,8 +427,8 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         if Instant::now() >= deadline {
             stop(&mut child);
             return Err(format!(
-                "The live session was not ready within {} seconds and was stopped.",
-                options.timeout()
+                "The live session was not ready within {} and was stopped.",
+                plural(options.timeout(), "second", "seconds")
             ));
         }
         tokio::time::sleep(POLL).await;

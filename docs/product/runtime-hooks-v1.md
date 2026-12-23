@@ -1,5 +1,11 @@
 # Runtime Hooks v1
 
+> **Retired.** Runtime Hook Studio was removed with authored CDP execution in
+> `2a52287`. [Armed functions](./native-js-invocation-v1.md) and the
+> [native debugger](./native-debugger-v1.md) follow calls instead; neither
+> overrides a return value.
+> This page is kept as a historical record.
+
 Runtime Hooks provides bounded function-entry and synchronous-return
 instrumentation. On a document the live debugger is already attached to, hooks
 execute on that exact live page. Page-frame evaluation is not sandboxed. The disposable Experiment

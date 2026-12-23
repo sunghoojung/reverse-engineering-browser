@@ -74,7 +74,7 @@ function createFlowGraphDetails(panel) {
     const facts = make('dl', 'flow-inspector-facts');
     const fact = (label, value) => { if (value === undefined || value === null || value === '') return; facts.append(make('dt', '', label), make('dd', '', String(value))); };
     if (node.kind === 'chain') {
-      fact('Folded', `${node.members.length.toLocaleString()} pass-through functions in one realm`);
+      fact('Folded', `${countText(node.members.length, 'pass-through function')} in one realm`);
       fact('Realm', `${context?.label.title ?? ''}\n${context?.label.detail ?? ''}`);
       inspector.append(facts);
       inspector.append(longList(node.members, (member, index) => detailRow(`${index + 1}. ${flowGraphNodeName(panel.model.nodes[member])}`, flowGraphNodeDetail(panel.model.nodes[member])), 'Folded functions'));
@@ -159,7 +159,7 @@ function createFlowGraphDetails(panel) {
     const {frame, language, dynamic} = flowGraphCrossings(panel.display);
     if (frame || language || dynamic) inspector.append(make('p', 'flow-inspector-note', `Crossings: ${frame.toLocaleString()} frame, ${language.toLocaleString()} JS ↔ Wasm, ${dynamic.toLocaleString()} into eval.`));
     const decoded = doc.stacks?.decoded ?? 0, distinct = doc.stacks?.distinct ?? 0;
-    inspector.append(make('p', 'flow-inspector-note', `${(doc.stacks?.occurrences ?? 0).toLocaleString()} stack records, ${distinct.toLocaleString()} distinct, ${decoded.toLocaleString()} with retained frames.`));
+    inspector.append(make('p', 'flow-inspector-note', `${countText(doc.stacks?.occurrences ?? 0, 'stack record')}, ${distinct.toLocaleString()} distinct, ${decoded.toLocaleString()} with retained frames.`));
     const unresolved = Object.entries(doc.stacks?.unresolved ?? {});
     if (unresolved.length) inspector.append(make('p', 'flow-inspector-note', `Not decoded: ${unresolved.map(([reason, count]) => `${count.toLocaleString()} ${reason.replaceAll('_', ' ')}`).join(', ')}.`));
     const notWalked = Object.entries(doc.stacks?.not_walked ?? {});

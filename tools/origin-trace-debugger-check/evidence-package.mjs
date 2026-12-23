@@ -6,16 +6,17 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {fakeClock, root} from './harness.mjs';
+import {countTextSource} from '../count-text-source.mjs';
 
 // Exact-byte package workflow: the real HTTP validator remains authoritative.
 const packageUI = runInNewContext(
-  (await readFile(join(root, 'apps/research-ui/evidence_package.js'), 'utf8')) +
+  countTextSource + (await readFile(join(root, 'apps/research-ui/evidence_package.js'), 'utf8')) +
   ';({evidencePackageKey,evidencePackageKeyText,evidencePackageSelectionKey,evidencePackageUnavailable,evidencePackageReadBytes,evidencePackageValidationResult,evidencePackageView,createEvidencePackageController})',
   {TextEncoder,TextDecoder,Uint8Array,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,fetch},
 );
 const packageClock = fakeClock();
 const packageClockUI = runInNewContext(
-  (await readFile(join(root, 'apps/research-ui/evidence_package.js'), 'utf8')) + ';({createEvidencePackageController})',
+  countTextSource + (await readFile(join(root, 'apps/research-ui/evidence_package.js'), 'utf8')) + ';({createEvidencePackageController})',
   {TextEncoder,TextDecoder,Uint8Array,AbortController,setTimeout,clearTimeout,fetch,...packageClock.globals},
 );
 const packageGoldenBytes = new Uint8Array(await readFile(join(root,'apps/origin-trace-backend/assets/evidence-packages/golden-v1.json')));

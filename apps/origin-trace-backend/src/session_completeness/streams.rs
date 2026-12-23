@@ -4,7 +4,7 @@
 use super::{
     Cause, Certainty, ExclusionCount, Inputs,
     broker::{BrokerView, Ending},
-    listed, plural, plural_wide, text, wide,
+    listed, plural, text, wide,
 };
 use crate::event_index::{Problem, ReportedStream, Span};
 use serde_json::{Value, json};
@@ -146,13 +146,13 @@ fn excluded(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
         let message = if certainty == Certainty::Exclusion {
             format!(
                 "{} left out of the store on purpose, by a session rule ({}), after taking a sequence number. The browser counted each and wrote an exclusion record for each of these processes in its own stream. This is a named exclusion, not a loss.",
-                plural_wide(total, "event was", "events were"),
+                plural(total, "event was", "events were"),
                 named.join(", ")
             )
         } else {
             format!(
                 "The browser says {} left out by a session rule, but the stream that carries its end record holds no exclusion record (capture_exclusion) for these processes, so this cannot be told from a loss.",
-                plural_wide(total, "event was", "events were")
+                plural(total, "event was", "events were")
             )
         };
         causes.push(
@@ -227,8 +227,8 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
                     "end_records_unexplained",
                     Certainty::Unproven,
                     format!(
-                        "The store holds {} end records and the broker accepted {}, so {} of them did not come through the broker.",
-                        text(stored),
+                        "The store holds {} and the broker accepted {}, so {} of them did not come through the broker.",
+                        plural(stored, "end record", "end records"),
                         text(accepted),
                         stored - accepted
                     ),
@@ -256,7 +256,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
                 Certainty::Loss,
                 format!(
                     "{} not in the store, beyond what it counted as dropped, burned, refused, unpublished or excluded{}. Each stream's own numbers are listed.",
-                    plural_wide(
+                    plural(
                         missing,
                         "event the browser issued is",
                         "events the browser issued are"
@@ -284,7 +284,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
                 Certainty::Unproven,
                 format!(
                     "The browser's end records account for {} more than their spans issued, counting what the store holds and what the producer says it dropped, burned, refused, left unpublished or excluded. Counts that cannot all be true prove nothing, so the stream cannot be shown complete.",
-                    plural_wide(overclaimed, "number", "numbers")
+                    plural(overclaimed, "number", "numbers")
                 ),
             )
             .count_wide(overclaimed)
@@ -304,7 +304,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
                 Certainty::Unproven,
                 format!(
                     "The browser says {} used for something that is not an event. The store cannot show that none was an event, so the ledger cannot prove the stream complete. Browsers through v0.6.0 burn one number for each request body they read.",
-                    plural_wide(burned, "sequence number was", "sequence numbers were")
+                    plural(burned, "sequence number was", "sequence numbers were")
                 ),
             )
             .count_wide(burned)
@@ -324,7 +324,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
                 Certainty::Loss,
                 format!(
                     "The browser turned away {} after they took a sequence number, so they are not in the store.",
-                    plural_wide(refused, "event", "events")
+                    plural(refused, "event", "events")
                 ),
             )
             .count_wide(refused)
@@ -344,7 +344,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
                 Certainty::Loss,
                 format!(
                     "{} not in the store: the process died while writing {} and had already given {} a sequence number.",
-                    plural_wide(unpublished, "event is", "events are"),
+                    plural(unpublished, "event is", "events are"),
                     if unpublished == 1 { "it" } else { "them" },
                     if unpublished == 1 { "it" } else { "each" }
                 ),
@@ -670,7 +670,7 @@ fn problems(streams: &[ReportedStream], causes: &mut Vec<Cause>) {
                 Certainty::Loss,
                 format!(
                     "{} held by no stored record and by no span, so {} issued and never accounted for.",
-                    plural_wide(
+                    plural(
                         unaccounted,
                         "number between the spans of a stream is",
                         "numbers between the spans of a stream are"

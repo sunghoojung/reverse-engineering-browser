@@ -6,7 +6,10 @@ use super::{
     MAX_NEIGHBOURHOOD, METHODS, MIN_ADDRESS, Matcher, Module, PAGE_BYTES, PAGE_MAX_ROWS, Report,
     Row, SIMILARITY_THRESHOLD, STATUSES, Side, TIE_MARGIN, UNCLASSIFIED, WHAT, analyze::analyze,
 };
-use crate::error::{Error, Result, check_cancelled};
+use crate::{
+    count_text::plural,
+    error::{Error, Result, check_cancelled},
+};
 use serde_json::{Value, json};
 use std::sync::atomic::AtomicBool;
 
@@ -83,8 +86,12 @@ pub(super) fn compare_with(
     }
     if let Some((step, reason)) = budget.stopped {
         omissions.push(format!(
-            "The {step} step stopped at the {reason}; {} unmatched functions are unclassified, not added or removed.",
-            counts[UNCLASSIFIED as usize]
+            "The {step} step stopped at the {reason}; {} unclassified, not added or removed.",
+            plural(
+                counts[UNCLASSIFIED as usize],
+                "unmatched function is",
+                "unmatched functions are"
+            )
         ));
     }
     if structural_incomplete {

@@ -173,7 +173,7 @@ function trafficHeadersGeneral(request, hops, targetView) {
     ['Referrer policy', provisional?.referrerPolicy ?? 'Not captured']];
   if (hops.length > 1) rows.push(['Redirect hops', String(hops.length - 1)]);
   const unattributed = Math.max(0, ...(request.headerBlocks ?? []).map(block => block.unattributedBlocks ?? 0));
-  if (unattributed) rows.push(['Unattributed blocks', `${unattributed} network header blocks arrived after their request ended`]);
+  if (unattributed) rows.push(['Unattributed blocks', `${countText(unattributed, 'network header block')} arrived after ${countWord(unattributed, 'its', 'their')} request ended`]);
   const section = trafficHeaderSection('general', 'General');
   for (const [label, value] of rows) {
     const row = trafficNode('div', 'traffic-general-row');

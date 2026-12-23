@@ -286,11 +286,17 @@ async fn openapi_responses_match_live_local_http_and_conditional_reads() {
             "folders":folders,field:original[field]});
         let route = format!("{path}/actions");
         let response = server.action(&route, request.clone()).await;
-        assert!(
-            response.headers().get("etag").is_none(),
-            "Replacement has no ETag contract"
-        );
+        // The tag of a replacement is the one the next read answers to.
+        let etag = response.headers()["etag"].clone();
         assert_contract_response(response, "post", &route, 200).await;
+        let read = server
+            .client
+            .get(format!("{}{path}", server.url))
+            .header("If-None-Match", etag)
+            .send()
+            .await
+            .unwrap();
+        assert_contract_response(read, "get", path, 304).await;
         assert_contract_response(server.action(&route, request).await, "post", &route, 409).await;
     }
 }

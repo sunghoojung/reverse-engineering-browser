@@ -204,7 +204,7 @@ extension OriginTraceRenderedUITests {
 
       // At the end the 1 MiB message is drawn whole, below the last small rows.
       let end = try await ui.json(window)
-      let entries = Int((end["count"] as? String ?? "").split(separator: " ").first ?? "") ?? 0
+      let entries = Int((end["count"] as? String ?? "").replacingOccurrences(of: ",", with: "").split(separator: " ").first ?? "") ?? 0
       XCTAssertGreaterThan(entries, 12000, "\(size.name): every message is an entry: \(end)")
       XCTAssertEqual(end["large"] as? Bool, true, "\(size.name): the 1 MiB message is drawn whole: \(end)")
       XCTAssertGreaterThan(end["largeHeight"] as? Int ?? 0, 100_000, "\(size.name): the 1 MiB message wraps in full: \(end)")
@@ -329,7 +329,7 @@ extension OriginTraceRenderedUITests {
         """
         (() => { const filter = document.querySelector('#native-console-filter'); filter.value = 'rendered message 4242'; filter.dispatchEvent(new Event('input')); return true; })()
         """)
-      try await ui.waitUntil("document.querySelector('#native-console-output-count').textContent === '1 / \(entries) entries'",
+      try await ui.waitUntil("document.querySelector('#native-console-output-count').textContent === `1 / ${(\(entries)).toLocaleString('en-US')} entries`",
         "\(size.name): search did not find the one undrawn match")
       _ = try await ui.value(frames)
       let found = try await ui.json(window)
@@ -338,7 +338,7 @@ extension OriginTraceRenderedUITests {
       try await assertLayout(ui, "#native-console-panel", "\(size.name) Console transcript search")
       try await ui.screenshot("console-transcript-search-\(size.name)")
       try await ui.key(53, "\u{1B}")
-      try await ui.waitUntil("document.querySelector('#native-console-output-count').textContent === '\(entries) entries'",
+      try await ui.waitUntil("document.querySelector('#native-console-output-count').textContent === `${(\(entries)).toLocaleString('en-US')} entries`",
         "\(size.name): closing search did not restore every entry")
     }
   }

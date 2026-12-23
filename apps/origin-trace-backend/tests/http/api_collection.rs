@@ -14,13 +14,11 @@ async fn durable_workspace_conflict_and_private_permissions() {
         .await
         .unwrap();
     let body = json!({"action":"replace_api_collection","expected_generation":initial["generation"],"folders":[{"id":1,"name":"API Collection","parent_id":null,"variables":[]},{"id":2,"name":"Fixture folder","parent_id":1,"variables":[]}],"requests":[]});
-    assert_eq!(
-        server
-            .action("/api/api-collection/actions", body.clone())
-            .await
-            .status(),
-        200
-    );
+    let saved = server
+        .action("/api/api-collection/actions", body.clone())
+        .await;
+    let saved_tag = saved.headers()["etag"].clone();
+    assert_contract_response(saved, "post", "/api/api-collection/actions", 200).await;
     let conflict = server.action("/api/api-collection/actions", body).await;
     assert_eq!(conflict.status(), 409);
     let conflict: Value = conflict.json().await.unwrap();
@@ -57,6 +55,10 @@ async fn durable_workspace_conflict_and_private_permissions() {
     }
     let response = server.get("/api/api-collection").await;
     let etag = response.headers()["etag"].clone();
+    assert_eq!(
+        saved_tag, etag,
+        "A save answers with the tag of what it stored"
+    );
     assert_eq!(
         server
             .client

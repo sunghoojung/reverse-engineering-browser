@@ -268,11 +268,11 @@ fn a_complete_recording_workspace_says_its_samples_were_left_to_the_recording() 
             .unwrap()["detail"]
             .clone()
     };
+    let missing = detail(&sampled);
+    let missing = missing.as_str().unwrap();
     assert!(
-        detail(&sampled)
-            .as_str()
-            .unwrap()
-            .starts_with("No native dispatch samples")
+        missing.contains("start a session with Wasm dispatch sampling on"),
+        "{missing}"
     );
     for (complete, dispatch, left) in [
         (true, false, true),

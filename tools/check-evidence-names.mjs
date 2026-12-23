@@ -225,7 +225,7 @@ export async function checkNamesStore(root) {
   // not retried automatically.
   server.mode = 'conflict'; posts = server.calls.filter(call => call.method === 'POST').length;
   const stale = await store.rename(identity, 'stale loader', 'final loader');
-  assert.equal(stale.ok, false); assert.match(stale.message, /Not saved/);
+  assert.equal(stale.ok, false); assert.equal(stale.message, 'Not saved. stale. Press Enter to try again; the library is reread first.');
   assert.equal(server.calls.filter(call => call.method === 'POST').length, posts + 1, 'Exactly one refused POST, no automatic retry');
   assert.equal(JSON.parse(server.library.files.find(file => file.name === api.FILE_NAME).content).artifacts[0].name, 'final loader');
   server.mode = 'ready';
@@ -244,13 +244,11 @@ export async function checkNamesStore(root) {
   assert.equal(store.nameOf(identity), null); assert.equal(store.nameOf(handler), 'push_const');
   assert.deepEqual(JSON.parse(server.library.files.find(file => file.name === api.FILE_NAME).content).artifacts, []);
 
-  // Refusals before any POST: invalid names, a full library, a malformed or
-  // duplicated names document, and an over-limit names document.
+  // Refusals before any POST: invalid names, a malformed or duplicated names
+  // document, and an over-limit names document.
   posts = server.calls.filter(call => call.method === 'POST').length;
   assert.match((await store.rename(identity, 'x'.repeat(81), '')).message, /at most 80/);
   const keep = server.library;
-  server.library = libraryOf(emptyLibrary, Array.from({length: 64}, (_, index) => ({name: `Existing ${index}`, content: 'x'})));
-  assert.match((await store.rename(identity, 'full', '')).message, /library is full/);
   server.library = libraryOf(emptyLibrary, [{name: api.FILE_NAME, language: 'json', content: '{"broken":'}]);
   assert.match((await store.rename(identity, 'x', '')).message, /malformed/);
   assert.equal(server.library.files[0].content, '{"broken":', 'A malformed names document is never overwritten');
@@ -261,6 +259,10 @@ export async function checkNamesStore(root) {
   server.library = libraryOf(emptyLibrary, [{name: api.FILE_NAME, language: 'json', content: JSON.stringify(fullDoc)}]);
   assert.match((await store.rename(identity, 'one more', '')).message, /at most 500 names/);
   assert.equal(server.calls.filter(call => call.method === 'POST').length, posts, 'Every refusal happens before a POST');
+  // The library itself has no limit: names load from and save into one of
+  // 4,000 files and 3 MiB.
+  server.library = libraryOf(emptyLibrary, Array.from({length: 4000}, (_, index) => ({name: `Existing ${index}`, content: 'x'.repeat(800)})));
+  const large = await store.rename(identity, 'in a large library', ''); assert(large.ok, large.message); assert.equal(server.library.files.length, 4001);
   server.library = keep;
 
   // Analyst admits newer generations; older or equal ones are ignored.

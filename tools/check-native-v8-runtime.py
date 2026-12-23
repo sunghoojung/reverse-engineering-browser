@@ -272,6 +272,7 @@ TEST_NAMES = [
     "test-reb-replay-values/RebReplayJoinsBranchWordsOnlyAcrossBrowserRecords",
     "test-reb-replay-values/RebReplayFollowsEverythingAMachineReaches",
     "test-reb-replay-values/RebReplayFollowsAWasmMachine",
+    "test-reb-replay-values/RebReplayEveryWatchHearsOfAWrite",
     "test-reb-replay-values/RebReplayCostOfReadingADispatch",
     "test-reb-wasm-dispatch-skip/RebWasmSkipCountsInsteadOfCalling",
     "test-reb-wasm-dispatch-skip/RebWasmNoSkipCallsEveryTime",

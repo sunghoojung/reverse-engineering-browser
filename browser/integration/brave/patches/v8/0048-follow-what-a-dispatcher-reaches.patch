@@ -1666,10 +1666,10 @@ index 3c5bd98..d22f6f5 100644
    size_t values_bytes_ = 0;
 diff --git a/src/reb-replay/memory-watch.cc b/src/reb-replay/memory-watch.cc
 new file mode 100644
-index 0000000..57d9c0c
+index 0000000..fe9098f
 --- /dev/null
 +++ b/src/reb-replay/memory-watch.cc
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,242 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1692,7 +1692,7 @@ index 0000000..57d9c0c
 +
 +namespace {
 +
-+// A machine has one memory, or a few.
++// A machine has one memory, or a few, and several machines can share one.
 +constexpr size_t kMostWatches = 16;
 +MemoryWatch* g_watches[kMostWatches] = {};
 +struct sigaction g_before_bus, g_before_segv;
@@ -1711,9 +1711,13 @@ index 0000000..57d9c0c
 +// there and allocates nothing.
 +void OnFault(int signal, siginfo_t* info, void* context) {
 +  const uintptr_t address = reinterpret_cast<uintptr_t>(info->si_addr);
++  // Every watch of the memory has to hear of the write: the page does not fault
++  // again for the others.
++  bool taken = false;
 +  for (MemoryWatch* watch : g_watches) {
-+    if (watch != nullptr && watch->TakeFault(address)) return;
++    if (watch != nullptr && watch->TakeFault(address)) taken = true;
 +  }
++  if (taken) return;
 +  const struct sigaction& before =
 +      signal == SIGBUS ? g_before_bus : g_before_segv;
 +  if ((before.sa_flags & SA_SIGINFO) != 0 && before.sa_sigaction != nullptr) {
@@ -1733,6 +1737,12 @@ index 0000000..57d9c0c
 +  sigemptyset(&action.sa_mask);
 +  CHECK_EQ(0, sigaction(SIGBUS, &action, &g_before_bus));
 +  CHECK_EQ(0, sigaction(SIGSEGV, &action, &g_before_segv));
++}
++
++bool IsZero(const uint8_t* bytes, size_t count) {
++  // Every byte is the one after it, and the first is zero.
++  return count == 0 ||
++         (bytes[0] == 0 && std::memcmp(bytes, bytes + 1, count - 1) == 0);
 +}
 +
 +}  // namespace
@@ -1764,9 +1774,20 @@ index 0000000..57d9c0c
 +  // A page that is writable did not fault because of the watch.
 +  if (pages_[page].open) return false;
 +  if (!Protect(page, true)) return false;
++  Open(page);
++  return true;
++}
++
++void MemoryWatch::Open(size_t page) {
++  if (pages_[page].open) return;
 +  pages_[page].open = true;
 +  open_.push_back(static_cast<uint32_t>(page));  // there is room
-+  return true;
++}
++
++void MemoryWatch::OpenIn(uintptr_t from, uintptr_t end) {
++  const uintptr_t base = reinterpret_cast<uintptr_t>(base_);
++  if (base_ == nullptr || from >= base + size_ || end <= base) return;
++  for (size_t page = 0; page < pages_.size(); ++page) Open(page);
 +}
 +
 +bool MemoryWatch::Protect(size_t page, bool writable) {
@@ -1775,19 +1796,32 @@ index 0000000..57d9c0c
 +}
 +
 +void MemoryWatch::Release() {
-+  // The pages of a memory that is gone may belong to somebody else by now.
-+  if (base_ != nullptr && size_ != 0 && !store_.expired()) {
-+    mprotect(base_, size_, PROT_READ | PROT_WRITE);
-+  }
++  uint8_t* const base = base_;
++  const size_t size = size_;
 +  base_ = nullptr;
 +  size_ = 0;
++  // The pages of a memory that is gone may belong to somebody else by now.
++  if (base != nullptr && size != 0 && !store_.expired()) {
++    mprotect(base, size, PROT_READ | PROT_WRITE);
++    // Whoever else watches it hears of no write now, so it compares every page
++    // at its next call.
++    const uintptr_t from = reinterpret_cast<uintptr_t>(base);
++    for (MemoryWatch* watch : g_watches) {
++      if (watch != nullptr) watch->OpenIn(from, from + size);
++    }
++  }
 +  store_.reset();
 +}
 +
 +void MemoryWatch::Watch(uint8_t* base, size_t size) {
 +  base_ = base;
 +  size_ = size;
-+  pages_.assign((size + page_bytes_ - 1) / page_bytes_, Page());
++  // What the last call saw stays: a memory that grew kept its bytes.
++  pages_.resize((size + page_bytes_ - 1) / page_bytes_);
++  for (Page& page : pages_) {
++    page.open = page.busy = false;
++    page.changed = page.same = 0;
++  }
 +  open_.clear();
 +  open_.reserve(pages_.size());
 +  const bool whole_pages =
@@ -1797,44 +1831,47 @@ index 0000000..57d9c0c
 +      mprotect(base, size, PROT_READ) != 0) {
 +    // Every page is compared each time then: slower, and the same answer.
 +    guarded_ = false;
-+    for (size_t page = 0; page < pages_.size(); ++page) {
-+      pages_[page].open = true;
-+      open_.push_back(static_cast<uint32_t>(page));
-+    }
++    for (size_t page = 0; page < pages_.size(); ++page) Open(page);
 +  }
 +}
 +
 +bool MemoryWatch::ComparePage(size_t page) {
 +  const size_t from = page * page_bytes_;
-+  const size_t end = std::min(from + page_bytes_, size_);
-+  if (std::memcmp(base_ + from, copy_.data() + from, end - from) == 0) {
++  const size_t count = std::min(page_bytes_, size_ - from);
++  const uint8_t* const now = base_ + from;
++  std::unique_ptr<uint8_t[]>& copy = pages_[page].copy;
++  if (copy == nullptr) {
++    if (IsZero(now, count)) return false;
++    copy = std::make_unique<uint8_t[]>(page_bytes_);
++  } else if (std::memcmp(now, copy.get(), count) == 0) {
 +    return false;
 +  }
-+  size_t at = from;
-+  while (at < end) {
++  const uint8_t* const before = copy.get();
++  size_t at = 0;
++  while (at < count) {
 +    // Eight bytes at a time over what is equal.
-+    while (at + 8 <= end) {
++    while (at + 8 <= count) {
 +      uint64_t left, right;
-+      std::memcpy(&left, base_ + at, 8);
-+      std::memcpy(&right, copy_.data() + at, 8);
++      std::memcpy(&left, now + at, 8);
++      std::memcpy(&right, before + at, 8);
 +      if (left != right) break;
 +      at += 8;
 +    }
-+    while (at < end && base_[at] == copy_[at]) ++at;
-+    if (at == end) break;
++    while (at < count && now[at] == before[at]) ++at;
++    if (at == count) break;
 +    size_t last = at;
-+    for (size_t next = at + 1; next < end && next - last <= kNear; ++next) {
-+      if (base_[next] != copy_[next]) last = next;
++    for (size_t next = at + 1; next < count && next - last <= kNear; ++next) {
++      if (now[next] != before[next]) last = next;
 +    }
 +    if (!runs_.empty() &&
-+        runs_.back().from + runs_.back().length + kNear > at) {
-+      runs_.back().length = last + 1 - runs_.back().from;
++        runs_.back().from + runs_.back().length + kNear > from + at) {
++      runs_.back().length = from + last + 1 - runs_.back().from;
 +    } else {
-+      runs_.push_back({at, last + 1 - at});
++      runs_.push_back({from + at, last + 1 - at});
 +    }
 +    at = last + 1;
 +  }
-+  std::memcpy(copy_.data() + from, base_ + from, end - from);
++  std::memcpy(copy.get(), now, count);
 +  return true;
 +}
 +
@@ -1846,7 +1883,6 @@ index 0000000..57d9c0c
 +    // The first time, or the memory grew. A memory that shrinks does not exist.
 +    Release();
 +    store_ = store();
-+    copy_.resize(size, 0);
 +    Watch(base, size);
 +    for (size_t page = 0; page < pages_.size(); ++page) ComparePage(page);
 +    return runs_;
@@ -1878,10 +1914,10 @@ index 0000000..57d9c0c
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/memory-watch.h b/src/reb-replay/memory-watch.h
 new file mode 100644
-index 0000000..e07f104
+index 0000000..33ca906
 --- /dev/null
 +++ b/src/reb-replay/memory-watch.h
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,84 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1898,7 +1934,8 @@ index 0000000..e07f104
 +// compared. This sees every writer: the machine's own stores, `memory.fill`,
 +// and the page's JavaScript through a typed array. A page that is written at
 +// most dispatches stays writable and is always compared, which is cheaper than
-+// its faults.
++// its faults. Several machines can watch one memory, each with its own last
++// dispatch.
 +
 +#include <cstdint>
 +#include <functional>
@@ -1938,10 +1975,17 @@ index 0000000..e07f104
 +    bool busy = false;    // it stays open: it changes at most calls
 +    uint8_t changed = 0;  // calls in a row that found a change
 +    uint8_t same = 0;     // calls in a row that found none, while busy
++    // What the last call saw. Null while that is all zeros, which most of a
++    // memory is.
++    std::unique_ptr<uint8_t[]> copy;
 +  };
 +  void Watch(uint8_t* base, size_t size);
 +  void Release();
 +  bool Protect(size_t page, bool writable);
++  // Notes that a page is writable, so the next call compares it.
++  void Open(size_t page);
++  // The same for every page, when the memory is among these addresses.
++  void OpenIn(uintptr_t from, uintptr_t end);
 +  // Adds what differs to |runs_|. True when anything did.
 +  bool ComparePage(size_t page);
 +
@@ -1950,7 +1994,6 @@ index 0000000..e07f104
 +  size_t size_ = 0;
 +  const size_t page_bytes_;
 +  bool guarded_ = false;  // the pages could be made read-only
-+  std::vector<uint8_t> copy_;
 +  std::vector<Page> pages_;
 +  std::vector<uint32_t> open_;  // the open pages; room for all from the start
 +  std::vector<StateFile::ByteRun> runs_;
@@ -2640,7 +2683,7 @@ index 4dde28d..ba1d45d 100644
    bool stopped_ = false;
    size_t pauses_ = 0;
 diff --git a/test/cctest/test-reb-replay-values.cc b/test/cctest/test-reb-replay-values.cc
-index cb87c8b..620aca8 100644
+index cb87c8b..b7288b7 100644
 --- a/test/cctest/test-reb-replay-values.cc
 +++ b/test/cctest/test-reb-replay-values.cc
 @@ -12,7 +12,9 @@
@@ -2654,7 +2697,22 @@ index cb87c8b..620aca8 100644
  // uses too. What happens when an input of the recording was altered is checked
  // with that program (tools/check-native-replays.py): such a replay ends its
  // process.
-@@ -406,6 +408,176 @@ UNINITIALIZED_TEST(RebReplayReadsAWasmMachineAtEveryDispatch) {
+@@ -35,8 +37,14 @@
+   static void Test##Name()
+ #endif  // REB_REPLAY_VALUES_INCLUDED
+ 
++#include <sys/mman.h>
++#include <unistd.h>
++
+ #include <random>
+ 
++#include "src/objects/backing-store.h"
++#include "src/reb-replay/memory-watch.h"
++
+ namespace {
+ 
+ using replay::Place;
+@@ -406,6 +414,222 @@ UNINITIALIZED_TEST(RebReplayReadsAWasmMachineAtEveryDispatch) {
  
  #endif  // V8_ENABLE_WEBASSEMBLY
  
@@ -2827,6 +2885,52 @@ index cb87c8b..620aca8 100644
 +  CheckFollowsEveryStep(guest, Record(guest, guest.source, false));
 +}
 +#endif  // V8_ENABLE_WEBASSEMBLY
++
++// Several machines can share one memory. Each hears of every write since its own
++// last look, whoever looked in between, and also after another one is gone.
++UNINITIALIZED_TEST(RebReplayEveryWatchHearsOfAWrite) {
++  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
++  const size_t size = 4 * page;
++  void* mapped = mmap(nullptr, size, PROT_READ | PROT_WRITE,
++                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++  CHECK_NE(MAP_FAILED, mapped);
++  uint8_t* base = static_cast<uint8_t*>(mapped);
++  // It stands for the memory's owner. Only whether it lives is asked.
++  std::shared_ptr<v8::internal::BackingStore> owner =
++      v8::internal::BackingStore::EmptyBackingStore(
++          v8::internal::SharedFlag(false));
++  const auto store = [&owner]() { return owner; };
++  const auto check = [&](replay::MemoryWatch* watch,
++                         std::vector<std::pair<uint64_t, uint64_t>> wanted) {
++    const auto& runs = watch->Changes(store, base, size);
++    CHECK_EQ(wanted.size(), runs.size());
++    for (size_t at = 0; at < runs.size(); ++at) {
++      CHECK_EQ(wanted[at].first, runs[at].from);
++      CHECK_EQ(wanted[at].second, runs[at].length);
++    }
++  };
++  // The compiler must not move a write past a look.
++  volatile uint8_t* bytes = base;
++  bytes[page + 3] = 7;
++  replay::MemoryWatch first;
++  auto second = std::make_unique<replay::MemoryWatch>();
++  check(&first, {{page + 3, 1}});
++  check(second.get(), {{page + 3, 1}});
++  bytes[5] = 1;
++  bytes[3 * page] = 2;
++  check(&first, {{5, 1}, {3 * page, 1}});
++  bytes[5] = 9;
++  check(&first, {{5, 1}});
++  check(second.get(), {{5, 1}, {3 * page, 1}});
++  check(second.get(), {});
++  bytes[2 * page + 8] = 4;
++  second.reset();
++  bytes[page + 3] = 0;
++  check(&first, {{page + 3, 1}, {2 * page + 8, 1}});
++  check(&first, {});
++  CHECK_EQ(0, munmap(mapped, size));
++  owner.reset();  // so the watch leaves the addresses alone
++}
 +
  // What a dispatch costs in a replay. Printed; only the outcome is asserted. The
  // recording is not left for the reader job: it is long and says nothing new.

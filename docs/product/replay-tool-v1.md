@@ -258,7 +258,11 @@ real site was opened.
 The last column is a judgement of how often sites do it, not a measurement. The last
 two rows are gaps of the recorder: the stream does not hold what the page read. The
 recorder part of `0046` closes both for recordings of a browser that has it, and V8's
-own tests alone have shown that.
+own tests alone have shown that. The same is true of three things that no page above
+does, and that a browser records from V8 patch `0051` on: the `stack` of a
+`DOMException`, what an array or a collection has besides its content (the answer of
+`RegExp.exec` that a page posted to a worker), and an object with a prototype the
+browser chose.
 
 ### What is still refused or left
 

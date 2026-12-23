@@ -1035,6 +1035,16 @@ what the browser put on it before is recorded, such as the `data` of an `ImageDa
 and so is that an array was frozen, such as `navigator.languages`.
 `test-reb-host-inputs` holds both. The patch needs no Chromium change and applies on top of `0045`.
 
+V8 patch `0051` closes three more gaps of that recorder, in complete and light
+recordings. What an array, a `Map`, a `Set`, a regular expression, a boxed primitive
+or a `Date` has besides its content is recorded, such as `index` and `input` on the
+answer of `RegExp.exec` that a page posted to a worker. So are the prototype that
+the browser chose for an object it made, and the `stack` of a `DOMException`, which
+the browser captures before the page has the exception. `reb-replay` plays all three
+and refuses a recording of an older browser that names such properties and does not
+hold them. `test-reb-host-inputs` holds the rules, and `test-reb-replay-globals`
+replays a page that reads such a `stack`. The patch needs no Chromium change.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

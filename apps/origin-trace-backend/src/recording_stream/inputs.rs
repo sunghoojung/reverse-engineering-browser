@@ -86,6 +86,9 @@ pub struct Inputs {
     /// Entities whose content is of a kind the contract does not describe
     /// (descriptor flag bit 6).
     pub undescribed: u64,
+    /// Entities with properties of their own that no record of the stream has
+    /// (descriptor flag bit 5).
+    pub unread_own: u64,
     /// `host_read` records of kind 7: a shared buffer became visible to a
     /// second agent, whose writes the stream cannot place.
     pub shared_buffers: u64,
@@ -212,6 +215,8 @@ pub struct InputSummary {
     #[serde(skip)]
     pub undescribed: u64,
     #[serde(skip)]
+    pub unread_own: u64,
+    #[serde(skip)]
     pub shared_buffers: u64,
     #[serde(skip)]
     pub dropped: u64,
@@ -226,13 +231,14 @@ impl InputSummary {
         let marks: Vec<String> = self.by_reason.to_array().map(|n| n.to_string()).to_vec();
         let dropped_word = self.first_dropped.map_or(-1, |w| w as i64);
         format!(
-            "{},{},{},{},{},{word},{reason},{mark_word},{mark_reason},{},{},{dropped_word},{},{}",
+            "{},{},{},{},{},{word},{reason},{mark_word},{mark_reason},{},{},{},{dropped_word},{},{}",
             self.records,
             self.entities,
             self.crossings,
             self.open_crossings,
             self.values_lost,
             self.undescribed,
+            self.unread_own,
             self.shared_buffers,
             self.dropped,
             marks.join(",")
@@ -244,8 +250,8 @@ impl InputSummary {
             .split(',')
             .map(|p| p.parse().ok())
             .collect::<Option<_>>()?;
-        let (head, marks) = n.split_at_checked(13)?;
-        let head: [i64; 13] = head.try_into().ok()?;
+        let (head, marks) = n.split_at_checked(14)?;
+        let head: [i64; 14] = head.try_into().ok()?;
         let marks: [i64; 10] = marks.try_into().ok()?;
         let [
             records,
@@ -258,6 +264,7 @@ impl InputSummary {
             mark_word,
             mark_reason,
             undescribed,
+            unread_own,
             shared,
             dropped_word,
             dropped,
@@ -272,6 +279,7 @@ impl InputSummary {
             by_reason: ByReason::from_array(marks.map(|n| n as u64)),
             first_mark: (mark_word >= 0).then_some((mark_word as u64, mark_reason as u8)),
             undescribed: undescribed as u64,
+            unread_own: unread_own as u64,
             shared_buffers: shared as u64,
             dropped: dropped as u64,
             first_dropped: (dropped_word >= 0).then_some(dropped_word as u64),
@@ -291,6 +299,7 @@ impl Inputs {
             by_reason: ByReason::from_array(self.marks),
             first_mark: self.first_mark,
             undescribed: self.undescribed,
+            unread_own: self.unread_own,
             shared_buffers: self.shared_buffers,
             dropped: self.dropped,
             first_dropped: self.first_dropped,
@@ -314,6 +323,7 @@ const NO_CONTENT: u8 = 0x08;
 /// Descriptor flag bit 6: the content is of a kind the contract does not
 /// describe.
 const UNDESCRIBED: u8 = 0x40;
+const UNREAD_OWN: u8 = 0x20;
 
 /// The reasons a `not kept` cell can name, and which of them mean the
 /// recording lost a value it could have kept. Reason 10 stands only in a
@@ -738,11 +748,11 @@ impl Inputs {
         if !ENTITY_KINDS.contains(&entity_kind) || flags & !0x7f != 0 {
             return Err(r.bad("an entity descriptor names an unknown kind or flag"));
         }
-        // Content the contract does not describe is what a reader cannot
-        // hold: the verdict of the inputs counts it.
-        if flags & UNDESCRIBED != 0 {
-            self.undescribed += 1;
-        }
+        // Content the contract does not describe and own properties the stream
+        // lacks are what a reader cannot hold: the verdict of the inputs
+        // counts them.
+        self.undescribed += u64::from(flags & UNDESCRIBED != 0);
+        self.unread_own += u64::from(flags & UNREAD_OWN != 0);
         r.string_or_undefined()?;
         match entity_kind {
             ENTITY_FUNCTION => {

@@ -2165,9 +2165,10 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   can be whole while some input values are marked as not held. `whole` and
   `complete` are the control flow. A stream's `inputs` has `state` `held`,
   `not_held` or `pending`: all its inputs are held when the coverage has bit 2
-  and the stream has none of the five marks the contract lists (a `not kept`
+  and the stream has none of the six marks the contract lists (a `not kept`
   cell of any reason, an entity with flag bit 6 for content of a kind the
-  contract does not describe, a `host_buffer` record of flag 2, a `host_read` of
+  contract does not describe, one with flag bit 5 for own properties the stream
+  does not have, a `host_buffer` record of flag 2, a `host_read` of
   kind 7 where shared memory became visible to a second agent, and a
   `host_read` of kind 11 for crossings dropped while the recorder was writing),
   and the stream is read to its end without a failure; `pending` while nothing
@@ -2176,7 +2177,8 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   proxy, unsupported, internal, budget, unreadable, the reasons 1 to 9 of the
   contract's `not kept` cell, and not_watched, the reason 10 only a
   `host_buffer` record names), names the word and reason of the first mark, and
-  counts the entities not described, the shared buffers (`host_read` kind 7) and
+  counts the entities not described (`entities_not_described`) and those with own
+  properties not kept (`own_properties_not_kept`), the shared buffers (`host_read` kind 7) and
   the crossings dropped (`crossings_dropped`, the counts of the `host_read`
   records of kind 11 added up). A `SharedArrayBuffer` that no second agent sees
   is no mark. A record of more than 255 words is read in pieces, one `host_more`

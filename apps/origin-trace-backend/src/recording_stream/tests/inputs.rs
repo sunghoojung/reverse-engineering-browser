@@ -901,6 +901,27 @@ fn undescribed_entities_and_shared_buffers_are_not_held() {
     assert_eq!(v.inputs.marked, 0);
     assert!(v.inputs.reasons[0].contains("flag bit 6"), "{:?}", v.inputs);
 
+    // Own properties the stream says it lacks (flag bit 5) are the same, and
+    // counted apart: the content of such an entity is there.
+    let mut s = S::new();
+    s.entity(4, 0x20, UNDEF, &[]);
+    s.entity(13, 0x20, UNDEF, &[]);
+    let (v, report) = read(s.words());
+    assert!(report.error.is_none(), "{:?}", report.error);
+    assert!(v.whole, "{v:#?}");
+    assert_eq!(v.inputs.state, "not_held");
+    assert_eq!(
+        (
+            v.inputs.own_properties_not_kept,
+            v.inputs.entities_not_described
+        ),
+        (2, 0)
+    );
+    assert_eq!(
+        v.inputs.reasons,
+        ["2 entities have own properties the stream does not have (flag bit 5)"]
+    );
+
     // A shared buffer is no mark in itself: one agent can hold a
     // `SharedArrayBuffer` and race with nobody. The mark is the `host_read` of
     // kind 7 where it becomes visible to a second agent.
@@ -999,6 +1020,8 @@ fn an_index_in_slices_keeps_what_it_knows_of_the_inputs() {
     // Marks and entities the verdict of the inputs counts, early, so that every
     // later checkpoint has to carry them.
     s.entity(5, 0x40, UNDEF, &[]);
+    s.entity(4, 0x20, UNDEF, &[]);
+    s.entity(4, 0x20, UNDEF, &[]);
     let shared = s.entity(6, 1, UNDEF, &[]);
     // Shared memory that a second agent can see, and crossings the recorder
     // dropped.
@@ -1054,7 +1077,7 @@ fn an_index_in_slices_keeps_what_it_knows_of_the_inputs() {
     assert!(calls > 30, "{calls} slices");
     let got = sliced.verdict(None).unwrap();
     assert_eq!(got.outside_inputs, wanted.outside_inputs);
-    assert_eq!(got.outside_inputs.entities, 83);
+    assert_eq!(got.outside_inputs.entities, 85);
     // What the verdict of the inputs counts is the same after any number of
     // slices, and it is what was written.
     assert_eq!(got.inputs, wanted.inputs);
@@ -1067,6 +1090,7 @@ fn an_index_in_slices_keeps_what_it_knows_of_the_inputs() {
         (got.inputs.entities_not_described, got.inputs.shared_buffers),
         (1, 1)
     );
+    assert_eq!(got.inputs.own_properties_not_kept, 2);
     assert_eq!(got.inputs.crossings_dropped, 5);
     assert_eq!(got.outside_inputs.open_crossings, 0);
     drop((disk_one, disk_two));

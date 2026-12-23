@@ -4,7 +4,8 @@
    dialog. Follows console_workbench.css in the cascade. */
 
 /* Collection is an authoring desk: library, editable template, submitted result. */
-#screen-api-collection:not([hidden]) { grid-template-rows: auto auto minmax(0, 1fr); }
+/* max-content, not auto, as on VM: WebKit keeps an auto row's old height when the head wraps at a new width. */
+#screen-api-collection:not([hidden]) { grid-template-rows: max-content max-content minmax(0, 1fr); }
 #screen-api-collection .screen-head { min-height: 56px; height: auto; }
 .collection-statusbar { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .collection-statusbar :is(.collection-notice, .analyst-notice) { flex: 1; min-width: 0; border: 0; }

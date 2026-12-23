@@ -8,7 +8,9 @@
 // or the default capture; without it the browser starts alone. --isolated serves
 // the pages cross-origin isolated. --insecure opens them under a name that is no
 // secure context, which only a browser started alone can be told. --constants
-// keeps the numbers of the interfaces, which a replay needs.
+// is for a replay: it keeps the numbers of the interfaces, and adds the objects
+// whose interfaces have no name on the global, such as the WebGL extensions of
+// this machine.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -68,7 +70,7 @@ const server = createServer((request, response) => {
     response.setHeader('Content-Type', path.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8');
     const text = readFileSync(join(folder, pages[path]), 'utf8');
     response.end(options.constants && path === '/report.js'
-      ? text.replace('(globalThis)', '(globalThis, { constants: true })') : text);
+      ? text.replace('const forReplay = false;', 'const forReplay = true;') : text);
   } else {
     response.statusCode = 404;
     response.end();

@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>what a fingerprint script reads</title>
+<script src="answer.js"></script>
+<script>
+let fixed = seed, mixed = seed;
+const read = (value) => { mixed = step(mixed, String(value).length); };
+for (const name of ["userAgent", "language", "platform", "hardwareConcurrency", "deviceMemory", "vendor",
+  "maxTouchPoints", "webdriver", "cookieEnabled", "doNotTrack", "pdfViewerEnabled"]) read(navigator[name]);
+read(navigator.languages.join()); read(navigator.plugins.length); read(navigator.mimeTypes.length);
+read(navigator.userAgentData && JSON.stringify(navigator.userAgentData));
+for (const name of ["width", "height", "availWidth", "availHeight", "colorDepth", "pixelDepth"]) read(screen[name]);
+read(new Date(2026, 0, 1).getTimezoneOffset()); read(Intl.DateTimeFormat().resolvedOptions().timeZone);
+read((1234.5).toLocaleString()); read(new Date(0).toLocaleString());
+read(Object.getOwnPropertyNames(window).length); read(Object.keys(navigator.__proto__).join());
+read(Function.prototype.toString.call(navigator.__lookupGetter__("userAgent") || read));
+read(getComputedStyle(document.documentElement).fontFamily); read(matchMedia("(prefers-color-scheme: dark)").matches);
+read(Node.DOCUMENT_NODE); read(performance.getEntriesByType("navigation").length);
+read(new Error("x").stack.split("\n").length); read(typeof chrome); read(history.length);
+for (const key in document) fixed = step(fixed, key.length % 2 === 0 ? 0 : 0);
+answer(fixed, mixed);
+</script>

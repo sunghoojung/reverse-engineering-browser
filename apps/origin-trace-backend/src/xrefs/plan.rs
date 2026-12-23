@@ -126,7 +126,17 @@ pub(super) enum Plan {
     },
 }
 
+const MODULE_UNAVAILABLE: &str = "The retained module bytes are unavailable.";
+
 impl Plan {
+    pub(super) fn resolved(&self) -> bool {
+        !matches!(self, Self::Unresolved { .. })
+    }
+    /// False when the module bytes could not be read, which can be put right
+    /// without a change of the manifest.
+    pub(super) fn read_all(&self) -> bool {
+        !matches!(self, Self::Artifact { wasm_note: Some(note), .. } if note == MODULE_UNAVAILABLE)
+    }
     pub(super) fn selection(&self) -> &Value {
         match self {
             Self::Unresolved { selection }
@@ -409,10 +419,7 @@ fn artifact_plan(
                     Some("The retained module bytes could not be parsed.".to_owned()),
                 ),
             },
-            Err(_) => (
-                None,
-                Some("The retained module bytes are unavailable.".to_owned()),
-            ),
+            Err(_) => (None, Some(MODULE_UNAVAILABLE.to_owned())),
         }
     } else {
         (None, None)

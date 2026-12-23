@@ -532,9 +532,9 @@ impl Experiments {
         };
         Ok(serde_json::to_value(decode(lease.read(MAX_BYTES)?, true)?)?)
     }
-    pub async fn run(&self, bytes: &[u8], workspace: Value) -> Result<Value> {
+    pub async fn run(&self, bytes: &[u8], workspace: &Value) -> Result<Value> {
         let request = Request::parse(bytes)?;
-        let effect_digest = bind(&request, &workspace)?;
+        let effect_digest = bind(&request, workspace)?;
         let permit = self
             .permit
             .clone()
@@ -725,13 +725,13 @@ mod tests {
         next.command_id = "next".into();
         next.inputs.left = Decimal(8);
         assert!(
-            peer.run(&serde_json::to_vec(&next).unwrap(), workspace(&next))
+            peer.run(&serde_json::to_vec(&next).unwrap(), &workspace(&next))
                 .await
                 .is_err()
         );
         assert_eq!(peer.list().unwrap()["records"].as_array().unwrap().len(), 1);
         drop(held);
-        peer.run(&serde_json::to_vec(&next).unwrap(), workspace(&next))
+        peer.run(&serde_json::to_vec(&next).unwrap(), &workspace(&next))
             .await
             .unwrap();
         assert_eq!(peer.list().unwrap()["records"][0]["status"], "unknown");
@@ -758,7 +758,7 @@ mod tests {
         doc.records.push(pending.clone());
         durable::write_private(&path(root.path()), &encode(&doc).unwrap()).unwrap();
         let response = service
-            .run(&serde_json::to_vec(&r).unwrap(), workspace(&r))
+            .run(&serde_json::to_vec(&r).unwrap(), &workspace(&r))
             .await
             .unwrap();
         assert_eq!(response["status"], "unknown");
@@ -773,7 +773,7 @@ mod tests {
         durable::write_private(&path(root.path()), &encode(&doc).unwrap()).unwrap();
         assert!(
             service
-                .run(&serde_json::to_vec(&r).unwrap(), workspace(&r))
+                .run(&serde_json::to_vec(&r).unwrap(), &workspace(&r))
                 .await
                 .is_err()
         );
@@ -901,10 +901,10 @@ mod tests {
         let mut r = request("register", 2);
         r.inputs.left = Decimal(8);
         let bytes = serde_json::to_vec(&r).unwrap();
-        let result = service.run(&bytes, workspace(&r)).await.unwrap();
+        let result = service.run(&bytes, &workspace(&r)).await.unwrap();
         assert_eq!(result["status"], "unsupported");
         assert!(result["observed"].is_null());
-        assert_eq!(service.run(&bytes, workspace(&r)).await.unwrap(), result);
+        assert_eq!(service.run(&bytes, &workspace(&r)).await.unwrap(), result);
         assert_eq!(
             service.list().unwrap()["records"].as_array().unwrap().len(),
             1
@@ -921,7 +921,7 @@ mod tests {
                 let r = request(fixture, opcode);
                 let w = workspace(&r);
                 let result = service
-                    .run(&serde_json::to_vec(&r).unwrap(), w.clone())
+                    .run(&serde_json::to_vec(&r).unwrap(), &w)
                     .await
                     .unwrap();
                 assert_eq!(result["status"], "confirmed", "{result}");
@@ -930,7 +930,7 @@ mod tests {
                 wrong.command_id.push_str("-wrong");
                 wrong.expected.value = Decimal(13);
                 let result = service
-                    .run(&serde_json::to_vec(&wrong).unwrap(), w)
+                    .run(&serde_json::to_vec(&wrong).unwrap(), &w)
                     .await
                     .unwrap();
                 assert_eq!(result["status"], "mismatch");
@@ -951,7 +951,7 @@ mod tests {
         let w = workspace(&r);
         let bytes = serde_json::to_vec(&r).unwrap();
         let owner = service.clone();
-        let caller = tokio::spawn(async move { owner.run(&bytes, w).await });
+        let caller = tokio::spawn(async move { owner.run(&bytes, &w).await });
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 if service.list().unwrap()["records"]

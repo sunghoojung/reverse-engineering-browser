@@ -40,8 +40,8 @@ function harness() {
   const state = initialState();
   const pending = [];
   const deadlines = [];
-  const calls = {posts: 0, dependents: 0, vm: 0, renders: 0, confirms: 0};
-  let holdVm = null;
+  const calls = {posts: 0, dependents: 0, artifacts: 0, vm: 0, renders: 0, confirms: 0};
+  let held = null;
   // A deadline the script fires. The production code passes it to fetch and
   // reads its aborted flag, exactly as with AbortSignal.timeout().
   const AbortSignal = {timeout(ms) {
@@ -77,8 +77,9 @@ function harness() {
     // the stub does the same, so only explicit action state can refuse a click.
     renderFingerprintActivity: () => { calls.renders += 1; elements.signalStopCapture.disabled = false; elements.signalClearEvents.disabled = false; },
     refreshRequestSignalProfile: async () => { calls.dependents += 1; },
-    refreshArtifacts: async () => {},
-    refreshVmAnalysis: async () => { calls.vm += 1; if (holdVm) await holdVm.promise; }
+    refreshArtifacts: async () => { calls.artifacts += 1; if (held) await held.promise; },
+    // Reads the VM analysis only while something shows it; never settles here.
+    followVmAnalysis: () => { calls.vm += 1; return new Promise(noop); }
   };
   const api = runInNewContext(`${models}\n${section('      // Evidence times are relative to the store', '      function useStandalonePreview()')}\n` +
     `${section('      async function performCaptureAction(', '\n    function bindFingerprintingControls() {')}\n` +
@@ -89,7 +90,7 @@ function harness() {
     return pending.splice(index, 1)[0];
   };
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-  const hold = () => { let release; const promise = new Promise(resolve => { release = resolve; }); holdVm = {promise, release}; return holdVm; };
+  const hold = () => { let release; const promise = new Promise(resolve => { release = resolve; }); held = {promise, release}; return held; };
   return {state, api, calls, deadlines, pending, next, reply, settle, hold, elements};
 }
 
@@ -155,25 +156,31 @@ function harness() {
 }
 console.log('PASS event poll: 10 s deadline, unresponsive/unreachable/malformed failures withdraw capture controls and keep evidence; broker-offline stays a valid answer');
 
-// A slow dependent read (a cold VM analysis) neither blocks the next poll nor
-// is restarted by it, so a later failure is still reported.
+// A slow dependent read neither blocks the next poll nor is restarted by it,
+// so a later failure is still reported. The VM analysis is read beside the
+// chain: each valid poll offers it, and nothing waits for it.
 {
   const t = harness();
-  const vm = t.hold();
+  const slow = t.hold();
   const first = t.api.refresh();
   t.reply(t.next('/api/events'), answer([event(1)]));
   await t.settle();
+  assert.equal(t.calls.artifacts, 1);
   assert.equal(t.calls.vm, 1);
+  assert.equal(t.state.evidenceRevision, 1);
   assert.equal(t.state.refreshing, false, 'The poll guard is released before dependent reads');
   const second = t.api.refresh();
   t.reply(t.next('/api/events'), answer([event(1), event(2)]));
   await second;
-  assert.equal(t.calls.vm, 1, 'A running chain is not restarted');
+  assert.equal(t.calls.artifacts, 1, 'A running chain is not restarted');
+  assert.equal(t.calls.vm, 2, 'A view of the VM analysis hears of new records while the chain runs');
+  assert.equal(t.state.evidenceRevision, 2, 'New records are told from those an analysis was asked about');
   const third = t.api.refresh();
   t.next('/api/events').reject(new TypeError('Load failed'));
   await third;
   assert.equal(t.state.connection, 'unreachable', 'Failure is reported while the chain still runs');
-  vm.release();
+  assert.equal(t.calls.vm, 2, 'A failed poll asks for no analysis');
+  slow.release();
   await first;
   assert.equal(t.state.refreshingDependents, false);
 }

@@ -8,7 +8,8 @@
 //! stream V8 itself wrote (`tools/read-v8-recordings.sh`).
 use super::{
     files::{Disk, StreamSpec},
-    inputs::stream_with_marks,
+    inputs::{UNDEF, int, not_kept, obj, stream_with_marks},
+    inputs_rules::other_write,
     light::light_words,
     reader::open,
 };
@@ -124,6 +125,12 @@ fn the_verifier_and_the_reader_count_the_same_marks() {
     }
     let mut streams = vec![light_words(&[]), light_words(&[1, 4, 5, 6, 7, 8, 9])];
     streams.push(stream_with_marks(7, &[2, 3, 4, 4]));
+    for reason in [4, 6] {
+        let data = not_kept(reason, 1);
+        streams.push(other_write(&[UNDEF, int(2), data]));
+        streams.push(other_write(&[UNDEF, data]));
+        streams.push(other_write(&[obj(3, 1), int(2), data]));
+    }
     for words in streams {
         assert_eq!(disagreement(words), None);
     }

@@ -15,9 +15,12 @@ constexpr std::uint8_t kGet = 0x3c;
 constexpr std::uint8_t kMore = 0x3d;
 constexpr std::uint8_t kPlace = 0x3e;
 
+constexpr std::uint64_t kTagInt = 0x04;
 constexpr std::uint64_t kTagDouble = 0x05;
 constexpr std::uint64_t kTagNotKept = 0x0d;
 constexpr std::uint64_t kEntityFunction = 2;
+// A host_write of another V8 function: its name, the target, then its cells.
+constexpr std::uint64_t kOtherWrite = 14;
 // Descriptor flag bit 6.
 constexpr std::uint64_t kNotDescribed = std::uint64_t{0x40} << 48;
 
@@ -106,6 +109,7 @@ const char* InputScan::Header(const std::uint8_t kind,
   full_ = count == 255;
   reading_ = true;
   bits_next_ = false;
+  embedders_task_ = kind == kWrite && payload == kOtherWrite;
   payload_ = payload;
   position_ = 0;
   plan_ = "";
@@ -189,6 +193,16 @@ const char* InputScan::Word(const std::uint64_t word, const std::uint64_t index)
     return nullptr;
   }
   const std::uint64_t tag = word >> 56;
+  // No target, then the number of a callback: what follows is the data the
+  // embedder gets back in its microtask. The page can never see that object, so
+  // one V8 cannot describe is nothing the page was given and the stream lost.
+  if ((position == 1 && word != 0) || (position == 2 && tag != kTagInt)) {
+    embedders_task_ = false;
+  }
+  if (embedders_task_ && position == 3 && tag == kTagNotKept &&
+      static_cast<NotHeld>((word >> 48) & 0xff) == NotHeld::kUnsupported) {
+    return nullptr;
+  }
   if (tag == kTagDouble) {
     bits_next_ = true;
   } else if (tag == kTagNotKept) {

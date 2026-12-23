@@ -902,7 +902,7 @@ pub(super) fn assess(
             "recording_steps_not_recorded",
             Certainty::Exclusion,
             format!(
-                "The session was started as a light recording: it stores what came in from outside the pages' code and not the steps that code took. Replaying it with full recording on is the way to get the steps. This is a named exclusion, not a loss.{}",
+                "The session was started as a light recording: it stores what came in from outside the pages' code and not the steps that code took. Replaying it (tools/replay-recording.py) is the way to get the steps. This is a named exclusion, not a loss.{}",
                 match judged {
                     Some(report) if !report.inputs_checked =>
                         " Whether every input was held is not judged here; see list_recording_streams.",

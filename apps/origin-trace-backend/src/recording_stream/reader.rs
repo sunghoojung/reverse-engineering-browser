@@ -832,7 +832,7 @@ impl StreamReader {
             return Err(StreamError::new(
                 Reason::StepsNotRecorded,
                 format!(
-                    "stream {} is a light recording: it holds what came in from outside the page's code and none of the steps. To get the steps, replay it in the same browser build with full recording on, and read the recording that replay writes",
+                    "stream {} is a light recording: it holds what came in from outside the page's code and none of the steps. To get the steps, replay it with tools/replay-recording.py and ask again with replay and the number of that replay",
                     self.number
                 ),
             ));

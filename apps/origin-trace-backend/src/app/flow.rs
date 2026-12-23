@@ -168,12 +168,11 @@ impl App {
     }
     pub(super) async fn xrefs_route(&self, q: Query) -> Result<Value> {
         let query = crate::xrefs::XrefQuery::parse(&q)?;
-        // Only the analysis already cached: this route never computes
-        // or publishes one.
+        // Only the analysis already published: this route never starts one.
         let handler = match query.vm_target() {
             Some((artifact, sha256, byte_offset, byte_size)) => {
-                let cache = self.vm_documents.last();
-                Some(match cache.as_ref().map(|c| c.opcode_workspace.as_ref()) {
+                let latest = self.vm_analysis.latest();
+                Some(match latest.as_ref().map(|c| c.opcode_workspace.as_ref()) {
                     Some(Ok(document)) => crate::xrefs::vm_handler_input(
                         document,
                         &artifact,

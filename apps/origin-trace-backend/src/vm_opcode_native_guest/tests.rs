@@ -1,7 +1,21 @@
 //! Tests of native guest samples over real evidence stores: the shared
 //! recipe, module and event fixture, exact-site policy, one execution seen by
 //! both callbacks, and the C++ encoder goldens.
-use super::*;
+use super::{super::facts::over, *};
+
+fn collect(
+    root: &Path,
+    module: &Value,
+    bytes: &[u8],
+    wasm: Option<&mut Module<'_>>,
+    artifacts: &[Value],
+    events: &[Value],
+) -> Samples {
+    let artifacts = SnapshotArtifacts::new(artifacts.to_vec());
+    over(events, |facts, _| {
+        super::collect(root, module, bytes, wasm, &artifacts, &facts.guest)
+    })
+}
 use sha2::{Digest, Sha256};
 use std::fs;
 
@@ -136,7 +150,8 @@ fn native_guest_exact_site_and_empty_import_policy() {
     host["sequence_number"] = json!("3");
     host["parent_event_id"] = json!("2");
     let runtime = crate::vm::Runtime::of(std::slice::from_ref(&host));
-    let links = crate::vm_host_links::document(&workspace, &[f.module], &[host], &runtime).unwrap();
+    let hosts = [crate::vm_host_links::Host::of(&host).unwrap()];
+    let links = crate::vm_host_links::document(&workspace, &[f.module], &hosts, &runtime).unwrap();
     assert!(links["workspaces"][0]["links"][0]["guest_position"].is_null());
 }
 // V8 fires the physical and the guest callback for one br_table execution

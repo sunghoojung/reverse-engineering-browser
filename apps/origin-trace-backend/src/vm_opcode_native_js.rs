@@ -9,7 +9,11 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+
+#[path = "vm_opcode_native_js/stream.rs"]
+mod stream;
+pub(super) use stream::collect;
+pub(crate) use stream::{Gaps, Source, Stream};
 
 /// Sites one site file can arm, as in `protocol/native-js-dispatch-v1.md`:
 /// every one-byte record slot.
@@ -133,6 +137,7 @@ const REALMS: [&str; 6] = [
 ];
 
 /// One decoded payload, before its offsets are mapped to artifact bytes.
+#[derive(Clone, Copy)]
 struct Payload {
     shape: &'static str,
     kind: &'static str,
@@ -312,236 +317,7 @@ pub(crate) fn compiled_before_arming(event: &Value) -> Option<usize> {
         .ok()
 }
 
-/// The probe key of a valid record, for counting records whose script text
-/// no analyzed artifact has. Scoped like the workspace join: a document's
-/// record to its frame, a worker's to its session, with an empty frame.
-pub(crate) fn event_key(event: &Value) -> Option<(String, String, [u8; 32], u32)> {
-    let payload = decode(event)?;
-    Some((
-        event["session_id"].as_str()?.to_owned(),
-        if payload.realm == "document" {
-            event["frame_id"].as_str()?.to_owned()
-        } else {
-            String::new()
-        },
-        payload.sha256,
-        payload.length,
-    ))
-}
-
-#[derive(Default)]
-pub(super) struct Observations {
-    pub rows: Vec<Value>,
-    pub count: u64,
-    /// Malformed records, and records of this text whose positions do not
-    /// fall on its UTF-16 boundaries.
-    pub invalid: u64,
-    /// Every context the accepted records ran in, first seen first.
-    pub contexts: Vec<Context>,
-}
-
-/// One document's, worker's or worklet's accepted records of this text.
-pub(super) struct Context {
-    pub realm: &'static str,
-    pub id: String,
-    pub owner: Option<u64>,
-    pub accepted: u64,
-    pub retained: usize,
-}
-
-impl Observations {
-    pub(super) fn contexts_json(&self) -> Value {
-        self.contexts
-            .iter()
-            .map(|context| {
-                json!({"realm": context.realm, "context_id": context.id,
-                    "owner_context_id": context.owner.map(|owner| owner.to_string()),
-                    "accepted_count": context.accepted, "retained_count": context.retained})
-            })
-            .collect()
-    }
-
-    /// The omission for accepted records that have no row, naming contexts
-    /// while they fit.
-    pub(super) fn limit_omission(&self) -> Option<Value> {
-        if self.count == self.rows.len() as u64 {
-            return None;
-        }
-        let mut detail = format!(
-            "Kept {} of {} native JavaScript dispatch records, shared evenly between contexts",
-            self.rows.len(),
-            self.count
-        );
-        // The shorted contexts come first: they are what is missing.
-        let mut shown = self.contexts.iter().collect::<Vec<_>>();
-        shown.sort_by_key(|context| context.accepted == context.retained as u64);
-        for (index, context) in shown.iter().enumerate() {
-            let next = format!(
-                "{} {} {}: {} of {}",
-                if index == 0 { ":" } else { "," },
-                context.realm,
-                context.id,
-                context.retained,
-                context.accepted
-            );
-            // 240 is the omission's length limit; the rest is the tail below.
-            if detail.len() + next.len() > 200 {
-                detail.push_str(&format!(" and {} more", shown.len() - index));
-                break;
-            }
-            detail.push_str(&next);
-        }
-        Some(json!({"reason":"native-js-observation-limit","detail":detail}))
-    }
-}
-
-/// How many rows each context keeps: every context gets an equal share of
-/// `limit`, and what a small one leaves goes to the larger ones, so a busy
-/// document cannot take a worker's rows and no kept row is given up.
-fn shares(accepted: &[u64], limit: usize) -> Vec<usize> {
-    let mut order = (0..accepted.len()).collect::<Vec<_>>();
-    order.sort_by_key(|&index| accepted[index]);
-    let mut shares = vec![0; accepted.len()];
-    let mut left = limit;
-    for (done, index) in order.into_iter().enumerate() {
-        let share = left / (accepted.len() - done);
-        shares[index] = usize::try_from(accepted[index]).map_or(share, |count| count.min(share));
-        left -= shares[index];
-    }
-    shares
-}
-
-/// Records of this artifact's text in its session: a document's only in the
-/// artifact's frame, a worker's or worklet's wherever the text was captured.
-/// The artifact of a worker's text can carry the page's frame, the worker's
-/// context or no frame, so its frame cannot be asked for. Records of other text belong to
-/// other artifacts and are not counted here.
-pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Observations {
-    let mut output = Observations::default();
-    if artifact["kind"] != "javascript"
-        || !events
-            .iter()
-            .any(|event| event["type"] == "js_dispatch_observation")
-    {
-        return output;
-    }
-    let Some(key) = source_key(bytes) else {
-        return output;
-    };
-    let text = lone_surrogates::text(bytes).expect("source_key checked").0;
-    let mut decoded = Vec::new();
-    for event in events
-        .iter()
-        .filter(|event| event["type"] == "js_dispatch_observation")
-    {
-        if event["session_id"] != artifact["session_id"] {
-            continue;
-        }
-        let same_frame = event["frame_id"] == artifact["frame_id"];
-        let Some(payload) = decode(event) else {
-            // A malformed record is counted where its key names this text. As
-            // for a valid one, a worker's or worklet's need not have this
-            // frame: version 4 says which realm wrote it.
-            let bytes = hex::decode(event["payload"].as_str().unwrap_or("")).unwrap_or_default();
-            let worker = bytes.get(..2) == Some(&[4, 0]) && bytes.get(88).is_some_and(|&b| b != 1);
-            output.invalid +=
-                u64::from((same_frame || worker) && bytes.get(48..80) == Some(&key.sha256[..]));
-            continue;
-        };
-        if payload.sha256 != key.sha256
-            || payload.length != key.length
-            || (payload.realm == "document" && !same_frame)
-        {
-            continue;
-        }
-        decoded.push((event, payload));
-    }
-    let mut positions = Vec::with_capacity(decoded.len() * 3);
-    for (_, payload) in &decoded {
-        positions.push(payload.anchor);
-        let (start, end) = payload
-            .handler
-            .filter(|handler| handler.0 == payload.script)
-            .map_or((0, 0), |handler| (handler.1, handler.2));
-        positions.extend([start, end]);
-    }
-    let offsets = utf8_offsets(&text, key.bom, &positions);
-    let mut accepted = Vec::with_capacity(decoded.len());
-    let mut known = HashMap::new();
-    for (index, (event, payload)) in decoded.into_iter().enumerate() {
-        let (Some(anchor), start, end) = (
-            offsets[index * 3],
-            offsets[index * 3 + 1],
-            offsets[index * 3 + 2],
-        ) else {
-            output.invalid += 1;
-            continue;
-        };
-        let handler = match payload.handler {
-            None => Value::Null,
-            Some((script, from, to)) if script == payload.script => match (start, end) {
-                (Some(start), Some(end)) => json!({"script_id":script,"start":from,"end":to,
-                    "byte_offset":start,"byte_size":end - start}),
-                _ => {
-                    output.invalid += 1;
-                    continue;
-                }
-            },
-            Some((script, from, to)) => {
-                json!({"script_id":script,"start":from,"end":to,"byte_offset":null,"byte_size":null})
-            }
-        };
-        output.count += 1;
-        let id = event["frame_id"].as_str().unwrap_or("");
-        let context = *known.entry((payload.realm, id)).or_insert_with(|| {
-            output.contexts.push(Context {
-                realm: payload.realm,
-                id: id.to_owned(),
-                owner: payload.owner,
-                accepted: 0,
-                retained: 0,
-            });
-            output.contexts.len() - 1
-        });
-        output.contexts[context].accepted += 1;
-        accepted.push((event, payload, anchor, handler, context));
-    }
-    let counts = output.contexts.iter().map(|context| context.accepted);
-    let shares = shares(&counts.collect::<Vec<_>>(), super::MAX_SAMPLES);
-    for (event, payload, anchor, handler, context) in accepted {
-        if output.contexts[context].retained == shares[context] {
-            continue;
-        }
-        output.contexts[context].retained += 1;
-        output.rows.push(json!({
-            "event": super::event_reference(event),
-            "monotonic_time_ns": event["monotonic_time_ns"],
-            "thread_id": event["thread_id"],
-            "realm": payload.realm,
-            "context_id": event["frame_id"],
-            "owner_context_id": payload.owner.map(|owner| owner.to_string()),
-            "shape": payload.shape,
-            "site_slot": payload.slot,
-            "script_id": payload.script,
-            "anchor_offset": anchor,
-            "selector_kind": payload.kind,
-            "selector": (payload.kind == "integer").then_some(payload.selector),
-            "selector_bits": payload.selector,
-            "handler": handler,
-            "activation_id": payload.activation,
-            "parent_activation_id": (payload.parent != 0).then_some(payload.parent),
-            "new_activation": payload.flags & NEW_ACTIVATION != 0,
-            "parent_unknown": payload.flags & PARENT_UNKNOWN != 0,
-            "parent_search_truncated": payload.flags & PARENT_TRUNCATED != 0,
-            "site_sample_index": payload.site_sample,
-            "sample_index": payload.sample,
-        }));
-    }
-    output
-}
-
 /// Renderer losses named by `native_js_dispatch_*` gaps in one session.
-#[derive(Clone)]
 pub(crate) struct Gap {
     pub session_id: String,
     pub reason: String,
@@ -572,35 +348,6 @@ pub(crate) fn gap(event: &Value) -> Option<Gap> {
         session_id: event["session_id"].as_str().unwrap_or("").to_owned(),
         reason: reason.to_owned(),
     })
-}
-
-/// The workspace omission for this session's native JavaScript losses.
-pub(super) fn gap_omission(artifact: &Value, gaps: &[Gap]) -> Option<Value> {
-    let mut reasons = std::collections::BTreeMap::<&str, u64>::new();
-    for gap in gaps
-        .iter()
-        .filter(|gap| artifact["session_id"].as_str() == Some(gap.session_id.as_str()))
-    {
-        *reasons.entry(&gap.reason).or_default() += 1;
-    }
-    if reasons.is_empty() {
-        return None;
-    }
-    let mut detail = reasons
-        .iter()
-        .map(|(reason, count)| format!("{reason} x{count}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    detail.insert_str(0, "Native JavaScript dispatch capture reported losses: ");
-    if detail.len() > 240 {
-        let mut end = 236;
-        while !detail.is_char_boundary(end) {
-            end -= 1;
-        }
-        detail.truncate(end);
-        detail.push_str(" ...");
-    }
-    Some(json!({"reason":"native-js-dispatch-incomplete","detail":detail}))
 }
 
 /// The site file for this artifact's interpreter candidates, with every
@@ -707,7 +454,23 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
+    use super::{
+        super::facts::over,
+        stream::{Context, Observations, shares},
+        *,
+    };
+
+    fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Observations {
+        over(events, |facts, again| {
+            super::collect(artifact, bytes, &facts.javascript, again).unwrap()
+        })
+    }
+
+    fn unmatched(event: &Value, sources: &[Source]) -> u64 {
+        over(std::slice::from_ref(event), |facts, _| {
+            facts.unmatched_javascript(&sources.iter().copied().collect())
+        })
+    }
 
     #[test]
     fn source_key_strips_one_mark_and_hashes_utf16() {
@@ -963,6 +726,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn refused_records_take_no_rows_from_accepted_ones() {
+        // Position 1 is inside the surrogate pair, so no site of this text.
+        let source = "\u{1d535}switch (x) {}";
+        let artifact = json!({"kind":"javascript","session_id":"1","frame_id":"1"});
+        let events = (1..=4200u64)
+            .map(|sequence| {
+                let accepted = sequence == 3 || sequence > 4100;
+                event(sequence, &record(source, if accepted { 2 } else { 1 }, 7))
+            })
+            .collect::<Vec<_>>();
+        let output = collect(&artifact, source.as_bytes(), &events);
+        assert_eq!((output.count, output.invalid), (101, 4099));
+        let listed = output
+            .rows
+            .iter()
+            .map(|row| row["event"]["sequence_number"].as_str().unwrap().parse())
+            .collect::<std::result::Result<Vec<u64>, _>>()
+            .unwrap();
+        assert_eq!(
+            listed,
+            [3].into_iter().chain(4101..=4200).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn a_busy_document_cannot_take_a_workers_rows() {
         let source = "switch (x) {}";
         let limit = crate::vm_opcode::MAX_SAMPLES;
@@ -1070,7 +858,7 @@ pub(crate) mod tests {
             let output = collect(&artifact, source.as_bytes(), &events);
             let expected = if frame == "77" { 2 } else { 1 };
             assert_eq!((output.count, output.invalid), (0, expected), "{frame}");
-            assert!(event_key(&worker).is_none());
+            assert_eq!(unmatched(&worker, &[]), 0, "it names no text it could have");
         }
         let other = json!({"kind":"javascript","session_id":"1","frame_id":"1"});
         assert_eq!(collect(&other, b"switch (y) {}", &[worker]).invalid, 0);
@@ -1100,9 +888,14 @@ pub(crate) mod tests {
                 0
             );
         }
-        assert_eq!(event_key(&worker).unwrap().1, "");
+        // A worker's record is looked for in its session, a document's in its frame.
+        let key = source_key(source.as_bytes()).unwrap();
+        let source_in = |frame| (1, frame, key.sha256, key.length);
+        assert_eq!(unmatched(&worker, &[source_in(Some(77))]), 1);
+        assert_eq!(unmatched(&worker, &[source_in(None)]), 0);
         let document = event(2, &record(source, 0, 7));
-        assert_eq!(event_key(&document).unwrap().1, "1");
+        assert_eq!(unmatched(&document, &[source_in(None)]), 1);
+        assert_eq!(unmatched(&document, &[source_in(Some(1))]), 0);
         let artifact = json!({"kind":"javascript","session_id":"1","frame_id":"0"});
         let output = collect(&artifact, source.as_bytes(), &[document]);
         assert_eq!(output.count, 0, "a document's record needs its frame");
@@ -1693,14 +1486,11 @@ pub(crate) mod tests {
             let output = collect(&artifact, FIXTURE, std::slice::from_ref(&event));
             let valid = GOLDEN_VALID.contains(case);
             assert_eq!(output.count, u64::from(valid), "C++ case {case}");
-            assert_eq!(event_key(&event).is_some(), valid, "C++ case {case}");
-            if valid {
-                assert_eq!(
-                    event_key(&event).unwrap().2,
-                    key.sha256,
-                    "fixture key {case}"
-                );
-            }
+            assert_eq!(unmatched(&event, &[]), u64::from(valid), "C++ case {case}");
+            let number = |field: &str| event[field].as_str().unwrap().parse::<u64>().unwrap();
+            let sources = [Some(number("frame_id")), None]
+                .map(|frame| (number("session_id"), frame, key.sha256, key.length));
+            assert_eq!(unmatched(&event, &sources), 0, "fixture key {case}");
         }
         // The product path: the owned fixture, every valid record but the
         // wide-identity one, and a worker of its document, through the store,
@@ -1785,7 +1575,11 @@ pub(crate) mod tests {
             gap(&gap_event("native_js_dispatch_budget_incomplete")).unwrap(),
             gap(&gap_event("native_js_dispatch_budget_incomplete")).unwrap(),
         ];
-        let omission = gap_omission(&artifact, &gaps).unwrap();
+        let gaps = gaps.into_iter().fold(Gaps::default(), |mut all, gap| {
+            all.add(gap);
+            all
+        });
+        let omission = gaps.omission(&artifact).unwrap();
         assert_eq!(omission["reason"], "native-js-dispatch-incomplete");
         assert!(
             omission["detail"]
@@ -1793,6 +1587,6 @@ pub(crate) mod tests {
                 .unwrap()
                 .contains("native_js_dispatch_budget_incomplete x2")
         );
-        assert!(gap_omission(&json!({"session_id":"2"}), &gaps).is_none());
+        assert!(gaps.omission(&json!({"session_id":"2"})).is_none());
     }
 }

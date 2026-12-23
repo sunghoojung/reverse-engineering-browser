@@ -149,7 +149,7 @@
               analystElements.confirmSensitive.checked)
           };
           const reader = new AbortController();
-          const reading = buildAnalystEvidence(reader.signal, (kind, share) => { state.analystReading = `${kind}, ${share}% read`; });
+          const reading = buildAnalystEvidence(reader.signal, text => { state.analystReading = text; });
           state.analystReader = reader;
           state.analystReading = '';
           state.analystRunPending = true;

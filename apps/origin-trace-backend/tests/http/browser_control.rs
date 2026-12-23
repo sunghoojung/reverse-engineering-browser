@@ -1,6 +1,8 @@
 //! Session actions and browser tools drive only this session's capture
 //! browser.
 use crate::support::broker::{FakeBroker, capture_action};
+#[cfg(unix)]
+use crate::support::program;
 use crate::support::{Server, assert_contract_response, metadata_event};
 use serde_json::{Value, json};
 use std::process::Command;
@@ -8,7 +10,6 @@ use std::process::Command;
 #[cfg(unix)]
 #[tokio::test]
 async fn session_actions_drive_only_this_sessions_capture_browser() {
-    use std::os::unix::fs::PermissionsExt;
     let idle = Server::start().await;
     let open = json!({"action":"open_url","url":"https://example.test/"});
     let response = idle.action("/api/session/actions", open.clone()).await;
@@ -64,17 +65,15 @@ async fn session_actions_drive_only_this_sessions_capture_browser() {
     }
     // A stand-in capture browser: it records how it was invoked and, as a
     // connected capture browser would, a native record lands in the store.
-    std::fs::write(
+    program(
         &brave,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{}' >> '{}'\n",
+        &format!(
+            "printf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{}' >> '{}'\n",
             record.display(),
             metadata_event(1),
             server.root.path().join("events.jsonl").display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&brave, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     std::os::unix::fs::symlink(
         format!("test-host-{}", std::process::id()),
         profile.join("SingletonLock"),
@@ -141,7 +140,7 @@ async fn session_actions_drive_only_this_sessions_capture_browser() {
     let launches = root.path().join("launches");
     let killed_until = |last: u32| {
         format!(
-            "#!/bin/sh\necho x >> '{0}'\n[ \"$(wc -l < '{0}')\" -ge {last} ] || kill -ABRT $$\nexit 0\n",
+            "echo x >> '{0}'\n[ \"$(wc -l < '{0}')\" -ge {last} ] || kill -ABRT $$\nexit 0\n",
             launches.display()
         )
     };
@@ -150,13 +149,13 @@ async fn session_actions_drive_only_this_sessions_capture_browser() {
         (killed_until(3), 200, 3),
         (killed_until(9), 502, 3),
         (
-            format!("#!/bin/sh\necho x >> '{}'\nexit 21\n", launches.display()),
+            format!("echo x >> '{}'\nexit 21\n", launches.display()),
             502,
             1,
         ),
     ] {
         let _ = std::fs::remove_file(&launches);
-        std::fs::write(&brave, script).unwrap();
+        program(&brave, &script);
         let again = json!({"action":"open_url","url":"https://example.test/again"});
         assert_contract_response(call(again).await, "post", "/api/session/actions", status).await;
         assert_eq!(launched(), count, "status {status}");
@@ -164,7 +163,7 @@ async fn session_actions_drive_only_this_sessions_capture_browser() {
     // A relay that has not returned by its deadline is stopped. It may already
     // have handed the URL over, so the outcome is unknown, and the session is
     // left running rather than declared lost.
-    std::fs::write(&brave, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    program(&brave, "exec sleep 60\n");
     let late = json!({"action":"open_url","url":"https://example.test/late"});
     let stuck =
         assert_contract_response(call(late).await, "post", "/api/session/actions", 409).await;
@@ -182,7 +181,6 @@ async fn session_actions_drive_only_this_sessions_capture_browser() {
 #[cfg(unix)]
 #[tokio::test]
 async fn browser_tools_drive_only_this_sessions_capture_browser() {
-    use std::os::unix::fs::PermissionsExt;
     let code = |bytes: Vec<u8>| serde_json::from_slice::<Value>(&bytes).unwrap()["code"].clone();
     let reads = [
         "/api/browser/tabs",
@@ -280,17 +278,15 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
 
     // A stand-in capture browser, as in the session action test: it records
     // how it was invoked and a native record lands in the store.
-    std::fs::write(
+    program(
         &brave,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{}' >> '{}'\n",
+        &format!(
+            "printf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{}' >> '{}'\n",
             record.display(),
             metadata_event(1),
             server.root.path().join("events.jsonl").display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&brave, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     std::os::unix::fs::symlink(
         format!("test-host-{}", std::process::id()),
         profile.join("SingletonLock"),

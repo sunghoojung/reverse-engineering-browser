@@ -87,14 +87,8 @@ impl Server {
         if helper_canaries {
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
                 let helper = root.path().join("unexpected-helper.sh");
-                std::fs::write(
-                    &helper,
-                    b"#!/bin/sh\nprintf invoked > \"$0.invoked\"\nexit 98\n",
-                )
-                .unwrap();
-                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+                program(&helper, "printf invoked > \"$0.invoked\"\nexit 98\n");
                 for option in [
                     "--decoder",
                     "--native-console",
@@ -227,6 +221,20 @@ impl Server {
         let p = self.root.path().join(path);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, bytes).unwrap();
+    }
+}
+
+/// Puts a program at `path` that runs `script`: a link to `program.sh`, which
+/// says why it is not a new file, beside the script it reads. Call it again to
+/// run another script: writing to `path` would write to the shared file.
+#[cfg(unix)]
+pub(crate) fn program(path: &Path, script: &str) {
+    let launcher = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/http/support/program.sh");
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".sh");
+    std::fs::write(beside, script).unwrap();
+    if !path.is_symlink() {
+        std::os::unix::fs::symlink(launcher, path).unwrap();
     }
 }
 

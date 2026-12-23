@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>arrays the browser froze</title>
+<script src="answer.js"></script>
+<script>
+const channel = new MessageChannel();
+channel.port2.onmessage = event => {
+  let fixed = seed;
+  for (const list of [navigator.languages, event.ports, navigator.userAgentData?.brands ?? []]) {
+    fixed = step(fixed, Object.isFrozen(list) ? 3 : 7);
+  }
+  const names = navigator.languages;
+  try {
+    names.push("none");
+  } catch (error) {
+    fixed = step(fixed, error.name.length);
+  }
+  answer(fixed, step(fixed, names.length));
+};
+channel.port1.postMessage(1, [new MessageChannel().port1]);
+</script>

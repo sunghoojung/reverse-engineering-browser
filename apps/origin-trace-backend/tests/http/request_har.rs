@@ -1,10 +1,10 @@
 //! The bodies of the request HAR export: every retained body is in it, in each
 //! payload version, and everything it lacks is named by entry and in the log.
-use crate::support::{Server, assert_contract_response, jsonl};
+use crate::support::{STALL, Server, assert_contract_response, jsonl};
 use base64::Engine;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ROUTE: &str = "/api/requests/har";
 
@@ -481,6 +481,44 @@ async fn an_export_holds_a_piece_of_a_body_however_large_it_is() {
             *read += chunk.len();
         }
         assert!(*read > BODY);
+    }
+}
+
+/// Two exports run at once. A client that stops reading one gives its place up,
+/// so later exports and backend maps run, and gets the rest when it reads on.
+#[tokio::test]
+async fn exports_whose_clients_stop_reading_leave_their_places_to_others() {
+    let mut store = Store::default();
+    // Several times what the sockets hold.
+    let answer = "a line of an answer\n".repeat(1_500_000);
+    let start = store.start(20, "GET", 0);
+    store.finish(20, start, b"text/plain", 1, answer.as_bytes());
+    let server = Server::start().await;
+    store.write(&server);
+    server.wait_for_index().await;
+    let mut stopped = Vec::new();
+    for _ in 0..2 {
+        let export = server.get(ROUTE).await;
+        assert_eq!(export.status(), 200);
+        stopped.push(export);
+    }
+    let ask = async |other: &str| {
+        let waiting = Instant::now();
+        loop {
+            let response = server.get(other).await;
+            if response.status() == 200 {
+                return response.bytes().await.unwrap();
+            }
+            assert_eq!(response.status(), 429, "{other}");
+            assert!(waiting.elapsed() < STALL, "{other} never got a place");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    ask("/api/backend-map").await;
+    let whole = ask(ROUTE).await;
+    assert!(whole.len() > answer.len());
+    for export in stopped {
+        assert!(export.bytes().await.unwrap() == whole);
     }
 }
 

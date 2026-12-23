@@ -1,5 +1,6 @@
 use crate::{
     artifact_query::MANIFEST_RECORD_BYTES,
+    durable,
     error::{Code, Error, Result},
     validation,
 };
@@ -16,8 +17,8 @@ mod blobs;
 mod identity;
 
 pub use blobs::{Blobs, VerifiedReader, verified_range, verified_range_cancellable};
+pub(crate) use identity::observed_identity;
 pub use identity::resource_etag;
-pub(crate) use identity::{observed_identity, observed_identity_within, observed_metadata};
 
 pub const PUBLIC_ARTIFACT_FIELDS: [&str; 15] = [
     "protocol_version",
@@ -58,7 +59,7 @@ pub fn read(root: &Path, artifact: &Value) -> Result<Vec<u8>> {
     content(root, artifact, usize::MAX)
 }
 /// The stored file of an artifact, if it has the size its record says.
-fn open_sized(root: &Path, artifact: &Value) -> Result<(File, u64)> {
+pub(crate) fn open_sized(root: &Path, artifact: &Value) -> Result<(File, u64)> {
     let file = open_content(root, artifact)?;
     let size = file.metadata()?.len();
     if size != artifact["byte_size"].as_u64().unwrap_or(u64::MAX) {
@@ -115,20 +116,26 @@ pub(crate) fn open_content(root: &Path, artifact: &Value) -> Result<File> {
     let resolved = |path: &Path| path.canonicalize().map_err(|error| named(path, error));
     let (root, path) = (resolved(root)?, resolved(&path)?);
     if !path.starts_with(&root) {
-        return Err(Error::new(
-            500,
-            "Artifact content path escapes the artifact store",
-        ));
+        return Err(escapes());
     }
     Ok(regular_file(&path)?)
 }
 
-/// `error` with the file it is about and what a researcher can do. The kind
-/// stays, so a caller still knows a store that does not exist.
+/// A link or a folder where the store keeps the bytes of an artifact.
+fn escapes() -> Error {
+    Error::new(
+        500,
+        "Artifact content path escapes the artifact store: a link or a folder is where a capture stores a file, and no read follows it. Restore the file from another copy of the session.",
+    )
+    .with_code(Code::EvidenceUnavailable)
+}
+
+/// `error` with the file it is about, what a researcher can do and the code
+/// for both, which `Error::from` gives back. The kind stays, so a caller still
+/// knows a store that does not exist.
 pub(crate) fn named(path: &Path, error: std::io::Error) -> std::io::Error {
     use std::io::ErrorKind;
-    let parts: Vec<_> = path.iter().rev().take(2).collect();
-    let name = parts.into_iter().rev().collect::<std::path::PathBuf>();
+    let name = durable::short(path);
     let name = name.display();
     let message = match error.kind() {
         ErrorKind::NotFound => {
@@ -137,9 +144,14 @@ pub(crate) fn named(path: &Path, error: std::io::Error) -> std::io::Error {
         ErrorKind::PermissionDenied => format!(
             "{name} cannot be read: permission denied. Give your user read access to the file and its folder."
         ),
-        _ => format!("{name} cannot be read: {error}"),
+        _ => format!(
+            "{name} cannot be read: {error}. If it stays so, restore it from another copy of the session."
+        ),
     };
-    std::io::Error::new(error.kind(), message)
+    std::io::Error::new(
+        error.kind(),
+        Error::new(500, message).with_code(Code::EvidenceUnavailable),
+    )
 }
 
 pub(crate) fn regular_file(path: &Path) -> std::io::Result<File> {

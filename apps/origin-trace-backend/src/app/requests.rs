@@ -3,7 +3,7 @@
 //! profiles.
 
 use super::response::{etag_json, matches_etag, not_modified};
-use super::{App, CancelOnDrop, Query};
+use super::{App, CancelOnDrop, Query, streamed};
 use crate::{
     backend_map,
     error::{Error, Result},
@@ -14,7 +14,6 @@ use crate::{
     validation,
 };
 use axum::{
-    body::Body,
     http::{HeaderMap, HeaderValue},
     response::{IntoResponse, Response},
 };
@@ -638,31 +637,34 @@ impl App {
             .requests
             .run(move |index| index.export_rows(&query))
             .await?;
-        let (sender, receiver) = tokio::sync::mpsc::channel(4);
         let (requests, gaps, options) = (
             self.requests.clone(),
             self.gaps.clone(),
             self.options.clone(),
         );
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let mut sink = request_har::Sink::new(sender);
-            request_har::export(
-                &mut sink,
-                &rows,
-                index,
-                &request_har::Export {
-                    requests: &requests,
-                    gaps: &gaps,
-                    store: &options.store,
-                    artifacts: &options.artifacts,
-                    credentials,
-                    page,
-                    source_bodies: true,
-                },
-            );
-        });
-        let mut response = Response::new(Body::from_stream(request_har::Chunks(receiver)));
+        let body = streamed::placed(
+            self.exports.clone(),
+            permit,
+            &self.api_calls,
+            "/api/requests/har",
+            move |sink| {
+                request_har::export(
+                    sink,
+                    &rows,
+                    index,
+                    &request_har::Export {
+                        requests: &requests,
+                        gaps: &gaps,
+                        store: &options.store,
+                        artifacts: &options.artifacts,
+                        credentials,
+                        page,
+                        source_bodies: true,
+                    },
+                );
+            },
+        );
+        let mut response = Response::new(body);
         let headers = response.headers_mut();
         headers.insert("content-type", HeaderValue::from_static("application/json"));
         headers.insert("cache-control", HeaderValue::from_static("no-store"));

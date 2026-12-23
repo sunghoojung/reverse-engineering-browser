@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>canvas and graphics reads</title>
+<script src="answer.js"></script>
+<script>
+let fixed = seed, mixed = seed;
+const canvas = document.createElement("canvas");
+canvas.width = 64; canvas.height = 32;
+const context = canvas.getContext("2d");
+context.fillStyle = "rgb(200,100,50)";
+context.fillRect(3, 3, 40, 20);
+const gradient = context.createLinearGradient(0, 0, 64, 0);
+gradient.addColorStop(0, "red"); gradient.addColorStop(1, "blue");
+context.fillStyle = gradient;
+context.font = "14px sans-serif";
+context.fillText("seed " + seed, 2, 18);
+for (const letter of canvas.toDataURL()) mixed = step(mixed, letter.charCodeAt(0));
+mixed = step(mixed, Math.floor(context.measureText("words").width * 100));
+fixed = step(fixed, canvas.width * canvas.height);
+const gl = document.createElement("canvas").getContext("webgl");
+if (gl) {
+  const names = gl.getExtension("WEBGL_debug_renderer_info");
+  mixed = step(mixed, String(gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER)).length);
+  mixed = step(mixed, gl.getParameter(gl.MAX_TEXTURE_SIZE) + gl.getSupportedExtensions().length);
+  mixed = step(mixed, gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT).precision);
+}
+answer(fixed, mixed);
+</script>

@@ -289,7 +289,7 @@ async function checkPaletteProviders(root) {
     URL,
     document: {documentElement: {dataset: {}}, querySelector: selector => selector === '.screen:not([hidden])' ? {id: `screen-${screen}`} : controls[selector] ?? null,
       querySelectorAll: selector => { assert.equal(selector, '.primary-nav .nav-button[data-screen]'); return nav; }},
-    state: {requests: [], vmFindings: []},
+    state: {requests: [], vmFindings: [], vmAnalysisReading: null},
     elements: {vmList: {querySelectorAll: selector => { assert.equal(selector, '.vm-row'); return vmRows; }},
       requestRows: {querySelectorAll: selector => { assert.equal(selector, '.request-row'); return requestRows; }},
       requestFilter: {focus() { calls.push(['focus', 'request-filter']); }}},
@@ -372,7 +372,26 @@ async function checkPaletteProviders(root) {
   // keep focus there after the workspace's own focus pass.
   context.state.vmFindings = [{findingId: '7', investigationId: '3', label: 'Dispatch loop', kind: 'dispatch_loop', hostRuntime: 'javascript', confidence: 'observed'},
     {findingId: 'analysis:abc:artifact:302', investigationId: '4', analysis: true, kind: 'x', hostRuntime: 'javascript', confidence: 'inferred'}];
-  const found = provider('vm-findings').search('dispatch');
+  // The first text typed in an open palette reads the analysis, and the
+  // results are drawn again once it is there. Closing it lets the next one ask.
+  const findingsProvider = provider('vm-findings');
+  let analysisRead = null, drawn = 0;
+  context.followVmAnalysis = now => { calls.push(['followVmAnalysis', now]); return new Promise(resolve => { analysisRead = resolve; context.state.vmAnalysisReading = {}; }); };
+  const typed = text => plain(findingsProvider.search(text, {changed: () => { drawn += 1; }}));
+  calls.length = 0;
+  assert.equal(typed('d').searching, true, 'A read in flight is a search still running');
+  typed('di'); typed('dis');
+  assert.deepEqual(calls, [['followVmAnalysis', true]], 'One read per opened palette, not one per key');
+  context.state.vmAnalysisReading = null; analysisRead(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drawn, 1);
+  findingsProvider.stop(); typed('dispatch');
+  assert.equal(calls.length, 2);
+  context.state.vmAnalysisReading = null; findingsProvider.stop(); analysisRead(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drawn, 1, 'A closed palette is not drawn again');
+  context.followVmAnalysis = () => null;
+  const answered = findingsProvider.search('dispatch', {changed() {}});
+  assert.equal(answered.searching, false);
+  const found = answered.items;
   assert.deepEqual(plain(found.map(value => value.title)), ['Dispatch loop', 'VM patterns in source']);
   assert.equal(found[1].detail, 'Code analysis · finding analysis:abc:artifact:302 · investigation 4 · javascript · inferred');
   vmRows.push({dataset: {findingId: '7'}, click() { calls.push(['row click', '7']); }, focus() { calls.push(['row focus', '7']); }});

@@ -413,6 +413,24 @@ async function checkAnalystCancel(root) {
   assert.equal(analystElements.cancel.disabled,false);await ui.cancelLocalAnalystScript();await unread;
   assert.equal(notices.at(-1).message,'Run 5: Cancelled while its evidence was read. The script did not start.');
   assert.equal(state.analystRuns[0].outcome,'cancelled');assert.equal(posts.length,0);assert.equal(state.analystReader,null);
+  // A script that takes the VM analysis gets the one of what is stored now, not
+  // what the page last showed: the run waits for it, says how far it is and
+  // ends the read when it is cancelled.
+  analystElements.includeEvents.checked=analystElements.includeArtifacts.checked=false;analystElements.includeVm.checked=true;
+  Object.assign(state,{analystNextRunId:6,vmAnalysisSelection:null,vmAnalysisRequestId:null,malformedVmFindings:0,vmAnalysisProgress:{share:25}});
+  const analyses=[];context.vmAnalysisProgressText=progress=>`${progress.share}% of the event store read`;
+  context.refreshVmAnalysis=(selection,wanted)=>{assert.equal(selection,undefined);return new Promise(finish=>analyses.push({wanted,finish}));};
+  analystElements.confirm.checked=true;const analyzed=ui.runLocalAnalystScript();await settle();
+  assert.equal(posts.length,0,'The script does not start before the analysis is there');
+  assert.equal(analyses[0].wanted(),true);ticks.at(-1)();assert.match(notices.at(-1).message,/VM analysis, 25% of the event store read/);
+  state.vmFindings=[{findingId:'fresh'}];analyses.shift().finish();await settle();
+  const analyzedPost=post('run_local_analyst_script');
+  assert.deepEqual(analyzedPost.body.evidence.vm_analysis.findings,[{findingId:'fresh'}]);
+  analyzedPost.reply(200,result(6));await analyzed;
+  analystElements.confirm.checked=true;const dropped=ui.runLocalAnalystScript();await settle();
+  await ui.cancelLocalAnalystScript();assert.equal(analyses[0].wanted(),false,'A cancelled run asks for the analysis no more');
+  analyses.shift().finish();await dropped;assert.equal(state.analystRuns[0].outcome,'cancelled');assert.equal(posts.length,0);
+  analystElements.includeVm.checked=false;state.vmFindings=[];
   analystElements.includeEvents.checked=analystElements.includeArtifacts.checked=false;reads.length=ticks.length=notices.length=0;state.analystNextRunId=1;state.analystRuns=[];
 
   // A late cancellation: the run completes before the runner refuses it.
@@ -454,7 +472,7 @@ async function checkAnalystCancel(root) {
   post('cancel_local_analyst_script').reply(400,{error:'The selected analyst run is no longer active'});await after;
   read(result(3));await third;await settle();
   assert.match(notices.at(-1).message,/^Run 3 completed/);assert.equal(state.analystRuns[0].outcome,'completed');
-  console.log('PASS Analyst runs: refusals beside Run with focus on the field, every stored event and artifact by page, unreadable lines counted, a failed or cancelled read starts nothing (production functions; not rendered QA)');
+  console.log('PASS Analyst runs: refusals beside Run with focus on the field, every stored event and artifact by page, unreadable lines counted, a failed or cancelled read starts nothing, the VM analysis is waited for (production functions; not rendered QA)');
   console.log('PASS Analyst cancellation: requested state survives renders, one request per run, late refusals keep the completion notice and leave Cancel disabled, and a run that is still being sent ends with its request (production functions; not rendered QA)');
 }
 

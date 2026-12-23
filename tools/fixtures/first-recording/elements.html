@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>custom elements with a shadow tree</title>
+<script src="answer.js"></script>
+<counter-box start="3"></counter-box>
+<script>
+let fixed = seed;
+class CounterBox extends HTMLElement {
+  static observedAttributes = ["start"];
+  #count = 0;
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" }).innerHTML = "<b>0</b><slot></slot>";
+    fixed = step(fixed, 11);
+  }
+  connectedCallback() { fixed = step(fixed, 13); this.show(); }
+  disconnectedCallback() { fixed = step(fixed, 17); }
+  attributeChangedCallback(name, before, after) {
+    this.#count = Number(after);
+    fixed = step(fixed, this.#count + (before === null ? 1 : 2));
+    this.show();
+  }
+  show() { this.shadowRoot.querySelector("b").textContent = String(this.#count); }
+}
+customElements.define("counter-box", CounterBox);
+for (let i = 0; i < 20; i += 1) {
+  const box = document.createElement("counter-box");
+  box.setAttribute("start", String((seed + i) % 50));
+  document.body.append(box);
+  if (i % 3 === 0) box.remove();
+}
+document.body.insertAdjacentHTML("beforeend", '<counter-box start="9"></counter-box>');
+answer(fixed, step(fixed, document.body.clientHeight));
+</script>

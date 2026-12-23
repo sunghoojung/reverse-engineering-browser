@@ -45,7 +45,6 @@ HOST_BUFFER = 0x36
 REFUSED = {
     # An object with access checks is of no class the global has.
     "host-inputs-AccessChecksAreAskedAndAnswered": "a host object of class (none)",
-    "host-inputs-AnUndetectableObjectCrossesByItsClass": "the page gets document.all",
     "host-inputs-CallbackThatRunsInsidePageCodeWritesAsTheEmbedder": "acted in the middle of page code",
     # Its valve is a kilobyte, so the bytes are not in the stream.
     "host-inputs-CrossingCostDependsOnTheBytesGiven": "did not keep the bytes of a buffer",
@@ -497,6 +496,11 @@ def a_version_to_come(words):
     return 0
 
 
+def the_version_before(words):
+    words[0] += 2 - version_of(words)
+    return 0
+
+
 def check_light_broken(replays, folders):
     """A light recording holds no step, so what does not fit shows in the next input or call."""
     chosen = [next(iter(sorted(folders.glob(f"{LIGHT}{name}-*")))) for name in ("values", "random-1")]
@@ -522,6 +526,11 @@ def check_light_broken(replays, folders):
                 ("another V8", other_version, "refused",
                  lambda answer, _: "was made by V8" in answer["why"])):
             checked.append(check_altered(replays, folder, f"{folder.name}, {name}", change, verdict, expect))
+    # The recorder that wrote version 2 did not say which arrays were frozen, and
+    # no step is compared that would show it.
+    folder = next(iter(sorted(folders.glob(f"{LIGHT}objects-*"))))
+    checked.append(check_altered(replays, folder, f"{folder.name}, of version 2", the_version_before, "matched_incomplete",
+                                 lambda answer, _: "was frozen" in answer["recording_lacks"][0]))
     return checked
 
 

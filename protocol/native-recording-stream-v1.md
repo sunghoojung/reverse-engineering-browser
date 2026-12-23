@@ -730,7 +730,8 @@ cell, its byte offset and its type as `int` cells (1 `Int8Array`, 2
 `Int32Array`, 7 `Uint32Array`, 8 `Float32Array`, 9 `Float64Array`, 10
 `BigInt64Array`, 11 `BigUint64Array`, 12 `DataView`, 13 `Float16Array`); for a
 callback, one `int` cell, the kind of call it serves (the table of `host_call`);
-for a `Date` (kind 10, flag bit 6 clear), the time value as a `double` cell; for
+for a `Date` (kind 10, flag bit 6 clear), the time value, which like every number
+is an `int` cell or, where it is no integer, a `double` cell; for
 a Wasm module or instance (kind 10, flag bit 3), two `int` cells, 1 and the
 module number of its `wasm_module` record or 2 and the instance number of its
 `wasm_instance` record, which stands before the entity (a reader refuses a
@@ -749,8 +750,8 @@ the record ends after the name cell and has none of them. A reader demands the
 cells when bit 3 is clear and refuses a record that has them when it is set. An
 object of kind 10 that is neither a `Date` nor a Wasm module or instance carries
 nothing after the name, and has
-bit 6 set when its content would have been recorded: a reader reads a `double`
-cell for a kind 10 entity only when bits 3 and 6 are both clear.
+bit 6 set when its content would have been recorded: a reader reads a time value
+for a kind 10 entity only when bits 3 and 6 are both clear.
 
 The size is the array's length (not the number of its items: a run of holes is
 one item), the buffer's or view's byte length, the number of properties of kind
@@ -864,7 +865,8 @@ cell of reason 3 never stands in a record: a long list of arguments, or a long
 call), 3 attribute get, 4 attribute set, 5 indexed query, 6 indexed getter, 7
 indexed descriptor, 8 indexed setter, 9 indexed definer, 10 indexed deleter, 11
 named query, 12 named getter, 13 named descriptor, 14 named setter, 15 named
-definer, 16 named deleter, 17 named enumerator. The interceptor fast paths that
+definer, 16 named deleter, 17 enumerator, for names and for numbers: V8 asks for the
+numbers first, and only the array it gets tells which. The interceptor fast paths that
 V8 would take instead, `--fast-api-indexof` and `--fast-api-iterable-to-list`,
 have kinds 18 (indexed index-of: the value, the start and the end index as
 arguments) and 19 (indexed iterable-to-list, no arguments); coverage needs both
@@ -979,8 +981,28 @@ embedder gave one). Kind 18 is written when the buffer went, never for a key
 that did not match, and a buffer the page made that the embedder reaches only by
 this call (a value it was handed in a callback) becomes an entity with no content
 at that record. A key is a string, an `int` or a symbol. Writes to an object that has not
-crossed are not records: its content is written when it first crosses. An
-array's elements written by index are kind 1 with an `int` key. Objects an
+crossed are not records: its content is written when it first crosses. From V8
+patch `0046` on, `host_write` records that stand right after the group of a
+crossing towards the page add what an entity record does not say:
+
+- **what the embedder put on a host object before the page got it.** `ImageData`
+  gets its `data` that way, while its wrapper is made. Each property the embedder
+  set, defined or deleted has one record, in the order of the first change, with
+  what is there as the object crosses: kind 3 for a value, 15 for an accessor, 4
+  for one that is gone. The key is always a string or a symbol. A changed prototype
+  is kind 5, and a seal or a freeze comes last, as kind 6. A native or lazy data
+  property (kinds 16 and 17) that no one read yet has a `not kept` cell of reason 4
+  for its value. Private properties, which no page can read, and prototypes are left
+  out. An object the page never gets this way has no record, so none of those the
+  embedder makes with a window does;
+- **that an object is sealed or frozen**, as a kind 6 record, for an ordinary
+  object, array, error, `Map`, `Set`, regular expression or boxed primitive.
+  `navigator.languages` is such an array.
+
+A stream of v0.6.1 has neither: the page read something there that the stream does
+not hold, and no mark says so.
+
+An array's elements written by index are kind 1 with an `int` key. Objects an
 embedder template instantiates onto a global that crossed (`Context::New` and
 `FromSnapshot` over that global) are kind 14 with the global as target.
 
@@ -1086,7 +1108,9 @@ Each mark is the stream saying where an input was not kept, so a stream with
 one is still whole everywhere else:
 
 - a `not kept` cell (tag `0x0d`, any reason) in a record of kind `0x30` to
-  `0x3c`;
+  `0x3c`. One is no mark: reason 6 for the data of a microtask callback, the cell
+  after the callback's `int` cell in a `host_write` of kind 14 with no target.
+  That object goes back to the embedder and never to the page;
 - an `entity` record with flag bit 6 (content of a kind this contract does not
   describe);
 - a `host_buffer` record with flag 2 (a range or buffer not held, reasons 1, 9
@@ -1153,8 +1177,10 @@ can still be told without a record of its own is limited to the following.
 3. **The own data properties of a host object or of a function the embedder
    made, at its first crossing.** Flag bit 3 says no content was recorded. The
    accessors and interceptors of a host object are the embedder's and answer as
-   `host_call`; a data property the embedder gave the object with `Object::Set`
-   before it crossed is not in the stream.
+   `host_call`. What the embedder put on a host object before it crossed is in the
+   stream from V8 patch `0046` on (see `host_write`), and not before; for a function
+   it is not. Nor is what the embedder puts later on an object that the page reached
+   without a crossing, through a data property of the global.
 4. **The bytes of a `WasmModuleCompilation` before `Finish`**, which has no
    isolate until then. They are in the record of the module.
 5. **How long** a callback, a task or a timer took. Only the order is recorded.

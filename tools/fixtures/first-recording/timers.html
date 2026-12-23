@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>timers and animation frames</title>
+<script src="answer.js"></script>
+<script>
+let fixed = seed, mixed = seed, ticks = 0, frames = 0, idle = 0, posted = 0;
+function done() {
+  if (ticks < 5 || frames < 10 || idle < 1 || posted < 5) return;
+  for (const count of [ticks, frames, idle, posted]) fixed = step(fixed, Math.min(count, 1));
+  answer(fixed, mixed);
+}
+const timer = setInterval(() => {
+  mixed = step(mixed, Math.floor(performance.now()));
+  if ((ticks += 1) === 5) clearInterval(timer);
+  done();
+}, 10);
+setTimeout(() => { mixed = step(mixed, Date.now() % 1000); done(); }, 0);
+requestAnimationFrame(function frame(now) {
+  mixed = step(mixed, Math.floor(now));
+  if ((frames += 1) < 10) requestAnimationFrame(frame);
+  done();
+});
+requestIdleCallback((deadline) => { mixed = step(mixed, Math.floor(deadline.timeRemaining())); idle += 1; done(); });
+const channel = new MessageChannel();
+channel.port1.onmessage = (event) => {
+  fixed = step(fixed, event.data);
+  if ((posted += 1) < 5) channel.port2.postMessage(event.data * 2);
+  done();
+};
+channel.port2.postMessage(seed);
+</script>

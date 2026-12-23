@@ -26,12 +26,6 @@ impl Out for String {
         true
     }
 }
-impl Out for crate::request_har::Sink {
-    fn put(&mut self, text: &str) -> bool {
-        self.write(text.as_bytes())
-    }
-}
-
 /// Document text bound for `out`, handed over a piece at a time, so a graph
 /// of any size is never held whole.
 struct Writer<'a, O: Out> {

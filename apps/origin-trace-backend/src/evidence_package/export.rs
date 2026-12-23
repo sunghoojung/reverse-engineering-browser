@@ -324,9 +324,8 @@ struct Seen {
 #[cfg(unix)]
 impl Seen {
     fn new() -> Result<Self> {
-        let failed = |_| Error::new(500, "The export's temporary identity index is unavailable");
         // An empty name is a temporary database on disk, removed on close.
-        let connection = rusqlite::Connection::open("").map_err(failed)?;
+        let connection = rusqlite::Connection::open("").map_err(Self::failed)?;
         connection
             .execute_batch(
                 "PRAGMA synchronous=OFF; PRAGMA cache_size=-16384;
@@ -334,7 +333,7 @@ impl Seen {
                      c INTEGER NOT NULL, digest BLOB NOT NULL, PRIMARY KEY (kind, a, b, c)) WITHOUT ROWID;
                  BEGIN;",
             )
-            .map_err(failed)?;
+            .map_err(Self::failed)?;
         Ok(Self { connection })
     }
     /// Unsigned identifiers keep their order as SQLite's signed integers.
@@ -345,8 +344,10 @@ impl Seen {
             Key::Artifact(s, a) => [1, ordered(s), ordered(a), 0],
         }
     }
-    fn failed(_: rusqlite::Error) -> Error {
-        Error::new(500, "The export's temporary identity index failed")
+    fn failed(error: rusqlite::Error) -> Error {
+        Error::storage(format!(
+            "The export's index in the temporary folder failed: {error}. Free disk space, then export again."
+        ))
     }
     /// Records `key`, or returns the digest it was first seen with.
     fn insert(&self, key: Key, digest: &[u8; 32]) -> Result<Option<[u8; 32]>> {

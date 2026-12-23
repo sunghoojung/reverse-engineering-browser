@@ -24,27 +24,7 @@ pub fn resource_etag(path: &Path, signature: &str) -> String {
 // invisible to a metadata-only etag. The digest covers the bytes. Callers that
 // must not follow links pass `follow` false and keep the link identity instead
 // of the target's bytes.
-pub(crate) fn observed_identity(path: &Path, follow: bool, read: &mut dyn FnMut(u64)) -> String {
-    identity(path, follow, u64::MAX, read).expect("no file is over the most")
-}
-
-/// `observed_identity` when that takes reading at most `most` bytes, so that a
-/// caller that may not wait learns that a long store has to be read first.
-pub(crate) fn observed_identity_within(path: &Path, follow: bool, most: u64) -> Option<String> {
-    identity(path, follow, most, &mut |_| ())
-}
-
-/// The part of `observed_identity` that takes no read: two that differ are of
-/// a changed file, and two that agree leave only its bytes to compare.
-pub(crate) fn observed_metadata(path: &Path) -> String {
-    match path.symlink_metadata() {
-        Ok(metadata) => metadata_identity(&metadata),
-        Err(error) => format!("missing:{:?}", error.kind()),
-    }
-}
-
-/// `read` is told of the file's bytes as they are accounted for.
-fn identity(path: &Path, follow: bool, most: u64, read: &mut dyn FnMut(u64)) -> Option<String> {
+pub(crate) fn observed_identity(path: &Path, follow: bool) -> String {
     let metadata = if follow {
         path.metadata()
     } else {
@@ -56,10 +36,10 @@ fn identity(path: &Path, follow: bool, most: u64, read: &mut dyn FnMut(u64)) -> 
     };
     let digest = match &metadata {
         Ok(metadata) if !follow && metadata.file_type().is_symlink() => "symlink".to_owned(),
-        Ok(metadata) => remembered_digest(path, follow, &stat, metadata, most, read)?,
+        Ok(metadata) => remembered_digest(path, follow, &stat, metadata),
         Err(error) => format!("unreadable:{:?}", error.kind()),
     };
-    Some(format!("{stat}:{digest}"))
+    format!("{stat}:{digest}")
 }
 
 /// Longer than the change-time granularity of any filesystem the store can
@@ -86,9 +66,7 @@ fn remembered_digest(
     follow: bool,
     stat: &str,
     metadata: &std::fs::Metadata,
-    most: u64,
-    read: &mut dyn FnMut(u64),
-) -> Option<String> {
+) -> String {
     static REMEMBERED: std::sync::Mutex<Vec<((std::path::PathBuf, bool), Remembered)>> =
         std::sync::Mutex::new(Vec::new());
     let (size, modified, changed) = (
@@ -107,17 +85,13 @@ fn remembered_digest(
             && entry.modified == modified
             && changed.is_some_and(|changed| changed + SETTLED <= entry.read_at)
         {
-            read(size);
-            return Some(entry.digest.clone());
+            return entry.digest.clone();
         }
     }
-    if size > most {
-        return None;
-    }
     let read_at = std::time::SystemTime::now();
-    let digest = content_digest(path, read);
+    let digest = content_digest(path);
     if digest.starts_with("unreadable:") {
-        return Some(digest);
+        return digest;
     }
     let mut remembered = REMEMBERED
         .lock()
@@ -137,7 +111,7 @@ fn remembered_digest(
             digest: digest.clone(),
         },
     ));
-    Some(digest)
+    digest
 }
 
 fn change_time(metadata: &std::fs::Metadata) -> Option<std::time::SystemTime> {
@@ -177,7 +151,7 @@ fn metadata_identity(metadata: &std::fs::Metadata) -> String {
 pub(super) static DIGEST_READS: std::sync::Mutex<Vec<std::path::PathBuf>> =
     std::sync::Mutex::new(Vec::new());
 
-fn content_digest(path: &Path, read: &mut dyn FnMut(u64)) -> String {
+fn content_digest(path: &Path) -> String {
     #[cfg(test)]
     DIGEST_READS.lock().unwrap().push(path.to_path_buf());
     // O_NONBLOCK so a FIFO substituted for the store cannot stall the cache key.
@@ -200,10 +174,7 @@ fn content_digest(path: &Path, read: &mut dyn FnMut(u64)) -> String {
     loop {
         match file.read(&mut buffer) {
             Ok(0) => break,
-            Ok(count) => {
-                hasher.update(&buffer[..count]);
-                read(count as u64);
-            }
+            Ok(count) => hasher.update(&buffer[..count]),
             Err(error) => return format!("unreadable:{:?}", error.kind()),
         }
     }

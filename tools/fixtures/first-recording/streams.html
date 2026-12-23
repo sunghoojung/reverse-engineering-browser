@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>streams, XHR and a script element</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const response = await fetch("data.json?seed=" + seed);
+  let bytes = 0;
+  const reader = response.body.getReader();
+  for (let part = await reader.read(); !part.done; part = await reader.read()) bytes += part.value.length;
+  fixed = step(fixed, bytes);
+  await new Promise((resolve) => {
+    const request = new XMLHttpRequest();
+    request.open("GET", "data.json?seed=" + seed);
+    request.onreadystatechange = () => { if (request.readyState === 4) resolve(); };
+    request.onload = () => { for (const value of JSON.parse(request.responseText).values) fixed = step(fixed, value); };
+    request.send();
+  });
+  await new Promise((resolve) => {
+    const script = document.createElement("script");
+    script.src = "late.js"; script.onload = resolve; document.head.append(script);
+  });
+  fixed = step(fixed, window.late(seed));
+  answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+})();
+</script>

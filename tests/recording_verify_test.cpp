@@ -407,6 +407,20 @@ void TestLightInputs() {
   Check(marks({Header(0x39, 7, 2), std::uint64_t{0x0c} << 56 | 1, 0})
             .contains({NotHeld::kSharedMemory, 0x39}),
         "memory shared with a second agent");
+  // The data of an embedder's microtask callback: name, no target, the callback.
+  constexpr std::uint64_t kShortName = std::uint64_t{0x11} << 56 | 'n';
+  constexpr std::uint64_t kCallback = std::uint64_t{0x04} << 56 | 1;
+  Check(marks({Header(0x3b, 14, 4), kShortName, 0, kCallback, not_kept(6)}).empty(),
+        "what the embedder gave itself is nothing the page was given");
+  for (const std::vector<std::uint64_t>& given : std::initializer_list<std::vector<std::uint64_t>>{
+           {Header(0x3b, 14, 4), kShortName, 0, kCallback, not_kept(4)},
+           {Header(0x3b, 14, 3), kShortName, 0, not_kept(6)},
+           {Header(0x3b, 14, 4), kShortName, std::uint64_t{0x0c} << 56 | 1, kCallback, not_kept(6)},
+           {Header(0x3b, 1, 4), kShortName, 0, kCallback, not_kept(6)}}) {
+    held = marks(given);
+    Check(held.size() == 1 && held.begin()->first.second == 0x3b,
+          "every other value of a host_write that is not kept is a mark");
+  }
   held = marks({Header(0x39, 11, 1), 3});
   Check(held.size() == 1 && held.begin()->second.count == 3, "dropped crossings are counted");
   // A record of 255 words goes on in a host_more, past a time record.

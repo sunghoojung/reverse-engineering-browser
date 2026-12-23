@@ -399,7 +399,8 @@ fn dialog_open(kind: crate::browser_page::DialogKind) -> Error {
 }
 
 /// The browser's own box on its window, a macOS sheet, takes every click and
-/// key: one sent to the page behind it would vanish without a sign.
+/// key: one sent to the page behind it would vanish without a sign. The menu
+/// commands that act on the page are disabled.
 fn sheet_open(title: &str) -> Error {
     let named = if title.is_empty() {
         String::new()
@@ -407,7 +408,7 @@ fn sheet_open(title: &str) -> Error {
         format!(" ({title})")
     };
     Error::conflict(format!(
-        "The browser has a box of its own open on this window{named}, which takes every click and key until it closes, so nothing was sent. A download opens one to ask where to save its file. browser_action press Escape cancels it, and the download with it; otherwise ask the researcher to answer it."
+        "The browser has a box of its own open on this window{named}, which takes every click and key, and Back, Forward and Reload, until it closes, so nothing was sent. A download opens one to ask where to save its file. browser_action press Escape cancels it, and the download with it; otherwise ask the researcher to answer it."
     ))
     .with_code(Code::DialogOpen)
 }
@@ -444,8 +445,9 @@ pub(crate) fn held_by<N>(
     if dialog.holds_browser {
         return Some(alert_open(&dialog.title));
     }
-    // The wheel still scrolls the page behind a sheet, and the menu works.
-    let through = matches!(input, None | Some(Input::Scroll { .. }));
+    // The wheel still scrolls the page behind a sheet. Back, Forward and Reload
+    // are disabled in the menu while it is open.
+    let through = matches!(input, Some(Input::Scroll { .. }));
     (dialog.holds_window && on_window && !through).then(|| sheet_open(&dialog.title))
 }
 

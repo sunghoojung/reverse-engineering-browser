@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
+import re
 
 from . import bytecode, machine, pagereads, programs, report, rerun as offline
 from .mcp import ROOT, Refused
@@ -127,6 +128,20 @@ def _armable(session: Session) -> list[tuple[str, int]]:
             if (one.get("js_dispatch_arming") or {}).get("sites")]
 
 
+def _built_with(session: Session, artifact: str) -> None:
+    """What made a module, and what its own names begin with, which often says which interpreter it is."""
+    about = session.read("what built the module", "get_wasm_identification", artifact_id=artifact, row_limit=1)
+    if about is None:
+        return
+    functions = session.functions(artifact)
+    families = Counter(match[0] for number, name in functions.names.items() if number >= functions.imported
+                       and (match := re.match(r"[A-Za-z][A-Za-z0-9]*_", name)))
+    often = [f"{family}* (x{times})" for family, times in families.most_common(4) if times > 2]
+    tools = ", ".join(about["summary"]["toolchains"])
+    print((f"  artifact {artifact} was built with {tools}" if tools else f"  nothing in artifact {artifact} says what built it")
+          + (f"; names of its functions: {', '.join(often)}" if often else ""))
+
+
 def recipe_path(options: Options, sha256: str) -> Path:
     return options.recipes / f"{sha256}.json"
 
@@ -169,6 +184,8 @@ def scan(session: Session, options: Options) -> None:
               + (f"; probably no interpreter: {site.aside}" if site.aside else ""))
     if found:
         first = found[0]
+        if first.kind == "wasm" and first.artifact:
+            _built_with(session, first.artifact)
         where = f"--function {'js:' if first.kind == 'js' else ''}{first.function} --at {first.offset}"
         if first.evidence:
             where = f"--at {first.offset}"
@@ -247,7 +264,9 @@ def handlers(session: Session, options: Options) -> None:
 def trace(session: Session, options: Options) -> None:
     """Every choice in order, with each place where one is missing."""
     built = _built(session, options, session.shows_content)     # an order needs no code
-    if built.site.kind == "js" and not session.shows_content:
+    if built.site.kind == "js" and session.shows_content:
+        programs.find(session, built)       # as in `handlers`
+    elif built.site.kind == "js":
         session.miss("the number that selected each handler", "this permission level withholds the script")
     report.trace(session, built, options.out or _default(built.site, "trace"), options.steps)
 
@@ -326,8 +345,11 @@ def inputs(session: Session, options: Options) -> None:
         raise Failed("this reloads the page and runs code in it; pass --confirm-page-code when that is authorized")
     listing = session.client.call("get_native_console")
     tops = [target for target in listing.get("targets", []) if target["frame"] == "top"]
-    if len(tops) != 1:
-        raise Failed("open exactly one page in the session first")
+    if not tops:
+        raise Failed(f"the Console lists no page: {listing.get('message') or 'open one in the session first'}")
+    if len(tops) > 1:
+        raise Failed("several pages are open and it reloads one: " + ", ".join(str(target.get("url") or target["origin"]) for target in tops)
+                     + ". Close the others first (browser_action close_tab)")
     session.check_origin(tops[0]["origin"])
     if not listing.get("document_start_supported"):
         raise Failed("this session cannot run a script before the page's own, and a later one would miss what the page reads first. "

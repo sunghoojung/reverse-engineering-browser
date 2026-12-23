@@ -241,6 +241,8 @@ class Recorded(unittest.TestCase):
         self.assertRegex(written, rf"opcode 8 \| js:\d+, line \d+ column \d+ \| {RAN[8]}x\n")
         self.assertNotRegex(written, r"opcode (\d+, )*(82|79)")
         self.assertRegex(written, r"== js:\d+ next, line 2 column \d+ ==\ncalled by ")
+        _, _, written = run(page, verbs.trace)
+        self.assertEqual([int(line.split("\t")[0]) for line in written.splitlines() if line[0] != "#"], order())
 
     def bytes_program(self, known: bool = False) -> tuple[str, bytes, list[int], dict[int, int], dict[int, list[int]]]:
         """A machine that reads its program by the byte and by the 4-byte number: its script, its program, the order it runs in,
@@ -313,6 +315,18 @@ class Recorded(unittest.TestCase):
         self.assertIn("saved buffers that are no program: 5 (0 bytes, empty), 6 (64 bytes, only zeros), 7 (65536 bytes, "
                       "the size of a whole Wasm memory), 8 (8 bytes, a Wasm module)", said)
         self.assertNotIn("bytecode artifact 7", said)
+
+    def test_bytes_after_the_last_instruction_that_ran_may_be_code(self) -> None:
+        text, at = table("")
+        unrun = bytes([5, 5, 20])       # three instructions that this input never reached
+        session, said, written = run(Page(text, [at[code] for code in order()], other=[("9", "bytecode_buffer", bytes(PROGRAM) + unrun)]),
+                                     verbs.program)
+        self.assertEqual(session.missing, [])
+        self.assertRegex(said, r"\n +37 +20  js:\d+  perhaps 5  x1\n")
+        self.assertIn("how long it is was not seen, so they may be no part of it", said)
+        self.assertIn("outside these instructions: 0 units before them and 2 after them, where more of the program may stand that did not run", said)
+        self.assertIn("also holds bytes outside these instructions, such as constants, names or code after the last one that ran", said)
+        self.assertRegex(written, rf"\n +{len(PROGRAM) + 1}  05 14 ")
 
     def test_what_is_missing_is_said_with_the_next_command(self) -> None:
         text, at = table("")

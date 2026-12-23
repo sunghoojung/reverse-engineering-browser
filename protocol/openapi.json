@@ -57131,7 +57131,7 @@
           "holds_window": {
             "const": true,
             "type": "boolean",
-            "description": "Only on a box of kind browser that lies on the window and takes every click and key until it closes, such as the question where to save a download. click, type and press answer dialog_open meanwhile. press Escape cancels the box, and the download with it."
+            "description": "Only on a box of kind browser that lies on the window and takes every click and key until it closes, such as the question where to save a download. click, type, press, back, forward and reload answer dialog_open meanwhile. press Escape cancels the box, and the download with it."
           },
           "holds_browser": {
             "const": true,

@@ -241,13 +241,13 @@ def run(session: Session, machine: Machine, how: Reads, inputs: Inputs) -> Rerun
     return Rerun(steps, record["outcome"], record["results"], record["import_calls"], record["run_id"], observed["complete"])
 
 
-def compared(machine: Machine, steps: list[Ran]) -> tuple[bool, str]:
-    """Whether the run chose what the recording says, and a line about it."""
+def compared(machine: Machine, steps: list[Ran]) -> tuple[bool | None, str]:
+    """Whether the run chose what the recording says, None where no recording can tell, and a line about it."""
     keys = {slot: handler.key for handler in machine.handlers for slot in handler.slots}
     chosen = [keys.get(step.slot, step.slot) for step in steps]
     recorded = [[step.key for step in run.steps if isinstance(step, Step)] for run in machine.runs if run.steps]
     if not recorded or machine.site.stream is None:
-        return False, "there is no recorded order to compare with, so nothing shows that these inputs are the page's"
+        return None, "there is no recorded order to compare with, so nothing shows that these inputs are the page's"
     if chosen in recorded:
         return True, f"it chose what the recording says at all {len(chosen)} steps, so these inputs are the page's"
 

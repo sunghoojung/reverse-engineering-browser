@@ -29,6 +29,8 @@ apps/origin-trace-backend/target/debug/origin-trace-backend --port 0 --endpoint-
 Use the printed URL or the endpoint file for **that server**. Live/native
 sessions use ephemeral ports and their own endpoint files. Do not assume the
 installed app uses port 7319 or start a competing server over its stores.
+A session that has ended has no endpoint file; `python3 tools/open-session.py
+SESSION_FOLDER` serves it and puts the file back until Ctrl+C.
 The endpoint file contains a URL, not an authentication token.
 
 The CLI embeds this specification for operation IDs, routes,
@@ -736,7 +738,8 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   request or a sign-in. It refuses nothing by itself, unless it has
   `holds_window`: a box macOS puts on the window, such as the question where to
   save a download, takes every click and key, so `click`, `type` and `press`
-  answer `dialog_open` until it closes. `press` with `Escape` cancels it, and
+  answer `dialog_open` until it closes. So do `back`, `forward` and `reload`,
+  which the browser disables meanwhile. `press` with `Escape` cancels it, and
   the download with it. `open_url` and the tab actions still work. `scroll`
   turns the wheel at the page's center and answers 409 `target_unavailable`
   while the box covers that.

@@ -17,12 +17,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from agent_swarm import owned_vm
 from agent_swarm.backend import Backend
-from vmre_kit import bytecode, machine, pagereads, report, verbs
+from vmre_kit import bytecode, machine, pagereads, report, rerun, verbs
 from vmre_kit.mcp import TARGET, Refused
 from vmre_kit.rerun import Inputs
 from vmre_kit.session import NotAuthorized, Session
@@ -168,7 +169,8 @@ class PageConsole:
 
     def __init__(self, origin: str = "http://127.0.0.1:1", goes: str | None = None, reads: list = (), recorded: list = (),
                  content: bool = True, supported: bool = True, dropped: int = 0, wrong: str = "", documents: int = 1,
-                 pending: int = 2):
+                 pending: int = 2, pages: int = 1):
+        self.pages = pages
         self.origin, self.goes, self.reads, self.recorded = origin, goes or origin, reads, recorded
         self.content, self.supported, self.dropped, self.wrong, self.documents = content, supported, dropped, wrong, documents
         self.tools = {name for name in dir(self) if name.startswith(("get_", "native_"))}
@@ -182,8 +184,9 @@ class PageConsole:
         return {"mcp_admission": {"content_reads": self.content}}
 
     def get_native_console(self):
-        return {"binding_id": "b", "document_start_supported": self.supported, "targets": [
-            {"id": "1", "frame": "top", "origin": self.origin}, {"id": "2", "frame": "child", "origin": "http://127.0.0.1:2"}]}
+        tops = [{"id": str(number * 2 + 1), "frame": "top", "origin": self.origin, "url": f"{self.origin}/{number}"} for number in range(self.pages)]
+        return {"binding_id": "b", "document_start_supported": self.supported, "message": None if tops else "No page is open yet",
+                "targets": [*tops, {"id": "2", "frame": "child", "origin": "http://127.0.0.1:2"}]}
 
     def _state(self, after: int = 0) -> dict:
         page = [row for row in self.output if int(row["sequence"]) > after]
@@ -342,7 +345,9 @@ class Pure(unittest.TestCase):
             verbs.inputs(Session(Overlay({})), verbs.Options(Path("unused")))
         for console, options, said in ((PageConsole(content=False), {}, "--permission full"),
                                        (PageConsole(), {"confirm_page_code": False}, "--confirm-page-code"),
-                                       (PageConsole(supported=False), {}, "\"document_start\": false")):
+                                       (PageConsole(supported=False), {}, "\"document_start\": false"),
+                                       (PageConsole(pages=0), {}, "the Console lists no page: No page is open yet"),
+                                       (PageConsole(pages=2), {}, "several pages are open.*:1/0, http://127.0.0.1:1/1. Close the others")):
             with self.assertRaisesRegex(verbs.Failed, said):
                 self.inputs(console, **options)
             self.assertEqual(console.acted, [])
@@ -634,6 +639,15 @@ class OnASession(unittest.TestCase):
         session, said = self.rerun([self.sealed_words[0], *self.sealed_words[1:2], self.sealed_words[2] ^ 2, *self.sealed_words[3:]])
         self.assertIn("it leaves the recorded order at step 2 of 5", said)
         self.assertTrue(any(line.startswith("the run that the page made") for line in session.missing), session.missing)
+
+    def test_a_run_with_no_recorded_order_beside_it_is_not_called_another_one(self) -> None:
+        sampled = SimpleNamespace(handlers=[], runs=[], site=SimpleNamespace(stream=None))
+        unknown = rerun.compared(sampled, [])
+        self.assertEqual(unknown[0], None)
+        with mock.patch.object(rerun, "compared", return_value=unknown):
+            session, said = self.rerun(self.sealed_words)
+        self.assertIn("there is no recorded order to compare with", said)
+        self.assertEqual([line.partition(":")[0] for line in session.missing], ["whether the page made this run"])
 
     def test_captured_code_runs_only_when_that_was_confirmed(self) -> None:
         with self.assertRaisesRegex(verbs.Failed, "--confirm-offline-execution"):

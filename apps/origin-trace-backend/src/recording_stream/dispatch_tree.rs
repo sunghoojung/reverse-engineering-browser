@@ -12,6 +12,11 @@
 //! at the same value. What a value is comes from
 //! numbering what the bytecodes compute, from the stored code alone: nothing
 //! here reads a value of the recorded run.
+//!
+//! V8 writes tests of its own before a jump table, for a value that is no small
+//! integer: such a value goes to the `default` from there. They are part of the
+//! choice, though they keep the integer in a register that the table reads.
+//! That no source position stands at them tells them from a handler's work.
 use super::js_code::{BytecodeTable, JClass, JsCode, Registers, Use};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -529,6 +534,18 @@ pub fn trees(code: &JsCode, table: &BytecodeTable) -> Vec<Tree> {
     trees
 }
 
+/// Whether the bytecodes from one ordinal up to the test at another are V8's
+/// own: they stand one after the other and no source position is at any of them.
+fn unplaced(code: &JsCode, from: u32, test: u32) -> bool {
+    let offset = |ordinal: u32| code.insns[ordinal as usize].offset;
+    let first = code.positions.partition_point(|p| p.offset < offset(from));
+    from <= test
+        && code
+            .positions
+            .get(first)
+            .is_none_or(|p| p.offset > offset(test))
+}
+
 /// The node of a test that goes on with the choice of the tests before it, or
 /// `None` when it begins one.
 fn joined(
@@ -552,6 +569,7 @@ fn joined(
         }
         let mut env = parent.env.clone();
         let mut ordinal = edge.to;
+        let own = unplaced(reader.code, edge.to, at);
         while ordinal != at {
             let insn = &reader.code.insns[ordinal as usize];
             if insn.class == JClass::Jump {
@@ -563,7 +581,7 @@ fn joined(
             }
             // `case 2: a = a + b; break;` is a handler, though nothing it does
             // leaves the frame.
-            if live.written(ordinal).iter().any(|r| live.after(at, *r)) {
+            if !own && live.written(ordinal).iter().any(|r| live.after(at, *r)) {
                 return None;
             }
             ordinal += 1;

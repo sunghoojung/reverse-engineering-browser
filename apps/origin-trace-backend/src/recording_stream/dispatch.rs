@@ -28,6 +28,7 @@ use super::{
     dispatch_tree,
     error::{Reason, Result, StreamError},
     js_code::{JClass, JsCode},
+    js_place,
     query::{FnDesc, Scan, Stop, describe, describe_with_text},
     reader::{Indexed, Progress, StreamReader},
     registry::Registry,
@@ -38,6 +39,7 @@ use super::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     time::{Duration, Instant},
@@ -72,12 +74,14 @@ pub struct Handler {
     /// Module or bytecode offset the code goes on at, when it is a place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<u32>,
+    /// Where the text of the code it goes on with stands, when it is a place in
+    /// JavaScript and the bytecode says so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_position: Option<u32>,
     /// A JavaScript function: where its text stands in its script.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_range: Option<SourceRange>,
-    /// Why there is no range.
+    /// Why there is no range, or no position.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_unavailable: Option<&'static str>,
     /// The recorded key that led here, when the choice is one `br_table` or
@@ -263,6 +267,8 @@ struct Places {
     /// The instructions whose outcome is a key: what it is, the value of
     /// outcome 0, and the outcome of the default.
     keyed: HashMap<u32, (&'static str, i64, u32)>,
+    /// Which ordinals of a JavaScript function other code comes to, once asked.
+    joins: OnceCell<Vec<bool>>,
 }
 
 impl Places {
@@ -284,14 +290,26 @@ impl Places {
         counts
     }
 
+    /// The one table of a plan, and where it goes for a key it does not hold.
+    fn default_of(&self, plan: &Plan) -> Option<(u32, Target)> {
+        let mut tables = plan.leaves.keys().map(|(at, _)| at);
+        let table = tables.find(|at| self.keyed.contains_key(at))?;
+        if tables.any(|at| at != table && self.keyed.contains_key(at)) {
+            return None;
+        }
+        let default = self.keyed[table].2;
+        Some((*table, *plan.leaves.get(&(*table, default))?))
+    }
+
     fn handler_keys(&self, plan: &Plan) -> &'static str {
+        // V8 tests a value before it looks in its table. What fails there is a
+        // key the table does not hold, when it goes where such keys go.
+        let default = self.default_of(plan).map(|(_, target)| target);
+        let recorded =
+            |at: &u32, to: &Target| self.keyed.contains_key(at) || Some(*to) == default;
         if !plan.calls.is_empty() {
             KEYS_CALL
-        } else if plan
-            .leaves
-            .keys()
-            .all(|(at, _)| self.keyed.contains_key(at))
-        {
+        } else if plan.leaves.iter().all(|((at, _), to)| recorded(at, to)) {
             KEYS_RECORDED
         } else {
             KEYS_TESTS
@@ -308,7 +326,14 @@ impl Places {
             .map(|(decision, _)| *decision)
             .collect();
         taken.sort_unstable();
-        let at = taken.first()?.0;
+        let tested = taken.iter().any(|(at, _)| !self.keyed.contains_key(at));
+        let at = if tested {
+            let (table, default) = self.default_of(plan)?;
+            taken.retain(|(at, _)| self.keyed.contains_key(at));
+            (default == target).then_some(table)?
+        } else {
+            taken.first()?.0
+        };
         if taken.iter().any(|(other, _)| *other != at) {
             return None;
         }
@@ -320,7 +345,7 @@ impl Places {
                 .filter(|(_, outcome)| *outcome != default)
                 .map(|(_, outcome)| base + i64::from(*outcome))
                 .collect(),
-            default: taken.iter().any(|(_, outcome)| *outcome == default),
+            default: tested || taken.iter().any(|(_, outcome)| *outcome == default),
         })
     }
 }
@@ -485,32 +510,8 @@ impl StreamReader {
             outcomes,
             callees,
             keyed,
+            joins: OnceCell::new(),
         })
-    }
-
-    fn position(
-        &self,
-        reg: &Registry,
-        key: FuncKey,
-        ordinal: u32,
-        exact_place: bool,
-    ) -> Result<Option<u32>> {
-        if key.wasm {
-            return Ok(None);
-        }
-        let code = self.codes.js(&self.files, reg, key.id)?;
-        let Some(insn) = code.insns.get(ordinal as usize) else {
-            return Ok(None);
-        };
-        // A place control jumps to is the start of a statement, whose position
-        // stands at one of its first bytecodes and not before it.
-        let found = if exact_place {
-            let at = code.positions.partition_point(|p| p.offset < insn.offset);
-            code.positions.get(at).copied()
-        } else {
-            code.position_at(insn.offset)
-        };
-        Ok(found.map(|p| p.position))
     }
 
     fn name(target: Target, offsets: &[u32]) -> String {
@@ -548,6 +549,12 @@ impl StreamReader {
         order.sort_by_key(|(target, count)| (std::cmp::Reverse(*count), *target));
         let handler_count = order.len();
         order.truncate(MAX_HANDLERS);
+        let script = if places.key.wasm {
+            None
+        } else {
+            let code = self.codes.js(&self.files, reg, places.key.id)?;
+            Some((code, self.codes.table(&self.files, reg)?))
+        };
         let mut handlers = Vec::with_capacity(order.len());
         for (target, count) in order {
             let mut handler = Handler {
@@ -564,7 +571,14 @@ impl StreamReader {
                 Target::Function(key) => handler.function = Some(describe(reg, key)),
                 Target::Place(at) | Target::Through(at) => {
                     handler.offset = places.offsets.get(at as usize).copied();
-                    handler.source_position = self.position(reg, places.key, at, true)?;
+                    if let Some((code, table)) = &script {
+                        let joins = places.joins.get_or_init(|| js_place::joins(code));
+                        handler.source_position =
+                            js_place::source_position(code, table, joins, at);
+                        if handler.source_position.is_none() {
+                            handler.source_unavailable = Some(js_place::NO_POSITION);
+                        }
+                    }
                     handler.selected_by = places.selected_by(plan, target);
                 }
             }
@@ -573,7 +587,9 @@ impl StreamReader {
         Ok(Some(Dispatcher {
             function: describe_with_text(reg, places.key),
             offset: places.offsets[plan.root as usize],
-            source_position: self.position(reg, places.key, plan.root, false)?,
+            source_position: script
+                .and_then(|(code, _)| code.position_at(places.offsets[plan.root as usize]))
+                .map(|p| p.position),
             form: plan.form(),
             executions,
             handler_count,

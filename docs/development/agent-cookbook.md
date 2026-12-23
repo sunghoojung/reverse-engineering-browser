@@ -1385,7 +1385,10 @@ text of every function it chose. Below that level each handler still has its
 indexed and the place now chooses between other handlers: read it again from
 the start. Each `handler` is an identifier from the
 ranking: a function (join by module hash or source range) or `at:<offset>`, a
-place in the dispatcher's own function. A step joins with
+place in the dispatcher's own function. `source_position` says where the text of
+such a place stands: steps that no case took have the `default`'s, or what
+follows the switch. A place with `source_unavailable` is one the bytecode gives
+no position; do not match it to a case by the nearest text. A step joins with
 `get_recording_steps`, whose `branch` pages show the calls, returns and
 decisions around it in order.
 

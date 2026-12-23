@@ -26,6 +26,7 @@ pub mod follow;
 pub mod index;
 pub mod inputs;
 pub mod js_code;
+pub mod js_place;
 pub mod query;
 pub mod reader;
 pub mod registry;

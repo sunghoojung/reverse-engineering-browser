@@ -2632,10 +2632,22 @@ replay does not hold answers 404 and names the replay that does.
   nothing. `handler_keys` says what is known of the key behind each handler.
   For a `br_table` or a `switch` the recording holds the index, so a place
   handler has `selected_by` (`br_table_index`, `switch_case` values or
-  `generator_resume_point`, and `default`). For a test ladder or a call through
+  `generator_resume_point`, and `default`, which a value that is no small integer
+  is too: V8 tests for one before its table, and those tests are part of the
+  choice). For a test ladder or a call through
   an array, object or Wasm table it does not: the recording holds which function
   ran, not the key it was read with, and `written_at` is where the source puts
   the function, which a program may have changed since.
+
+  A place in a JavaScript function has `source_position` instead: where the
+  statement stands that the code goes on with. V8 sends every value that no case
+  of a `switch` takes to a jump of its own right before the first case's body.
+  Such a place has the position the jump leads to: the body of `default`, or
+  what follows the switch when there is none (the next statement, or the loop
+  that goes round). So two places can have one position, as a `default` that
+  shares its body with a case. A place whose code has no position in the
+  bytecode, as an arm of `x === 1 ? 5 : 6`, has `source_unavailable` and no
+  position; it is never given a neighbour's.
 
   A sequence says `total_choices`, the choices of the whole stream that reached
   a handler as the index counts them (a call that entered no recorded function

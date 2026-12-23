@@ -69,11 +69,11 @@ const saved = (generation, items) => ({state: 'saved', generation, limit: 8, ite
 push(choose(saved(1, [{label: 'window.hsw', sourceURL: 'https://hcaptcha.test/glue.js'}, {label: hostile, sourceURL: null}])));
 assert.equal(panel.hidden, false);
 assert.equal(panel.dataset.state, 'choose');
-for (const phrase of ['Start a live research session', 'Choose the evidence boundary for this session.',
+for (const phrase of ['Start a live research session', 'Choose what this session captures.',
   'You can start another session later from the Origin Trace menu.', 'Capture mode', 'Content (default)', 'Metadata only',
   'Retains request paths, queries and bodies, every response body whole with media and fonts, request and response headers, cookies, and Canvas images.',
   'Keeps request hosts and each request body’s length, type and SHA-256, without headers, cookies or Canvas images.',
-  'Artifacts keep raw source URLs locally; only an explicitly exported redacted copy is altered.',
+  'Stored scripts and modules keep their full URLs on this Mac. Only a redacted copy you export changes them.',
   'Tracking 2 functions', 'window.hsw', 'https://hcaptcha.test/glue.js', 'Source URL not recorded',
   'Content mode can also record digests of their results, chosen below.', 'Record settled-value digests',
   'A Brave without invocation capture starts without them and says so.']) {

@@ -842,7 +842,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           // The host and full captured path, without the scheme.
           title: `${request.method} ${String(request.path ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')}${request.urlTruncated ? '…' : ''}`,
           detail: [request.status, trafficTypeLabel(request.type), request.hostOnly ? 'host only' : '',
-            identity ? `request ${identity.request} · session ${identity.session} · process ${identity.process} · sequence ${identity.sequence}` : 'no exact retained identity'].filter(Boolean).join(' · '),
+            identity ? `request ${identity.request} · process ${identity.process} · sequence ${identity.sequence} · session ${identity.session}` : 'no exact retained identity'].filter(Boolean).join(' · '),
           run});
         let requestItems = {requests: null, items: []};
         // The requests of the newest records, matched here by text and identifiers.

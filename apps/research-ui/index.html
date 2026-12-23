@@ -88,7 +88,7 @@
       <div id="workspace" class="workspace">
         <main class="main">
           <section id="investigation-navigation" class="investigation-navigation" aria-label="Investigation navigation" tabindex="0" hidden>
-            <div class="investigation-controls"><button id="investigation-back" class="secondary-button" type="button" title="Previous investigation stop (Alt + Left)" disabled>Back</button><button id="investigation-forward" class="secondary-button" type="button" title="Next investigation stop (Alt + Right)" disabled>Forward</button><details><summary>Link context</summary><p id="investigation-notice" role="status" aria-live="polite"></p><span id="investigation-history-count"></span><button id="investigation-clear" class="secondary-button" type="button">Clear return history</button></details></div>
+            <div class="investigation-controls"><button id="investigation-back" class="secondary-button" type="button" title="Previous investigation stop (Alt + Left)" disabled>Back</button><button id="investigation-forward" class="secondary-button" type="button" title="Next investigation stop (Alt + Right)" disabled>Forward</button><details><summary>History</summary><p id="investigation-notice" role="status" aria-live="polite"></p><span id="investigation-history-count"></span><button id="investigation-clear" class="secondary-button" type="button">Clear history</button></details></div>
             <div id="investigation-source-search" class="investigation-source-search" aria-label="Unverified Console source search" hidden></div>
           </section>
           <section id="screen-traffic" class="screen" aria-label="Traffic">
@@ -202,11 +202,11 @@
             </div>
           </section>
 
-          <section id="screen-signals" class="screen" aria-label="Fingerprint inspector" hidden>
+          <section id="screen-signals" class="screen" aria-label="Fingerprinting" hidden>
             <header class="signal-hero">
               <div class="signal-hero-copy">
                 <div class="signal-kicker"><span aria-hidden="true"></span>Native surface capture</div>
-                <h1>Fingerprint inspector</h1>
+                <h1>Fingerprinting</h1>
                 <p>Browser surfaces accessed by this page</p>
               </div>
               <div class="signal-session-summary">
@@ -226,7 +226,7 @@
               </div>
             </div>
             <div class="signal-commandbar">
-              <div class="signal-view-tabs" role="tablist" aria-label="Fingerprint inspector views">
+              <div class="signal-view-tabs" role="tablist" aria-label="Fingerprinting views">
                 <button id="signal-view-rendering" type="button" role="tab" data-signal-view="rendering" aria-controls="signal-panel-rendering" aria-selected="true">Overview <span id="signal-render-count">0</span></button>
                 <button id="signal-view-activity" type="button" role="tab" data-signal-view="activity" aria-controls="signal-panel-activity" aria-selected="false" tabindex="-1">Activity <span id="signal-activity-count">0</span></button>
                 <button id="signal-view-request" type="button" role="tab" data-signal-view="request" aria-controls="signal-panel-request" aria-selected="false" tabindex="-1">Request link <span id="signal-linked-count">0</span></button>
@@ -398,7 +398,7 @@
               </nav>
               <span id="vm-analysis-scope" class="vm-analysis-scope" hidden></span>
               <button class="back-button" type="button" data-screen="traffic" aria-label="Back to Traffic" title="Back to Traffic">←</button>
-              <div class="vm-window-title"><h1>VM workbench</h1></div>
+              <div class="vm-window-title"><h1>VM</h1></div>
               <nav class="vm-workspace-switch" aria-label="VM workspace"><button id="vm-show-findings" class="secondary-button" type="button" aria-pressed="true" aria-controls="vm-findings-workspace">Findings</button><button id="vm-show-execution" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-semantics-workflow">Execution</button><button id="vm-show-owned" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-owned-debugger">Live fixture</button><button id="vm-show-static" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-static-workspace">Static bytecode</button><button id="vm-show-contextual" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-contextual-workspace">Contextual</button><button id="vm-show-packs" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-packs-workspace">Analysis packs</button><button id="vm-show-ledger" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-ledger-workspace">Opcode ledger</button></nav>
               <div id="vm-session-status" class="vm-session-status" role="status" aria-live="polite"></div>
             </header>
@@ -415,7 +415,7 @@
               </aside>
               <div id="vm-detail" class="vm-detail" tabindex="0"></div>
             </div>
-            <details class="vm-program-example"><summary>Explore a deterministic owned VM example <span>Fixture replay · no capture or execution</span></summary><div id="vm-program-workspace" class="vm-program-workspace"></div></details>
+            <details class="vm-program-example"><summary>Explore a built-in VM example <span>A recorded run · nothing is captured or executed</span></summary><div id="vm-program-workspace" class="vm-program-workspace"></div></details>
 
             </div>
             <section id="vm-owned-debugger" aria-label="Live owned native fixture" hidden></section>
@@ -726,14 +726,14 @@
             </div>
           </section>
 
-          <section id="screen-backend" class="screen backend-map" aria-label="Backend map" hidden>
+          <section id="screen-backend" class="screen backend-map" aria-label="Backend" hidden>
             <header class="screen-head">
               <button class="back-button" type="button" data-screen="traffic" aria-label="Back to Traffic" title="Back to Traffic">←</button>
-              <div><h1>Backend map</h1><div class="screen-subtitle">A guess at the site's backend from the traffic it sent this page. Nothing is requested or looked up.</div></div>
+              <div><h1>Backend</h1><div class="screen-subtitle">A guess at the site's backend from the traffic it sent this page. Nothing is requested or looked up.</div></div>
               <div class="screen-head-actions"><button class="secondary-button backend-map-refresh" type="button" title="Read every captured request again">Refresh</button></div>
             </header>
             <div class="backend-map-bar">
-              <div class="backend-map-tabs" role="tablist" aria-label="Backend map views">
+              <div class="backend-map-tabs" role="tablist" aria-label="Backend views">
                 <button id="backend-tab-stack" class="tools-tab" type="button" role="tab" data-backend-tab="stack" aria-selected="true" aria-controls="backend-panel-stack">Stack</button>
                 <button id="backend-tab-hosts" class="tools-tab" type="button" role="tab" data-backend-tab="hosts" aria-selected="false" aria-controls="backend-panel-hosts" tabindex="-1">Hosts &amp; routes</button>
               </div>
@@ -755,10 +755,10 @@
             </div>
             <details class="backend-map-about"><summary>How this is guessed</summary><p class="backend-map-rules"></p><ul class="backend-map-limits"></ul></details>
           </section>
-          <section id="screen-tools" class="screen" aria-label="Decoder and JWT tools" hidden>
+          <section id="screen-tools" class="screen" aria-label="Tools" hidden>
             <header class="screen-head">
               <button class="back-button" type="button" data-screen="traffic" aria-label="Back to Traffic" title="Back to Traffic">←</button>
-              <div><h1>Local tools</h1><div class="screen-subtitle">Decode values or inspect JWTs. Inputs and results stay on this device.</div></div>
+              <div><h1>Tools</h1><div class="screen-subtitle">Decode values or inspect JWTs. Inputs and results stay on this device.</div></div>
               <div class="screen-head-actions"><span id="decoder-engine-badge" class="memory-readonly">Engine checking</span><span class="memory-readonly">No network</span></div>
             </header>
             <div id="tools-notice" class="tools-notice" data-kind="loading" role="status" aria-live="polite">Checking the native decoder engine…</div>

@@ -345,7 +345,7 @@
           message = 'Loading opcode workspace.';
         } else if (!workspace) {
           kind = 'empty';
-          message = 'Workspace unavailable for this finding. Detection evidence remains visible without synthesized VM semantics.';
+          message = 'This finding has no opcode workspace. Its detection evidence is still listed.';
         }
         if (!message) return null;
         notice.dataset.kind = kind;

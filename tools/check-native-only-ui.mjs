@@ -74,6 +74,12 @@ for (const selector of ['.websocket-inspector', '.websocket-frames', '.runtime-h
   '.exchange-html-preview', '.exchange-tab']) {
   assert(!css.includes(selector), `stylesheet must not keep removed ${selector} rules`);
 }
+// Screens style their selects with the background shorthand, which clears the
+// arrow that tells a select from a text field unless the shared rule holds it.
+const selectRule = css.match(/:root select \{([^}]*)\}/)?.[1] ?? '';
+for (const property of ['padding-right', 'background-image', 'background-position', 'background-repeat', 'background-size']) {
+  assert.match(selectRule, new RegExp(`${property}: [^;]+!important;`), `a screen rule must not clear a select's ${property}`);
+}
 for (const match of html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)) await access(join(ui, match[1]));
 for (const file of ['element_screenshot.js', 'local_override_manager.js', 'captured_vm_lab.js', 'request_value_test.js', 'api_catalog.js', 'passive_security.js',
   'traffic_comparison.js', 'field_provenance.js']) {

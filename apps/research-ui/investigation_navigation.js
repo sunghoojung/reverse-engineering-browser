@@ -433,11 +433,11 @@ function initializeInvestigationNavigation() {
       const name = `Back to ${back?.label ?? 'Traffic'}`;
       arrow.setAttribute('aria-label', name); arrow.title = name;
     }
-    document.querySelector('#investigation-history-count').textContent = `${count}/${INVESTIGATION_HISTORY_LIMIT} in-memory stops`;
+    document.querySelector('#investigation-history-count').textContent = `${countText(count, 'step')}, up to ${INVESTIGATION_HISTORY_LIMIT} kept`;
   }});
   document.querySelector('#investigation-back').addEventListener('click', () => investigationNavigation.back());
   document.querySelector('#investigation-forward').addEventListener('click', () => investigationNavigation.forward());
-  document.querySelector('#investigation-clear').addEventListener('click', () => {investigationNavigation.clear(); investigationNotice('Return history cleared. Workspace drafts and captured evidence are unchanged.');});
+  document.querySelector('#investigation-clear').addEventListener('click', () => {investigationNavigation.clear(); investigationNotice('History cleared. Workspace drafts and captured evidence are unchanged.');});
   document.querySelector('#investigation-decode-range').addEventListener('click', decodeInvestigationRange);
   document.querySelector('#investigation-decoder-origin button').addEventListener('click', () => {if (investigationDecoderOrigin?.route) openInvestigation(investigationDecoderOrigin.route);});
   toolsElements.input.addEventListener('input', renderInvestigationDecoder);

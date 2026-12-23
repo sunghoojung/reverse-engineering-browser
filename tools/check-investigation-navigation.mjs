@@ -123,6 +123,10 @@ export async function checkNativeRequestBacktrace(root) {
   const [lost]=api.requestsFromEvents([started]);
   assert.equal(api.rendererRequestOf(lost),null);
   assert.equal(api.rendererProcessOf(lost),initiated.process_id,'Without its own record, the browser names the renderer that made a request');
+  state.requests=[];
+  api.renderBacktrace();
+  assert.deepEqual(Array.from(elements.traceRequest.children,option=>option.textContent),['No captured request'],'An empty choice says why it is off');
+  assert.equal(elements.traceRequest.disabled,true);
   state.requests=native;
   api.renderBacktrace();
   assert.deepEqual(Array.from(elements.traceRequest.children,option=>option.value),['',native[0].id],

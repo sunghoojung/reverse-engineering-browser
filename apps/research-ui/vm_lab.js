@@ -147,7 +147,7 @@
         if (state.vmAnalysisStatus === 'unavailable' || state.vmAnalysisStatus === 'malformed') {
           return 'The analysis could not be read, so this session may hold VM findings that are not listed.';
         }
-        return 'No valid VM findings have been captured. Capture stays separate from interpretation, so the lab does not synthesize sample conclusions.';
+        return 'No valid VM findings have been captured. One appears when a captured script or module looks like a virtual machine.';
       }
 
       // What tells one analyzed entry from another: its artifact ID, the runtime

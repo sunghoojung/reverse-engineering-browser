@@ -63,9 +63,14 @@ const block = selector => { const from = css.indexOf(`${selector} {`); assert(fr
 const luminance = hex => { const [r, g, b] = hex.match(/[a-f0-9]{2}/gi).map(part => parseInt(part, 16) / 255).map(part => part <= .04045 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4); return r * .2126 + g * .7152 + b * .0722; };
 const contrast = (a, b) => { const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y); return (high + .05) / (low + .05); };
 for (const [name, source] of [['dark', block(':root')], ['light', block(':root[data-theme="light"]')]]) {
-  const token = key => { const value = source.match(new RegExp(`\\s--${key}: ([^;]+);`))?.[1]; assert(value, `${name} --${key}`); const other = value.match(/^var\(--([a-z-]+)\)$/)?.[1]; return other ? token(other) : value; };
+  const token = key => { const value = [source, block(':root')].map(rules => rules.match(new RegExp(`\\s--${key}: ([^;]+);`))?.[1]).find(Boolean); assert(value, `${name} --${key}`); const other = value.match(/^var\(--([a-z-]+)\)$/)?.[1]; return other ? token(other) : value; };
   const enabled = contrast(token('text'), token('panel')), disabled = contrast(token('disabled'), token('panel'));
   assert(disabled >= 2.5 && disabled <= enabled * 2 / 3, `${name}: disabled text is ${disabled.toFixed(1)}:1 and enabled text ${enabled.toFixed(1)}:1`);
+  // A family is told by its marker alone, so the marker has to be seen.
+  for (const family of ['canvas', 'webgl', 'web-audio', 'navigator', 'storage', 'webrtc', 'permissions', 'runtime']) {
+    const seen = contrast(token(`family-${family}`), token('panel'));
+    assert(seen >= 2.5, `${name}: the ${family} marker is ${seen.toFixed(1)}:1`);
+  }
 }
 
 console.log('PASS app theme: one setting with the app appearance, System following macOS, a browser keeping its own choice, and disabled text apart from enabled in both themes');

@@ -15,7 +15,7 @@ trace reports or DOM nodes. Zero scroll offsets are saved for known panes.
 Dynamic rows use stable identity focus selectors; unsupported dynamic controls
 fall back to a safe workspace control rather than an ordinal DOM position. It retains at most 24 stops total across Back and
 Forward, with at most 32 scroll positions and one bounded focus selector per
-stop. New navigation drops the Forward branch. Clear return history changes
+stop. New navigation drops the Forward branch. **Clear history** changes
 only these ephemeral references. Reloading the application clears the trail.
 
 ## Exact reference types

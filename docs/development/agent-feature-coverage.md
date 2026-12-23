@@ -205,7 +205,7 @@ Every option is off unless the start names it, and none is inherited.
 | Feature | Operations | Level | Status |
 | --- | --- | --- | --- |
 | Command palette search | `get_requests` `q`, `get_artifacts`, `search_artifact_text` | R, F for text | Covered through the reads it searches |
-| Investigation Back, Forward, Clear return history | none | none | Not exposed: the viewer's navigation history |
+| Investigation Back, Forward, Clear history | none | none | Not exposed: the viewer's navigation history |
 | Appearance (theme), sidebar collapse, pane sizes | none | none | Not exposed: per-viewer visual preferences |
 
 ## Totals

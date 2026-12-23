@@ -343,7 +343,7 @@ async function checkPaletteProviders(root) {
   const rows = provider('requests').search('collect');
   assert.equal(provider('requests').search('x'), rows, 'Request items are reused until the retained window changes');
   assert.deepEqual(plain(rows.map(value => value.title)), ['POST api.example.test/v1/collect?x=1', 'GET collector.example.test']);
-  assert.equal(rows[0].detail, '200 · Fetch/XHR · request 91 · session 11 · process 17 · sequence 9');
+  assert.equal(rows[0].detail, '200 · Fetch/XHR · request 91 · process 17 · sequence 9 · session 11');
   assert.equal(rows[1].detail, 'pending · Other · host only · no exact retained identity');
   calls.length = 0; rows[0].run();
   assert.deepEqual(plain(calls), [['openInvestigation', {kind: 'request', identity: {type: 'captured-request', session: '11', process: '17', sequence: '9', request: '91'}}]]);
@@ -500,7 +500,7 @@ async function checkPaletteRequestIndex(root) {
   assert.deepEqual(plain(found.items.map(value => [value.title, value.matched === true])), [['GET api.example.test/beacon?n=1', true], ['POST api.example.test/beacon?n=0', true], ['GET api.example.test/other', false]],
     'Each stored request once; a newest one the index did not decide stays searchable by its identifiers');
   assert.equal(found.more, 92); assert.equal(found.searching, undefined); assert.deepEqual(plain(found.notes), []);
-  assert.match(found.items[1].detail, /request 12 · session 11 · process 17 · sequence 12/);
+  assert.match(found.items[1].detail, /request 12 · process 17 · sequence 12 · session 11/);
   calls.length = 0; found.items[1].run(); assert.deepEqual(calls, [['showScreen', 'traffic'], ['loadTrafficRequest', 'old-1', true]], 'An older request is read from the store');
   calls.length = 0; found.items[0].run(); assert.deepEqual(calls, [['openInvestigation', '901']], 'A request the window holds whole opens as before');
 

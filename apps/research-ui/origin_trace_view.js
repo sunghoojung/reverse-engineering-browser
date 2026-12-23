@@ -313,8 +313,8 @@
             option.selected = candidate.id === state.selectedRequestId;
             return option;
           });
-          if (!state.selectedRequestId && choices.length) {
-            const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = 'Choose a request to trace'; placeholder.selected = true;
+          if (!state.selectedRequestId) {
+            const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = choices.length ? 'Choose a request to trace' : 'No captured request'; placeholder.selected = true;
             options.unshift(placeholder);
           }
           elements.traceRequest.replaceChildren(...options);

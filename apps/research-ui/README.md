@@ -359,7 +359,7 @@ returns wait for an evicted preview to finish rendering before restoring pane
 scroll and focus. Newer interaction cancels that delayed restoration. An evicted
 WASM inspection shows an explicit **Retry inspection** action; Back/Forward and
 later catalog refreshes do not silently rerun the analysis.
-On phones, expanded **Link context** uses a full-width row below Back/Forward;
+On phones, an open **History** uses a full-width row below Back/Forward;
 long explanations stay in the bounded navigation scroller above the workspace.
 
 A captured request opens its recorded lineage in Flow using its exact session,
@@ -3074,7 +3074,7 @@ VM analysis is a secondary Traffic view, reached through Related VM candidates
 for a selected native request with a complete root identity. Incomplete native
 rows stay in Traffic with an unlinked notice; they never
 silently open session-wide analysis. The request-scoped view uses only acknowledged response
-creator chains and has a Back to traffic control. Use workspace navigation
+creator chains; its arrow button goes back to where it was opened from. Use workspace navigation
 explicitly to inspect unfiltered session analysis.
 
 When the selected finding has a validated opcode workspace, VM Lab adds the
@@ -4949,7 +4949,7 @@ does not establish an opcode binding or filter the finding-wide analysis.
 Execution workspace, Live owned fixture, Static bytecode, and Contextual build
 remain separate modes with their existing ownership and execution controls.
 
-The collapsed **Explore a deterministic owned VM example** is an authored
+The collapsed **Explore a built-in VM example** is an authored
 fixture demonstration, not the active capture. Its replay only reveals fixed
 fixture transitions. Back/Forward, Go to PC, and arrow/Home/End listing navigation
 share the selected instruction with State and Evidence & source. PC units are

@@ -85,7 +85,7 @@
         --family-storage: var(--rp-pine-fill);
         --family-webrtc: var(--rp-love-fill);
         --family-permissions: var(--faint);
-        --family-runtime: var(--line);
+        --family-runtime: #7a7692;
         /* Analyzer evidence classes read by strength: an observed claim is
            the ok color, weaker classes step down in brightness, and only
            unknown and contradicted, which need attention, take a hue. */
@@ -146,6 +146,7 @@
         /* Dawn's own muted: --faint is nearly as dark as --text here, so a
            disabled button in it reads as one that works. */
         --disabled: #9893a5;
+        --family-runtime: #9893a5;
         --accent: #765e92;
         --accent-soft: #ebe4ee;
         --cyan: #416f77;

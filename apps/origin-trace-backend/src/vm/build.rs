@@ -240,5 +240,6 @@ pub(super) fn build_documents(
         analysis: document,
         opcode_workspace,
         host_links,
+        unwritten: None,
     })
 }

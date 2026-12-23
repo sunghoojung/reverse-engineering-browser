@@ -67,7 +67,7 @@ impl Follower {
             self.kept = Kept::default();
             Err(Error::new(500, "the analysis panicked"))
         });
-        Some(documents.and_then(Documents::published))
+        Some(documents.and_then(Documents::published).map(drop))
     }
 }
 

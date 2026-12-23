@@ -63,10 +63,15 @@ pub(crate) struct Spool {
 impl Spool {
     /// The file has no name, so nothing is left behind if the process ends,
     /// and it shares the store's volume rather than the system's. Publication
-    /// creates the store anyway.
+    /// creates the store anyway. A store that is read-only is analyzed too: the
+    /// file is then in the system's temporary folder.
     pub(crate) fn new(directory: &Path) -> Result<Self> {
         let file = std::fs::create_dir_all(directory)
             .and_then(|()| tempfile::tempfile_in(directory))
+            .or_else(|error| match crate::durable::is_read_only(&error) {
+                true => tempfile::tempfile(),
+                false => Err(error),
+            })
             .map_err(|error| crate::durable::refused(directory, "written", error))?;
         Ok(Self {
             file: BufWriter::with_capacity(CHUNK, file),

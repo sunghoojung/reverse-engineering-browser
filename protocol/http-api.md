@@ -2885,6 +2885,11 @@ published one, it answers instead of a new run. Otherwise the current analysis
 does, so compare the digests. `offset` and `limit` page `results` of
 `/api/analysis/vm`, with the total and `next_offset` in `page`.
 
+A run writes the documents to `analysis/` in the artifact store, for other
+programs that read them. Where the store is read-only, as a session opened from a
+folder nobody can write, they are kept in memory until the backend stops, its log
+says so, and every read, the artifact map's included, answers from them.
+
 A run folds each record into what the documents need of it and lets the record
 go. What it keeps grows with the distinct sites, modules, functions and opcodes
 of the session, its requests and its sampled guest dispatches; of any other
@@ -2894,7 +2899,8 @@ record it keeps a bit or two that say it was read.
 
 `GET /api/analysis/vm` without selectors remains session analysis. It lists
 every analyzed artifact. The backend spools each result to an unnamed private
-file in the artifact store as it is produced and streams the published canonical
+file in the artifact store, or in the system's temporary folder when the store is
+read-only, as it is produced and streams the published canonical
 bytes, so memory holds the document's other fields and a byte range per result,
 however long the session. `view=findings` lists only failed results and those
 with a candidate or likely-vm tier, and `results_view` counts the tier-none

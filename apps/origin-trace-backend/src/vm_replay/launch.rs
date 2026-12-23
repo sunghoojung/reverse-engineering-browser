@@ -37,19 +37,25 @@ pub struct Ended {
 
 impl Tools {
     pub fn new(options: &Options) -> Self {
+        let program = options.worker(
+            &options.replay_program,
+            "reb-replay/reb-replay",
+            "build/reb-replay/reb-replay",
+        );
+        // The dumps belong to one build of the browser, as the program does.
+        let dump = |named: &Option<PathBuf>, name: &str| {
+            let beside = || Some(program.with_file_name(name)).filter(|path| path.is_file());
+            named.clone().or_else(beside)
+        };
         Self {
             launcher: options.worker(
                 &options.replay_launcher,
                 "replay-recording.py",
                 "tools/replay-recording.py",
             ),
-            program: options.worker(
-                &options.replay_program,
-                "reb-replay/reb-replay",
-                "build/reb-replay/reb-replay",
-            ),
-            global: options.replay_global.clone(),
-            worker_global: options.replay_worker_global.clone(),
+            global: dump(&options.replay_global, "window.json"),
+            worker_global: dump(&options.replay_worker_global, "worker.json"),
+            program,
         }
     }
 

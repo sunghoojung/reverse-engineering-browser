@@ -314,7 +314,7 @@
         "get_vm_value": "What stands at a cell at a step, in full and a page at a time: a text, the items of a list, the names of an object, the slots of a region, or the bytes of a memory in hex. Go on with next as offset.",
         "trace_vm_value": "direction back gives the instructions that made what a cell holds at a step, the last one first; from names the rows a row was made of, and end says why a branch stops: constant, start (there before the first step), unknown (the rule of that instruction is not known) or not_followed (limit was reached). forward gives the instructions that read the value until it is written over.",
         "get_vm_pictures": "How each cell or role behaves over a range of steps, in as few numbers as a picture has columns: low and high of a number or of a stack's height, how often it changed, which slots changed, or how often each part of the program ran.",
-        "vm_state_action": "start runs the recorded code of one thread again, offline and in a sandbox, finds the guest VMs in it and keeps what each held at each step; get_vm_states with wait_ms follows it. The session must have ended, with a light or complete recording, of a target its authorization covers running again. stop ends the job. dispatcher follows one place of get_recording_dispatchers whatever it looks like."
+        "vm_state_action": "start runs the recorded code again, one thread at a time, offline and in a sandbox, finds the guest VMs in it and keeps what each held at each step; get_vm_states with wait_ms follows it. The session must have ended, with a light or complete recording, of a target its authorization covers running again. stop ends the job. dispatcher follows one place of get_recording_dispatchers whatever it looks like."
       },
       "fields": {
         "list_recording_streams": {
@@ -6417,7 +6417,7 @@
       "post": {
         "operationId": "vm_state_action",
         "summary": "Find the guest VMs of a recording and replay it to keep their states, or stop that",
-        "description": "start runs the recorded code of one thread of this session again, offline: reb-replay runs it in V8 from the recording alone, started by tools/replay-recording.py, which takes the network, every other program and every file it does not need away from it. The job finds the places of the code that choose between many handlers, has a short look at the likeliest, and then replays the recording once more and keeps everything that each guest VM among them held at each of its steps. It ends by itself; get_vm_states with wait_ms says how far it is and which replay to read. Only for a recording of a target the session's authorization covers running again, so it requires confirm_offline_execution true. The session must have ended, with a light or complete recording. stop ends the job that runs and the program it started. dispatcher follows one place from get_recording_dispatchers whatever it looks like. The replays stay in the session folder until the capture is cleared. Running captured code is a content read: through reb-api mcp this tool is listed only at Full access (--allow-content, with --allow-effects).",
+        "description": "start runs the recorded code of this session again, one thread at a time and offline: reb-replay runs it in V8 from the recording alone, started by tools/replay-recording.py, which takes the network, every other program and every file it does not need away from it. The job finds the places of the code that choose between many handlers, has a short look at the likeliest (thirty at most, and not_looked_at counts the others), goes on to the next thread when none of them is a guest VM, and then replays the recording once more and keeps everything that each guest VM among them held at each of its steps. It ends by itself; get_vm_states with wait_ms says how far it is and which replay to read. Only for a recording of a target the session's authorization covers running again, so it requires confirm_offline_execution true. The session must have ended, with a light or complete recording. stop ends the job that runs and the program it started. dispatcher follows one place from get_recording_dispatchers whatever it looks like. The replays stay in the session folder until the capture is cleared. Running captured code is a content read: through reb-api mcp this tool is listed only at Full access (--allow-content, with --allow-effects).",
         "tags": [
           "recording"
         ],
@@ -34906,7 +34906,9 @@
           "error",
           "replay",
           "site",
-          "looked_at"
+          "looked_at",
+          "not_looked_at",
+          "threads"
         ],
         "properties": {
           "id": {
@@ -35138,6 +35140,49 @@
                 }
               }
             }
+          },
+          "not_looked_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Places that choose between handlers too, were less likely and were not looked at. dispatcher of vm_state_action follows any of them."
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "stream",
+                "outcome",
+                "error"
+              ],
+              "properties": {
+                "stream": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outcome": {
+                  "enum": [
+                    "followed",
+                    "no_machine",
+                    "no_dispatcher",
+                    "failed"
+                  ]
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "x-reb-content": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The threads that are done, in the order they were looked at. stream, looked_at and replay are about the one with a guest VM, or about the first."
           }
         }
       },
@@ -35491,7 +35536,7 @@
                   "when": {}
                 }
               ],
-              "notes": "Runs captured code only on this explicit request, offline and in a sandbox. Never automatic, never on a schedule and never started by an analysis. One job at a time per backend. Writes replays into {session}/recording-replays/, private to the user, and removes the ones only this job needed. capture clear removes all of them. The launcher keeps 4 GiB of disk free and stops a replay that would take them.",
+              "notes": "Runs captured code only on this explicit request, offline and in a sandbox. Never automatic, never on a schedule and never started by an analysis. One job at a time per backend. Writes replays into {session}/recording-replays/, private to the user, and removes the ones only this job needed. With no stream named it plays one thread after the other, the longest page first, until one has a guest VM. capture clear removes all of them. The launcher keeps 4 GiB of disk free and stops a replay that would take them.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/vm_replay/job.rs",
@@ -35515,7 +35560,7 @@
               "stream": {
                 "type": "integer",
                 "minimum": 0,
-                "description": "The thread, by a stream number from list_recording_streams. Default: the longest one of a page."
+                "description": "The thread, by a stream number from list_recording_streams. Default: one after the other, the longest page first, until one has a guest VM."
               },
               "most_steps": {
                 "type": "integer",

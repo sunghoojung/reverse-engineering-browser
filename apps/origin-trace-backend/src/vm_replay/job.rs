@@ -27,8 +27,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Dispatchers looked at, the likeliest first.
-const LOOKED: usize = 6;
+/// Dispatchers looked at in one replay, the likeliest first. The second round is
+/// for a recording whose first has no machine, or none that is sure.
+const ROUNDS: [usize; 2] = [6, 24];
 /// How many are ranked to find one that is named.
 const NAMED: usize = 200;
 /// Steps of each in the short look: what the finder reads.
@@ -76,6 +77,10 @@ struct State {
     /// The site of the best machine in that replay.
     site: Option<usize>,
     looked_at: Vec<Value>,
+    /// Places that choose between handlers too and were not looked at.
+    not_looked_at: usize,
+    /// The threads that are done, with what came of each.
+    threads: Vec<Value>,
 }
 
 struct Shared {
@@ -121,7 +126,8 @@ impl Jobs {
             "doing": state.doing, "done": state.done, "states_bytes": state.states_bytes,
             "seconds": (state.seconds * 10.0).round() / 10.0,
             "outcome": state.outcome, "error": state.error, "replay": state.replay, "site": state.site,
-            "looked_at": state.looked_at,
+            "looked_at": state.looked_at, "not_looked_at": state.not_looked_at,
+            "threads": state.threads,
         })
     }
 
@@ -214,8 +220,10 @@ struct Done {
 }
 
 /// What a short look at one site came to.
-struct Look {
-    /// Its number in the short replay.
+struct Look<'a> {
+    site: &'a Site,
+    /// The short replay it was seen in, and its number there.
+    round: usize,
     nth: usize,
     /// Zero when it is not a machine.
     weight: f64,
@@ -224,6 +232,12 @@ struct Look {
     whole: bool,
     /// What an answer says of it.
     told: Value,
+}
+
+impl Look<'_> {
+    fn place(&self) -> (usize, usize) {
+        (self.round, self.nth)
+    }
 }
 
 type Step<T> = std::result::Result<T, String>;
@@ -272,9 +286,46 @@ impl Job {
         }
     }
 
+    /// One thread after the other, the longest page first, until one has a machine.
+    /// With none in any, the first one is what is shown.
     fn work(&self) -> Step<Done> {
-        let stream = self.stream()?;
-        self.shared.state.lock().unwrap().stream = Some(stream);
+        let mut first = None;
+        for stream in self.streams()? {
+            let ended = self.thread(stream);
+            let (outcome, error) = match &ended {
+                Ok(done) => (done.outcome, None),
+                Err(why) => ("failed", Some(why)),
+            };
+            let told = json!({"stream": stream, "outcome": outcome, "error": error});
+            self.shared.state.lock().unwrap().threads.push(told);
+            let found = ended.as_ref().is_ok_and(|done| done.outcome == "followed");
+            if found && let Some((first, _)) = &first {
+                self.forget(first);
+            }
+            if found || self.shared.stop.load(Ordering::Relaxed) {
+                return ended;
+            }
+            if first.is_some() {
+                self.forget(&ended);
+            } else {
+                first = Some((ended, self.shared.state.lock().unwrap().clone()));
+            }
+        }
+        let (ended, told) = first.ok_or("The recording is empty")?;
+        let mut state = self.shared.state.lock().unwrap();
+        state.stream = told.stream;
+        state.looked_at = told.looked_at;
+        state.not_looked_at = told.not_looked_at;
+        ended
+    }
+
+    fn thread(&self, stream: u64) -> Step<Done> {
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            state.stream = Some(stream);
+            state.looked_at = Vec::new();
+            state.not_looked_at = 0;
+        }
         // The steps of the recording say where the code chooses. A light recording
         // has none, but any replay of it does.
         let mut own: Vec<Ended> = Vec::new();
@@ -296,6 +347,7 @@ impl Job {
         let sites = self.sites(&reader)?;
         drop(reader);
         if sites.is_empty() {
+            own.iter().for_each(|one| self.remove(&one.folder));
             return Ok(Done {
                 outcome: "no_dispatcher",
                 replay: None,
@@ -306,13 +358,14 @@ impl Job {
         // What was only a way to the states goes, once there are some. The replay
         // with the states holds every step as well.
         if ended.is_ok() {
-            own.into_iter().for_each(|one| self.remove(one));
+            own.iter().for_each(|one| self.remove(&one.folder));
         }
         ended
     }
 
-    /// The stream the request names, or the longest one of a document, or the longest.
-    fn stream(&self) -> Step<u64> {
+    /// The stream the request names, or all of them: those of documents first, and the
+    /// longest first.
+    fn streams(&self) -> Step<Vec<u64>> {
         let recording = self
             .recordings
             .recording(&self.session)
@@ -327,7 +380,7 @@ impl Job {
         if let Some(stream) = self.start.stream {
             let there = numbers.contains(&stream);
             return there
-                .then_some(stream)
+                .then(|| vec![stream])
                 .ok_or_else(|| format!("The recording has no stream {stream}"));
         }
         let long = |stream: &u64| {
@@ -335,10 +388,9 @@ impl Job {
                 .and_then(|manifest| manifest.stream(*stream))
                 .map_or((false, 0), |one| (one.thread_kind == 1, one.words))
         };
-        numbers
-            .into_iter()
-            .max_by_key(long)
-            .ok_or_else(|| "The recording is empty".into())
+        let mut numbers: Vec<u64> = numbers.into_iter().collect();
+        numbers.sort_by_key(|stream| std::cmp::Reverse(long(stream)));
+        Ok(numbers)
     }
 
     /// The stream with its steps: the recording's own, or that of a replay that is
@@ -382,20 +434,12 @@ impl Job {
             std::thread::sleep(WAIT);
         }
         self.say("Looking for code that chooses between many handlers", None);
-        let limit = if self.start.only.is_some() {
-            NAMED
-        } else {
-            LOOKED * 2
-        };
         let ranking = reader
-            .dispatchers(limit, SEARCH)
+            .dispatchers(NAMED, SEARCH)
             .map_err(|error| error.to_string())?;
         let mut found = ranking.dispatchers.iter();
         let Some(only) = &self.start.only else {
-            return Ok(found
-                .filter_map(|one| Site::new(reader, one))
-                .take(LOOKED)
-                .collect());
+            return Ok(found.filter_map(|one| Site::new(reader, one)).collect());
         };
         let is_it = |one: &&Dispatcher| {
             let function = &one.function;
@@ -410,11 +454,12 @@ impl Job {
         Ok(vec![site])
     }
 
-    /// A short look at each site, and then every step of those that are machines.
+    /// A short look at the likeliest sites, and then every step of those that are
+    /// machines.
     fn follow(&self, stream: u64, sites: &[Site]) -> Step<Done> {
-        let all: Vec<&Site> = sites.iter().collect();
         let most = self.start.most_steps;
         if self.start.only.is_some() {
+            let all: Vec<&Site> = sites.iter().collect();
             let full = self.replay(stream, Some((&all, most)), "Keeping every step")?;
             return Ok(Done {
                 outcome: "followed",
@@ -422,19 +467,114 @@ impl Job {
                 site: Some(0),
             });
         }
-        let scout_steps = most.map_or(SCOUT, |most| most.min(SCOUT));
+        let mut scouts: Vec<Ended> = Vec::new();
+        let mut looked: Vec<Look> = Vec::new();
+        let mut left = sites;
+        for count in ROUNDS {
+            if left.is_empty() || looked.iter().any(|one| one.sure) {
+                break;
+            }
+            let (now, rest) = left.split_at(count.min(left.len()));
+            left = rest;
+            let (scout, mut found) = self.round(stream, scouts.len(), now)?;
+            scouts.push(scout);
+            looked.append(&mut found);
+            let mut state = self.shared.state.lock().unwrap();
+            state.looked_at = looked.iter().map(|one| one.told.clone()).collect();
+            state.not_looked_at = left.len();
+        }
+        let best = looked.iter().max_by(|a, b| {
+            let first = b.place().cmp(&a.place());
+            a.weight.total_cmp(&b.weight).then(first)
+        });
+        let Some(best) = best.filter(|one| one.weight > 0.0) else {
+            // The first look stays: it shows what was looked at.
+            return Ok(self.end("no_machine", scouts, 0, &looked, None));
+        };
+        // Far weaker ones are left to be asked for, and guesses beside a sure one.
+        // They stay in the order of the recipe, so that each keeps what was found.
+        let is_one = |one: &&Look| one.weight * 20.0 >= best.weight && (one.sure || !best.sure);
+        let machines: Vec<&Look> = looked.iter().filter(is_one).collect();
+        if machines
+            .iter()
+            .all(|one| one.whole && one.round == best.round)
+        {
+            return Ok(self.end("followed", scouts, best.round, &looked, Some(best.nth)));
+        }
+        let mut machines = machines;
+        machines.sort_by_key(|one| (one.site.wasm, one.place()));
+        let chosen: Vec<&Site> = machines.iter().map(|one| one.site).collect();
+        let full = self.replay(stream, Some((&chosen, most)), "Keeping every step")?;
+        let number = |one: &Look| {
+            let mut kept = machines.iter();
+            kept.position(|kept| kept.place() == one.place())
+        };
+        let told = |one: &Look| {
+            let mut told = one.told.clone();
+            told["site"] = json!(number(one));
+            told
+        };
+        let kept: Vec<Value> = machines.iter().map(|one| told(one)).collect();
+        keep(&full.folder, &kept);
+        self.shared.state.lock().unwrap().looked_at = looked.iter().map(told).collect();
+        scouts.iter().for_each(|one| self.remove(&one.folder));
+        Ok(Done {
+            outcome: "followed",
+            replay: Some(full.number),
+            site: number(best),
+        })
+    }
+
+    /// Ends with one of the short replays. The numbers of the sites are those of
+    /// that one, and the others go.
+    fn end(
+        &self,
+        outcome: &'static str,
+        scouts: Vec<Ended>,
+        kept: usize,
+        looked: &[Look],
+        site: Option<usize>,
+    ) -> Done {
+        let told = looked.iter().map(|one| {
+            let mut told = one.told.clone();
+            if one.round != kept {
+                told["site"] = Value::Null;
+            }
+            told
+        });
+        self.shared.state.lock().unwrap().looked_at = told.collect();
+        let mut replay = None;
+        for (round, one) in scouts.into_iter().enumerate() {
+            if round == kept {
+                replay = Some(one.number);
+            } else {
+                self.remove(&one.folder);
+            }
+        }
+        Done {
+            outcome,
+            replay,
+            site,
+        }
+    }
+
+    /// Replays the start of some sites and says of each what it is.
+    fn round<'a>(
+        &self,
+        stream: u64,
+        round: usize,
+        sites: &'a [Site],
+    ) -> Step<(Ended, Vec<Look<'a>>)> {
+        let steps = self.start.most_steps.map_or(SCOUT, |most| most.min(SCOUT));
+        // The recipe has those in JavaScript first.
+        let mut ordered: Vec<&Site> = sites.iter().collect();
+        ordered.sort_by_key(|site| site.wasm);
         let scout = self.replay(
             stream,
-            Some((&all, Some(scout_steps))),
+            Some((&ordered, Some(steps))),
             "Looking at how each of them works",
         )?;
-        // The recipe has those in JavaScript first.
-        let ordered: Vec<&Site> = sites
-            .iter()
-            .filter(|site| !site.wasm)
-            .chain(sites.iter().filter(|site| site.wasm))
-            .collect();
-        let mut looked: Vec<Look> = Vec::new();
+        let mut looked = Vec::new();
         for (nth, site) in ordered.iter().enumerate() {
             self.go_on()?;
             self.say(
@@ -445,64 +585,25 @@ impl Job {
                 ),
                 Some(nth as f64 / ordered.len() as f64),
             );
-            looked.push(self.look(&scout.folder, nth, site, scout_steps)?);
+            let mut one = self.look(&scout.folder, nth, site, steps)?;
+            one.round = round;
+            looked.push(one);
         }
         let told: Vec<Value> = looked.iter().map(|one| one.told.clone()).collect();
         keep(&scout.folder, &told);
-        self.shared.state.lock().unwrap().looked_at = told;
-        looked.sort_by(|a, b| b.weight.total_cmp(&a.weight));
-        let best = looked.first().filter(|one| one.weight > 0.0);
-        let Some(best) = best else {
-            // The short look stays: it shows what was looked at.
-            return Ok(Done {
-                outcome: "no_machine",
-                replay: Some(scout.number),
-                site: None,
-            });
-        };
-        // Far weaker ones are left to be asked for, and guesses beside a sure one.
-        let is_one = |one: &&Look| one.weight * 20.0 >= best.weight && (one.sure || !best.sure);
-        let machines: Vec<&Look> = looked.iter().filter(is_one).collect();
-        if machines.iter().all(|one| one.whole) {
-            return Ok(Done {
-                outcome: "followed",
-                replay: Some(scout.number),
-                site: Some(best.nth),
-            });
-        }
-        // In the order of the recipe, so that each keeps what was found of it.
-        let mut machines = machines;
-        machines.sort_by_key(|one| one.nth);
-        let site = machines.iter().position(|one| one.nth == best.nth);
-        let chosen: Vec<&Site> = machines.iter().map(|one| ordered[one.nth]).collect();
-        let full = self.replay(stream, Some((&chosen, most)), "Keeping every step")?;
-        let told = machines.iter().enumerate().map(|(site, one)| {
-            let mut told = one.told.clone();
-            told["site"] = json!(site);
-            told
-        });
-        keep(&full.folder, &told.collect::<Vec<_>>());
-        // The sites are numbered anew, and those left out have no states.
-        for one in &mut self.shared.state.lock().unwrap().looked_at {
-            let nth = one["site"].as_u64().map(|nth| nth as usize);
-            one["site"] = json!(machines.iter().position(|kept| Some(kept.nth) == nth));
-        }
-        self.remove(scout);
-        Ok(Done {
-            outcome: "followed",
-            replay: Some(full.number),
-            site,
-        })
+        Ok((scout, looked))
     }
 
     /// Whether one site of the short replay is a machine.
-    fn look(&self, folder: &Path, nth: usize, site: &Site, most: u64) -> Step<Look> {
+    fn look<'a>(&self, folder: &Path, nth: usize, site: &'a Site, most: u64) -> Step<Look<'a>> {
         let mut told = json!({"site": nth, "dispatcher": site.told, "verdict": "none", "sure": null, "steps": 0, "note": "The replay did not come to it."});
         let file = open_file(&folder.join(STATES))
             .map_err(|why| format!("The replay kept no states: {why}"))?;
         let machine = machine::read(file, nth as u64).map_err(|error| error.to_string())?;
         let Some(machine) = machine.filter(|machine| machine.steps() > 1) else {
             return Ok(Look {
+                site,
+                round: 0,
                 nth,
                 weight: 0.0,
                 sure: false,
@@ -521,6 +622,8 @@ impl Job {
         told["note"] = json!(note);
         let sure = matches!(verdict, Verdict::Vm(Sure::Strong | Sure::Likely));
         Ok(Look {
+            site,
+            round: 0,
             nth,
             weight: open.model.weight(),
             sure,
@@ -571,10 +674,20 @@ impl Job {
         Ok(ended)
     }
 
+    /// Removes the replay a thread without a machine ended with.
+    fn forget(&self, ended: &Step<Done>) {
+        if let Ok(Done {
+            replay: Some(one), ..
+        }) = ended
+        {
+            self.remove(&self.session.join(replays::FOLDER).join(one.to_string()));
+        }
+    }
+
     /// Removes a replay this job made and needs no longer.
-    fn remove(&self, one: Ended) {
-        self.recordings.forget(&one.folder);
-        let _ = std::fs::remove_dir_all(&one.folder);
+    fn remove(&self, folder: &Path) {
+        self.recordings.forget(folder);
+        let _ = std::fs::remove_dir_all(folder);
     }
 }
 

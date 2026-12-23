@@ -45,7 +45,9 @@ recipe = json.load(open(of("--values")))
 with open(here + "/asked", "a") as file:
     file.write(json.dumps(recipe) + "\n")
 write("input-values.json", recipe)
-shutil.copy(here + "/states.bin", folder + "/states.bin")
+asked = sum(1 for line in open(here + "/asked"))
+later = here + "/states-%d.bin" % asked
+shutil.copy(later if os.path.exists(later) else here + "/states.bin", folder + "/states.bin")
 reached = {"found": 1, "offset": 7, "states": 5, "followed": 5, "left_out": 0, "problem": ""}
 missed = dict(reached, found=0, states=0, followed=0, problem="this site was not reached")
 write("replay.json", {"values": {"sites": [reached] + [missed] * (len(recipe["wasm"]) - 1)}})
@@ -65,15 +67,16 @@ impl Bench {
     /// A session whose recording has `dispatchers`, and a launcher whose replays
     /// reach the first of them and find `states` there.
     fn new(dispatchers: u32, states: &File) -> Self {
+        Self::of_threads(&[dispatchers], states)
+    }
+
+    /// The same with several threads, numbered from 1.
+    fn of_threads(dispatchers: &[u32], states: &File) -> Self {
         let disk = Disk::new();
-        disk.write(
-            &[StreamSpec::new(
-                1,
-                dispatchers_of_modules(dispatchers),
-                "ended",
-            )],
-            true,
-        );
+        let threads = dispatchers.iter().zip(1..).map(|(count, number)| {
+            StreamSpec::new(number, dispatchers_of_modules(*count), "ended")
+        });
+        disk.write(&threads.collect::<Vec<_>>(), true);
         let folder = tempfile::tempdir().unwrap();
         let file =
             |name: &str, bytes: &[u8]| std::fs::write(folder.path().join(name), bytes).unwrap();
@@ -269,6 +272,79 @@ fn a_loop_over_data_is_shown_as_what_it_is() {
     );
     assert_eq!(state["replay"], 1);
     assert_eq!(bench.replays()[0]["sites"][0]["verdict"], "none");
+}
+
+#[test]
+fn less_likely_places_are_looked_at_when_the_likely_ones_are_no_machine() {
+    let bench = Bench::new(40, &guests::reader_loop(30));
+    let machine = guests::register_machine(100).0;
+    std::fs::write(bench.tool("states-2.bin"), &machine.0).unwrap();
+    let state = bench.run(anything());
+    assert_eq!(
+        (
+            state["outcome"].clone(),
+            state["replay"].clone(),
+            state["site"].clone(),
+            state["not_looked_at"].clone()
+        ),
+        (json!("followed"), json!(2), json!(0), json!(10)),
+        "{state:#}"
+    );
+    // Only the replay with the machine is left, and only its sites have a number.
+    assert_eq!(bench.replays().len(), 1);
+    let looked = state["looked_at"].as_array().unwrap();
+    assert_eq!(looked.len(), 30);
+    assert!(looked[..6].iter().all(|one| one["site"].is_null()));
+    assert_eq!(
+        (looked[6]["site"].clone(), looked[6]["verdict"].clone()),
+        (json!(0), json!("vm"))
+    );
+}
+
+#[test]
+fn a_thread_without_a_machine_is_followed_by_the_next() {
+    let bench = Bench::of_threads(&[1, 3, 2], &guests::reader_loop(30));
+    let machine = guests::register_machine(100).0;
+    std::fs::write(bench.tool("states-2.bin"), &machine.0).unwrap();
+    // The longest first, then the next one, which has it.
+    let state = bench.run(anything());
+    assert_eq!(
+        (
+            state["outcome"].clone(),
+            state["stream"].clone(),
+            state["replay"].clone()
+        ),
+        (json!("followed"), json!(3), json!(2)),
+        "{state:#}"
+    );
+    assert_eq!(
+        bench.replays().len(),
+        1,
+        "only the one with the machine stays"
+    );
+    let threads = json!([
+        {"stream": 2, "outcome": "no_machine", "error": null},
+        {"stream": 3, "outcome": "followed", "error": null},
+    ]);
+    assert_eq!(state["threads"], threads);
+    // With none in any thread, what is shown and kept is the first.
+    std::fs::remove_file(bench.tool("states-2.bin")).unwrap();
+    let state = bench.run(anything());
+    assert_eq!(
+        (
+            state["outcome"].clone(),
+            state["stream"].clone(),
+            state["looked_at"].as_array().unwrap().len()
+        ),
+        (json!("no_machine"), json!(2), 3),
+        "{state:#}"
+    );
+    let numbers: Vec<Value> = bench
+        .replays()
+        .iter()
+        .map(|one| one["replay"]["number"].clone())
+        .collect();
+    assert_eq!(numbers.last(), Some(&state["replay"]));
 }
 
 #[test]

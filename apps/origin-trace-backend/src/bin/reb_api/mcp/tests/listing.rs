@@ -1,6 +1,7 @@
 //! The tool list, its descriptions and input schemas, and the projection
 //! policy it requires.
 use super::*;
+use sha2::{Digest, Sha256};
 
 /// The server compiles a schema when its tool is called and skips the check
 /// against the meta-schema, so both are done here, for every schema.
@@ -255,6 +256,55 @@ fn every_shorter_text_replaces_one_the_contract_has() {
     for reference in list["documents"].as_object().unwrap().keys() {
         let pointer = reference.strip_prefix('#').unwrap();
         assert!(spec.pointer(pointer).is_some(), "{reference}");
+    }
+}
+
+/// Nothing else tells that a long text has changed and its shorter one, which
+/// is what an agent reads, has not. `written_for` holds the digest of the long text each short one was
+/// written for, so a change of the one asks for a look at the other.
+#[test]
+fn every_shorter_text_was_read_against_the_long_one_as_it_is() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let list = &spec["x-reb-mcp"]["list"];
+    let digest = |text: &serde_json::Value| {
+        let text = text.as_str().unwrap_or("");
+        json!(hex::encode(&Sha256::digest(text)[..6]))
+    };
+    let mut written_for = serde_json::Map::new();
+    for name in list["texts"].as_object().unwrap().keys() {
+        let long = match ops.get(name) {
+            Some((_, _, definition)) => &definition["description"],
+            None => &spec["x-reb-mcp"]["session_start"]["description"],
+        };
+        written_for.insert(name.clone(), digest(long));
+    }
+    for (name, fields) in list["fields"].as_object().unwrap() {
+        let schema = match ops.get(name) {
+            Some((_, _, definition)) => {
+                crate::mcp::schema::input_schema(&spec, definition).unwrap()
+            }
+            None => spec["x-reb-mcp"]["session_start"]["input"].clone(),
+        };
+        for field in fields.as_object().unwrap().keys() {
+            let long = &schema["properties"][field]["description"];
+            written_for.insert(format!("{name}.{field}"), digest(long));
+        }
+    }
+    let known = list["written_for"].as_object().unwrap();
+    let changed: Vec<_> = written_for
+        .iter()
+        .filter(|(name, digest)| known.get(*name) != Some(digest))
+        .map(|(name, digest)| format!("\"{name}\": {digest}"))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "These texts of protocol/openapi.json changed. Bring their shorter ones in x-reb-mcp.list \
+         up to date, then put these in its written_for:\n{}",
+        changed.join(",\n")
+    );
+    for name in known.keys() {
+        assert!(written_for.contains_key(name), "{name} has no shorter text");
     }
 }
 

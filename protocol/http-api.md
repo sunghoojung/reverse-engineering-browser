@@ -298,7 +298,10 @@ operation or parameter has a shorter text in `x-reb-mcp.list`, and a versioned
 request document, such as an evidence package, is named there and not spelled
 out. The server checks the arguments against the whole schema, so a listed one
 is never stricter, and `reb-api describe OPERATION` prints the operation with
-nothing left out.
+nothing left out. `written_for` holds, for each shorter text, the start of the
+SHA-256 of the long one it was written for. When a long text changes, a test of
+`reb-api` names it: read the shorter one again, then put in the digest the test
+prints.
 
 Counts and offsets are listed as integers. Identifiers, cursors and times are
 listed as decimal strings, since a 64-bit number does not fit every client's

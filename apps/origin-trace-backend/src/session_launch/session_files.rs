@@ -1,7 +1,7 @@
 //! The private files a session starts from: its directory, the Wasm module
 //! allowlist Brave reads, and the invocation site file it arms.
 
-use super::{StartOptions, agent_site_store};
+use super::StartOptions;
 use crate::js_invocation_sites;
 use std::path::{Path, PathBuf};
 
@@ -47,16 +47,15 @@ pub(super) fn wasm_module_allowlist_file(
 /// as it is for the whole session. The agent sessions' saved set, even an
 /// empty one, starts as that copy and the session's backend then follows the
 /// saved set, rewriting the copy as a slot table the browser applies while
-/// it runs. Returns the copy, how many sites it names, and whether the
+/// it runs. The saved set is `saved_sites`. Returns the copy, how many sites it names, and whether the
 /// session follows the saved set.
 pub(super) fn invocation_sites(
     options: &StartOptions,
-    home: &Path,
+    saved_sites: &Path,
     agent: &Path,
 ) -> Result<Option<(PathBuf, usize, bool)>, String> {
     let sites = if options.js_invocation_saved_sites {
-        let store = agent_site_store(home);
-        let saved = js_invocation_sites::Store::new(store)
+        let saved = js_invocation_sites::Store::new(saved_sites.to_path_buf())
             .load()
             .map_err(|error| {
                 format!(

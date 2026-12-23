@@ -90,10 +90,14 @@ pub(super) async fn start_session(
     let options = StartOptions::from_json(&arguments);
     match launch(&options).await {
         Ok(started) => {
-            // Of the local paths an agent gets only the evidence folder, which
-            // the offline tools read, without the user's name in it.
+            // Of the local paths an agent gets the evidence folder, which the
+            // offline tools read, and the stores its names and comments go to,
+            // without the user's name in them.
             let mut document = started.document(&options, false);
-            document["session_dir"] = json!(shown(&started.session_dir.display().to_string()));
+            document["session_dir"] = json!(started.session_dir.display().to_string());
+            for shared in ["session_dir", "stores"] {
+                show_paths(&mut document[shared]);
+            }
             let mut result = tool_message(
                 serde_json::to_string_pretty(&document).unwrap_or_default(),
                 false,
@@ -111,6 +115,17 @@ fn shown(text: &str) -> String {
     match std::env::var("HOME") {
         Ok(home) if home.len() > 1 => text.replace(&home, "~"),
         _ => text.to_owned(),
+    }
+}
+
+/// Every text of `value` as an agent is shown it.
+#[cfg(unix)]
+fn show_paths(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = shown(text),
+        Value::Array(items) => items.iter_mut().for_each(show_paths),
+        Value::Object(fields) => fields.values_mut().for_each(show_paths),
+        _ => {}
     }
 }
 

@@ -7,6 +7,26 @@
 # The session summary: where the evidence goes, which capture switches are on,
 # and how to turn on the ones that are off.
 
+# The stores that outlive this session, before the ready line: reb-api reads
+# them from the log and names them in its start answer.
+echo "Names and comments: ${local_analyst_store}"
+echo "Saved API collection: ${api_collection_store}"
+echo "Saved invocation sites: ${js_invocation_site_store}"
+# Before the rule in options.sh, a named session root kept them beside itself.
+if [[ "${root_store_folder}" == "${live_session_root}" ]]; then
+  for earlier_store in "REB_LOCAL_ANALYST_STORE local-analyst-workspace-v1.json" \
+      "REB_API_COLLECTION_STORE api-collection-v1.json" \
+      "REB_JS_INVOCATION_SITE_STORE js-invocation-sites-v1.json" \
+      "REB_RESEARCH_PROFILE_ROOT research-profiles"; do
+    earlier_setting="${earlier_store%% *}"
+    earlier_store="${live_session_root%/*}/${earlier_store#* }"
+    if [[ -z "${!earlier_setting:-}" ]] &&
+       [[ -e "${earlier_store}" || -e "${earlier_store}.wasm-annotations-v1" ]]; then
+      echo "Not used: ${earlier_store}, from an earlier version. Set ${earlier_setting} to it to go on with it"
+    fi
+  done
+fi
+
 # How the summary says to turn a switch on: an app session's switches come
 # from the start panel, so it names the panel option; make live names the
 # environment setting.

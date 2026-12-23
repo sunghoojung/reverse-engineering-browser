@@ -195,7 +195,11 @@ ended, unless `duration_seconds` sets a limit. Agent sessions share one
 persistent research profile under `~/.config/origin-trace/agent-sessions/`, so
 a sign-in carries over to the next session; `fresh_profile` starts one signed
 out, and a second session started while another holds the shared profile is
-refused with a cause that names `fresh_profile`. The flags are not
+refused with a cause that names `fresh_profile`. Give test runs a session root
+of their own with `REB_LIVE_SESSION_ROOT`: their names, comments, saved sites
+and sign-ins then stay in it and never reach the researcher's
+([which stores a session uses](../../protocol/http-api.md#which-stores-a-session-uses));
+`stores` in the start result names them. The flags are not
 authorization: start sessions and open URLs only for the authorized target,
 or for public pages the researcher names under SAFETY.md's passive observation rule.
 `complete_recording`, `light_recording` and `native_debugger` are experiments, off

@@ -782,7 +782,8 @@ content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
 whose bits the mask lacks stays off, except that both recordings are refused with a mask that
 lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
-`~/.config/origin-trace/agent-sessions/research-profiles`, so a sign-in
+`~/.config/origin-trace/agent-sessions/research-profiles` unless the caller
+[names a session root](#which-stores-a-session-uses), so a sign-in
 carries over. The tabs of an earlier session do not: a session opens `url` and
 nothing else (Chromium patch `0075`; a browser without it brings back every
 earlier tab). `fresh_profile` gives one session a new, empty profile in its
@@ -854,8 +855,47 @@ process group. By
 default the session publishes its endpoint only to a private file, so it does
 not replace the canonical endpoint other connections use. The session uses the
 mock Keychain, since an agent cannot answer a Keychain prompt. The CLI prints
-the session directory, endpoint file and launch log; the MCP result omits
-them and shows the home folder in launcher errors as `~`.
+the session directory, endpoint file and launch log; of these the MCP result
+has the session directory alone, and it writes the home folder in every path as
+`~`, which `reb-api` and `tools/vmre.py` take back in each path they are given.
+
+### Which stores a session uses
+
+A session's evidence is in its own folder, `<session root>/<session id>`. What
+outlives it belongs to the session root: the names, comments and notes, the
+saved API collection, the saved invocation sites and the browser profile. All
+sessions of one root share these, and a session of another root never reads or
+writes them.
+
+| Session root | Where its shared stores are |
+| --- | --- |
+| The app's own, `~/Library/Application Support/Origin Trace/sessions/live`, which the packaged `reb-api` uses too | `~/Library/Application Support/Origin Trace` |
+| A checkout's own, `build/sessions/live` | `build/sessions` |
+| Any other, named by `--sessions-root` or `REB_LIVE_SESSION_ROOT` | in that root |
+
+The files are `local-analyst-workspace-v1.json` (with the folder
+`local-analyst-workspace-v1.json.wasm-annotations-v1` for names and comments),
+`api-collection-v1.json`, `js-invocation-sites-v1.json` and the folder
+`research-profiles`. A setting that names a store, `REB_LOCAL_ANALYST_STORE` or
+`REB_API_COLLECTION_STORE`, always wins over the root.
+
+Sessions started with `reb-api session start` or `start_live_session` keep the
+invocation sites, the browser profile and the private files of each start (its
+log, its endpoint, the site file it armed) in a folder of the agents' own, so
+that they never arm the app's captures or use the researcher's sign-ins:
+`~/.config/origin-trace/agent-sessions`, or `agent-sessions` inside a root of
+their own. `REB_JS_INVOCATION_SITE_STORE` and `REB_RESEARCH_PROFILE_ROOT` are
+the app's and are not inherited. So a session with a root of its own writes
+nothing outside that root, unless it names a store or a published endpoint. The
+one exception is the app itself: its browser profile stays in the app's folder,
+whatever the root, as the start panel says.
+
+The launcher prints the stores it uses before its ready line, and the start
+result has them as `stores`: `names_and_comments`, `api_collection` and
+`invocation_sites`, null when a launcher of an older build did not say. Before
+this rule a root named to the launcher kept them beside itself. Such a store is
+not used any more; the launcher names it with the setting that goes on with it,
+and `stores.not_used` has those lines.
 
 `reb-api mcp --allow-session-start` requires `--allow-effects`. It lists
 `start_live_session`, `session_action` and the browser tools (the operations
@@ -1305,7 +1345,8 @@ The saved set is the exact `native-js-invocation-sites-v1` file at
 `~/Library/Application Support/Origin Trace/js-invocation-sites-v1.json`;
 `make live` and `make ui` use `build/sessions/js-invocation-sites-v1.json`;
 agent-started sessions use their own
-`~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which a
+`~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, or the one
+[in a session root of their own](#which-stores-a-session-uses), which a
 later `start_live_session` with `js_invocation_saved_sites` arms)
 plus a `js-invocation-sites-v1.labels.json` sidecar with each label, source URL
 and session, which the browser never reads. Both are written atomically with

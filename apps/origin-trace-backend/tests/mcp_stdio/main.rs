@@ -14,6 +14,7 @@ mod openapi_projection;
 mod permissions;
 mod real_launcher;
 mod session_options;
+mod session_stores;
 mod startup;
 mod support;
 mod wasm_runs;

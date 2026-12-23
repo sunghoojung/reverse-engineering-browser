@@ -19,7 +19,7 @@ fn executable(path: &Path, text: &str) {
 /// dispatch shapes. It runs until the launcher stops it, or until `root` is
 /// gone, so a failing test leaves no session behind.
 #[cfg(unix)]
-fn older_brave(root: &Path) -> PathBuf {
+pub(crate) fn older_brave(root: &Path) -> PathBuf {
     let bundle = root.join("Brave Browser Development.app/Contents");
     let framework = "Brave Browser Development Framework";
     let versions = bundle.join(format!("Frameworks/{framework}.framework/Versions/1.2.3.4"));
@@ -47,18 +47,11 @@ fn older_brave(root: &Path) -> PathBuf {
     brave
 }
 
-/// The real launcher says how many dispatch sites it left out of each session,
-/// and the start answer carries that number: two for a site file with two
-/// shapes this Brave cannot observe, 0 for a session without a site file.
+/// Stand-ins for the helpers of a live session: the two sockets and, for the
+/// broker, the store lock it holds for life, which the backend reads as the
+/// broker running. They run until `root` is gone.
 #[cfg(unix)]
-#[test]
-fn the_start_answer_counts_the_sites_an_older_brave_left_out() {
-    let root = tempfile::tempdir().unwrap();
-    let path = |name: &str| root.path().join(name);
-    std::fs::create_dir_all(path("home")).unwrap();
-    std::fs::create_dir_all(path("Origin Trace.app")).unwrap();
-    // The two sockets and, for the broker, the store lock it holds for life,
-    // which the backend reads as the broker running.
+pub(crate) fn stand_ins(root: &Path) {
     let helper = r#"#!/usr/bin/env python3
 import fcntl, os, socket, sys, time
 options = dict(zip(sys.argv[1::2], sys.argv[2::2]))
@@ -73,8 +66,21 @@ listener.listen(16)
 while os.path.isdir(os.path.dirname(os.path.abspath(sys.argv[0]))):
     time.sleep(0.2)
 "#;
-    executable(&path("socket-helper"), helper);
-    executable(&path("unused-helper"), "#!/bin/sh\nexit 0\n");
+    executable(&root.join("socket-helper"), helper);
+    executable(&root.join("unused-helper"), "#!/bin/sh\nexit 0\n");
+}
+
+/// The real launcher says how many dispatch sites it left out of each session,
+/// and the start answer carries that number: two for a site file with two
+/// shapes this Brave cannot observe, 0 for a session without a site file.
+#[cfg(unix)]
+#[test]
+fn the_start_answer_counts_the_sites_an_older_brave_left_out() {
+    let root = tempfile::tempdir().unwrap();
+    let path = |name: &str| root.path().join(name);
+    std::fs::create_dir_all(path("home")).unwrap();
+    std::fs::create_dir_all(path("Origin Trace.app")).unwrap();
+    stand_ins(root.path());
     let brave = older_brave(root.path());
     let site = |anchor: u32, shape: &str| {
         format!(

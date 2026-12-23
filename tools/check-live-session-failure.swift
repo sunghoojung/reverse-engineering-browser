@@ -553,6 +553,20 @@ enum LiveSessionFailureChecks {
       == "/owned/p/default", "one research profile per Keychain mode, under an explicit root when one is set")
     precondition(RecordedSession.root(environment: [:], originTrace: profiles).path == "/owned/Origin Trace/sessions/live"
       && RecordedSession.root(environment: ["REB_LIVE_SESSION_ROOT": "/owned/s"], originTrace: profiles).path == "/owned/s", "session root")
+    let stores = { (environment: [String: String]) in
+      [RecordedSession.localAnalyst(environment: environment, originTrace: profiles).path,
+        RecordedSession.apiCollection(environment: environment, originTrace: profiles).path,
+        InvocationSiteSet.storeURL(environment: environment, applicationSupport: profiles).path]
+    }
+    let named = { (folder: String) in
+      ["local-analyst-workspace-v1.json", "api-collection-v1.json", "js-invocation-sites-v1.json"].map { "\(folder)/\($0)" }
+    }
+    precondition(stores([:]) == named("/owned/Origin Trace")
+      && stores(["REB_LIVE_SESSION_ROOT": "/owned/Origin Trace/sessions/live"]) == named("/owned/Origin Trace")
+      && stores(["REB_LIVE_SESSION_ROOT": "/owned/s"]) == named("/owned/s")
+      && stores(["REB_LIVE_SESSION_ROOT": "/owned/s", "REB_LOCAL_ANALYST_STORE": "/mine/a.json"])
+        == ["/mine/a.json"] + named("/owned/s").dropFirst(),
+      "names, collections and saved sites belong to the session root, and a setting that names a store wins")
     print("PASS native session options: defaults, exact start messages, environment seeds over saved choices but never the pausing debugger or complete recording, which Start Again drops, switches only where the mask allows except complete recording, which keeps everything it implies, inherited switches replaced, the saved mode, and one research profile per Keychain mode")
 
     // The panel's choices survive an app run in a user-only file; anything

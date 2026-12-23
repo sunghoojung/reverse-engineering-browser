@@ -58214,7 +58214,7 @@
           "fresh_profile": {
             "type": "boolean",
             "default": false,
-            "description": "Start signed out, in a new, empty browser profile kept in this session's folder. Off, the session uses the browser profile agent sessions share (~/.config/origin-trace/agent-sessions/research-profiles), so sign-ins and site data carry over; that profile is never the app's, and a session that finds it held by a running Brave is refused."
+            "description": "Start signed out, in a new, empty browser profile kept in this session's folder. Off, the session uses the browser profile agent sessions share (in ~/.config/origin-trace/agent-sessions, or in a session root of their own), so sign-ins and site data carry over; that profile is never the app's, and a session that finds it held by a running Brave is refused."
           },
           "shields_lists": {
             "type": "string",

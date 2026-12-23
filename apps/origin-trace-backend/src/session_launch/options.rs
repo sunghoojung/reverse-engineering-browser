@@ -78,7 +78,7 @@ pub struct StartOptions {
     /// Record extension worker traffic, otherwise excluded and counted.
     pub extension_traffic: bool,
     /// A new, empty browser profile for this session only, in place of the
-    /// agent sessions' research profile (`agent_profile_root`).
+    /// agent sessions' research profile (`stores::browser_profiles`).
     pub fresh_profile: bool,
     /// Shields' filter lists, off unless named: the name of a folder prepared
     /// under `shields_lists_root`. A name, never a path, because the lists

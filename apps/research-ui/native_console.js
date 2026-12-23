@@ -14,8 +14,18 @@
   let partialTargets = false, outputGeneration = 0;
   let queue = Promise.resolve(), generation = 0, pollRunning = false;
   let checking = false, submitting = false, commandNumber = 0, unread = 0;
-  // A command runs in the page until it returns; Stop ends it there.
-  let commandsRunning = 0, stopping = false;
+  // A command waits for a page that is busy, then runs until it returns; Stop
+  // ends either. `backgroundReads` are the running ones nobody typed.
+  let commandsRunning = 0, backgroundReads = 0, stopping = false, stops = 0;
+  // What the panel reads for itself, messages and completion, waits for a busy
+  // page too, and gives way to what is asked for by hand. A free page answers
+  // well within this time.
+  const giveWayAfter = 250;
+  let reading = null, asked = 0;
+  const within = (promise, milliseconds) => {
+    let timer;
+    return Promise.race([promise, new Promise(done => { timer = setTimeout(done, milliseconds); })]).finally(() => clearTimeout(timer));
+  };
   // A Console record names its length in 32 bits, so one command is at most
   // 4 GiB as UTF-8 JSON, its escapes included. Nothing else bounds a source.
   const recordLimit = 4294967295;
@@ -66,7 +76,7 @@
     controls.run.hidden = commandRunning; controls.interrupt.hidden = !commandRunning;
     controls.interrupt.disabled = stopping; controls.interrupt.textContent = stopping ? 'Stopping…' : 'Stop';
     const liveNotice = 'These documents come from the live capture. Select one, explicitly authorize mutation, then connect. Commands can change that captured page. This console cannot set breakpoints, step, or inspect paused frames.';
-    element('composer-status').textContent = commandRunning ? (stopping ? 'Stopping · changes already made stay' : 'Running until it returns · Stop ends it · next draft stays editable') : submitting ? 'Running · next draft stays editable' : disconnected ? 'Connection lost · refresh documents to recover' : !session ? (live ? (controls.target.value ? 'Connect to evaluate in the selected live document' : 'Select a live capture document') : initialized && !available ? 'Not available in this window' : 'Connect a disposable browser to begin') : !controls.target.value ? 'Select the document to execute in' : `Document ${controls.target.value} · ${formatBytes(sourceSize())}`;
+    element('composer-status').textContent = commandRunning ? (stopping ? 'Stopping · changes already made stay' : commandsRunning > backgroundReads ? 'Running until it returns · Stop ends it · next draft stays editable' : 'The page is busy · a background read waits for it · Stop ends it') : submitting ? 'Running · next draft stays editable' : disconnected ? 'Connection lost · refresh documents to recover' : !session ? (live ? (controls.target.value ? 'Connect to evaluate in the selected live document' : 'Select a live capture document') : initialized && !available ? 'Not available in this window' : 'Connect a disposable browser to begin') : !controls.target.value ? 'Select the document to execute in' : `Document ${controls.target.value} · ${formatBytes(sourceSize())}`;
     const emptyTitle = element('empty-title'), emptyText = element('empty-text'), emptyAction = element('empty-action');
     emptyTitle.textContent = checking ? 'Checking native Console' : disconnected ? 'Connection interrupted' : !available && initialized && !live ? 'Native Console unavailable' : !session ? (live ? (controls.target.value ? 'Connect to the live capture' : 'Select a live capture document') : 'Connect a disposable browser') : !controls.target.value ? 'Choose an execution document' : 'Ready for your first command';
     emptyText.textContent = disconnected ? 'Your output and draft are preserved. Refresh the document list before continuing; commands are never retried.' : !available && initialized && !live ? missing || 'Its state could not be read. Captured evidence can be read without it.' : !session ? (live ? liveNotice : 'Enter an authorized page in Session settings. Commands run in a separate disposable profile.') : !controls.target.value ? 'Select a document above. If the page just opened or navigated, refresh the document list.' : 'Enter an expression below. Expand returned objects to inspect bounded native properties; getters remain unevaluated.';
@@ -179,11 +189,16 @@
   // counts as pending from the click, so the badge reads Working rather than
   // Connected and nothing else queues behind it.
   function enqueue(action, fields, apply, {quiet = false, context = false} = {}) {
-    const identity = session, target = controls.target.value, epoch = generation, stop = action === 'stop';
+    const identity = session, target = controls.target.value, epoch = generation, stop = action === 'stop', stopped = stops;
     if (stop) { ++pending; renderControls(); }
+    if (!quiet) ++asked;
+    const free = quiet ? null : giveWay(identity);
     const execute = async () => {
+      if (quiet && asked) return null;
+      if (!quiet) --asked;
       let counted = stop;
       try {
+        if (action === 'runtime' && !quiet && stopped !== stops) return {status: 'stopped', text: 'Stopped before it was sent; nothing ran'};
         if (stop && identity !== session) { notice('This Console session had already ended. Nothing was sent.'); return null; }
         if (!stop && (epoch !== generation || context && (!identity || identity !== session || target !== controls.target.value))) {
           if (!quiet) notice('Not sent: the document selection or session changed while this waited. Nothing ran.', true);
@@ -198,25 +213,37 @@
         return null;
       } finally { if (counted) { --pending; renderControls(); } }
     };
-    const result = queue.then(execute); queue = result.catch(() => {}); return result;
+    const result = queue.then(() => free).then(execute); queue = result.catch(() => {}); return result;
+  }
+  // Takes back the panel's own read that still waits for the page. The queue
+  // waits for the answer, so this never ends the command that comes next.
+  async function giveWay(identity) {
+    const read = reading;
+    if (!read) return;
+    await within(read, giveWayAfter);
+    if (read === reading) await request('interrupt', {}, identity).catch(() => {});
   }
   // Stop shows at once for an explicit command, and for a background one
   // (completion, polling) only once it is slow, so routine requests never
   // flash it.
   async function running(send, quiet) {
     let shown = false;
-    const show = () => { shown = true; ++commandsRunning; renderControls(); };
+    const show = () => { shown = true; ++commandsRunning; if (quiet) ++backgroundReads; renderControls(); };
     const slow = quiet ? setTimeout(show, 1000) : (show(), null);
-    try { return await send(); }
+    const sent = send();
+    if (quiet) reading = sent.catch(() => {});
+    try { return await sent; }
     finally {
       clearTimeout(slow);
-      if (shown) { if (!--commandsRunning) stopping = false; renderControls(); }
+      if (quiet) reading = null;
+      if (shown) { if (quiet) --backgroundReads; if (!--commandsRunning) stopping = false; renderControls(); }
     }
   }
-  // Bypasses the queue, which the running command holds.
+  // Bypasses the queue, which the running command holds. A command that still
+  // waits in the queue is never sent.
   controls.interrupt.addEventListener('click', async () => {
     if (!session || stopping || !commandsRunning) return;
-    stopping = true; renderControls();
+    stopping = true; ++stops; renderControls();
     try {
       const value = await request('interrupt', {}, session);
       if (value.command !== 'stopping') { stopping = false; notice('The command had already returned. Nothing was stopped.'); }
@@ -476,7 +503,9 @@
         commandStatus.textContent = `#${scope.command} · ${value.status === 'ok' ? 'Complete' : value.status === 'stopped' ? 'Stopped' : value.status}`;
         commandRow.dataset.requestId = value.request_id || '';
         commandRow.dataset.level = value.status === 'ok' ? 'result' : 'error';
-        await poll();
+        // Its messages come before its result, unless the page is busy again:
+        // then the result does not wait for them.
+        await within(poll(), 500);
         if (helper && value.status === 'ok') {
           const kind = helper[1];
           if (kind === 'copy' && value.value) await copyValue(value.value, scope);

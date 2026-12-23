@@ -1472,8 +1472,11 @@ failure marks its outcome unavailable, preserves the next draft and delivered
 output, and never automatically retries the command. Use Session settings to
 refresh documents explicitly, or disconnect and start a fresh disposable session.
 The Run button and Enter both submit; the composer also shows its UTF-8 size.
-A command runs until it returns: while it runs, Run becomes **Stop**, which ends
-it in the page and marks it Stopped, keeping the changes it already made. Input
+A command waits for a page that is busy, then runs until it returns. Meanwhile
+Run is **Stop**, which ends it in the page and marks it Stopped, keeping the
+changes it already made; one that still waited never runs, and its result says
+so. The panel's own reads wait for a busy page too, but give way to a command,
+Refresh and Disconnect. Input
 of any size up to the 4 GiB a Console record names is sent whole, the
 transcript shows it whole, and history keeps every command; inputs over 64 KiB
 are shown uncolored so typing stays fast.

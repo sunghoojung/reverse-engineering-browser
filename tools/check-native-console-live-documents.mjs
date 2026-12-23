@@ -340,6 +340,95 @@ async function checkNativeConsoleSessionLifecycle(root) {
   assert.match(container.textContent, /earlier document selection/, 'Await answers instead of silently doing nothing');
   console.log('PASS native console never drops a queued Stop, watches for a session ended elsewhere, keeps a declared mode, and releases an abandoned Await');
   await checkNativeConsoleUnavailable(root);
+  await checkNativeConsoleBusyPage(root);
+}
+
+// A page whose script keeps its thread. A command waits for it, and so does
+// what the panel reads for itself, which never stands in the way of the rest.
+async function checkNativeConsoleBusyPage(root) {
+  const calls = [], ran = [];
+  let session = null, busy = false, waiting = null;
+  const state = () => ({contract_version: 2, state: session ? 'ready' : 'idle', session_id: session, available: true});
+  const listing = () => ({...state(), targets: [{id: '22', origin: 'https://alpha.test', label: 'Beta', url: 'https://alpha.test/b', main_frame: true}], truncated: false});
+  const reply = value => ({ok: true, status: 200, json: async () => value});
+  const never = {status: 'stopped', type: 'undefined', text: 'Stopped before it began; nothing ran', code: 'cancelled', details: {}};
+  const free = () => { busy = false; waiting?.(true); };
+  const fetch = async (path, options) => {
+    if (path === '/api/native-console') return reply({...state(), message: 'Ready'});
+    if (path.startsWith('/api/native-console/document-start')) return reply({contract_version: 4, available: true, state: state().state, session_id: session, document_start: {status: 'unavailable', permitted: false, scripts: [], message: 'Unavailable'}});
+    const action = JSON.parse(options.body); calls.push(action.command?.source ?? action.command?.operation ?? action.action);
+    if (action.action === 'start') { session = '90'; return reply(listing()); }
+    if (action.action === 'interrupt') { const held = waiting; held?.(false); return reply({...state(), command: held ? 'stopping' : 'none'}); }
+    if (waiting) return {ok: false, status: 409, json: async () => ({error: 'Another native console action is running'})};
+    if (action.action === 'stop') { session = null; return reply(state()); }
+    if (busy) {
+      const began = await new Promise(resolve => { waiting = resolve; });
+      waiting = null;
+      if (!began) return reply({...state(), ...never});
+    }
+    if (action.command.operation === 'poll') return reply({...state(), request_id: '1', runtime: {status: 'ok', messages: [], dropped: 0}});
+    ran.push(action.command.source);
+    return reply({...state(), request_id: '2', runtime: {status: 'ok', value: {type: 'string', text: `ran ${action.command.source}`}}});
+  };
+  const {get, api, select, settle} = await mount(root, fetch);
+  const pause = async milliseconds => { await new Promise(resolve => setTimeout(resolve, milliseconds)); await settle(); };
+  const soon = (promise, what) => {
+    let timer;
+    return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} waited for the page`)), 3000); })]).finally(() => clearTimeout(timer));
+  };
+  const type = async source => { get('source').value = source; await get('source').emit('input'); return {row: get('form').emit('submit')}; };
+  const last = () => get('output').querySelectorAll('.native-console-command').at(-1).textContent;
+  await api.initialize();
+  get('url').value = 'https://alpha.test/'; await get('start').click(); await settle(); await select('22');
+
+  // A page that is free: the panel's read answers, and nothing is stopped.
+  const quick = api.poll(); await (await type('first')).row; await quick;
+  assert.deepEqual(ran, ['first']);
+  assert.equal(calls.includes('interrupt'), false, 'a read the page answers is left alone');
+
+  // The panel's read waits, then a command does: the command is the one that
+  // waits, it runs once, and its answer is its own.
+  busy = true;
+  const read = api.poll(); await settle();
+  const second = await type('second'); await pause(400);
+  assert.deepEqual(calls.slice(-2), ['interrupt', 'second'], 'the read gives way to the command');
+  await read;
+  assert.deepEqual(ran, ['first']);
+  assert.equal(get('interrupt').hidden, false, 'Stop is offered while the command waits');
+  free(); await second.row;
+  assert.deepEqual(ran, ['first', 'second']);
+  assert.match(get('output').textContent, /ran second/);
+
+  // One Stop ends a command that waits, and the panel says so although the page
+  // stays busy.
+  busy = true;
+  const third = await type('third'); await settle();
+  await get('interrupt').click(); await pause(50);
+  assert.match(last(), /#3 · Stopped/);
+  await soon(third.row, 'the answer to a stopped command');
+  assert.match(get('output').textContent, /Stopped before it began; nothing ran/);
+  assert.equal(get('run').textContent, 'Run', 'the next command can be sent');
+
+  // A read that waits longer than a second offers Stop too, and says for what.
+  // A command typed behind it is never sent once Stop was asked for.
+  assert.equal(calls.at(-1), 'poll', 'the read after the command waits for the page');
+  await pause(1100);
+  assert.match(get('composer-status').textContent, /The page is busy/);
+  const fourth = await type('fourth'); await settle();
+  await get('interrupt').click(); await soon(fourth.row, 'a command that was never sent');
+  assert.match(last(), /#4 · Stopped/);
+  assert.match(get('output').textContent, /Stopped before it was sent; nothing ran/);
+
+  // Disconnect ends the session although the page stays busy.
+  await pause(300);
+  void api.poll(); void api.runtime({operation: 'complete', path: [], prefix: 'a'}, '22', true);
+  await settle(); assert.ok(waiting, 'a read waits for the page, and one more behind it');
+  void get('stop').click(); await pause(400);
+  assert.equal(session, null, 'Disconnect does not wait for the page');
+  assert.equal(get('badge').textContent, 'Connect');
+  assert.deepEqual(ran, ['first', 'second'], 'nothing that was stopped ever ran');
+  assert.equal(calls.includes('fourth'), false);
+  console.log('PASS native console: a command waits for a busy page and runs once, one Stop or Disconnect ends the wait, and background reads give way');
 }
 
 // A Console that cannot run says once what is missing, where the page is empty.

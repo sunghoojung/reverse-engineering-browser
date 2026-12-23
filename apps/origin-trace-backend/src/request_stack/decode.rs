@@ -6,15 +6,23 @@ use super::{
 };
 
 pub fn decode_record(payload: &[u8]) -> Option<Record> {
-    if payload.len() != 128 || !matches!(payload[..4], [1..=3, 0, 128, 0]) {
+    if payload.len() != 128 || !matches!(payload[..4], [1..=4, 0, 128, 0]) {
         return None;
     }
-    let scoped = payload[0] == 3;
+    // Version 4 says who asked for a request that no script started: bit 5,
+    // or byte 96 of a no_script record.
+    let starters = payload[0] == 4;
+    let scoped = payload[0] >= 3;
     let tasks = payload[0] != 1;
-    let known = if tasks { 0x1f } else { 0x0f };
-    if payload[if scoped { 96 } else { 80 }..]
-        .iter()
-        .any(|b| *b != 0)
+    let known = match payload[0] {
+        1 => 0x0f,
+        2 | 3 => 0x1f,
+        _ => 0x3f,
+    };
+    let starter = payload[96];
+    if starter > if starters && payload[4] == 2 { 3 } else { 0 }
+        || payload[97..].iter().any(|b| *b != 0)
+        || (!scoped && payload[80..96].iter().any(|b| *b != 0))
         || payload[5] & !known != 0
         || (!tasks && payload[6..8] != [0, 0])
     {
@@ -44,6 +52,7 @@ pub fn decode_record(payload: &[u8]) -> Option<Record> {
         scripts: u32_at(payload, 28),
         digest: payload[32..64].try_into().unwrap(),
         innermost: Frame::read(&payload[64..80]),
+        starter,
     };
     let frames = u64::from(record.recorded) + u64::from(record.async_frames);
     let unwalked = || {
@@ -62,7 +71,18 @@ pub fn decode_record(payload: &[u8]) -> Option<Record> {
         // 6, version 3: a worker past the renderer's stack table limit.
         2 | 3 => unwalked(),
         6 if scoped => unwalked(),
-        1 | 4 | 5 => {
+        // Nothing was walked, and the nearest task segment is the script that asked.
+        1 | 4 if record.asked_earlier() => {
+            payload[8..22].iter().all(|b| *b == 0)
+                && payload[24..32].iter().all(|b| *b == 0)
+                && record.task_segments != 0
+                && chain
+                && record.flags & 0x06 == 0
+                && (record.flags & 0x01 == 0 || record.state == 1)
+                && record.digest.iter().any(|b| *b != 0)
+                && record.innermost.valid(false)
+        }
+        1 | 4 | 5 if !record.asked_earlier() => {
             (1..=SYNC_LIMIT).contains(&record.recorded)
                 && u64::from(record.recorded) + u64::from(record.omitted) == u64::from(record.total)
                 && (record.omitted != 0) == (record.flags & 0x02 != 0)
@@ -155,7 +175,14 @@ pub fn decode_artifact(
             .iter()
             .enumerate()
             .all(|(i, frame)| frame.valid(i >= record.recorded as usize))
-        && frames.first() == Some(&record.innermost);
+        && if record.asked_earlier() {
+            segments
+                .as_ref()
+                .and_then(|segments| segments.first())
+                .is_some_and(Segment::has_frames)
+        } else {
+            frames.first() == Some(&record.innermost)
+        };
     valid
         .then_some(())
         .and(segments)
@@ -181,6 +208,7 @@ pub(super) fn header_record(content: &[u8], innermost: Frame) -> Option<Record> 
         scripts: 0,
         digest: [0; 32],
         innermost,
+        starter: 0,
     })
 }
 

@@ -23,8 +23,11 @@ namespace reb {
 inline constexpr std::uint16_t kNativeRequestStackPayloadVersion = 1;
 // Version 2 adds the task chain; navigation stacks use it.
 inline constexpr std::uint16_t kNativeRequestStackTaskPayloadVersion = 2;
-// Version 3 adds the stack scope; request stacks use it.
+// Version 3 adds the stack scope.
 inline constexpr std::uint16_t kNativeRequestStackScopePayloadVersion = 3;
+// Version 4 says who asked for a request that started while no script ran;
+// request stacks use it.
+inline constexpr std::uint16_t kNativeRequestStackStarterPayloadVersion = 4;
 // script_identity and async_task_stack version 2 add the stack scope.
 inline constexpr std::uint16_t kNativeScriptIdentityScopeVersion = 2;
 // script_identity version 3 digests a source of any length, so it never sets
@@ -82,6 +85,21 @@ inline constexpr std::uint8_t kNativeRequestStackAsyncTruncated = 1U << 2U;
 inline constexpr std::uint8_t kNativeRequestStackTaskCallersNotCaptured = 1U << 3U;
 inline constexpr std::uint8_t kNativeRequestStackTaskChainCut = 1U << 3U;
 inline constexpr std::uint8_t kNativeRequestStackTaskChainTruncated = 1U << 4U;
+// Version 4: no script ran at the start, and script had asked for it earlier.
+// The nearest task segment is that script's stack; no frame was walked.
+inline constexpr std::uint8_t kNativeRequestStackAskedEarlier = 1U << 5U;
+
+// Byte 96 of a version 4 no_script record: what asked, when it was not script.
+enum class NativeRequestStarter : std::uint8_t {
+  kNotKnown = 0,
+  // The HTML or XML parser, its preload scanner included.
+  kParser = 1,
+  // A rule of a style sheet or a style attribute.
+  kStyle = 2,
+  // An import statement of a module.
+  kModuleImport = 3,
+};
+inline constexpr std::uint8_t kNativeRequestStarterLimit = 3;
 
 enum class NativeAsyncTaskKind : std::uint8_t {
   kSetTimeout = 1,
@@ -193,7 +211,8 @@ struct NativeRequestStackPayload final {
   std::uint32_t scripts = 0;
   std::array<std::uint8_t, 32> digest{};
   NativeStackFrame innermost{};
-  // Version 3: NativeStackScope, then zero. Navigation stacks (version 2):
+  // Version 3: NativeStackScope, then zero. Version 4: byte 16 of it is a
+  // no_script record's NativeRequestStarter. Navigation stacks (version 2):
   // NativeNavigationStackTail. Debugger observations: their tail. Else zero.
   std::array<std::uint8_t, 48> reserved1{};
 };
@@ -206,6 +225,8 @@ static_assert(offsetof(NativeRequestStackPayload, wasm_frames) == 24);
 static_assert(offsetof(NativeRequestStackPayload, digest) == 32);
 static_assert(offsetof(NativeRequestStackPayload, innermost) == 64);
 static_assert(offsetof(NativeRequestStackPayload, reserved1) == 80);
+// Record byte 96, in reserved1.
+inline constexpr std::size_t kNativeRequestStarterOffset = 16;
 
 struct NativeScriptIdentityPayload final {
   std::uint16_t protocol_version = kNativeRequestStackPayloadVersion;
@@ -390,9 +411,10 @@ inline void SetNativeStackScope(std::array<std::uint8_t, N>& tail,
 [[nodiscard]] inline bool IsValidNativeRequestStackPayload(
     const NativeRequestStackPayload& v) noexcept {
   using native_request_stack_detail::AllZero;
-  const bool scoped = v.protocol_version == kNativeRequestStackScopePayloadVersion;
+  const bool starters = v.protocol_version == kNativeRequestStackStarterPayloadVersion;
+  const bool scoped = starters || v.protocol_version == kNativeRequestStackScopePayloadVersion;
   const bool tasks = scoped || v.protocol_version == kNativeRequestStackTaskPayloadVersion;
-  const std::uint8_t known_flags = tasks ? 0x1FU : 0x0FU;
+  const std::uint8_t known_flags = starters ? 0x3FU : tasks ? 0x1FU : 0x0FU;
   if ((v.protocol_version != kNativeRequestStackPayloadVersion && !tasks) ||
       v.payload_size != 128 || (!tasks && v.task_segments != 0) ||
       (!scoped && !AllZero(v.reserved1)) || (v.flags & ~known_flags) != 0) {
@@ -403,7 +425,14 @@ inline void SetNativeStackScope(std::array<std::uint8_t, N>& tail,
   if (state == NativeRequestStackState::kNotWalkedThreadLimit && !scoped) {
     return false;
   }
-  if (scoped && (!IsZeroAfterNativeStackScope(v.reserved1) ||
+  std::array<std::uint8_t, 48> tail = v.reserved1;
+  if (starters && state == NativeRequestStackState::kNoScript) {
+    if (tail[kNativeRequestStarterOffset] > kNativeRequestStarterLimit) {
+      return false;
+    }
+    tail[kNativeRequestStarterOffset] = 0;
+  }
+  if (scoped && (!IsZeroAfterNativeStackScope(tail) ||
                  (state == NativeRequestStackState::kUnsupportedThread
                       ? NativeStackScopeOf(v.reserved1) != NativeStackScope{}
                       : !IsValidNativeStackScope(NativeStackScopeOf(v.reserved1))))) {
@@ -422,6 +451,20 @@ inline void SetNativeStackScope(std::array<std::uint8_t, N>& tail,
       state != NativeRequestStackState::kNotRetainedArtifactUnavailable &&
       state != NativeRequestStackState::kNotRetainedBudget) {
     return false;
+  }
+  if ((v.flags & kNativeRequestStackAskedEarlier) != 0) {
+    // Nothing was walked: the frames are the nearest task segment's.
+    return state != NativeRequestStackState::kNotRetainedBudget && v.total_depth == 0 &&
+           v.recorded == 0 && v.omitted == 0 && v.async_frames == 0 && v.wasm_frames == 0 &&
+           v.scripts == 0 && v.task_segments >= 1 && v.task_segments <= kNativeTaskSegmentLimit &&
+           v.async_segments == v.task_segments &&
+           (v.flags & (kNativeRequestStackFramesOmitted | kNativeRequestStackAsyncTruncated)) ==
+               0 &&
+           ((v.flags & kNativeRequestStackTaskChainTruncated) == 0 ||
+            v.task_segments == kNativeTaskSegmentLimit) &&
+           ((v.flags & kNativeRequestStackArtifactQueued) == 0 ||
+            state == NativeRequestStackState::kCaptured) &&
+           !AllZero(v.digest) && IsValidNativeStackFrame(v.innermost, false);
   }
   const bool omitted = v.omitted != 0;
   const std::uint64_t frames = std::uint64_t{v.recorded} + v.async_frames;

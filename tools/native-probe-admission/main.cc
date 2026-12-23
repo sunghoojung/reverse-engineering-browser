@@ -2900,6 +2900,7 @@ int main(int argc, char** argv) {
   Run<&NativeRequestStacks>();
   Run<&NativeStackScriptSourceBacklog>();
   Run<&NativeTaskChainsAndNavigations>();
+  Run<&NativeRequestStarters>();
   Run<&NativeAsyncSegmentNotAdmitted>();
   Run<&NativeAsyncSegmentArtifactRefused>();
   Run<&NativeRefusedStacksResend>();

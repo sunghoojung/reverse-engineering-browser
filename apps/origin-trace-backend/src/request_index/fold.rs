@@ -69,6 +69,7 @@ impl Row {
             navigation_script: false,
             stack_frame: None,
             stack_thread: 0,
+            stack_starter: 0,
             tab_set: None,
             tab_link: (0, 0),
             extension: None,
@@ -114,9 +115,15 @@ pub(super) fn fold_child(row: &mut Row, event: &Value, kind: &str, start: u64, e
     if kind == "request_initiator_stack" {
         let bytes = hex::decode(event["payload"].as_str().unwrap_or("")).unwrap_or_default();
         row.stack_state = bytes.get(4).copied().unwrap_or(0);
-        // Version 3 names the isolate its script IDs belong to.
-        let scoped = bytes.len() == 128 && bytes[0] == 3;
+        // Version 3 names the isolate its script IDs belong to, version 4 what
+        // asked for a request that no script started.
+        let scoped = bytes.len() == 128 && bytes[0] >= 3;
         row.stack_thread = if scoped { bytes[80] } else { 0 };
+        row.stack_starter = if scoped && bytes[0] >= 4 {
+            bytes[96]
+        } else {
+            0
+        };
         row.stack_frame = (bytes.len() == 128 && matches!(row.stack_state, 1 | 4 | 5)).then(|| {
             (
                 text(&event["session_id"]),

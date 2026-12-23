@@ -2078,8 +2078,10 @@ or a script navigation, innermost first with `await` separators, an
 omitted-frames marker, and each async task it came from (`setTimeout`,
 `MessagePort.postMessage`, `Promise.then`, `Microtask` and so on) with the
 stack that scheduled it, naming the thread or process a message came from; a
-frame opens Sources at its position, a request started with no script on the
-stack reads "Parser" ("Worker loader" in a worker), a chain that reaches a task
+frame opens Sources at its position, a load that script asked for and the
+browser started later shows the calls that asked, a request that no script
+asked for reads "Parser", "CSS", "Module import" or "Not known" ("Worker
+loader" in a worker), a chain that reaches a task
 scheduled with no script, or a message whose task origin was rejected, says
 so, a microtask without its registration says whether promise stacks were off
 or on with nothing remembered, a budget note names the thread's own budget,
@@ -2425,8 +2427,8 @@ order, newest first, which the footer's **Capture order** also restores.
   resource type says only "other". Its tooltip has the MIME type.
 - **Initiator** names a script start's innermost frame as `file:line` when the
   request index resolves it through retained source (tooltip: URL, column and
-  function), else Script, Parser, Worker script, Worker loader or Worker, not
-  walked from the initiator stack, Renderer without one, Service worker or
+  function), else Script, Parser, CSS, Module import, Not known, Worker script,
+  Worker loader or Worker, not walked from the initiator stack, Renderer without one, Service worker or
   Browser.
 - **Size** is the terminal record's `encoded_data_length` (transferred) and
   `decoded_body_length` (resource), or (disk cache) and (service worker) from

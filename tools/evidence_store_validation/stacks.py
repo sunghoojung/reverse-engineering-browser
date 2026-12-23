@@ -42,15 +42,17 @@ def valid_stack_child(event: dict, payload: bytes, versions: tuple = (1,)) -> bo
 
 
 def valid_request_stack(event: dict, payload: bytes) -> bool:
-    """Version 2 adds the task chain count at bytes 6-7, version 3 the scope at 80."""
-    if (not valid_request_child(event, payload, (1, 2, 3)) or event["artifact_id"] != "0"
+    """Version 2 adds the task chain count at bytes 6-7, version 3 the scope at 80,
+    version 4 what asked for a request no script started, at 96 of a no_script record."""
+    if (not valid_request_child(event, payload, (1, 2, 3, 4)) or event["artifact_id"] != "0"
             or event["initiator_request_id"] != 0 or event["initiator_process_id"] != 0
             or event["request_id"] == "0"):
         return False
-    if payload[0] == 3:
+    if payload[0] in (3, 4):
         scope_ok = (not any(payload[80:96]) if payload[4] == 3
                     else valid_stack_scope(payload[80:96]))
-        if not scope_ok or any(payload[96:]):
+        starter_ok = payload[96] <= (3 if payload[0] == 4 and payload[4] == 2 else 0)
+        if not scope_ok or not starter_ok or any(payload[97:]):
             return False
     elif any(payload[80:]):
         return False
@@ -103,7 +105,7 @@ def valid_navigation_link(event: dict, payload: bytes) -> bool:
 
 def valid_stack_summary(payload: bytes) -> bool:
     """Bytes 0-79 shared by request, navigation and debugger observation stacks."""
-    tasks = payload[0] in (2, 3)
+    tasks = payload[0] in (2, 3, 4)
     task_segments = int.from_bytes(payload[6:8], "little")
     state, flags = payload[4], payload[5]
     total, recorded, omitted = (int.from_bytes(payload[i:i + 4], "little") for i in (8, 12, 16))
@@ -111,17 +113,25 @@ def valid_stack_summary(payload: bytes) -> bool:
     segments = int.from_bytes(payload[22:24], "little")
     wasm, scripts = (int.from_bytes(payload[i:i + 4], "little") for i in (24, 28))
     digest, innermost = payload[32:64], payload[64:80]
-    if flags & ~(0x1F if tasks else 0x0F) or (not tasks and task_segments):
+    known = 0x3F if payload[0] == 4 else 0x1F if tasks else 0x0F
+    if flags & ~known or (not tasks and task_segments):
         return False
     # Version 3 adds not_walked_thread_limit (6): a worker past the renderer's
     # stack table limit, nothing walked.
-    if state in (2, 3) or (state == 6 and payload[0] == 3):
+    if state in (2, 3) or (state == 6 and payload[0] in (3, 4)):
         return (flags & ~(0 if tasks else 0x08) == 0 and task_segments == 0
                 and not any(payload[8:80]))
     if state not in (1, 4, 5):
         return False
     chain = (task_segments <= 32 and segments == async_frames + task_segments
              and (not flags & 0x10 or task_segments == 32)) if tasks else segments <= async_frames
+    # Version 4, asked_earlier: nothing was walked, and the nearest task segment
+    # is the script that asked.
+    if flags & 0x20:
+        return (state != 5 and not any(payload[8:22]) and not any(payload[24:32])
+                and task_segments >= 1 and chain and not flags & 0x06
+                and (not flags & 0x01 or state == 1)
+                and any(digest) and valid_stack_frame(innermost, False))
     return (1 <= recorded <= 1024 and recorded + omitted == total
             and (omitted != 0) == bool(flags & 0x02) and (omitted == 0 or recorded == 1024)
             and async_frames <= 32 and chain

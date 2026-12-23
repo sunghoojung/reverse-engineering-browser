@@ -66,3 +66,273 @@ index 275fbbd..28a1d44 100644
  
    // Read side data if necessary.  We only do this if both the
    // |side_data_blob| is available to read and the request is destined
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
+index 8c8aa2f..0119d87 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -41,6 +41,7 @@
+ #include "base/strings/to_string.h"
+ #include "base/synchronization/lock.h"
+ #include "base/time/time.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "cc/layers/layer.h"
+ #include "media/base/media_content_type.h"
+ #include "media/base/media_switches.h"
+@@ -990,6 +991,7 @@ void HTMLMediaElement::ScheduleNextSourceChild() {
+   // Schedule the timer to try the next <source> element WITHOUT resetting state
+   // ala invokeLoadAlgorithm.
+   pending_action_flags_ |= kLoadMediaResource;
++  reb_asked_ = reb::NativeRequestStackWalk::RequestPutOff();
+   load_timer_.StartOneShot(base::TimeDelta(), FROM_HERE);
+ }
+ 
+@@ -1008,6 +1010,7 @@ void HTMLMediaElement::ScheduleEvent(Event* event) {
+ }
+ 
+ void HTMLMediaElement::LoadTimerFired(TimerBase*) {
++  const reb::NativeLaterRequestScope reb_scope(reb_asked_);
+   // Text track selection is scheduled separately on the kMediaElementEvent
+   // task source via ScheduleAutomaticTextTrackSelection().
+   if (pending_action_flags_ & kLoadMediaResource) {
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.h b/third_party/blink/renderer/core/html/media/html_media_element.h
+index f43cbc1..6cfea1e 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.h
++++ b/third_party/blink/renderer/core/html/media/html_media_element.h
+@@ -835,6 +835,8 @@ class CORE_EXPORT HTMLMediaElement
+ 
+   // Timers used to schedule one-shot tasks with no delay.
+   HeapTaskRunnerTimer<HTMLMediaElement> load_timer_;
++  // REB: who asked for the load that |load_timer_| starts.
++  uint64_t reb_asked_ = 0;
+   HeapTaskRunnerTimer<HTMLMediaElement> audio_tracks_timer_;
+   HeapTaskRunnerTimer<HTMLMediaElement> removed_from_document_timer_;
+   // Use a low precision timer for repeating tasks to avoid excessive Idle Wake
+diff --git a/third_party/blink/renderer/core/html/parser/html_document_parser.cc b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
+index efa0234..2a47c1b 100644
+--- a/third_party/blink/renderer/core/html/parser/html_document_parser.cc
++++ b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
+@@ -38,6 +38,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/types/optional_util.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/loader/loading_behavior_flag.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -710,6 +711,9 @@ void HTMLDocumentParser::ForcePlaintextForTextDocument() {
+ bool HTMLDocumentParser::PumpTokenizer() {
+   DCHECK(!GetDocument()->IsPrefetchOnly());
+   DCHECK(!IsStopped());
++  // REB: no script runs, so the document's own markup asks for what loads.
++  const reb::NativeRequestStarterScope reb_starter(
++      reb::NativeRequestStarter::kParser);
+ 
+   did_pump_tokenizer_ = true;
+ 
+@@ -1636,6 +1640,8 @@ void HTMLDocumentParser::MaybeFetchQueuedPreloads() {
+   TRACE_EVENT("blink,devtools.timeline",
+               "HTMLDocumentParser::MaybeFetchQueuedPreloads",
+               perfetto::Flow::FromPointer(this));
++  const reb::NativeRequestStarterScope reb_starter(
++      reb::NativeRequestStarter::kParser);
+ 
+   base::ElapsedTimer timer;
+   preloader_->TakeAndPreload(queued_preloads_);
+diff --git a/third_party/blink/renderer/core/html/track/html_track_element.cc b/third_party/blink/renderer/core/html/track/html_track_element.cc
+index e124b4e..9f76309 100644
+--- a/third_party/blink/renderer/core/html/track/html_track_element.cc
++++ b/third_party/blink/renderer/core/html/track/html_track_element.cc
+@@ -25,6 +25,7 @@
+ 
+ #include "third_party/blink/renderer/core/html/track/html_track_element.h"
+ 
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/core/css/css_style_sheet.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -179,6 +180,7 @@ void HTMLTrackElement::ScheduleLoad() {
+ 
+   // 4. Run the remainder of these steps in parallel, allowing whatever caused
+   // these steps to run to continue.
++  reb_asked_ = reb::NativeRequestStackWalk::RequestPutOff();
+   load_timer_.StartOneShot(base::TimeDelta(), FROM_HERE);
+ 
+   // 5. Top: Await a stable state. The synchronous section consists of the
+@@ -196,6 +198,7 @@ void HTMLTrackElement::LoadIfDeferredForLazyMedia() {
+ }
+ 
+ void HTMLTrackElement::LoadTimerFired(TimerBase*) {
++  const reb::NativeLaterRequestScope reb_scope(reb_asked_);
+   DVLOG(TRACK_LOG_LEVEL) << "loadTimerFired";
+ 
+   // 7. [X] Let URL be the track URL of the track element.
+diff --git a/third_party/blink/renderer/core/html/track/html_track_element.h b/third_party/blink/renderer/core/html/track/html_track_element.h
+index a01a177..65057fc 100644
+--- a/third_party/blink/renderer/core/html/track/html_track_element.h
++++ b/third_party/blink/renderer/core/html/track/html_track_element.h
+@@ -91,6 +91,8 @@ class HTMLTrackElement final : public HTMLElement,
+   Member<LoadableTextTrack> track_;
+   Member<TextTrackLoader> loader_;
+   HeapTaskRunnerTimer<HTMLTrackElement> load_timer_;
++  // REB: who asked for the load that |load_timer_| starts.
++  uint64_t reb_asked_ = 0;
+   KURL url_;
+ 
+   // True if loading was deferred because parent media element has loading=lazy.
+diff --git a/third_party/blink/renderer/core/xml/parser/xml_document_parser.cc b/third_party/blink/renderer/core/xml/parser/xml_document_parser.cc
+index 813e5d4..77f0b08 100644
+--- a/third_party/blink/renderer/core/xml/parser/xml_document_parser.cc
++++ b/third_party/blink/renderer/core/xml/parser/xml_document_parser.cc
+@@ -41,6 +41,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ptr_exclusion.h"
+ #include "base/numerics/safe_conversions.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/cdata_section.h"
+ #include "third_party/blink/renderer/core/dom/comment.h"
+@@ -986,6 +987,8 @@ void XMLDocumentParser::Trace(Visitor* visitor) const {
+ void XMLDocumentParser::DoWrite(const String& parse_string) {
+   TRACE_EVENT0("blink", "XMLDocumentParser::doWrite");
+   DCHECK(!IsDetached());
++  const reb::NativeRequestStarterScope reb_starter(
++      reb::NativeRequestStarter::kParser);
+   if (!context_)
+     InitializeParserContext();
+ 
+@@ -1940,6 +1943,8 @@ void XMLDocumentParser::StopParsing() {
+ void XMLDocumentParser::ResumeParsing() {
+   DCHECK(!IsDetached());
+   DCHECK(parser_paused_);
++  const reb::NativeRequestStarterScope reb_starter(
++      reb::NativeRequestStarter::kParser);
+ 
+   parser_paused_ = false;
+ 
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source.cc b/third_party/blink/renderer/modules/eventsource/event_source.cc
+index fe222ed..3b9782a 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source.cc
++++ b/third_party/blink/renderer/modules/eventsource/event_source.cc
+@@ -37,6 +37,7 @@
+ 
+ #include "base/feature_list.h"
+ #include "base/numerics/safe_conversions.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/platform/task_type.h"
+@@ -139,6 +140,7 @@ void EventSource::ScheduleInitialConnect() {
+   DCHECK_EQ(kConnecting, state_);
+   DCHECK(!loader_);
+ 
++  reb_asked_ = reb::NativeRequestStackWalk::RequestPutOff();
+   connect_timer_.StartOneShot(base::TimeDelta(), FROM_HERE);
+ }
+ 
+@@ -195,6 +197,7 @@ void EventSource::ScheduleReconnect() {
+ }
+ 
+ void EventSource::ConnectTimerFired(TimerBase*) {
++  const reb::NativeLaterRequestScope reb_scope(reb_asked_);
+   Connect();
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source.h b/third_party/blink/renderer/modules/eventsource/event_source.h
+index 7cc2c1f..fc2a75b 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source.h
++++ b/third_party/blink/renderer/modules/eventsource/event_source.h
+@@ -140,6 +140,8 @@ class MODULES_EXPORT EventSource final
+   // The world in which this EventSource was created. We need to store this
+   // because EventSource::Connect can be triggered by |connect_timer_|.
+   Member<const DOMWrapperWorld> world_;
++  // REB: the script that made this object asked for every connection of it.
++  uint64_t reb_asked_ = 0;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.cc b/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.cc
+index 33a5e46..82468f7 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.cc
+@@ -13,6 +13,7 @@
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/time/default_clock.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -190,6 +191,13 @@ void ResourceLoadScheduler::Request(ResourceLoadSchedulerClient* client,
+   // Remember the ClientId since MaybeRun() below may destruct the caller
+   // instance and |id| may be inaccessible after the call.
+   MaybeRun();
++
++  // REB: still queued, so it starts from the end of some other request.
++  if (auto queued = pending_request_map_.find(request_info.client_id);
++      queued != pending_request_map_.end()) {
++    queued->value->reb_asked =
++        reb::NativeRequestStackWalk::RequestPutOff();
++  }
+ }
+ 
+ void ResourceLoadScheduler::SetPriority(ClientId client_id,
+@@ -376,7 +384,10 @@ void ResourceLoadScheduler::MaybeRun() {
+     ResourceLoadSchedulerClient* client = found->value->client;
+     ThrottleOption option = found->value->option;
+     ResourceLoadPriority priority = found->value->priority;
++    const std::optional<uint64_t> reb_asked = found->value->reb_asked;
+     pending_request_map_.erase(found);
++    // REB: whatever runs now did not ask for this request.
++    const reb::NativeLaterRequestScope reb_scope(reb_asked);
+     Run(id, client, option == ThrottleOption::kThrottleable, priority);
+   }
+ }
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.h b/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.h
+index f6538bb..a369008 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.h
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.h
+@@ -6,6 +6,7 @@
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_LOADER_FETCH_RESOURCE_LOAD_SCHEDULER_H_
+ 
+ #include <map>
++#include <optional>
+ #include <set>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -280,6 +281,8 @@ class PLATFORM_EXPORT ResourceLoadScheduler final
+     ThrottleOption option;
+     ResourceLoadPriority priority;
+     int intra_priority;
++    // REB: who asked for this request, once it waits in the queue.
++    std::optional<uint64_t> reb_asked;
+   };
+ 
+   using PendingRequestMap = HeapHashMap<ClientId, Member<ClientInfo>>;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
+index e66b39c..38758ad 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
+@@ -46,6 +46,7 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/unguessable_token.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "net/base/load_flags.h"
+ #include "services/metrics/public/cpp/metrics_utils.h"
+@@ -387,6 +388,15 @@ void ResourceLoader::DidStartLoadingResponseBodyInternal(
+ void ResourceLoader::Run() {
+   // TODO(crbug.com/1169032): Manage cookies' capability control here for the
+   // Prerender2.
++  // REB: with no script running, a style rule or an importing module is what
++  // asked for the load.
++  const FetchInitiatorInfo& reb_info = resource_->Options().initiator_info;
++  const reb::NativeRequestStarterScope reb_starter(
++      reb_info.is_imported_module ? reb::NativeRequestStarter::kModuleImport
++      : reb_info.name == fetch_initiator_type_names::kCSS ||
++              reb_info.name == fetch_initiator_type_names::kUacss
++          ? reb::NativeRequestStarter::kStyle
++          : reb::NativeRequestStarter::kNotKnown);
+   StartFetch();
+ }
+ 

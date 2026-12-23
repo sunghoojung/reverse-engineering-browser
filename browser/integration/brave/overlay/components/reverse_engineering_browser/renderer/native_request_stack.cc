@@ -63,6 +63,11 @@ struct NativeRequestStackTables final {
     // a message: a refusal finds the refused digest through it.
     std::uint64_t creator = 0;
     std::uint32_t recorded = 0;
+    // The scheduling stack's innermost frame and realm, for a request this
+    // task starts with no script running. Zero for a copy received in a
+    // message.
+    NativeStackFrame innermost{};
+    std::uint64_t execution_context_id = 0;
     std::uint8_t kind = 0;
     std::uint8_t state = 0;
     std::uint8_t flags = 0;
@@ -162,10 +167,12 @@ static_assert((kNativeStackOwnerRing & (kNativeStackOwnerRing - 1)) == 0);
 // A segment handle with the top bit set names no ring entry. Bits 0-7 hold
 // the task kind. Bit 62 set means the caller is unknown (the chain is cut);
 // bit 61 set means a received message's origin was rejected; neither means
-// the task was scheduled with no script running. Each ends the chain.
+// the task was scheduled with no script running, and then bit 60 says that a
+// parser scheduled it. Each ends the chain.
 constexpr std::uint64_t kSyntheticSegment = 1ULL << 63U;
 constexpr std::uint64_t kUnknownCaller = 1ULL << 62U;
 constexpr std::uint64_t kRejectedOrigin = 1ULL << 61U;
+constexpr std::uint64_t kParserScheduled = 1ULL << 60U;
 
 std::uint64_t NoScriptHandle(const NativeAsyncTaskKind kind) noexcept {
   return kSyntheticSegment | static_cast<std::uint8_t>(kind);
@@ -186,6 +193,16 @@ thread_local std::uint64_t g_current_segment = 0;
 // The V8 async task ID of the promise reaction running on this thread, or 0.
 thread_local std::uint32_t t_reaction = 0;
 thread_local NativeNavigationKind g_navigation_kind = NativeNavigationKind::kOtherScript;
+// What asks for the requests that start on this thread while no script runs.
+thread_local NativeRequestStarter t_starter = NativeRequestStarter::kNotKnown;
+// The next request this thread starts was put off: g_current_segment names who
+// asked for it, and whatever script runs now did not.
+thread_local bool t_put_off = false;
+
+// A task scheduled now, with no script running.
+std::uint64_t ScheduledWithNoScript(const NativeAsyncTaskKind kind) noexcept {
+  return NoScriptHandle(kind) | (t_starter == NativeRequestStarter::kParser ? kParserScheduled : 0);
+}
 
 // Tables with a scope, for routing refusals. The lock is taken when a
 // thread's tables are made and freed, and by StackArtifactRefused; a walk
@@ -696,6 +713,8 @@ void NativeRequestStackWalk::DetachThread() noexcept {
   t_scope = {};
   g_current_segment = 0;
   t_reaction = 0;
+  t_starter = NativeRequestStarter::kNotKnown;
+  t_put_off = false;
   if (!state) {
     return;
   }
@@ -739,7 +758,11 @@ void NativeRequestStackWalk::RecordAdmitted(const std::int32_t request_id,
                               NativeProbeType::kRequestInitiatorStack, ScopeTail(state));
   // A thread without tables has no scope.
   NativeRequestStackWalkResult result = NativeRequestStackWalkResult::kUnsupportedThread;
-  if (state) {
+  // The stack of a request that was put off is not walked: it is that of
+  // whatever made room for the request.
+  if (state && std::exchange(t_put_off, false)) {
+    result = NativeRequestStackWalkResult::kNoScript;
+  } else if (state) {
     g_walking = true;
     result = provider(walk);
     g_walking = false;
@@ -750,13 +773,43 @@ void NativeRequestStackWalk::RecordAdmitted(const std::int32_t request_id,
       return;
     }
   }
+  if (state && result == NativeRequestStackWalkResult::kNoScript) {
+    walk.StartedWithNoScript();
+    return;
+  }
   NativeRequestStackPayload payload;
-  payload.protocol_version = kNativeRequestStackScopePayloadVersion;
-  payload.state =
-      static_cast<std::uint8_t>(result == NativeRequestStackWalkResult::kNoScript && state
-                                    ? NativeRequestStackState::kNoScript
-                                    : NativeRequestStackState::kUnsupportedThread);
+  payload.protocol_version = kNativeRequestStackStarterPayloadVersion;
+  payload.state = static_cast<std::uint8_t>(NativeRequestStackState::kUnsupportedThread);
   walk.Emit(payload);
+}
+
+void NativeRequestStackWalk::StartedWithNoScript() noexcept {
+  NativeRequestStackTables& state = *state_;
+  NativeRequestStackPayload payload;
+  payload.protocol_version = kNativeRequestStackStarterPayloadVersion;
+  const NativeRequestStackTables::Segment* const asked =
+      FindSegment(state, g_current_segment, generation_);
+  if (!asked || !IsValidNativeStackFrame(asked->innermost, false)) {
+    payload.state = static_cast<std::uint8_t>(NativeRequestStackState::kNoScript);
+    const bool parsed = (g_current_segment & (kSyntheticSegment | kParserScheduled)) ==
+                        (kSyntheticSegment | kParserScheduled);
+    payload.reserved1[kNativeRequestStarterOffset] = static_cast<std::uint8_t>(
+        t_starter == NativeRequestStarter::kNotKnown && parsed ? NativeRequestStarter::kParser
+                                                               : t_starter);
+    Emit(payload);
+    return;
+  }
+  // The running task was scheduled by script, whose stack leads its chain.
+  execution_context_id_ = asked->execution_context_id;
+  payload.flags = kNativeRequestStackAskedEarlier;
+  payload.innermost = asked->innermost;
+  std::size_t size = kNativeStackArtifactScopeHeaderSize;
+  AppendChainFrom(state, g_current_segment, generation_,
+                  UNSAFE_BUFFERS(state.artifact.data() + size), payload.task_segments,
+                  payload.flags);
+  payload.async_segments = payload.task_segments;
+  size += kNativeTaskSegmentSize * payload.task_segments;
+  EmitStack(payload, size);
 }
 
 std::uint64_t NativeRequestStackWalk::RequestFrameId() noexcept {
@@ -936,7 +989,7 @@ std::uint64_t NativeRequestStackWalk::RecordAsyncTask(const NativeAsyncTaskKind 
   // named thread needs no tables for it. Worker start schedules tasks under
   // WorkerThread::lock_ with no script running, and makes none there.
   if (!script_running) {
-    return t_tables || t_scope.thread != 0 ? NoScriptHandle(kind) : 0;
+    return t_tables || t_scope.thread != 0 ? ScheduledWithNoScript(kind) : 0;
   }
   NativeRequestStackTables* const state = Tables(generation, true);
   if (!state) {
@@ -949,9 +1002,20 @@ std::uint64_t NativeRequestStackWalk::RecordAsyncTask(const NativeAsyncTaskKind 
   const NativeRequestStackWalkResult result = provider(walk);
   g_walking = false;
   if (result == NativeRequestStackWalkResult::kNoScript) {
-    return NoScriptHandle(kind);
+    return ScheduledWithNoScript(kind);
   }
   return result == NativeRequestStackWalkResult::kWalked ? walk.segment_ : 0;
+}
+
+std::uint64_t NativeRequestStackWalk::RecordRequestPutOff() noexcept {
+  // Put off again: the same caller asked for it.
+  if (t_put_off) {
+    return g_current_segment;
+  }
+  const std::uint64_t asked = RecordAsyncTask(NativeAsyncTaskKind::kEvent);
+  // With no script running, whoever scheduled the running task asked for it.
+  const bool script = asked != 0 && (asked & kSyntheticSegment) == 0;
+  return script || g_current_segment == 0 ? asked : g_current_segment;
 }
 
 std::size_t NativeRequestStackWalk::PostMessageOrigin(
@@ -1091,6 +1155,15 @@ std::uint64_t NativeRequestStackWalk::ThreadAsyncTask() noexcept {
   return g_current_segment;
 }
 
+NativeRequestStarter NativeRequestStackWalk::ExchangeStarter(
+    const NativeRequestStarter starter) noexcept {
+  return std::exchange(t_starter, starter);
+}
+
+bool NativeRequestStackWalk::ExchangePutOff(const bool put_off) noexcept {
+  return std::exchange(t_put_off, put_off);
+}
+
 void NativeRequestStackWalk::AttributeAsyncTask(const std::uint32_t task_attribution,
                                                 const std::uint64_t segment) noexcept {
   if (!provider_.load(std::memory_order_acquire) || task_attribution == 0 || segment == 0) {
@@ -1223,11 +1296,12 @@ void NativeRequestStackWalk::EmitMalformed() noexcept {
 void NativeRequestStackWalk::Emit(const NativeRequestStackPayload& payload) noexcept {
   NativeProbeSink& sink = NativeProbeSink::Get();
   NativeRequestStackPayload record = payload;
-  // Version 3 carries the scope in bytes 80-95; unsupported_thread names none.
-  const bool scoped = payload.protocol_version == kNativeRequestStackScopePayloadVersion;
+  // Version 4 carries the scope in bytes 80-95; unsupported_thread names none.
+  const bool scoped = payload.protocol_version == kNativeRequestStackStarterPayloadVersion;
   if (scoped &&
       payload.state != static_cast<std::uint8_t>(NativeRequestStackState::kUnsupportedThread)) {
     record.reserved1 = tail_;
+    record.reserved1[kNativeRequestStarterOffset] = payload.reserved1[kNativeRequestStarterOffset];
   }
   if (!IsValidNativeRequestStackPayload(record)) {
     EmitMalformed();
@@ -1326,17 +1400,22 @@ void NativeRequestStackWalk::FramesReady(const std::uint32_t total_depth,
     AsyncTaskFramesReady(recorded, bounded);
     return;
   }
-  // Request stacks are version 3; navigation stacks keep version 2 for their
+  // Request stacks are version 4; navigation stacks keep version 2 for their
   // tail. Both write version 3 artifacts with the task chain.
   const bool request = type_ == NativeProbeType::kRequestInitiatorStack;
   const bool tasks = request || type_ == NativeProbeType::kNavigationInitiatorStack;
   NativeRequestStackPayload payload;
   if (request) {
-    payload.protocol_version = kNativeRequestStackScopePayloadVersion;
+    payload.protocol_version = kNativeRequestStackStarterPayloadVersion;
   } else if (tasks) {
     payload.protocol_version = kNativeRequestStackTaskPayloadVersion;
   } else {
     payload.flags = kNativeRequestStackTaskCallersNotCaptured;
+  }
+  // A context is entered with no script frame in it.
+  if (request && recorded == 0 && state_) {
+    StartedWithNoScript();
+    return;
   }
   if (recorded == 0 || !state_) {
     payload.state = static_cast<std::uint8_t>(NativeRequestStackState::kNoScript);
@@ -1382,16 +1461,27 @@ void NativeRequestStackWalk::FramesReady(const std::uint32_t total_depth,
     payload.async_segments =
         static_cast<std::uint16_t>(payload.async_segments + payload.task_segments);
   }
+  payload.scripts = CountDistinctScripts(state, sync, async);
+  payload.innermost = state.frames[0];
+  EmitStack(payload, size);
+}
+
+void NativeRequestStackWalk::EmitStack(NativeRequestStackPayload& payload,
+                                       const std::size_t size) noexcept {
+  NativeRequestStackTables& state = *state_;
+  // Version 1 records, and only they, have version 1 artifacts.
+  const bool tasks = payload.protocol_version != kNativeRequestStackPayloadVersion;
   NativeStackArtifactHeader header;
   header.version = tasks ? kNativeStackArtifactScopeVersion : kNativeStackArtifactVersion;
-  header.header_size = static_cast<std::uint16_t>(header_size);
+  header.header_size = static_cast<std::uint16_t>(tasks ? kNativeStackArtifactScopeHeaderSize
+                                                        : kNativeStackArtifactHeaderSize);
   header.flags =
       payload.flags &
       (kNativeRequestStackFramesOmitted | kNativeRequestStackAsyncTruncated |
        (tasks ? kNativeRequestStackTaskChainCut | kNativeRequestStackTaskChainTruncated : 0));
-  header.total_depth = total_depth;
-  header.recorded = recorded;
-  header.omitted = omitted;
+  header.total_depth = payload.total_depth;
+  header.recorded = payload.recorded;
+  header.omitted = payload.omitted;
   header.async_frames = payload.async_frames;
   header.async_segments = payload.async_segments;
   header.task_segments = payload.task_segments;
@@ -1403,8 +1493,6 @@ void NativeRequestStackWalk::FramesReady(const std::uint32_t total_depth,
     scope.isolate_key = state.scope.isolate_key;
     UNSAFE_BUFFERS(std::memcpy(state.artifact.data() + sizeof(header), &scope, sizeof(scope)));
   }
-  payload.scripts = CountDistinctScripts(state, sync, async);
-  payload.innermost = state.frames[0];
   const std::span<const std::uint8_t> content(state.artifact.data(), size);
   payload.digest = crypto::hash::Sha256(content);
 
@@ -1518,6 +1606,8 @@ void NativeRequestStackWalk::AsyncTaskFramesReady(std::uint32_t recorded,
   segment.digest = payload.digest;
   segment.creator = creator;
   segment.recorded = recorded;
+  segment.innermost = payload.innermost;
+  segment.execution_context_id = execution_context_id_;
   segment.kind = payload.kind;
   segment.state = static_cast<std::uint8_t>(segment_state);
   segment.flags = payload.flags;

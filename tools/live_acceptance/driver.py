@@ -17,7 +17,7 @@ from typing import Callable
 import urllib.error
 import urllib.request
 
-from live_acceptance import (accounts, backlog, baseline, bodies, buffers, console_tables, cookies, debugger, endless,
+from live_acceptance import (accounts, backlog, baseline, bodies, buffers, callers, console_tables, cookies, debugger, endless,
                              ends, exchanges, guest_tables, headers, limits, metadata, modules, nostacks, pausing, posts, recorded,
                              reserve, stacks, tabs, tracked, volume, wasm, wasm_every, workers)
 from live_acceptance.evidence import Session, StartError, start_session
@@ -66,7 +66,7 @@ KINDS = {
     # Every record keeps its number and its name: the losses the browser had through v0.6.0.
     "records": Kind(CONTENT_FLAGS, [posts, buffers, modules, endless, backlog], 1800),
     # What the server saw and the capture left out or told wrongly.
-    "exchanges": Kind(CONTENT_FLAGS, [exchanges], 900),
+    "exchanges": Kind(CONTENT_FLAGS, [exchanges, callers], 900),
     "volume": Kind(CONTENT_FLAGS, [volume], 1800),
     # Every Wasm record is session-wide, so the paced `wasm` area keeps its own session.
     "wasm-every": Kind([*CONTENT_FLAGS, "--wasm-every-record"], [wasm_every], 1800),

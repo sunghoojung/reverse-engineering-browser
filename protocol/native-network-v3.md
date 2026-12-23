@@ -2303,9 +2303,11 @@ Still required before declaring this browser-ready:
 Defined by #429: the synchronous JavaScript and WebAssembly stack, plus
 V8's `await` chain, that was running when a renderer started a request, from
 version 2 the async tasks that led there
-([task chain](#navigation-and-async-task-callers)), and from version 3 the
+([task chain](#navigation-and-async-task-callers)), from version 3 the
 isolate the stack was walked in, so requests that dedicated, shared and
-service workers start have stacks too. Frames are identities only: no strings,
+service workers start have stacks too, and from version 4 who asked for a
+request that started with [no script running](#requests-that-start-with-no-script-running).
+Frames are identities only: no strings,
 no values, no debugger.
 
 ### Gate
@@ -2338,7 +2340,7 @@ frame and renderer `request_id`. Payload 128 bytes, little endian:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
-| 0 | 2 | payload version: `3`, or `2` and `1` from earlier producers |
+| 0 | 2 | payload version: `4`, or `3`, `2` and `1` from earlier producers |
 | 2 | 2 | payload size, `128` |
 | 4 | 1 | state |
 | 5 | 1 | flags |
@@ -2351,41 +2353,82 @@ frame and renderer `request_id`. Payload 128 bytes, little endian:
 | 24 | 4 | Wasm frames among the recorded ones |
 | 28 | 4 | distinct scripts among the recorded frames |
 | 32 | 32 | stack digest: SHA-256 of the stack artifact content |
-| 64 | 16 | innermost frame, in the frame layout below |
-| 80 | 16 | version 3: [stack scope](#stack-scope), zero for state 3; earlier versions: zero |
-| 96 | 32 | reserved, zero |
+| 64 | 16 | innermost frame, in the frame layout below; with flag bit 5 that of the script that asked |
+| 80 | 16 | from version 3: [stack scope](#stack-scope), zero for state 3; earlier versions: zero |
+| 96 | 1 | version 4, state 2: [what asked](#requests-that-start-with-no-script-running), 0 to 3; else zero |
+| 97 | 31 | reserved, zero |
 
 | State | Meaning |
 | ---: | --- |
 | 1 `captured` | Frames walked; the digest names the stack artifact queued with this record, or sent earlier in this configuration and not refused |
-| 2 `no_script` | No JavaScript or Wasm was on the stack: the parser, a preload, a worker's script or module loader, or a start the loader deferred |
+| 2 `no_script` | No JavaScript or Wasm was on the stack, and from version 4 no script is known to have asked for the request earlier; byte 96 says what did. Before version 4 this was also the state of every request that script asked for and the browser started later |
 | 3 `unsupported_thread` | A thread with no tables: a worklet or the background loader thread. Version 1 and 2 producers also used it for workers. A synchronous request is walked on its calling thread ([synchronous requests](#synchronous-requests)) |
 | 4 `not_retained_artifact_unavailable` | Frames walked; Artifact category off or no artifact path |
 | 5 `not_retained_budget` | Frames walked; this thread already sent 1,024 stack artifacts in this configuration. Written only by earlier producers, which capped each thread; current ones send every stack |
-| 6 `not_walked_thread_limit` | Version 3: nothing was walked, because 32 other workers in this renderer held stack tables. Written only by earlier producers, which gave tables to at most 32 workers; current ones give every worker its own. The scope names the worker |
+| 6 `not_walked_thread_limit` | Versions 3 and 4: nothing was walked, because 32 other workers in this renderer held stack tables. Written only by earlier producers, which gave tables to at most 32 workers; current ones give every worker its own. The scope names the worker |
 
 Flags: bit 0 the stack artifact was queued with this record; bit 1 frames were
 omitted; bit 2 the `await` chain reached 32 frames and may continue. Bit 3 in
 version 1 (always set): task-attributed callers were not captured; from
 version 2: the task chain stops at a caller that was not recorded. Bit 4, from
-version 2: the task chain reached 32 segments and may continue. Other bits are
-zero. Debugger observations keep version 1.
+version 2: the task chain reached 32 segments and may continue. Bit 5, version
+4: script asked for this request in an earlier task, and the first task segment
+is its stack. Other bits are zero. Debugger observations keep version 1.
 
 Validation, shared by the C++ core, the Python validator and the backend:
 
-- States 1, 4 and 5 have a nonzero digest, an innermost frame, recorded at
+- Without flag bit 5, states 1, 4 and 5 have a nonzero digest, an innermost frame, recorded at
   least 1, `recorded + omitted == total` and `recorded <= 1024`. Omitted is
   nonzero exactly when bit 1 is set, and then recorded is 1,024.
 - States 2, 3 and 6 have every count, the digest and the innermost frame zero;
   only bit 3 may be set, and from version 2 no flag.
-- Version 3: bytes 80-95 are a valid stack scope, all zero for state 3, and
-  bytes 96-127 are zero. Earlier versions: bytes 80-127 are zero, and state 6
+- Flag bit 5 goes with states 1 and 4 only. Then the depth, recorded, omitted,
+  async frame, Wasm frame and script counts are zero, bits 1 and 2 are clear,
+  there are 1 to 32 task segments, as many async segments, a nonzero digest and
+  an innermost frame.
+- From version 3: bytes 80-95 are a valid stack scope, all zero for state 3.
+  Byte 96 is zero before version 4 and in every state but 2, where it is at
+  most 3; bytes 97-127 are zero. Earlier versions: bytes 80-127 are zero, and state 6
   does not exist.
 - Bit 0 only with state 1. Version 1: async segments never exceed async
   frames. From version 2: async segments equal async frames plus task
   segments, and bit 4 needs 32 task segments. Wasm frames and distinct scripts never exceed
   recorded plus async frames.
 - The envelope's `artifact_id` is zero: the browser assigns artifact IDs.
+
+### Requests that start with no script running
+
+The browser starts many loads after the script that asked for them has
+returned: `new Image().src` queues a microtask, `new EventSource` and a media
+element's `src` set a timer, and a request over the loader's limits waits for
+another to end. Before version 4 all of them were `no_script`, and readers
+called them the parser's. A version 4 record answers in this order:
+
+1. The task the request starts in was scheduled by script, or the request
+   itself waited since script asked for it: `captured` with flag bit 5. The
+   first task segment is the stack that asked, the rest of the chain follows
+   it, and nothing else is walked. A request that waited is never walked, even
+   if script runs when it starts, since that script only freed its place.
+2. Otherwise `no_script`, with byte 96:
+
+| Byte 96 | Who asked |
+| ---: | --- |
+| 0 | not known |
+| 1 | the HTML or XML parser, its preload scanner included |
+| 2 | a style rule or a `style` attribute |
+| 3 | an `import` of a module script |
+
+Blink names the parser while it runs or a task it scheduled does, and reads the
+other two from the request's own initiator information. Nothing is inferred
+from a request that none of these covers: it is "not known". That holds for a
+lazy image that comes near the viewport, a media element that tries its next
+`source` after one failed, and a media element's later range requests.
+`async_callers_not_shown` names them in each answer, and names every load of
+this section for a record of an earlier version. A document or worker script
+that the browser process asks for has no renderer stack record.
+
+The thread's segment ring keeps the innermost frame and realm of each stack that
+scheduled a task, so a request that names one costs no walk.
 
 ### Frame layout
 
@@ -2434,7 +2477,7 @@ remember is sent.
   The name is what `script_cookie` records carry (byte 6), so it exists without
   the provider too. Worklets, the background loader thread and the pool
   thread synchronous XHR uses are never named.
-- Tables. A named thread's tables (361,712 bytes) and Blink's buffer for V8's
+- Tables. A named thread's tables (410,864 bytes) and Blink's buffer for V8's
   frames (1,056 frames of 16 bytes, 16,896 bytes) are allocated by its first
   call that needs them while capture is active: a walk (a request start, a
   schedule or post with script running, a navigation, a cookie write, a
@@ -2448,8 +2491,8 @@ remember is sent.
   outside `WorkerThread::lock_`; the call that makes the tables takes the
   registry lock once to register them. Nothing else allocates.
 - Workers. Every worker that walks gets its own tables, however many a page
-  starts, so their memory grows with the workers (378,608 bytes each with
-  Blink's buffer, 509,680 with promise stacks), beside the several MiB each
+  starts, so their memory grows with the workers (427,760 bytes each with
+  Blink's buffer, 558,832 with promise stacks), beside the several MiB each
   worker's own isolate and global scope already take. Earlier producers gave
   tables to at most 32 workers per renderer and recorded state 6 and a
   `request_stack_thread_limit` gap for the rest.
@@ -2514,9 +2557,9 @@ digest. Content:
 | 4 | 2 | version: `3` for request, navigation and async task stacks; `1` for debugger observation and cookie stacks; earlier producers wrote the record's payload version |
 | 6 | 2 | header size: `48` in version 3, else `32` |
 | 8 | 2 | frame size, `16` |
-| 10 | 2 | record flags bits 1 and 2, and in version 2 bits 3 and 4 |
+| 10 | 2 | record flags bits 1 and 2, and from version 2 bits 3 and 4; never bit 5 |
 | 12 | 4 | total synchronous depth |
-| 16 | 4 | recorded synchronous frames |
+| 16 | 4 | recorded synchronous frames; zero for a record with flag bit 5, which has task segments only |
 | 20 | 4 | omitted synchronous frames |
 | 24 | 2 | async frames |
 | 26 | 2 | async segments |
@@ -2631,7 +2674,11 @@ not reach them all; `coverage` says what was read:
 
 The document adds `scope` (`thread`: `document`, `dedicated_worker`,
 `shared_worker` or `service_worker`, and `isolate_key` as 16 hex digits or
-null), null for `unsupported_thread`. `not_walked_thread_limit` keeps its
+null), null for `unsupported_thread`. `starter` is `not_known`, `parser`,
+`style` or `module_import` for a version 4 `no_script` record, and null
+otherwise: a record of an earlier version does not say. `asked_earlier` is
+flag bit 5; then `frames` is empty and `task_segments[0]` is the stack that
+asked. `not_walked_thread_limit` keeps its
 scope and has no digest, frames or segments. The request index keys identities by
 process, isolate key and script ID, so a worker row's Initiator column frame
 resolves in the worker's isolate.
@@ -2648,11 +2695,14 @@ records.
 - Origin Trace's Initiator tab shows "Request call stack" with `await`
   separators and an "N frames omitted" marker, opening Sources at a resolved
   frame, and "Request initiator chain" from the request's initiator edges.
-  `no_script` reads "Parser", or "Worker loader" for a worker; a worker stack
+  `no_script` reads "Parser", "CSS", "Module import" or "Not known", which an
+  earlier version's record always reads, or "Worker loader" for a worker. A
+  request with flag bit 5 is script's, in the tab, in the Traffic table and in
+  the flow graph, where it hangs from the frames that asked. A worker stack
   says which worker kind started it, and `not_walked_thread_limit` says no
   stack was walked because the recording browser held at most 32 workers'
   tables. The Traffic table's Initiator column reads "Worker script", "Worker
-  loader" and "Worker, not walked" for version 3 worker stacks. A
+  loader" and "Worker, not walked" for worker stacks. A
   `not_retained_budget` note says the recording browser capped stacks per
   thread, and which kind: request stacks, scheduling stacks or promise
   registration stacks. Captured values are inserted as text.
@@ -2668,7 +2718,7 @@ records.
   Draining routed refusals is two loads when none arrived; a drain that found
   some scans the 256-entry digest table and the 2,048-entry segment ring (and
   the registration ring) twice however many it applies.
-- Memory: 378,608 bytes per thread with tables (361,712 of tables, refusal
+- Memory: 427,760 bytes per thread with tables (410,864 of tables, refusal
   mailbox and recent posts, 16,896 of Blink's frame buffer), plus 131,072 for
   the registration ring with `--reb-promise-stacks`. Allocated by the thread's
   first walk or message receipt while capture is active, never when it is
@@ -2684,7 +2734,9 @@ malformed records.
 `make native-probe-admission-check` drives the real renderer sink with a
 fixture provider: disabled, 150 and 5,000 frames, Wasm and `await` frames,
 repeated stacks, table eviction, 5,000 distinct stacks on one thread all sent,
-and script identity, and on a second
+script identity, and requests that start with no script running, whether script
+asked for them earlier, the parser, a style rule or an import did, or nothing is
+known; and on a second
 thread a dedicated worker's own tables, scope, frame IDs and identities; that
 naming allocates nothing, a schedule or post with no script makes no tables,
 and a thread's first walk or message receipt makes them;
@@ -2760,7 +2812,7 @@ thread, so in a worker a microtask's chain is cut after its microtask segment.
 | 5 `post_message` | `window.postMessage` |
 | 6 `xhr_send` | `XMLHttpRequest.send`, for its events |
 | 7 `post_task` | `scheduler.postTask` |
-| 8 `event` | a queued event or observer callback (any other async task name) |
+| 8 `event` | a queued event or observer callback (any other async task name), or a load the browser put off |
 | 9 `microtask` | a promise reaction or queued microtask; with `--reb-promise-stacks`, the stack that called `.then`, `.catch`, `.finally` or `await` ([promise registrations](#promise-registrations)) |
 | 10 `message_port` | `MessagePort.postMessage`, including ports to shared workers and other renderers ([message task origins](#message-task-origins)) |
 | 11 `broadcast_channel` | `BroadcastChannel.postMessage` |
@@ -2769,7 +2821,7 @@ thread, so in a worker a microtask's chain is cut after its microtask segment.
 Kinds 10 to 12 exist from task segment version 3 and `async_task_stack`
 version 2.
 
-Not shown, and listed with every version 3 stack (`async_callers_not_shown`):
+Not shown, and listed with every version 3 and 4 stack (`async_callers_not_shown`):
 `ServiceWorker.postMessage` and `Client.postMessage`, whose browser path
 carries no origin; `window.postMessage` to or from a frame in another process
 (kind 5 covers same-process frames); `MessagePort.postMessage` from a
@@ -2791,9 +2843,10 @@ A task scheduled while no script runs on a thread with tables, in an active
 capture (the browser, the parser or a native callback queuing an event, a
 `BroadcastChannel` post deferred to prerender activation) walks nothing and
 stores nothing: its handle names a version 3 segment of that kind with state 7
-`no_script`, which ends the chain with that reason instead of silently. While
-capture is inactive such a task keeps no handle, and a chain reaching it stops
-with no segment, as before.
+`no_script`, which ends the chain with that reason instead of silently. The
+handle also says whether a parser was running, for a request the task starts.
+While capture is inactive such a task keeps no handle, and a chain reaching it
+stops with no segment, as before.
 
 #### `async_task_stack` (type 48)
 

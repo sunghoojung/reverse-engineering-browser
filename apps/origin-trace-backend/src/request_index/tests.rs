@@ -12,6 +12,7 @@ mod fixtures;
 mod preflights;
 mod queries;
 mod rows;
+mod starters;
 mod stopped;
 mod worker_answers;
 
@@ -104,6 +105,7 @@ fn request_index_ui_parity_golden() {
     stopped::left_in_place(&mut store);
     preflights::preflights(&mut store);
     worker_answers::worker_answers(&mut store);
+    starters::starters(&mut store);
     // A request a watch rule matched: the match is a child of its row.
     let initiated = store.push(
         41,

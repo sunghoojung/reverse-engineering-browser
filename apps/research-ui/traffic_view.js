@@ -302,12 +302,15 @@ function trafficSizeCell(request) {
     resource: resource === null ? '' : trafficBytesLabel(resource), title: lines.join('\n')};
 }
 
-const TRAFFIC_INITIATOR_LABELS = Object.freeze({preflight: 'Preflight', script: 'Script', parser: 'Parser', renderer: 'Renderer', worker: 'Service worker',
-  browser: 'Browser', worker_script: 'Worker script', worker_loader: 'Worker loader', worker_unwalked: 'Worker, not walked'});
+const TRAFFIC_INITIATOR_LABELS = Object.freeze({preflight: 'Preflight', script: 'Script', parser: 'Parser', style: 'CSS', module_import: 'Module import',
+  not_known: 'Not known', renderer: 'Renderer', worker: 'Service worker', browser: 'Browser', worker_script: 'Worker script', worker_loader: 'Worker loader', worker_unwalked: 'Worker, not walked'});
 const TRAFFIC_INITIATOR_TITLES = Object.freeze({
   preflight: 'A CORS preflight: the browser asked the server whether the page may send a cross-origin request. The Initiator tab names that request.',
-  script: 'JavaScript or WebAssembly was running when the renderer started this request. The Initiator tab shows its call stack.',
-  parser: 'No script was on the stack when the renderer started this request: the HTML parser, a preload, or a deferred start.',
+  script: 'JavaScript or WebAssembly asked for this request. The Initiator tab shows its call stack.',
+  parser: 'The HTML or XML parser asked for this request while it read the document.',
+  style: 'A style sheet or a style attribute asked for this request.',
+  module_import: 'An import statement of a module script asked for this request.',
+  not_known: 'No script was running when this request started, and the recording does not say what asked for it.',
   renderer: 'A renderer started this request. Parser and script starts are not told apart without an initiator stack.',
   worker: 'A service worker started this request.',
   worker_script: 'JavaScript or WebAssembly was running in a dedicated, shared or service worker when it started this request. The Initiator tab shows its call stack.',

@@ -2,8 +2,8 @@
 //! retained identities and sources, or kept raw with the reason it is not,
 //! and the cache of resolved initiator frames rows share.
 use super::{
-    ASYNC_NOT_SHOWN, ASYNC_NOT_SHOWN_V1, ASYNC_NOT_SHOWN_V2, FRAME, Frame, MAX_ARTIFACT, Record,
-    SYNC_LIMIT, Scope, ScriptScope,
+    ASYNC_NOT_SHOWN, ASYNC_NOT_SHOWN_V1, ASYNC_NOT_SHOWN_V2, FRAME, Frame, LATER_LOADS_NOT_SHOWN,
+    LATER_LOADS_STILL_NOT_SHOWN, MAX_ARTIFACT, Record, SYNC_LIMIT, Scope, ScriptScope,
     decode::{decode_artifact, decode_segment_artifact, header_record},
     identity::{
         Identity, IdentityKey, decode_identity, find_source, function_name, positions, wasm_names,
@@ -97,6 +97,33 @@ fn state_name(state: u8) -> &'static str {
         5 => "not_retained_budget",
         _ => "not_walked_thread_limit",
     }
+}
+
+/// What started a request that no script asked for. Null in every other state,
+/// and for a record of an earlier browser, which did not say.
+fn starter_name(record: &Record) -> Option<&'static str> {
+    (record.version == 4 && record.state == 2).then_some(match record.starter {
+        1 => "parser",
+        2 => "style",
+        3 => "module_import",
+        _ => "not_known",
+    })
+}
+
+fn callers_not_shown(version: u16, stack_event: &Value) -> Vec<&'static str> {
+    let mut callers = match version {
+        1 => ASYNC_NOT_SHOWN_V1.to_vec(),
+        2 => ASYNC_NOT_SHOWN_V2.to_vec(),
+        _ => ASYNC_NOT_SHOWN.to_vec(),
+    };
+    if stack_event["type"] == "request_initiator_stack" {
+        callers.push(if version >= 4 {
+            LATER_LOADS_STILL_NOT_SHOWN
+        } else {
+            LATER_LOADS_NOT_SHOWN
+        });
+    }
+    callers
 }
 
 /// A record state with no walk, so no digest, frames or segments.
@@ -295,6 +322,8 @@ pub fn resolve(
             "parent_event_id": stack_event["parent_event_id"],
         },
         "state": state,
+        "starter": starter_name(record),
+        "asked_earlier": record.asked_earlier(),
         "total_depth": record.total,
         "recorded": record.recorded,
         "omitted": record.omitted,
@@ -304,11 +333,7 @@ pub fn resolve(
         "async_truncated": record.flags & 0x04 != 0,
         "task_chain_cut": tasks && record.flags & 0x08 != 0,
         "task_chain_truncated": record.flags & 0x10 != 0,
-        "async_callers_not_shown": match record.version {
-            1 => &ASYNC_NOT_SHOWN_V1[..],
-            2 => &ASYNC_NOT_SHOWN_V2[..],
-            _ => &ASYNC_NOT_SHOWN[..],
-        },
+        "async_callers_not_shown": callers_not_shown(record.version, stack_event),
         "scope": (record.scope.thread != 0).then(|| record.scope.to_json()),
         "wasm_frames": record.wasm_frames,
         "digest": (!unwalked_state(record.state)).then_some(&digest),
@@ -324,7 +349,8 @@ pub fn resolve(
     })
     .and_then(|artifact| read(artifact, MAX_ARTIFACT).ok())
     .and_then(|content| decode_artifact(&content, record, process));
-    document["frames_retained"] = json!(decoded.is_some());
+    let retained = decoded.is_some();
+    document["frames_retained"] = json!(retained);
     let (frames, segments) = decoded.unwrap_or_else(|| (vec![record.innermost], Vec::new()));
     // A segment's frames are read where its own artifact says they were walked:
     // a message carries segments from another thread or process.
@@ -364,7 +390,8 @@ pub fn resolve(
             frame_value(
                 index,
                 frame,
-                index >= record.recorded as usize,
+                // The one frame of an unretained stack is its innermost.
+                retained && index >= record.recorded as usize,
                 own,
                 &sources,
                 identities,
@@ -430,6 +457,7 @@ pub fn resolve_call(
         scripts: 0,
         digest: digest.unwrap_or_default(),
         innermost: Frame::read(innermost),
+        starter: 0,
     };
     let session = event["session_id"].as_str().unwrap_or("");
     let header = digest

@@ -46,7 +46,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/8+worker-answers";
+const LAYOUT: &str = "reb-request-index-v2/9+starters";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -243,8 +243,10 @@ struct Row {
     /// A navigation_initiator_link names the renderer stack that started it.
     navigation_script: bool,
     stack_frame: Option<(String, u32, u64, [u8; 16])>,
-    /// The thread a version 3 stack names: 1 document, 2-4 a worker; else 0.
+    /// The thread a stack names from version 3 on: 1 document, 2-4 a worker; else 0.
     stack_thread: u8,
+    /// Byte 96 of a version 4 stack with no script: what asked for the request.
+    stack_starter: u8,
     /// The newest `request_tab_link`: its set key, kind and tab count.
     tab_set: Option<String>,
     tab_link: (u8, u32),

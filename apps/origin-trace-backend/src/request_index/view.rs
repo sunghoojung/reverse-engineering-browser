@@ -39,7 +39,7 @@ pub(super) fn initiator(row: &Row) -> Option<&'static str> {
     } else if row.worker_started {
         Some("worker")
     } else if row.renderer && (2..=4).contains(&row.stack_thread) && row.stack_state != 3 {
-        // A version 3 stack from a worker's isolate (protocol/native-network-v3.md).
+        // A stack from a worker's isolate (protocol/native-network-v3.md).
         Some(match row.stack_state {
             2 => "worker_loader",
             6 => "worker_unwalked",
@@ -49,7 +49,13 @@ pub(super) fn initiator(row: &Row) -> Option<&'static str> {
         // A walked request_initiator_stack (protocol/native-network-v3.md).
         Some("script")
     } else if row.renderer && row.stack_state == 2 {
-        Some("parser")
+        // No script ran. Only version 4 records say what asked.
+        Some(match row.stack_starter {
+            1 => "parser",
+            2 => "style",
+            3 => "module_import",
+            _ => "not_known",
+        })
     } else if row.renderer {
         Some("renderer")
     } else if row.loader {
@@ -67,6 +73,9 @@ pub(super) fn initiator_label(row: &Row) -> Option<&'static str> {
         "worker_unwalked" => "Worker, not walked",
         "script" => "Script",
         "parser" => "Parser",
+        "style" => "CSS",
+        "module_import" => "Module import",
+        "not_known" => "Not known",
         "renderer" => "Renderer",
         _ => "Browser",
     })

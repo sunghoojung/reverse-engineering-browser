@@ -473,7 +473,7 @@
           row.preflightFor = summary(asking);
           asking.preflights.push(summary(row));
         }
-        // A walked initiator stack tells script starts from parser starts (protocol/native-network-v3.md).
+        // A walked initiator stack tells script starts from the others (protocol/native-network-v3.md).
         for (const row of rows) {
           // A navigation script started names its renderer stack.
           if (row.details.some(event => event.type === 'navigation_initiator_link')) {
@@ -482,15 +482,16 @@
           }
           if (row.initiator !== 'renderer') continue;
           const stack = row.details.find(event => event.type === 'request_initiator_stack');
-          const stackState = typeof stack?.payload === 'string' ? Number.parseInt(stack.payload.slice(8, 10), 16) : 0;
+          const byte = at => typeof stack?.payload === 'string' ? Number.parseInt(stack.payload.slice(2 * at, 2 * at + 2), 16) : 0;
+          const [version, stackState] = [byte(0), byte(4)];
           // Version 3 names the thread whose isolate walked it: 2-4 are workers.
-          const thread = typeof stack?.payload === 'string' && stack.payload.startsWith('03')
-            ? Number.parseInt(stack.payload.slice(160, 162), 16) : 0;
+          const thread = version >= 3 ? byte(80) : 0;
           if (thread >= 2 && thread <= 4 && stackState !== 3) {
             row.initiator = stackState === 2 ? 'worker_loader' : stackState === 6 ? 'worker_unwalked' : 'worker_script';
           }
           else if ([1, 4, 5].includes(stackState)) row.initiator = 'script';
-          else if (stackState === 2) row.initiator = 'parser';
+          // No script ran. Only version 4 records say what asked.
+          else if (stackState === 2) row.initiator = [null, 'parser', 'style', 'module_import'][version >= 4 ? byte(96) : 0] ?? 'not_known';
         }
         return rows;
       }

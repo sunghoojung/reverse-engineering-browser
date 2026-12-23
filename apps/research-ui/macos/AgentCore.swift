@@ -310,8 +310,9 @@ enum AgentToolGate {
   // content read: a run's outcome, fuel, import calls and timing disclose
   // values the code computed.
   static let fullOnly: Set<String> = [
-    "get_artifact_text", "search_artifact_text", "search_wasm_inspection", "export_requests_har", "run_wasm_function",
-    "get_wasm_runs", "get_wasm_run_memory", "start_live_session", "session_action",
+    "get_artifact_text", "search_artifact_text", "search_wasm_inspection", "get_websocket_message", "export_requests_har",
+    "get_recording_function_source", "get_recording_values",
+    "run_wasm_function", "get_wasm_runs", "get_wasm_run_memory", "start_live_session", "session_action",
     // The browser tools act only on a session the agent started, and the
     // screenshot and page text are captured content.
     "get_browser_tabs", "get_browser_snapshot", "get_browser_screenshot", "browser_action",

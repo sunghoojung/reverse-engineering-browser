@@ -341,7 +341,7 @@ extension OriginTraceApp {
               sourceLines: document.querySelectorAll('.source-line').length,
               broker: document.querySelector('#broker-status .ev-chip-text')?.textContent,
               retiredLiveControlsAbsent: !Object.hasOwn(state, 'debuggerSession') &&
-                !document.querySelector('#websocket-inspector, #runtime-hook-traffic, #request-memory-pivot'),
+                !document.querySelector('#runtime-hook-traffic, #request-memory-pivot'),
               nativeWorkspace: window.__rebSmokeNativeWorkspace,
               apiCollectionContractValid: isApiCollection(state.apiCollection),
               apiCollectionGeneration: state.apiCollection?.generation,

@@ -719,6 +719,48 @@ void TestRingGoesAfterManifestAndChunks() {
   Check(result.closed && VerifyRecording(recording).complete(), "the recording is complete");
 }
 
+// -- A process released while its stream's ring is removed ------------------------------
+
+// A page process ends and the browser releases it, often while the commit thread
+// is removing the rings of the streams it has just listed: with many tabs one
+// batch holds many rings. The process claimed its ring the whole time.
+void TestReleaseWhileARingIsRemoved() {
+  const TempDirectory directory("hard-release");
+  const std::string recording = directory.path() + "/recording";
+  Events events;
+  std::mutex gate_mutex;
+  std::condition_variable gate_changed;
+  bool gate_open = false;
+  RecorderOptions options = Options(recording);
+  options.trace = [&](const std::string& step) {
+    events.Add(step);
+    // The commit thread waits where the ring is gone and its work is not done.
+    if (step.starts_with("ring-unlinked:")) {
+      std::unique_lock<std::mutex> lock(gate_mutex);
+      gate_changed.wait_for(lock, std::chrono::seconds(20), [&] { return gate_open; });
+    }
+  };
+  const std::unique_ptr<Recorder> recorder = StartRecorder(options);
+  const std::vector<GrantedRing> rings = GrantRings(*recorder, 7, 2);
+  const std::unique_ptr<MappedRing> claimed = ClaimRing(rings[0]);
+  PutStream(claimed->view, 40, true);
+  MarkEnded(*claimed);
+  Check(events.Wait("ring-unlinked:" + std::to_string(rings[0].stream_number)) >= 0,
+        "the ring of the ended stream is removed");
+  recorder->Release(7, false);
+  {
+    const std::lock_guard<std::mutex> lock(gate_mutex);
+    gate_open = true;
+  }
+  gate_changed.notify_all();
+  const RecorderResult result = recorder->Finish();
+  Check(!Mentions(result.incomplete, "no thread of it claimed a ring"),
+        "a process whose stream was just listed is not said to have claimed no ring");
+  const VerifyReport report = VerifyRecording(recording);
+  Check(result.closed && result.streams == 1 && report.complete(),
+        "the recording is complete" + Describe(report));
+}
+
 // -- A removed ring does not keep the volume's blocks ------------------------------------
 
 // The recorder keeps the header page of a removed ring mapped, to go on counting
@@ -1349,6 +1391,7 @@ int main(const int, char* argv[]) {
       {"descriptor limit", TestDescriptorLimitRaised},
       {"interrupt", TestInterruptIsIgnoredWhenTheLauncherSaysSo},
       {"durability order", TestRingGoesAfterManifestAndChunks},
+      {"release while a ring is removed", TestReleaseWhileARingIsRemoved},
       {"removed ring blocks", TestRemovedRingGivesItsBlocksBack},
       {"reserve holds blocks", TestReserveHoldsBlocks},
       {"manifest replace refused", TestManifestReplaceRefusedForRoom},

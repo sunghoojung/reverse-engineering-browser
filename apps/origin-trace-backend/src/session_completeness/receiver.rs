@@ -1,7 +1,7 @@
 //! The artifact receiver's stop record and what it left in the store.
 use super::artifact_store::{self, Contents, Manifest, Store};
 use super::stop_schema::{self, RECEIVER_RUNNING, RECEIVER_STOPPED};
-use super::{Cause, Certainty, Inputs, files::Record, plural, text};
+use super::{Cause, Certainty, Inputs, ScriptTexts, files::Record, plural, text};
 use serde_json::{Value, json};
 
 /// A counter of a record that passed `stop_schema`, which holds every one of
@@ -105,7 +105,7 @@ fn names(inputs: &Inputs<'_>, stop: Option<&Value>, summary: &mut Value, causes:
         "failed": text(names.failed), "unaccounted": text(names.unaccounted),
         "compared": !live,
     });
-    if live || names.unaccounted == 0 {
+    if live || (names.unaccounted == 0 && names.texts == ScriptTexts::default()) {
         return;
     }
     let channel_lost = inputs
@@ -117,6 +117,7 @@ fn names(inputs: &Inputs<'_>, stop: Option<&Value>, summary: &mut Value, causes:
         summary["artifact_ids"]["explained_by"] = json!("artifact_channel_lost");
         return;
     }
+    texts(names.texts, causes);
     let refused = |name| stop.map_or(0, |record| number(record, "refusals", name));
     let streams = |name| stop.map_or(0, |record| number(record, "streams", name));
     let accounted = [
@@ -172,6 +173,41 @@ fn names(inputs: &Inputs<'_>, stop: Option<&Value>, summary: &mut Value, causes:
             json!(names.examples.iter().map(u64::to_string).collect::<Vec<_>>()),
         ),
     );
+}
+
+/// The script texts the records say were sent, against the stored sources. A
+/// record names its text by digest and carries no artifact id, so `names`
+/// cannot see one that never arrived: a renderer that exits right after it
+/// wrote the record takes the text along, and nobody is left to report it.
+fn texts(ScriptTexts { missing, unchecked }: ScriptTexts, causes: &mut Vec<Cause>) {
+    if missing > 0 {
+        causes.push(
+            Cause::new(
+                "script_text_missing",
+                Certainty::Loss,
+                format!(
+                    "{} sent to be stored, by the record of the compile, and {} in no stored source. A page that ends right after it compiled a script can take the text along. An artifact_capture_failed cause names the reason of each one the browser saw fail.",
+                    plural(missing, "script text was", "script texts were"),
+                    if missing == 1 { "is" } else { "are" },
+                ),
+            )
+            .count(missing),
+        );
+    }
+    if unchecked > 0 {
+        causes.push(
+            Cause::new(
+                "script_text_unchecked",
+                Certainty::Unproven,
+                format!(
+                    "{} not looked up in the whole list of stored artifacts, so whether {} stored is not known. script_sources in the session summary says why.",
+                    plural(unchecked, "script text was", "script texts were"),
+                    if unchecked == 1 { "it is" } else { "they are" },
+                ),
+            )
+            .count(unchecked),
+        );
+    }
 }
 
 /// The receiver's stop record, read for its own causes. It is returned when

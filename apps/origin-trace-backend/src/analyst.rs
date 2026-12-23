@@ -73,7 +73,7 @@ impl Run {
         Ok(())
     }
 }
-const NOT_SOURCES: [&str; 7] = [
+const NOT_SOURCES: [&str; 8] = [
     "canvas_data_url",
     "request_body",
     "request_target",
@@ -81,6 +81,7 @@ const NOT_SOURCES: [&str; 7] = [
     "response_headers",
     "cookie_list",
     "stack",
+    "websocket_messages",
 ];
 /// The manifest fields a script sees for the selected artifact. Its bytes
 /// follow the runner's JSON header instead of being copied into it.

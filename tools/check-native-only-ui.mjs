@@ -24,7 +24,7 @@ const removedState = ['debuggerSession', 'debuggerError', 'liveScriptContent', '
   'openScriptIds', 'selectedRuntimeHookRequest', 'selectedCallFrameId', 'pendingSourceLine'];
 const removedCalls = ['debuggerAction', 'refreshDebugger', 'scheduleDebuggerRefresh', 'loadScriptContent', 'toggleLineBreakpoint',
   'runExperimentAction', 'runMemoryOriginTrace', 'runCollectionRequest', 'installCapturedClientWorkflow', 'runtimeHooksState',
-  'renderRuntimeHookTraffic', 'bindRuntimeFieldTest', 'renderWebSocketInspector', 'webSocketModel', 'selectScript',
+  'renderRuntimeHookTraffic', 'bindRuntimeFieldTest', 'selectScript',
   'markLiveSourceStale', 'breakpointLinesForSource', 'memoryOriginTraceActive', 'selectedCallFrame',
   'requestsFromDebuggerNetwork', 'trafficRowsForLiveCapture', 'isDebuggerResponse', 'isDebuggerNetwork', 'installApiObservationCatalog',
   'installTrafficCaptureExport', 'installPassiveSecurityReport', 'evidenceDebuggerRequest', 'devtoolsJoinedNativeEvents',
@@ -57,7 +57,7 @@ assert(!removedShapes[0][0].test('record.initiator?.sites') && !removedShapes[1]
 
 const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(match => match[1]));
 for (const id of ['screen-memory', 'screen-experiments', 'debug-resume', 'watch-form', 'source-tab-page', 'source-hook-pivot',
-  'collection-run', 'collection-create-context', 'captured-client-review', 'websocket-inspector', 'runtime-hook-traffic',
+  'collection-run', 'collection-create-context', 'captured-client-review', 'runtime-hook-traffic',
   'request-memory-pivot', 'open-api-catalog', 'api-catalog', 'passive-security', 'passive-security-open', 'traffic-capture-export',
   'request-search-scope', 'request-search-status',
   'inspector-tab-compare', 'traffic-comparison', 'screen-field-provenance', 'decoder-field-origin', 'decoder-find-sources']) {
@@ -68,7 +68,7 @@ for (const id of ['screen-sources', 'source-code', 'source-sidebar', 'screen-api
   'inspector-tab-general', 'exchange-inspector', 'open-captured-export', 'xrefs-dock', 'xrefs-toggle']) {
   assert(ids.has(id), `native/static feature ${id} must remain`);
 }
-for (const selector of ['.websocket-inspector', '.websocket-frames', '.runtime-hook-traffic', '.element-screenshot', '#screen-memory',
+for (const selector of ['.runtime-hook-traffic', '.element-screenshot', '#screen-memory',
   '#screen-experiments', '.source-line.breakpoint', 'data-hooks-open', '.api-catalog', '#api-catalog', '#traffic-capture-export',
   '.traffic-comparison', '.request-search-scope', '.request-search-status', '.field-provenance', '#screen-field-provenance', '.exchange-pane',
   '.exchange-html-preview', '.exchange-tab']) {
@@ -112,14 +112,14 @@ assert.deepEqual(context.removedReads, [], 'shipped UI must not read removed deb
 
 const document = window.document;
 // "Request call stack" is the native initiator stack (protocol/native-network-v3.md).
-const removedFeature = /breakpoint|paused frame|(?<!request )call stack|step over|step into|websocket (?:message|inspector|connection)|websockets ·|cookie import|import cookies|element screenshot|screenshot markup|marker (?:execution|run|fuzz)|run marker|local override|runtime hook|hook pivot|live script|page scripts|find in memory|memory origin/i;
+const removedFeature = /breakpoint|paused frame|(?<!request )call stack|step over|step into|cookie import|import cookies|element screenshot|screenshot markup|marker (?:execution|run|fuzz)|run marker|local override|runtime hook|hook pivot|live script|page scripts|find in memory|memory origin/i;
 // The pausing vocabulary has a native meaning only inside the debugger
 // sidebar (#debugger-sidebar): the statement of the availability
 // get_native_debugger reports (data-debugger-native="availability"), and
 // sections registered with native: 'pausing' (data-debugger-native="pausing"),
 // which present that debugger. Within them only the paused-state words are
-// exempt; every other removed feature (cookie import, find in memory,
-// websockets and the rest) still fails there. A marker anywhere else, or with
+// exempt; every other removed feature (cookie import, find in memory
+// and the rest) still fails there. A marker anywhere else, or with
 // another value, exempts nothing and fails on its own.
 const nativeAvailability = '#debugger-sidebar [data-debugger-native="availability"]';
 const nativeMarkers = new Set(['availability', 'pausing']);
@@ -184,7 +184,7 @@ for (const button of document.querySelectorAll('nav button, .nav-button')) {
 // artifacts (protocol/native-network-v3.md), no Compare, content search or
 // field trace. Removed globals are absent, not stubbed.
 assert.deepEqual([...document.querySelectorAll('#screen-traffic .inspector-tab')].map(tab => tab.dataset.inspectorTab),
-  ['general', 'headers', 'payload', 'preview', 'response', 'cookies', 'initiator', 'timing', 'signals', 'evidence']);
+  ['general', 'messages', 'headers', 'payload', 'preview', 'response', 'cookies', 'initiator', 'timing', 'signals', 'evidence']);
 for (const control of document.getElementById('screen-traffic').querySelectorAll('button, summary, [role="tab"], label, select, option')) {
   assert(!/\bCompare\b|baseline|Include headers and bodies|Field trace/i.test(reachable(control)),
     `Traffic exposes a CDP-only control: ${reachable(control).slice(0, 160)}`);
@@ -269,7 +269,8 @@ for (const row of timing) assert.doesNotMatch(row.slice(0, 3).join(' '), /_/, 'n
 }
 // Response and Payload hex page every byte by window, never a fixed first read.
 // The Payload tab's hex window is read in traffic_payload_model.js and paged in traffic_payload.js.
-const tabParts = {'traffic_payload.js': ['traffic_payload_model.js', 'traffic_payload.js']};
+// Response shares its body view, in traffic_body_view.js, with a WebSocket message.
+const tabParts = {'traffic_payload.js': ['traffic_payload_model.js', 'traffic_payload.js'], 'traffic_response.js': ['traffic_body_view.js', 'traffic_response.js']};
 for (const file of ['traffic_response.js', 'traffic_payload.js']) {
   const source = (tabParts[file] ?? [file]).map(part => sources.find(([name]) => name === part)[1]).join('\n');
   assert(/codeViewHexWindow\(/.test(source) && /trafficHexPager\(/.test(source), `${file} hex pages every byte by window`);
@@ -408,7 +409,7 @@ for (const name of ['createCodeView', 'codeViewColor', 'createCodeLayouts', 'mou
   assert.equal(runInContext(`typeof ${name}`, context), 'function', `${name} ships`);
 }
 const app = await readResearchUiApp();
-for (const [file, pattern] of [['traffic_payload.js', /createCodeView\(/], ['traffic_response.js', /createCodeView\(/],
+for (const [file, pattern] of [['traffic_payload.js', /createCodeView\(/], ['traffic_body_view.js', /createCodeView\(/],
   ['native_console.js', /codeViewColor\(/], ['app.js', /mountCodeEditor\(/]]) {
   assert(pattern.test(file === 'app.js' ? app : sources.find(([name]) => name === file)[1]), `${file} uses the shared code view`);
 }

@@ -8,6 +8,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {readResearchUiApp} from './research-ui-app.mjs';
 import {countTextSource} from './count-text-source.mjs';
+import {chromiumNamesSource} from './evidence-models-source.mjs';
 
 // Just enough DOM for the palette and Search all files: a tree with text,
 // attributes, focus, bubbling events and modal dialogs. Text is never parsed
@@ -313,7 +314,7 @@ async function checkPaletteProviders(root) {
     renderVmLab: () => calls.push(['renderVmLab', context.state.selectedVmFindingId]),
     revealVmFindingRow: row => calls.push(['row revealed', row?.dataset.findingId ?? null])
   };
-  runInNewContext(`${countTextSource}\n${vmFindingText}\n${traffic}\n${requestRoot}\n${navigation}\n${block}\n;investigationNavigation = {record: () => calls.push(['record'])};`, context);
+  runInNewContext(`${countTextSource}\n${chromiumNamesSource}\n${vmFindingText}\n${traffic}\n${requestRoot}\n${navigation}\n${block}\n;investigationNavigation = {record: () => calls.push(['record'])};`, context);
   context.calls = calls;
   context.openInvestigation = link => { calls.push(['openInvestigation', link]); return true; };
   context.investigationNotice = (message, status) => calls.push(['notice', status, message]);
@@ -480,7 +481,7 @@ async function checkPaletteRequestIndex(root) {
   };
   // traffic_view.js holds the type labels; the index module and the filter grammar are the ones Traffic uses.
   const sources = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js', 'traffic_filter.js', 'traffic_index.js', 'investigation_navigation.js'].map(read))).join('\n');
-  runInNewContext(`${countTextSource}\n${sources}\n${requestRoot}\n${block}\n;investigationNavigation = {record: () => {}};`, context);
+  runInNewContext(`${countTextSource}\n${chromiumNamesSource}\n${sources}\n${requestRoot}\n${block}\n;investigationNavigation = {record: () => {}};`, context);
   context.openInvestigation = link => {calls.push(['openInvestigation', link.identity.sequence]); return true;};
   const provider = mounted.providers.find(value => value.id === 'requests');
   const newest = [request('new-1', 'GET', 'https://api.example.test/beacon?n=1', '901'), request('new-2', 'GET', 'https://api.example.test/other', '902')];

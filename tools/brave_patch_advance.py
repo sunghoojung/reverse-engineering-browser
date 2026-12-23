@@ -84,19 +84,6 @@ def prepare_single_file(previous, current, brave):
     return plan, before, after
 
 
-def atomic_source(path, content, mode):
-    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".reb-patch-advance-", delete=False) as file:
-        temporary = Path(file.name)
-        file.write(content)
-        file.flush()
-        os.fchmod(file.fileno(), mode)
-        os.fsync(file.fileno())
-    try:
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
 def preserve_blob(path, content):
     if path.is_symlink():
         raise ValueError("Symlinked patch-advance backup")

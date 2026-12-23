@@ -76,6 +76,7 @@ class BraveProvenance(unittest.TestCase):
         self.zip = self.output / "Brave-Browser-Development-v0.6.1-macos-arm64.zip"
         self.zip.write_bytes(b"synthetic browser archive")
         self.record = self.output / "Brave-Browser-Development-v0.6.1-macos-arm64.provenance.json"
+        self.receipt()
 
     def argv(self, **overrides):
         values = {
@@ -88,6 +89,48 @@ class BraveProvenance(unittest.TestCase):
     def write(self, **overrides):
         with contextlib.redirect_stdout(io.StringIO()):
             self.helper.main(self.argv(**overrides))
+
+    def receipt(self, **source):
+        path = self.root / "build/integrated-brave-complete.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(json.dumps({"output": {}, "source": {
+            "integration": self.commit, "brave": str(self.build.parents[1] / "brave"), "upstream": {}, **source}}))
+
+    def test_carried_build_names_its_origin_and_digests(self):
+        chain = [{"integration": letter * 40, "state_sha256": letter * 64, "complete_sha256": "0" * 64}
+                 for letter in "ab"]
+        self.receipt(carried_from=chain)
+        self.write()
+        record = json.loads(self.record.read_text())
+        self.assertEqual(record["carried_from"], [
+            {"build_source_commit": letter * 40, "state_receipt_sha256": letter * 64,
+             "completion_receipt_sha256": "0" * 64} for letter in "ab"])
+        self.assertIn("Carried forward: a proven copy of the finished build at " + "a" * 40, record["build_origin"])
+        self.assertNotIn(str(self.root.parent), self.record.read_text())
+
+    def test_fresh_build_and_missing_receipt_do_not_claim_a_carry(self):
+        self.write()
+        without, errors = self.record.read_bytes(), io.StringIO()
+        (self.root / "build/integrated-brave-complete.json").unlink()
+        with contextlib.redirect_stderr(errors):
+            self.write()
+        self.assertIn("cannot say whether this build was carried forward", errors.getvalue())
+        self.assertEqual(self.record.read_bytes(), without)
+        self.assertNotIn("carried_from", json.loads(without))
+
+    def test_receipt_of_another_build_is_refused(self):
+        entry = {"integration": "a" * 40, "state_sha256": "a" * 64, "complete_sha256": "0" * 64}
+        cases = {
+            "another build source commit": {"integration": "d" * 40},
+            "another Brave checkout": {"brave": str(self.root / "src/brave")},
+            "Malformed carry record": {"carried_from": [{**entry, "state_sha256": "/Users/someone/state.json"}]},
+            "Malformed completion receipt": {"brave": None},
+        }
+        for message, source in cases.items():
+            self.receipt(**source)
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                self.write()
+        self.assertFalse(self.record.exists())
 
     def test_record_is_deterministic_and_complete(self):
         self.write()

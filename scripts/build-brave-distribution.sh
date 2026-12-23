@@ -112,7 +112,11 @@ fi
 # official Brave, which a page can time (docs/development/brave-parity.md).
 export REB_BRAVE_DIRECTORY="${brave_directory}"
 export SISO_LIMITS="${SISO_LIMITS:-local=${brave_jobs}}"
-exec "${repository_root}/scripts/brave-toolchain.sh" build Static \
+# In a checkout that was carried forward this measures and watches the disk and
+# refuses a build that read the previous workspace; elsewhere it only builds.
+exec python3 "${repository_root}/tools/brave_carry.py" run --repository "${repository_root}" \
+  --brave "${brave_directory}" --output out/Static_arm64 --reserve -- \
+  "${repository_root}/scripts/brave-toolchain.sh" build Static \
   --target_arch arm64 \
   --skip_signing \
   --gn cc_wrapper:sccache \

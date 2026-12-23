@@ -393,6 +393,20 @@ fn navigations_script_started_read_as_script() {
     assert_eq!(document["requests"][1]["initiator"], "browser");
 }
 
+/// A `script_identity` payload whose source was retained, of the given
+/// version: from 2 on it names the thread and its isolate.
+fn script_identity(version: u8, script: u32, thread: u8, isolate: u64) -> Vec<u8> {
+    let mut identity = vec![0u8; 128];
+    identity[..8].copy_from_slice(&[version, 0, 128, 0, 1, 0x02, 0, 0]);
+    identity[8..12].copy_from_slice(&script.to_le_bytes());
+    identity[24] = 9;
+    identity[32] = 14;
+    identity[40..72].fill(isolate as u8 | 1);
+    identity[72] = thread;
+    identity[80..88].copy_from_slice(&isolate.to_le_bytes());
+    identity
+}
+
 #[test]
 fn script_rows_carry_their_innermost_frame_and_identity() {
     let root = tempfile::tempdir().unwrap();
@@ -414,8 +428,7 @@ fn script_rows_carry_their_innermost_frame_and_identity() {
         &stack,
         json!({"parent_event_id": initiated}),
     );
-    let mut identity = vec![0u8; 128];
-    identity[8..12].copy_from_slice(&7u32.to_le_bytes());
+    let identity = script_identity(1, 7, 0, 0);
     store.push(41, 0, "script_identity", &identity, json!({}));
     store.push(41, 2, "request_initiated", b"GET parser.test", json!({}));
     // A dedicated worker's version 3 stack names script 7 of its own isolate.
@@ -431,10 +444,7 @@ fn script_rows_carry_their_innermost_frame_and_identity() {
         &worker_stack,
         json!({"parent_event_id": worker_initiated}),
     );
-    let mut worker_identity = identity.clone();
-    worker_identity[0] = 2;
-    worker_identity[72] = 2;
-    worker_identity[80..88].copy_from_slice(&0x77u64.to_le_bytes());
+    let worker_identity = script_identity(2, 7, 2, 0x77);
     store.push(41, 0, "script_identity", &worker_identity, json!({}));
     // A worker stack with no script on it is the worker's loader.
     let loader_initiated = store.push(41, 4, "request_initiated", b"GET l.test", json!({}));
@@ -490,6 +500,61 @@ fn script_rows_carry_their_innermost_frame_and_identity() {
     let (identities, _) = index.identities("1", 41).unwrap();
     assert_eq!(identities.len(), 2);
     assert_eq!(identities[&(0x77, 7)], hex::encode(&worker_identity));
+}
+
+/// Two workers of one renderer each compiled a script 7, as every isolate
+/// numbers its own from the same start. Each request's frame names its own
+/// worker's script, whichever identity version named them and whichever came
+/// last, and a record the decoder refuses replaces neither.
+#[test]
+fn workers_that_share_a_script_id_keep_their_own_identities() {
+    for version in [2, 3] {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("events.jsonl");
+        let mut store = Store {
+            events: Vec::new(),
+            sequence: 0,
+        };
+        let workers = [(2u8, 0x77u64), (4, 0x99)];
+        for (request, (thread, isolate)) in workers.into_iter().enumerate() {
+            let request = request as u64 + 1;
+            let initiated = store.push(41, request, "request_initiated", b"GET w.test", json!({}));
+            let mut stack = vec![0u8; 128];
+            stack[0] = 3;
+            stack[4] = 1;
+            stack[64] = 1;
+            stack[68..72].copy_from_slice(&7u32.to_le_bytes());
+            stack[80] = thread;
+            stack[88..96].copy_from_slice(&isolate.to_le_bytes());
+            store.push(
+                41,
+                request,
+                "request_initiator_stack",
+                &stack,
+                json!({"parent_event_id": initiated}),
+            );
+            let identity = script_identity(version, 7, thread, isolate);
+            store.push(41, 0, "script_identity", &identity, json!({}));
+        }
+        let mut refused = script_identity(version, 7, 2, 0x77);
+        refused[5] = 0;
+        store.push(41, 0, "script_identity", &refused, json!({}));
+        write(&path, &store);
+        let mut index = RequestIndex::new(&path);
+        let document = page(&mut index, "sort=capture&order=asc");
+        for (row, (thread, isolate)) in document["requests"].as_array().unwrap().iter().zip(workers)
+        {
+            assert_eq!(
+                row["initiator_frame"]["identity"],
+                hex::encode(script_identity(version, 7, thread, isolate)),
+                "version {version}, isolate {isolate}"
+            );
+        }
+        let (identities, _) = index.identities("1", 41).unwrap();
+        let mut keys = identities.into_keys().collect::<Vec<_>>();
+        keys.sort_unstable();
+        assert_eq!(keys, [(0x77, 7), (0x99, 7)], "version {version}");
+    }
 }
 
 #[test]

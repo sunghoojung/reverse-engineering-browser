@@ -154,6 +154,7 @@ pub(super) fn assess(
         indexed_to: position.indexed_to,
         scanned_to: position.scanned_to,
         file_end: position.file_end,
+        long_line: position.long_line,
         stopped: stopped.map(str::to_owned),
     };
     session_completeness::assess(&Inputs {

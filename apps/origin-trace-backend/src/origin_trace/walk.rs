@@ -173,6 +173,15 @@ pub(crate) fn trace(
     };
     let mut steps = Vec::new();
     let mut gaps = Vec::new();
+    for lines in evidence.unreadable() {
+        gaps.push(gap(
+            "capture_gap",
+            0,
+            &format!(
+                "{lines}. A record this trace is missing may be one of them; they do not identify a predecessor or prove value flow."
+            ),
+        ));
+    }
     let mut observed = 0;
     let mut correlated = 0;
     let mut time_adjacent_links = 0;

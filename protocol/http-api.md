@@ -1066,7 +1066,7 @@ plain message:
 | `capture_stopped` | Native capture was stopped in this session. |
 | `broker_disconnected` | Live capture whose broker is gone; nothing new arrives. |
 | `artifact_receiver_disconnected` | New scripts and Wasm modules are not stored. |
-| `no_events` | The store is empty. |
+| `no_events` | The store is empty. Not said while its events are still being indexed or cannot be. |
 | `store_missing`, `derived_store_missing`, `derived_store_damaged`, `recording_files_missing`, `recording_files_damaged` | A file of the session is gone or is not what was written. The message names it; the same causes are in `get_session_completeness` ([capture completeness v1](capture-completeness-v1.md#cause-codes)). |
 | `wasm_without_artifacts` | Wasm compiled, but no Wasm module was stored. |
 | `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that kept more than 256 MiB of buffers and their scripts waiting for its checkpoint; builds through v0.6.1 counted instead, at 64 buffers, or 16 through v0.6.0. Only builds through v0.6.1 report `runtime_typed_array_session_limit`, a page process or session that filled its snapshot count, and `allocating_script_registry_limit` and `runtime_buffer_snapshot_contention`, the same counts seen from the allocating scripts and from two threads. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
@@ -1084,10 +1084,10 @@ plain message:
 | `response_snapshots_withheld` | `count` response bodies had a snapshot withheld while they arrived: one body's snapshots together copy at most four times what it kept plus 64 MiB, so their newest snapshot is older than the schedule would make it ([partial bodies](native-network-v3.md#partial-bodies)). Older sessions also withheld snapshots at their response body budget's shares. The body itself is retained whole when it ends. |
 | `network_tab_unresolved` | Severity `error`: `count` request rows have no tab, and the message counts them by reason. A capture bug; `request_tabs.unresolved_requests` names up to 16 by `process_id` and `request_id`, each with its `reason`. |
 | `network_tab_no_document` | Severity `warning`: `count` request rows come from a context with no parent document (a shared storage worklet), which the capture does not link; their reason is `no_document`. |
-| `malformed_lines` | Severity `warning`: `count` stored lines are not valid events, so no count includes them. |
-| `events_unreadable` | Severity `error`: the event index cannot read a record (one longer than any record can be), so the counts cover the store before it and `events.scope` is `stopped`. |
+| `malformed_lines` | Severity `warning`: `count` stored lines are not valid events, so no count includes them. The message names the bytes of the first three; the records around them are read. |
+| `events_unreadable` | Severity `error`: the event index could not be brought up to its store, for a full disk or a read error, so the counts cover the store before it and `events.scope` is `stopped`. |
 | `artifact_manifest_unreadable` | Severity `error`: the same for the artifact manifest; `artifacts.scope` is `stopped`. |
-| `artifact_manifest_damaged` | Severity `warning`: a malformed or duplicate manifest record, which no count includes and which makes artifact reads by ID fail until the manifest is replaced. |
+| `artifact_manifest_damaged` | Severity `warning`: `count` manifest lines are no valid record or repeat an artifact ID, so no count includes them. The message names the bytes of the first three. Every other artifact is read as ever; a read by an ID that is there twice is refused with code `artifact_integrity`. |
 | `script_text_missing` | Severity `warning`: the text of some compiled scripts is not in the session, one check per `reason` ([native compiled scripts v3](native-compiled-scripts-v3.md#join-and-missing-text)). `not_permitted`, `transfer_backlog`, `unavailable`, `source_budget` and `too_large` count `script_compiled` records whose retention says no text was kept. `queued_text_missing` counts distinct texts a record says were sent to the artifact receiver that no stored source or response body has by SHA-256, and `network_body_missing` distinct texts a record says the network service's response body carries that no stored body or source has. |
 | `script_join_limited` | The text join looked up only `checked` of the distinct texts the records claim (it checks up to 100,000 per read); the rest are counted as neither found nor missing. |
 | `script_join_indexing` | The artifact manifest is still being indexed, so a text counted missing may still be found; read again shortly. |
@@ -1153,7 +1153,7 @@ a session of any length reads a few rows. A read folds what was appended for
 up to a second and answers from what is indexed; the background indexer folds
 the rest. `events.scope` and `artifacts.scope` are `store` when every complete
 record is counted, `indexing` while the index catches up (a `summary_indexing`
-check says how far) and `stopped` at a record it cannot read. The summary
+check says how far) and `stopped` when it cannot be brought up to its store. The summary
 contains counts, identifiers and origin or `wasm://wasm/<hex>` labels only: no
 payloads, URL paths or queries, source or bodies. Identifiers and origins can
 still be sensitive. Its ETag is the digest of the answer's bytes, so an answer
@@ -1584,7 +1584,7 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/16`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/17`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
 every broker refusal pair, every `capture_stream_end` record (one row each, so
 every span of a stream is kept) and the unreadable-line count, so a poll reads them
@@ -1764,8 +1764,9 @@ unfiltered route, so a misspelled filter cannot return unfiltered records.
 `GET /api/artifacts` takes `kind`, `artifact_id`, `session_id`,
 `navigation_id`, `frame_id`, `execution_context_id`, `sha256` and `host`
 (case-insensitive URL host), with the same `after` and `before` cursors over
-`manifest.jsonl`. Records keep the public fields of the unfiltered route, and
-a duplicate artifact ID inside the scanned range still fails the read. Wasm
+`manifest.jsonl`. Records keep the public fields of the unfiltered route. A line
+of the scanned range that is no valid record, or repeats an artifact ID already
+read in it, is left out and counted in `query.malformed_lines`. Wasm
 modules usually have a `wasm://wasm/<hex>` URL, so select them with `kind=wasm`
 or `frame_id`, not `host`.
 
@@ -1891,7 +1892,8 @@ run at once; a third is refused with 429.
 - `log._reb.missing` counts those entries by part and reason, and
   `incomplete_entries` the entries that miss anything. `log._reb.complete` is
   true only when nothing is missing, no error ended the export and the index
-  had read the whole store.
+  had read the whole store and every record of it: `index.malformed_records`
+  counts those it could not read, any of which may have been a request's.
 - Native capture keeps a monotonic clock only. `startedDateTime` is that
   clock written as an offset from the Unix epoch, exact in order and spacing
   and not a calendar date, and `log.comment` says so.

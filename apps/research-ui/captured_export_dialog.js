@@ -124,7 +124,7 @@ function installCapturedExportDialog(options) {
     if (summary.complete === true) return '';
     const short = Number(summary.incomplete_entries ?? 0);
     return short > 0 ? short.toLocaleString('en-US')+(short === 1 ? ' entry lacks' : ' entries lack')+' something that was not kept, could not be verified or was withheld; log._reb.missing counts why. '
-      : 'The request index had not read the whole session, so later requests may be missing. ';
+      : 'The request index had not read the whole session or could not read some of its records, so requests may be missing. ';
   }
   // The archive streams from the backend: to a download, to the native panel's
   // file without passing through the page, or, for one row, to the clipboard.

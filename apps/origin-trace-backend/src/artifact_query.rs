@@ -124,43 +124,61 @@ impl ArtifactFilter {
     }
 }
 
-/// Parses, validates and publicly projects one manifest record. A duplicate
-/// artifact ID inside the scanned scope fails the read, as the unfiltered
-/// route does, rather than choosing one record.
+/// Parses, validates and publicly projects one manifest record. A line that is
+/// no record, or one that repeats an artifact ID inside the scanned scope, is
+/// counted and left out, so it hides nothing else.
 pub fn visitor<'a>(
     seen: &'a mut HashSet<String>,
+    left_out: &'a mut u64,
     mut select: impl FnMut(&Value) -> bool + 'a,
 ) -> impl FnMut(&[u8]) -> Result<Option<Value>> + 'a {
     move |line| {
-        let mut artifact: Value = serde_json::from_slice(line)
-            .ok()
-            .filter(Value::is_object)
-            .ok_or_else(|| Error::new(500, "The evidence store contains a malformed artifact"))?;
-        evidence::validate_artifact(&mut artifact)?;
-        if !seen.insert(artifact["artifact_id"].as_str().unwrap_or("").to_owned()) {
-            return Err(Error::new(
-                500,
-                "The artifact manifest contains a duplicate artifact ID",
-            ));
-        }
+        let artifact = (line.len() <= MANIFEST_RECORD_BYTES)
+            .then(|| serde_json::from_slice::<Value>(line).ok())
+            .flatten()
+            .and_then(|mut artifact| {
+                evidence::validate_artifact(&mut artifact).ok()?;
+                seen.insert(artifact["artifact_id"].as_str()?.to_owned())
+                    .then_some(artifact)
+            });
+        let Some(artifact) = artifact else {
+            *left_out += 1;
+            return Ok(None);
+        };
         let artifact = evidence::public_artifact(&artifact);
         Ok(select(&artifact).then_some(artifact))
     }
 }
 
-pub fn read(root: &Path, filter: &ArtifactFilter, cursor: Cursor, limit: usize) -> Result<Page> {
+/// One page, and how many of its lines were left out.
+pub fn read(
+    root: &Path,
+    filter: &ArtifactFilter,
+    cursor: Cursor,
+    limit: usize,
+) -> Result<(Page, u64)> {
     let mut seen = HashSet::new();
-    event_query::read_page(
+    let mut left_out = 0;
+    let page = event_query::read_page(
         &root.join("manifest.jsonl"),
         cursor,
         limit,
         event_query::SCAN_BYTES,
         MANIFEST_RECORD_BYTES,
-        visitor(&mut seen, |artifact| filter.matches(artifact)),
-    )
+        visitor(&mut seen, &mut left_out, |artifact| {
+            filter.matches(artifact)
+        }),
+    )?;
+    Ok((page, left_out))
 }
 
-pub fn query_document(page: &Page, filter: &ArtifactFilter, cursor: Cursor, limit: usize) -> Value {
+pub fn query_document(
+    page: &Page,
+    left_out: u64,
+    filter: &ArtifactFilter,
+    cursor: Cursor,
+    limit: usize,
+) -> Value {
     let direction = if matches!(cursor, Cursor::After(_)) {
         "forward"
     } else {
@@ -171,5 +189,6 @@ pub fn query_document(page: &Page, filter: &ArtifactFilter, cursor: Cursor, limi
     query["scope"] = json!(page.scope());
     query["scan_start"] = json!(page.scan_start.to_string());
     query["scan_end"] = json!(page.scan_end.to_string());
+    query["malformed_lines"] = json!(left_out);
     query
 }

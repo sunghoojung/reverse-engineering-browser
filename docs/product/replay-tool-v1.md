@@ -247,7 +247,7 @@ anyone knows which question it should answer.
 
 ## A light recording
 
-An inputs-only recording (stream version 2,
+An inputs-only recording (stream version 2 or 3,
 [the light stream](../../protocol/native-recording-stream-v1.md#the-light-stream))
 is one more kind of input, not a second program. **`reb-replay` does not play one
 yet: it refuses it at the first word and says why.** Its stream already holds what
@@ -258,6 +258,18 @@ numbers to the stream's by text, name and origin, to compare the places
 (`v8::NativeInputSource::ChecksCallPlaces`) in place of the steps, and to throw a
 stack overflow at the recorded depth.
 
+A page that compiles Wasm behind a promise needs one more thing, and version 3
+has what it takes
+([WebAssembly in a light stream](../../protocol/native-recording-stream-v1.md#webassembly-in-a-light-stream)).
+The player numbers the page's calls of the four asynchronous functions, holds what
+its own V8 makes for each, and lets a call go on only when the `host_read` of kind
+12 with its number stands next. The settle after it then takes the module or
+instance of that call. The bytes of a streaming compilation are fed from the
+`WasmStreaming` records with the same number, and a module of call 0 is compiled
+from its `wasm_module` record, with the URL and imports its entity gives. The
+SHA-256 of every module it makes must be that of the record. A version 2 stream
+cannot say any of this, so a page of that kind cannot be played from one.
+
 ### A worker's light stream
 
 A worker's stream follows the same rules as a page's. The one real one, of a
@@ -267,7 +279,7 @@ recording reader, with conditions 1 to 5 passing and nothing marked, and
 needs these, none of which exists:
 
 1. The light player above, in V8 (`src/reb-replay`): the program refuses every
-   version 2 stream. This is the only part that is known to need V8 changes.
+   light stream. This is the only part that is known to need V8 changes.
 2. A dump of a worker's global for `--global`. `tools/global-shape/collect.mjs`
    dumps a window, which has `document` and lacks `importScripts`. Its `full`
    page does walk a worker's scope, to check the walk, and no replay has been

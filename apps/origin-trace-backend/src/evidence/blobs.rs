@@ -1,6 +1,8 @@
 //! Verified artifact content reads: many blobs through one opened `blobs`
 //! directory, byte ranges, and a stream hashed as it is read.
+#[cfg(not(unix))]
 use super::regular_file;
+use super::{named, open_content};
 use crate::error::{Code, Error, Result, check_cancelled};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -42,6 +44,9 @@ impl Blobs {
             match opened {
                 Ok(directory) => Ok(Some(Self { directory })),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    Err(named(&path, error).into())
+                }
                 Err(_) => Err(Error::new(
                     500,
                     "Artifact content path escapes the artifact store",
@@ -66,20 +71,21 @@ impl Blobs {
         #[cfg(unix)]
         let file = {
             use std::os::fd::{AsRawFd, FromRawFd};
-            let name = std::ffi::CString::new(name)
+            let path = std::ffi::CString::new(name.as_str())
                 .map_err(|_| Error::new(500, "Malformed artifact content path"))?;
             // SAFETY: `directory` is an open directory descriptor this value
-            // owns for the call, `name` is a NUL-terminated string that lives
+            // owns for the call, `path` is a NUL-terminated string that lives
             // across it, and a returned descriptor is owned by the File at once.
             let fd = unsafe {
                 libc::openat(
                     self.directory.as_raw_fd(),
-                    name.as_ptr(),
+                    path.as_ptr(),
                     libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
                 )
             };
             if fd < 0 {
-                return Err(std::io::Error::last_os_error().into());
+                let error = std::io::Error::last_os_error();
+                return Err(named(&Path::new("blobs").join(name), error).into());
             }
             // SAFETY: `fd` was just opened and nothing else owns it.
             unsafe { File::from_raw_fd(fd) }
@@ -235,21 +241,7 @@ pub struct VerifiedReader {
 }
 impl VerifiedReader {
     pub fn open(root: &Path, artifact: &Value) -> Result<Self> {
-        let root = root.canonicalize()?;
-        let path = root
-            .join(
-                artifact["content_path"]
-                    .as_str()
-                    .ok_or_else(|| Error::new(500, "Malformed artifact content path"))?,
-            )
-            .canonicalize()?;
-        if !path.starts_with(&root) {
-            return Err(Error::new(
-                500,
-                "Artifact content path escapes the artifact store",
-            ));
-        }
-        let file = regular_file(&path)?;
+        let file = open_content(root, artifact)?;
         let expected = artifact["byte_size"]
             .as_u64()
             .ok_or_else(|| Error::new(500, "Artifact content byte size is invalid"))?;

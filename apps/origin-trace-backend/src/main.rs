@@ -50,7 +50,10 @@ async fn owner_gone(owner: Option<i32>) {
 
 fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     origin_trace_backend::javascript_worker_entry();
-    run_main()
+    let served = run_main();
+    // The runtime has ended, so no task can open one again.
+    origin_trace_backend::close_artifact_indexes();
+    served
 }
 
 #[cfg(test)]

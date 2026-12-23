@@ -218,12 +218,6 @@ pub fn artifacts(root: &Path) -> Result<Value> {
             ),
         )
     })?;
-    if let Some(damage) = wasm.damage {
-        return Err(Error::new(
-            500,
-            format!("Session context artifact manifest is damaged: {damage}"),
-        ));
-    }
     let items = wasm
         .newest
         .iter()
@@ -441,23 +435,21 @@ mod tests {
         assert_eq!(early["items_omitted"], 0);
         assert_eq!(early["window_truncated"], false);
         assert_eq!(early["store_end"], text.len().to_string());
+        // A repeated record and a line that is none hide only themselves; the
+        // session summary names their bytes.
         std::fs::write(
             root.path().join("manifest.jsonl"),
-            format!("{}\n{}\n", record(1), record(1)),
+            format!(
+                "{}\nsecret_canary\n{}\n{}\n",
+                record(1),
+                record(1),
+                record(2)
+            ),
         )
         .unwrap();
-        assert!(
-            artifacts(root.path())
-                .unwrap_err()
-                .to_string()
-                .contains("duplicate")
-        );
-        std::fs::write(root.path().join("manifest.jsonl"), "secret_canary\n").unwrap();
-        assert!(
-            !artifacts(root.path())
-                .unwrap_err()
-                .to_string()
-                .contains("secret_canary")
-        );
+        let damaged = artifacts(root.path()).unwrap();
+        assert_eq!(damaged["items"].as_array().unwrap().len(), 2, "{damaged}");
+        assert_eq!(damaged["scope"], "store");
+        assert!(!damaged.to_string().contains("secret_canary"));
     }
 }

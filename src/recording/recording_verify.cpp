@@ -70,17 +70,21 @@ constexpr std::uint64_t kRequiredCoverage = 3;
 constexpr std::uint64_t kLightCoverage = 4;
 
 constexpr std::uint64_t kStepsVersion = 1;
+// The two versions of a light stream. Only the second says which WebAssembly
+// module or instance crossed, and so holds wasm_module records.
 constexpr std::uint64_t kLightVersion = 2;
+constexpr std::uint64_t kLightWasmVersion = 3;
 
 // V8 prepares every word as this one, and it holds no decision.
 constexpr std::uint64_t kEmptyBranchWord = 1;
 
 // The records that describe steps, which a light stream cannot hold: tasks,
 // js_function to js_uncovered, and wasm_module to wasm_resume. js_script (0x17)
-// is not one: a light stream holds the texts a replay runs.
-bool IsStepKind(const std::uint8_t kind) noexcept {
+// is not one: a light stream holds the texts a replay runs. Nor is wasm_module
+// (0x20) in a version that names the modules that crossed.
+bool IsStepKind(const std::uint8_t kind, const std::uint64_t version) noexcept {
   return kind == kKindTaskBegin || kind == kKindTaskEnd || (kind >= 0x10 && kind <= 0x16) ||
-         (kind >= 0x20 && kind <= 0x2b);
+         (kind >= 0x20 && kind <= 0x2b && !(kind == 0x20 && version == kLightWasmVersion));
 }
 
 // Walks a stream's words in order, across chunk boundaries, and records which
@@ -165,13 +169,15 @@ class RecordScanner final {
     const std::uint64_t payload = word & ((std::uint64_t{1} << 48) - 1);
     ++verdict_.records;
     if (index == 0) {
-      if (kind != kKindStreamBegin || (payload != kStepsVersion && payload != kLightVersion)) {
-        Fail(3, "the first record is not stream_begin of version 1 or 2");
+      const bool light = payload == kLightVersion || payload == kLightWasmVersion;
+      if (kind != kKindStreamBegin || (payload != kStepsVersion && !light)) {
+        Fail(3, "the first record is not stream_begin of version 1, 2 or 3");
       } else {
-        verdict_.light = payload == kLightVersion;
+        version_ = payload;
+        verdict_.light = light;
       }
     }
-    if (verdict_.light && IsStepKind(kind)) {
+    if (verdict_.light && IsStepKind(kind, version_)) {
       FailStep("a record of kind " + std::to_string(kind), index);
     }
     const int expected = CommonRecordWords(kind);
@@ -258,6 +264,7 @@ class RecordScanner final {
   std::uint64_t cut_words_ = 0;
   std::uint8_t kind_ = 0;
   bool coverage_seen_ = false;
+  std::uint64_t version_ = kStepsVersion;
   InputScan inputs_;
 };
 

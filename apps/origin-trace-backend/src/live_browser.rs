@@ -609,7 +609,7 @@ fn network_after(path: &Path, cursor: u64) -> Result<(u64, u64)> {
         event_query::Cursor::After(cursor),
         5000,
         event_query::SCAN_BYTES,
-        event_query::DAMAGED_LINE_BYTES,
+        event_query::EVENT_RECORD_BYTES,
         |line| {
             let network = serde_json::from_slice::<Value>(line)
                 .is_ok_and(|event| event["category"] == "network");

@@ -166,7 +166,7 @@ def program(session: Session, machine: Machine, path: Path, characters: int, tab
             print("  every run is the same" if same else "  the runs differ; each is in the file")
     if not found.fits:
         slots = [f"{short[handler.key]}={numbers(handler.slots)}" for handler in machine.handlers
-                 if handler.count and handler.slots and machine.unit != "arms"]
+                 if handler.count and handler.slots and machine.unit == "handler functions"]
         if slots:
             text += ["", "table slots: " + "; ".join(slots)]
             _cut("table slots: " + "; ".join(slots), characters, path)
@@ -238,7 +238,7 @@ def _step_name(handler: Handler, machine: Machine, table: list | None) -> str:
     numbers_of = handler.opcodes or handler.slots
     if table and numbers_of and (handler.opcodes or machine.site.entries == len(table)) and numbers_of[0] < len(table):
         return table[numbers_of[0]][0]
-    if machine.site.kind == "wasm" and machine.unit != "arms":
+    if machine.site.kind == "wasm" and machine.unit == "handler functions":
         return handler.what.split(" ", 1)[-1]
     if handler.opcodes:
         return f"op{'/'.join(map(str, handler.opcodes[:3]))}"
@@ -266,7 +266,7 @@ def _unplaced(session: Session, machine: Machine, found: programs.Program) -> bo
     count, bits = max((different([step.key for step in run.steps if isinstance(step, Step)]) for run in machine.runs),
                       key=lambda one: one[1], default=(0, 0))
     if machine.view is None:
-        why = "how the program's number becomes the choice could not be followed in the code"
+        why = machine.unread or "the code of the interpreter was not read"
     elif not found.tried:
         why = "no captured numbers were there to try: no saved buffer, number list or encoded text"
     elif bits < 2 * ENOUGH:

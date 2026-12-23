@@ -38,11 +38,13 @@ class Options:
 
 def _stack(session: Session, row: dict) -> tuple[str, list[dict]]:
     """Who sent a request, innermost first, and the Wasm frames among them."""
-    member = next((part for part in row["id"].split(":") if part.startswith("R")), None)
+    # A renderer asks and the browser's process sends. Only the first has a stack.
+    sent = row.get("root") or {}
+    member = next((one for one in row["members"] if one["process_id"] != sent.get("process_id")), None)
     if member is None:
         return "not recorded", []
-    document = session.read("a request's call stack", "get_request_stack", process_id=int(member[1:]),
-                            request_id=row["id"].split(":")[-1])
+    document = session.read("a request's call stack", "get_request_stack", process_id=member["process_id"],
+                            request_id=member["request_id"])
     parts, wasm, last = [], [], None
     for frame in (document or {}).get("frames") or []:
         if frame["kind"] == "wasm":

@@ -17,6 +17,7 @@ from . import wasmcode
 from .machines import Machine, Step
 from .programs import literals, saved_buffers
 from .session import Row, Session
+from .wasmbytes import Unread
 
 STORE = re.compile(r"i32\.store\((\d+)(?:, offset (\d+))?\) = (.*)")
 LIMITS = {"fuel": 10_000_000_000, "memory_pages": 1024, "deadline_ms": 10_000}
@@ -95,10 +96,11 @@ def reads(session: Session, machine: Machine) -> Reads | None:
                  if (address := _fixed(load)) is not None}
     if not chosen_by:
         return None
-    functions = [site.function, *wasmcode.called("\n".join(row.text for row in rows)), *machine.helpers,
+    functions = [site.function, *wasmcode.called(rows), *machine.helpers,
                  *(handler.key for handler in machine.handlers if isinstance(handler.key, int))]
-    found = [(function, *how) for function in dict.fromkeys(functions)
-             if (code := session.read_code(site.artifact, function)) and (how := _read(code, chosen_by))]
+    imported = session.functions(site.artifact).imported
+    found = [(function, *how) for function in dict.fromkeys(functions) if function >= imported
+             and (code := session.read_code(site.artifact, function)) and (how := _read(code, chosen_by))]
     if not found:
         return None
     first = found[0][1]
@@ -155,23 +157,21 @@ def _written(session: Session, inputs: Inputs) -> list[tuple[int, bytes]]:
 
 def _stubs(session: Session, artifact: str, given: list[str]) -> list[dict]:
     """A stub for each import that returns nothing, and for those `--import` gives a value. Any other one stops the run."""
-    rows = session.inspect(artifact, "type,import") or []
-    types = {int(match[1]): [part for part in re.split(r",\s*", match[2]) if part] for row in rows if row["kind"] == "type"
-             and (match := re.match(r"type (\d+): \(.*?\) -> \((.*)\)", str(row.get("text"))))}
+    try:
+        functions = session.module(artifact).imports()
+    except Unread as error:
+        raise ValueError(f"what the module imports could not be read: {error}") from error
     values = dict(text.partition("=")[::2] for text in given)
     out, seen = [], set()
-    for row in rows:
-        match = re.match(r'"(.*)" :: "(.*)" - Func\((\d+)\)', str(row.get("text"))) if row["kind"] == "import" else None
-        if not match:
-            continue
-        name, results = f"{match[1]}.{match[2]}", types.get(int(match[3]), [])
+    for module, field_name, results in functions:
+        name = f"{module}.{field_name}"
         seen.add(name)
         if results and name not in values:
             continue
         parts = values.get(name, "").split(",") if results else []
         if len(parts) != len(results):
             raise ValueError(f"--import {name} needs {len(results)} values: {', '.join(results)}")
-        out.append({"module": match[1], "field": match[2],
+        out.append({"module": module, "field": field_name,
                     "results": [{"type": kind, "value": value.strip()} for kind, value in zip(results, parts)]})
     if set(values) - seen:
         raise ValueError(f"the module has no function import {', '.join(sorted(set(values) - seen))}")

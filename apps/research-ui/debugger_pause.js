@@ -7,8 +7,8 @@
  * nothing here is stored, exported or added to evidence. The titlebar
  * indicator at the end labels the whole window while the experiment is on. */
 const DEBUGGER_PAUSE = Object.freeze({
-  order: 50, watchLimit: 16, expressionBytes: 8192, propertyPage: 64, deadline: 10000, frameRows: 64,
-  documentRows: 32, depth: 6, textBytes: 1024, indicatorInterval: 2000
+  order: 50, watchLimit: 16, expressionBytes: 8192, propertyPage: 256, deadline: 10000, frameRows: 64,
+  documentRows: 32, depth: 6, textBytes: 1024, urlBytes: 2048, indicatorInterval: 2000
 });
 
 const DEBUGGER_PAUSE_REASONS = Object.freeze({
@@ -29,7 +29,8 @@ const DEBUGGER_PAUSE_EXCEPTIONS = Object.freeze({
 // common answer and says how to turn it on; the reason codes stay the API's.
 const DEBUGGER_PAUSE_UNSUPPORTED = Object.freeze({
   browser_debugger_unsupported: 'The pausing debugger experiment is off for this session, so nothing can attach or pause. Start a session with Pausing debugger (experiment) turned on to use it.',
-  peer_unavailable: 'The experiment is on, but the browser’s debugger did not answer. This Brave may predate the experiment, or it has closed.'
+  peer_unavailable: 'The experiment is on, but the browser’s debugger did not answer. This Brave may predate the experiment, or it has closed.',
+  peer_not_answering: 'The browser has not answered yet, so whether a page is paused is not known. It is asked again.'
 });
 
 function pauseNode(tag, className, text) {
@@ -134,13 +135,22 @@ function pauseLeaseText(lease) {
   return `active, ${seconds} s left before the browser resumes the page`;
 }
 
+// A text the page made, with what the browser says it left out of it.
+function pauseShown(text, cut, lone) {
+  const notes = [cut ? 'cut' : '', lone > 0 ? countText(lone, 'lone surrogate') : ''].filter(Boolean);
+  return notes.length ? `${text} (${notes.join(', ')})` : String(text ?? '');
+}
+
+const pauseValueText = value => pauseShown(value.text, value.truncated, value.lone_surrogates);
+
 function pauseBreakpointText(breakpoint) {
   const kind = DEBUGGER_PAUSE_KINDS[breakpoint.kind] ?? breakpoint.kind;
-  return `${kind} · script ${breakpoint.script_id} line ${breakpoint.line}:${breakpoint.column}`;
+  const script = [breakpoint.url, breakpoint.script_id > 0 ? `script ${breakpoint.script_id}` : ''].filter(Boolean);
+  return `${kind} · ${script.join(' · ')} line ${breakpoint.line}:${breakpoint.column}`;
 }
 
 function pauseFrameText(frame) {
-  const name = String(frame.function_name ?? '').trim();
+  const name = pauseShown(frame.function_name, frame.function_name_truncated, frame.function_name_lone_surrogates).trim();
   return `${name || '(anonymous)'} · script ${frame.script_id} line ${frame.line}:${frame.column}`;
 }
 
@@ -169,6 +179,8 @@ function createPauseState() {
 }
 
 function pauseSync(state, answer) {
+  // Not known is not a pause that ended: what was read under it stays.
+  if (answer?.availability === 'unknown') return;
   const lease = answer?.lease?.state === 'active' ? answer.lease.lease_id : null;
   if (state.lease !== lease) {
     state.lease = lease;
@@ -214,7 +226,9 @@ function createDebuggerPause(hooks = {}) {
         return null;
       }
       if (value?.status && value.status !== 'ok' && value.status !== 'evaluation_error') {
-        state.notice = `${body.action}: ${String(value.status).replace(/_/g, ' ')}; nothing else changed`;
+        state.notice = `${body.action}: ${value.reason ?? `${String(value.status).replace(/_/g, ' ')}; nothing else changed`}`;
+      } else if (value?.reason) {
+        state.notice = `${body.action}: ${value.reason}`;
       }
       return value;
     } catch (error) {
@@ -242,7 +256,8 @@ function createDebuggerPause(hooks = {}) {
   }
 
   async function expand(answer, objectId, offset) {
-    const command = pauseCommand(answer, 'get_properties', {object_id: objectId, offset});
+    const command = pauseCommand(answer, 'get_properties', {object_id: objectId, offset,
+      limit: DEBUGGER_PAUSE.propertyPage});
     if (!command) return;
     const value = await send(command);
     if (!value?.properties) return;
@@ -269,15 +284,17 @@ function createDebuggerPause(hooks = {}) {
     const list = pauseNode('ul', 'debugger-pause-list');
     for (const item of page.items) {
       const row = pauseNode('li', 'debugger-pause-property');
-      const value = item.truncated ? `${item.text} (cut)` : item.text;
+      const name = pauseShown(item.name, item.name_truncated, item.name_lone_surrogates);
       if (item.object_id && depth < DEBUGGER_PAUSE.depth) {
         const open = state.expanded.has(item.object_id);
-        row.append(pauseButton(`${open ? '▼' : '▶'} ${item.name}`, 'debugger-pause-expand',
+        row.append(pauseButton(`${open ? '▼' : '▶'} ${name}`, 'debugger-pause-expand',
           () => toggle(answer, item.object_id), frozen));
       } else {
-        row.append(pauseNode('span', 'debugger-pause-name', item.name));
+        row.append(pauseNode('span', 'debugger-pause-name', name));
       }
-      row.append(pauseNode('span', 'debugger-pause-value', value));
+      row.append(pauseNode('span', 'debugger-pause-value', pauseValueText(item)));
+      const about = [item.slot && item.slot !== 'own' ? item.slot : '', item.wasm_type ?? ''].filter(Boolean);
+      if (about.length) row.append(pauseNode('span', 'debugger-pause-state', about.join(' · ')));
       if (item.object_id && depth < DEBUGGER_PAUSE.depth) {
         const nested = properties(answer, item.object_id, frozen, depth + 1);
         if (nested.length) {
@@ -294,6 +311,25 @@ function createDebuggerPause(hooks = {}) {
         () => { void expand(answer, objectId, Number(page.next)); }, frozen));
     }
     return nodes;
+  }
+
+  // The value an exception pause was thrown with, opened like any other.
+  function thrown(answer, frozen) {
+    const value = answer.paused ? answer.pause?.exception : null;
+    if (!value) return [];
+    const text = `${pauseValueText(value)}${value.uncaught ? ' · uncaught' : ' · caught'}`;
+    if (!value.object_id) return [pauseRow('Thrown', text)];
+    const block = pauseNode('div', 'debugger-pause-scope');
+    block.append(pauseButton(`${state.expanded.has(value.object_id) ? '▼' : '▶'} Thrown: ${text}`,
+      'debugger-pause-scope-title', () => toggle(answer, value.object_id), frozen),
+    ...properties(answer, value.object_id, frozen, 1));
+    return [block];
+  }
+
+  function stateText(answer) {
+    if (answer.paused) return DEBUGGER_PAUSE_REASONS[answer.pause?.reason] ?? 'paused';
+    if (answer.stopped_elsewhere) return 'stopped in another document of this process; the browser is ending that stop';
+    return answer.pause_pending ? 'running; stops at this document’s next JavaScript' : 'running';
   }
 
   function notice(nodes) {
@@ -350,6 +386,12 @@ function createDebuggerPause(hooks = {}) {
     if (answer.document) {
       nodes.push(pauseRow('Document',
         `target ${answer.document.target_id}, ${answer.document.frame === 'child' ? 'a same-process iframe' : 'the top frame'}`));
+      if (answer.replaced_document) {
+        nodes.push(pauseRow('Taken from', `target ${answer.replaced_document}; its breakpoints are gone`));
+      }
+      if (answer.renderer === 'not_answering') {
+        nodes.push(pauseRow('Page', 'busy or showing a dialog, so this is what it said last'));
+      }
     } else if (answer.last_clear) {
       nodes.push(pauseRow('Last authorization', `cleared: ${answer.last_clear}`));
     }
@@ -357,9 +399,9 @@ function createDebuggerPause(hooks = {}) {
       answer.quiet_mode === true ? 'ignored (quiet mode); only breakpoints you set pause'
         : answer.quiet_mode === false ? 'pause the page' : 'not reported'));
     nodes.push(pauseRow('Lease', pauseLeaseText(answer.lease)));
-    nodes.push(pauseRow('State', answer.paused
-      ? DEBUGGER_PAUSE_REASONS[answer.pause?.reason] ?? 'paused'
-      : 'running'));
+    nodes.push(pauseRow('State', stateText(answer)));
+    if (answer.paused && answer.pause?.note) nodes.push(pauseNode('p', 'debugger-pause-empty', answer.pause.note));
+    nodes.push(...thrown(answer, frozen));
     if (!answer.document) {
       nodes.push(...documentChoice(answer, frozen));
       notice(nodes);
@@ -389,32 +431,25 @@ function createDebuggerPause(hooks = {}) {
     }
     const pauseNow = pauseCommand(answer, 'pause', {confirm_pause: true});
     controls.append(pauseButton('Pause', 'debugger-pause-control',
-      () => { void send(pauseNow); }, frozen || paused || !pauseNow));
+      () => { void send(pauseNow); }, frozen || paused || answer.pause_pending || !pauseNow));
     const release = pauseCommand(answer, 'release_document');
     controls.append(pauseButton('Release document', 'debugger-pause-control',
       () => { void send(release); }, frozen || !release));
     nodes.push(controls);
-    // Pause stops at the next statement the renderer runs. In a busy iframe
-    // that is often its parent or a sibling, a stop the browser ends at once
-    // because it is not the selected document's.
-    if (answer.document.frame === 'child') {
-      nodes.push(pauseNode('p', 'debugger-pause-empty',
-        'In an iframe, Pause stops at the next JavaScript this renderer runs. When that is the parent or a sibling, the browser ends that stop at once, so a breakpoint or an exception pause is the reliable way to stop here.'));
-    }
     notice(nodes);
     pauseMount(body, nodes);
   }
 
-  /* Adding a breakpoint: script id, one-based line, zero-based column (V8's
-   * columnNumber), and the kind. A condition or a log message is at most
+  /* Adding a breakpoint: the script by id or URL, one-based line, zero-based
+   * column (V8's columnNumber), and the kind. A condition or a log message is at most
    * 1,024 bytes; a log message is one literal console.log argument. */
   function breakpointForm() {
     const form = pauseNode('div', 'debugger-pause-breakpoint-form');
-    const script = pauseField('debugger-pause-field debugger-pause-number', 'Script', 'Script id', 10);
+    const script = pauseField('debugger-pause-field', 'Script id or URL', 'Script id or URL', DEBUGGER_PAUSE.urlBytes);
     const line = pauseField('debugger-pause-field debugger-pause-number', 'Line', 'Line, from 1', 10);
     const column = pauseField('debugger-pause-field debugger-pause-number', 'Column', 'Column, from 0', 10);
     column.value = '0';
-    for (const field of [script, line, column]) field.inputMode = 'numeric';
+    for (const field of [line, column]) field.inputMode = 'numeric';
     const text = pauseField('debugger-pause-field debugger-pause-watch-input', '', 'Condition or log message', DEBUGGER_PAUSE.textBytes);
     const kinds = pauseNode('div', 'debugger-pause-kinds');
     const kindButtons = Object.entries(DEBUGGER_PAUSE_KINDS).map(([kind, name]) => {
@@ -425,10 +460,16 @@ function createDebuggerPause(hooks = {}) {
     kinds.append(...kindButtons);
     const add = pauseButton('Add breakpoint', 'debugger-pause-watch-add', () => {
       const answer = state.current.get('breakpoints');
-      const values = {script_id: pauseInteger(script.value, 1), line: pauseInteger(line.value, 1),
-        column: pauseInteger(column.value, 0)};
+      const values = {line: pauseInteger(line.value, 1), column: pauseInteger(column.value, 0)};
       const message = String(text.value ?? '').trim();
-      const missing = Object.entries(values).filter(([, value]) => value === null).map(([name]) => name.replace('_', ' '));
+      const named = String(script.value ?? '').trim();
+      const id = pauseInteger(named, 1);
+      if (!named || pauseUtf8(named) > DEBUGGER_PAUSE.urlBytes) {
+        state.notice = `a script id or a URL of at most ${DEBUGGER_PAUSE.urlBytes} bytes is needed; nothing was sent`;
+        repaint();
+        return;
+      }
+      const missing = Object.entries(values).filter(([, value]) => value === null).map(([name]) => name);
       if (missing.length) { state.notice = `${missing.join(', ')} must be a whole number; nothing was sent`; repaint(); return; }
       if (state.kind !== 'line' && !message) {
         state.notice = `a ${state.kind === 'logpoint' ? 'log message' : 'condition'} is needed; nothing was sent`;
@@ -440,17 +481,19 @@ function createDebuggerPause(hooks = {}) {
         repaint();
         return;
       }
-      const extra = {...values, confirm_pause: true};
+      const extra = {...(id === null ? {url: named} : {script_id: id}), ...values, confirm_pause: true};
       if (state.kind === 'conditional') extra.condition = message;
       if (state.kind === 'logpoint') extra.log_message = message;
       const command = pauseCommand(answer, 'set_breakpoint', extra);
       if (command) { text.value = ''; void send(command); }
     });
     const row = pauseNode('div', 'debugger-pause-watch-form');
-    row.append(script, line, column);
+    row.append(line, column);
+    const first = pauseNode('div', 'debugger-pause-watch-form');
+    first.append(script);
     const second = pauseNode('div', 'debugger-pause-watch-form');
     second.append(text, add);
-    form.append(row, kinds, second);
+    form.append(first, row, kinds, second);
     return {form, fields: [script, line, column, text], text, kindButtons, add};
   }
 
@@ -475,7 +518,7 @@ function createDebuggerPause(hooks = {}) {
       }
       parts.add.disabled = frozen;
       nodes.push(parts.form, pauseNode('p', 'debugger-pause-state',
-        'A script id comes from a pause: each frame in Call stack names its script, and Break here sets a line breakpoint where a frame stands.'));
+        'Each frame in Call stack names its script id, and Break here sets a line breakpoint where a frame stands. A whole URL also works for a script that has not loaded yet.'));
     }
     const breakpoints = Array.isArray(answer?.breakpoints) ? answer.breakpoints : [];
     if (!breakpoints.length) {
@@ -489,10 +532,13 @@ function createDebuggerPause(hooks = {}) {
     for (const breakpoint of breakpoints) {
       const row = pauseNode('li', 'debugger-pause-breakpoint');
       row.append(pauseNode('span', 'debugger-pause-value', pauseBreakpointText(breakpoint)));
-      const state_text = [breakpoint.resolved ? 'bound' : 'not bound yet',
+      const state_text = [breakpoint.resolved ? 'bound' : breakpoint.script_id > 0 ? 'not bound yet' : 'waits for its script',
         `${breakpoint.hits} ${Number(breakpoint.hits) === 1 ? 'hit' : 'hits'}`];
       if (breakpoint.logpoint) state_text.push('never pauses');
       row.append(pauseNode('span', 'debugger-pause-state', state_text.join(' · ')));
+      if (breakpoint.condition_error) {
+        row.append(pauseNode('span', 'debugger-pause-threw', `Condition failed: ${breakpoint.condition_error}`));
+      }
       const command = pauseCommand(answer, 'remove_breakpoint', {breakpoint_id: breakpoint.breakpoint_id});
       row.append(pauseButton('Remove', 'debugger-pause-remove',
         () => { void send(command); }, frozen || !command));
@@ -543,9 +589,24 @@ function createDebuggerPause(hooks = {}) {
     if (shown.length < frames.length) {
       body.append(pauseButton(`Show all ${countText(frames.length, 'frame')}`, 'debugger-pause-more',
         () => { state.allFrames = true; repaint(); }, frozen));
+    } else {
+      // What scheduled this code, nearest first. It has returned, so there is
+      // nothing to choose or read in these rows.
+      const scheduled = pause.async_stack ?? [];
+      const before = pauseNode('ol', 'debugger-pause-list');
+      for (const frame of state.allFrames ? scheduled : scheduled.slice(0, DEBUGGER_PAUSE.frameRows)) {
+        if (frame.cause) before.append(pauseNode('li', 'debugger-pause-state', `Scheduled by ${frame.cause}`));
+        before.append(pauseNode('li', 'debugger-pause-frame debugger-pause-async', pauseFrameText(frame)));
+      }
+      if (scheduled.length) body.append(before);
+      if (before.children.length && !state.allFrames && scheduled.length > DEBUGGER_PAUSE.frameRows) {
+        body.append(pauseButton(`Show all ${countText(scheduled.length, 'async frame')}`, 'debugger-pause-more',
+          () => { state.allFrames = true; repaint(); }, frozen));
+      }
     }
     const counts = [`${pause.frames_recorded} recorded`];
     if (pause.async_frames) counts.push(`${pause.async_frames} async`);
+    if (pause.async_truncated) counts.push('the async part goes back further');
     if (pause.frames_truncated) counts.push('deeper than the 1,024 frame bound');
     if (pause.frames_omitted) counts.push('frames left out of this read to keep it within its bound');
     body.append(pauseNode('p', 'debugger-pause-state', counts.join(' · ')));
@@ -569,12 +630,16 @@ function createDebuggerPause(hooks = {}) {
     body.append(pauseNode('p', 'debugger-pause-state', `Frame ${frame.index}: ${pauseFrameText(frame)}`));
     for (const scope of frame.scopes ?? []) {
       const block = pauseNode('div', 'debugger-pause-scope');
-      const title = [scope.type, scope.name].filter(Boolean).join(' · ');
+      const title = [scope.type, scope.name && pauseShown(scope.name, scope.name_truncated, scope.name_lone_surrogates)]
+        .filter(Boolean).join(' · ');
       const open = state.expanded.has(scope.object_id);
       block.append(pauseButton(`${open ? '▼' : '▶'} ${title}`, 'debugger-pause-scope-title',
         () => toggle(answer, scope.object_id), frozen));
       block.append(...properties(answer, scope.object_id, frozen, 1));
       body.append(block);
+    }
+    if (frame.scopes_total) {
+      body.append(pauseNode('p', 'debugger-pause-state', `The first ${frame.scopes.length} of ${frame.scopes_total} scopes.`));
     }
     const nodes = [];
     notice(nodes);
@@ -629,7 +694,7 @@ function createDebuggerPause(hooks = {}) {
         row.append(pauseNode('span', 'debugger-pause-name', expression));
       }
       row.append(pauseNode('span', result?.threw ? 'debugger-pause-threw' : 'debugger-pause-value',
-        result ? (result.truncated ? `${result.text} (cut)` : result.text)
+        result ? pauseValueText(result)
           : answer?.paused ? 'not read yet' : 'the page is running'));
       row.append(pauseButton('Read', 'debugger-pause-read',
         () => { void runWatch(answer, index); },
@@ -708,11 +773,13 @@ function createDebuggerIndicator({element, fetch: fetcher, live, visible = () =>
     on: ['Pausing debugger on', 'This session turned on the pausing debugger experiment. Nothing is attached until a document is allowed in the Sources debugger or by an agent.'],
     active: [null, 'The pausing debugger holds a document. Its breakpoints and exception pauses can stop the page, and the page can detect the debugger.'],
     paused: ['Page paused (detectable)', 'The pausing debugger has stopped a page in this session. It runs again on resume, a step, a released lease, or after the lease of at most 60 seconds.'],
-    unavailable: ['Pausing debugger on', 'This session turned on the pausing debugger experiment, but the browser’s debugger did not answer, so nothing is attached or paused.']
+    unavailable: ['Pausing debugger on', 'This session turned on the pausing debugger experiment, but the browser’s debugger did not answer, so nothing is attached or paused.'],
+    unknown: ['Debugger not answering', 'The browser has not answered the last read of the pausing debugger, so whether a page is paused is not known. It is asked again.']
   };
   function show(answer) {
     if (!on) return;
-    const kind = answer?.availability !== 'available' ? 'unavailable'
+    const kind = answer?.availability === 'unknown' ? 'unknown'
+      : answer?.availability !== 'available' ? 'unavailable'
       : answer.paused ? 'paused' : answer.document ? 'active' : 'on';
     const [text, title] = words[kind];
     element.textContent = text ?? answer.active_indication ?? 'Debugger active (detectable)';

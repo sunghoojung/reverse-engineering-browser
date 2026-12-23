@@ -3,7 +3,8 @@
 #![cfg(unix)]
 
 use origin_trace_backend::native_debugger_pause::{
-    Engine, FIXTURE_CHILD_TARGET, FIXTURE_SCRIPT_ID, FIXTURE_TARGET, Peer,
+    Engine, FIXTURE_CHILD_TARGET, FIXTURE_HEAP, FIXTURE_SCRIPT_ID, FIXTURE_SCRIPT_URL,
+    FIXTURE_TARGET, Peer,
 };
 use serde_json::{Value, json};
 use std::{
@@ -480,37 +481,42 @@ async fn a_same_process_iframe_is_an_ordinary_selection() {
     assert_eq!(state["last_clear"], Value::Null);
 }
 
-/// V8 takes any condition and a condition it cannot evaluate just does not
-/// stop the page. The contract peer behaves the same way, so a client cannot
-/// learn from a refusal here something the browser would not have told it.
+/// V8 would take any condition and never stop at one that cannot run, so the
+/// browser has it compiled first and the refusal says what is wrong with it.
 #[tokio::test]
-async fn a_condition_the_debugger_cannot_evaluate_is_set_and_never_stops_the_page() {
+async fn a_condition_that_cannot_run_is_refused_or_its_row_says_so() {
     let peer = Peer::spawn(Engine::new()).unwrap();
     let server = Server::start(Some(peer.socket())).await;
     select(&server).await;
-    let (status, result) = server
-        .post(&command(
-            json!({"action": "set_breakpoint", "script_id": 1, "line": 6,
-            "column": 0, "condition": "item ===", "confirm_pause": true}),
-        ))
-        .await;
-    assert_eq!(status, 200, "{result}");
-    assert_eq!(result["status"], "ok");
-    assert_eq!(result["breakpoint"]["kind"], "conditional");
-    assert_eq!(result["breakpoint"]["condition_set"], true);
+    let set = |condition: &str| {
+        command(
+            json!({"action": "set_breakpoint", "script_id": FIXTURE_SCRIPT_ID, "line": 7,
+            "column": 0, "condition": condition, "confirm_pause": true}),
+        )
+    };
+    let (status, refused) = server.post(&set("item ===")).await;
+    assert_eq!(status, 200, "{refused}");
+    assert_eq!(refused["status"], "invalid_input");
+    assert_eq!(refused["breakpoint"], Value::Null);
+    let reason = refused["reason"].as_str().unwrap();
+    assert!(reason.starts_with("SyntaxError: "), "{reason}");
+    assert_eq!(server.state().await["breakpoints"], json!([]));
 
+    // One that compiles and throws is set, does not stop, and says it threw.
+    let (_, result) = server.post(&set("missing === 2")).await;
+    assert_eq!(result["status"], "ok");
+    assert_eq!(result["reason"], Value::Null);
+    assert_eq!(result["breakpoint"]["condition_set"], true);
     peer.with_engine(|engine| engine.run());
+    let state = server.state().await;
+    assert_eq!(state["paused"], false);
     assert_eq!(
-        server.state().await["paused"],
-        false,
-        "a condition that cannot be evaluated is not a pause"
+        state["breakpoints"][0]["condition_error"],
+        "ReferenceError: missing is not defined"
     );
 
     // Removing it answers that it is gone and nothing else.
-    let id = result["breakpoint"]["breakpoint_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let id = &result["breakpoint"]["breakpoint_id"];
     let (status, removed) = server
         .post(&command(
             json!({"action": "remove_breakpoint", "breakpoint_id": id}),
@@ -520,6 +526,88 @@ async fn a_condition_the_debugger_cannot_evaluate_is_set_and_never_stops_the_pag
     assert_eq!(removed["status"], "ok");
     assert_eq!(removed["breakpoint"], Value::Null);
     assert_eq!(server.state().await["breakpoints"], json!([]));
+}
+
+/// A script is named by its id or its URL, and by one of them.
+#[tokio::test]
+async fn a_breakpoint_names_its_script_by_id_or_by_url() {
+    let peer = Peer::spawn(Engine::new()).unwrap();
+    let server = Server::start(Some(peer.socket())).await;
+    select(&server).await;
+    let set = |script: Value| {
+        let mut body = command(
+            json!({"action": "set_breakpoint", "line": 7, "column": 4, "confirm_pause": true}),
+        );
+        for (key, value) in script.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    let (status, result) = server.post(&set(json!({"url": FIXTURE_SCRIPT_URL}))).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["breakpoint"]["url"], FIXTURE_SCRIPT_URL);
+    assert_eq!(result["breakpoint"]["script_id"], FIXTURE_SCRIPT_ID);
+    for both_or_none in [
+        json!({"url": FIXTURE_SCRIPT_URL, "script_id": FIXTURE_SCRIPT_ID}),
+        json!({}),
+    ] {
+        let (status, error) = server.post(&set(both_or_none)).await;
+        assert_eq!(status, 400, "{error}");
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .contains("script_id or url"),
+            "{error}"
+        );
+    }
+    peer.with_engine(|engine| engine.run());
+    assert_eq!(server.state().await["pause"]["reason"], "breakpoint");
+}
+
+/// An object with a million rows opens in pages of up to 1,024, with its real
+/// count, and an offset past 2^20 is a page like any other.
+#[tokio::test]
+async fn an_object_of_any_size_reads_in_pages() {
+    let peer = Peer::spawn(Engine::new()).unwrap();
+    let server = Server::start(Some(peer.socket())).await;
+    select(&server).await;
+    conditional_breakpoint(&server).await;
+    peer.with_engine(Engine::run);
+    let state = server.paused().await;
+    let lease = state["lease"]["lease_id"].clone();
+    let read = |object: Value, offset: i64, limit: Value| {
+        let mut body = command(json!({"action": "get_properties", "lease_id": lease,
+            "object_id": object, "offset": offset}));
+        if !limit.is_null() {
+            body["limit"] = limit;
+        }
+        body
+    };
+    let global = state["pause"]["frames"][0]["scopes"][1]["object_id"].clone();
+    let (_, page) = server.post(&read(global, 0, Value::Null)).await;
+    let rows = page["properties"]["items"].as_array().unwrap();
+    let heap = rows.iter().find(|row| row["name"] == "heap").unwrap();
+    let (status, last) = server
+        .post(&read(heap["object_id"].clone(), FIXTURE_HEAP, json!(1024)))
+        .await;
+    assert_eq!(status, 200, "{last}");
+    assert_eq!(last["properties"]["total"], FIXTURE_HEAP + 1);
+    assert_eq!(last["properties"]["items"][0]["name"], "length");
+    assert_eq!(last["properties"]["next_offset"], Value::Null);
+    let (status, past) = server
+        .post(&read(
+            heap["object_id"].clone(),
+            9_007_199_254_740_991,
+            Value::Null,
+        ))
+        .await;
+    assert_eq!(status, 200, "{past}");
+    assert_eq!(past["properties"]["items"], json!([]));
+    let (status, _) = server
+        .post(&read(heap["object_id"].clone(), 0, json!(1025)))
+        .await;
+    assert_eq!(status, 400);
 }
 
 #[tokio::test]

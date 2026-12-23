@@ -1377,7 +1377,7 @@ python3 tools/vmre.py program  --endpoint-file FILE --permission full
 | `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`, `checked`), `dialog`, `next_offset`, `truncated`, `text_nodes_withheld` |
 | `browser_action` | `ok`, `confirmed`, `unconfirmed`, `dialog`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |
-| `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 |
+| `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 and 66 to 69 |
 | `inspect_wasm` | `coverage`, then the requested section rows; `analyst_names` for researcher names |
 | `get_wasm_annotations` | `counts`, `total`, `rows` (`function`, `analyst_name`, `analyst_comment`, `instructions`), `next_after`; without an ID, `modules` |
 | `wasm_annotation_action` | `saved`, `conflicts`, `refused`, `not_saved`; for a carry, `copied`, `skipped`, `skipped_functions` |

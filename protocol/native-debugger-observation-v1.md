@@ -174,7 +174,8 @@ function name that `get_request_stack` returns at the same levels. At
 long script URL, is withheld like any other.
 
 `get_request_stack` with `process_id` and `observation_sequence` reads one
-record of types 40 to 45 and resolves its stack like a request's. It adds
+record of types 40 to 45, or 66 to 69 of the
+[pausing debugger](native-debugger-pause-v1.md#events), and resolves its stack like a request's. It adds
 `observation`: the type, the decoded detail and `site`, the record's own frame
 (the listener, the timer callback or the throw site) resolved alone, or null
 when the type has none or the frame is zero. A listener for a click usually

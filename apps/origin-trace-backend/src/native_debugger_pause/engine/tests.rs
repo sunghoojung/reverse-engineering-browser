@@ -119,11 +119,68 @@ fn a_conditional_breakpoint_pauses_on_its_iteration_only() {
 }
 
 #[test]
-fn a_condition_that_cannot_be_evaluated_never_pauses() {
+fn a_condition_that_throws_never_pauses_and_its_row_says_so() {
     let mut engine = authorized();
     conditional(&mut engine, "missing === 2");
+    assert_eq!(
+        engine.state_value()["breakpoints"][0]["condition_error"],
+        Value::Null
+    );
     engine.run();
     assert!(engine.finished() && !engine.is_paused());
+    assert_eq!(
+        engine.state_value()["breakpoints"][0]["condition_error"],
+        "ReferenceError: missing is not defined"
+    );
+}
+
+#[test]
+fn a_condition_that_cannot_be_compiled_is_refused_with_the_reason() {
+    let mut engine = authorized();
+    for source in ["item ===", "=== 2", "item item", "'open"] {
+        let outcome = run(
+            &mut engine,
+            OP_SET_BREAKPOINT,
+            0,
+            json!({"action": "set_breakpoint", "script_id": FIXTURE_SCRIPT_ID, "line": 7,
+                "column": 4, "condition": source, "confirm_pause": true}),
+        );
+        assert_eq!(outcome.status, Status::InvalidInput, "{source}");
+        let reason = outcome.reason.expect("a refusal says why");
+        assert!(reason.starts_with("SyntaxError: "), "{source}: {reason}");
+    }
+    assert_eq!(engine.state_value()["breakpoints"], json!([]));
+    conditional(&mut engine, "items[0] + total === item");
+}
+
+#[test]
+fn a_breakpoint_by_url_stops_in_the_script_of_that_url() {
+    let mut engine = authorized();
+    let by_url = |url: &str| {
+        json!({"action": "set_breakpoint", "url": url, "line": 7, "column": 4,
+            "confirm_pause": true})
+    };
+    let waiting = run(
+        &mut engine,
+        OP_SET_BREAKPOINT,
+        0,
+        by_url("https://fixture.test/later.js"),
+    );
+    assert_eq!(waiting.breakpoint["script_id"], 0);
+    assert_eq!(waiting.breakpoint["resolved"], false);
+    let bound = run(
+        &mut engine,
+        OP_SET_BREAKPOINT,
+        0,
+        by_url(FIXTURE_SCRIPT_URL),
+    );
+    assert_eq!(bound.breakpoint["script_id"], FIXTURE_SCRIPT_ID);
+    assert_eq!(bound.breakpoint["url"], FIXTURE_SCRIPT_URL);
+    engine.run();
+    assert_eq!(
+        engine.state_value()["pause"]["breakpoint_id"],
+        bound.breakpoint["breakpoint_id"]
+    );
 }
 
 #[test]
@@ -363,6 +420,53 @@ fn properties_page_and_stop() {
     assert_eq!(unknown.status, Status::UnknownObject);
 }
 
+/// A WebAssembly memory view has more rows than any answer could hold: only
+/// the rows of the page are made, and the count is the real one.
+#[test]
+fn an_object_of_any_size_opens_a_page_at_a_time() {
+    let mut engine = authorized();
+    conditional(&mut engine, "item === 2");
+    engine.run();
+    let lease = engine.lease_id().expect("a pause holds a lease");
+    let mut read = |object: &Value, offset: i64, limit: usize| {
+        let outcome = run(
+            &mut engine,
+            OP_GET_PROPERTIES,
+            lease,
+            json!({"action": "get_properties", "object_id": object, "offset": offset,
+                "limit": limit}),
+        );
+        assert_eq!(outcome.status, Status::Ok);
+        outcome.properties
+    };
+    let global = read(&json!("1"), 0, 64);
+    let row = |page: &Value, name: &str| {
+        let rows = page["items"].as_array().expect("rows");
+        rows.iter()
+            .find(|row| row["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {name} in {page}"))
+    };
+    let heap = row(&global, "heap")["object_id"].clone();
+    let last = read(&heap, FIXTURE_HEAP - 1000, 1024);
+    assert_eq!(last["total"], FIXTURE_HEAP + 1);
+    assert_eq!(last["items"].as_array().expect("rows").len(), 1001);
+    assert_eq!(last["next_offset"], Value::Null);
+    assert_eq!(last["items"][999]["text"], (FIXTURE_HEAP - 1).to_string());
+    let first = read(&heap, 0, 1024);
+    assert_eq!(first["next_offset"], "1024");
+
+    // What is not a value is not `undefined`, what a Map holds is not empty,
+    // and a string that is not Unicode says how much of it is not.
+    assert_eq!(row(&global, "later")["kind"], "unavailable");
+    assert_eq!(row(&global, "torn")["lone_surrogates"], 1);
+    let jar = read(&row(&global, "jar")["object_id"], 0, 64);
+    assert_eq!(jar["items"][0]["slot"], "internal");
+    let entries = read(&jar["items"][0]["object_id"], 0, 64);
+    assert_eq!(entries["total"], 2);
+    assert_eq!(entries["items"][1]["text"], "\"b => 2\"");
+}
+
 #[test]
 fn navigation_clears_the_authorization_and_retires_the_generation() {
     let mut engine = authorized();
@@ -548,6 +652,10 @@ fn replacing_a_selection_while_paused_resumes_and_disarms_the_old_one() {
         Value::Null,
         "the new selection is clean"
     );
+    // The client of the replaced document finds its own here.
+    assert_eq!(state["replaced_document"], FIXTURE_TARGET.to_string());
+    engine.navigate();
+    assert_eq!(engine.state_value()["replaced_document"], Value::Null);
 }
 
 #[test]
@@ -565,7 +673,10 @@ fn exceptions_pause_only_in_the_mode_the_researcher_set() {
         "a caught throw does not pause in uncaught mode"
     );
     assert!(engine.throw(false));
-    assert_eq!(engine.state_value()["pause"]["reason"], "exception");
+    let state = engine.state_value();
+    assert_eq!(state["pause"]["reason"], "exception");
+    assert_eq!(state["pause"]["exception"]["text"], "Error: fixture");
+    assert_eq!(state["pause"]["exception"]["uncaught"], true);
     let lease = engine.lease_id().expect("a pause holds a lease");
     run(
         &mut engine,
@@ -651,7 +762,9 @@ fn the_pause_button_stops_at_the_next_statement() {
         0,
         json!({"action": "pause", "confirm_pause": true}),
     );
+    assert_eq!(engine.state_value()["pause_pending"], true);
     engine.run();
+    assert_eq!(engine.state_value()["pause_pending"], false);
     assert_eq!(engine.state_value()["pause"]["reason"], "pause");
     assert_eq!(engine.state_value()["pause"]["frames"][0]["line"], 11);
 }

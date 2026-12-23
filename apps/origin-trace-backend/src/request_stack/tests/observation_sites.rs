@@ -462,3 +462,126 @@ fn an_identity_missing_from_a_long_index_costs_no_store_scan() {
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(60));
 }
+
+/// A pause record carries the stack the page stopped at, so its read resolves
+/// that stack, as a request's does.
+#[test]
+fn a_pause_record_is_decoded_and_its_stack_resolves() {
+    let source = "function outer() {\n  debugger;\n}\nouter();\n";
+    let position = source.find("debugger").unwrap() as u32;
+    let start = source.find("()").unwrap() as u32;
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let top = frame(1, 0, 7, position, start);
+    let frames = stack_artifact(1, std::slice::from_ref(&top), &[], &[]);
+    let mut paused = record_bytes(1, 1, 1, 0, Sha256::digest(&frames).into());
+    paused[64..80].copy_from_slice(&top);
+    paused[80] = 5;
+    paused[82] = 1;
+    paused[88] = 4;
+    let mut resumed = vec![1, 0, 128, 0, 2, 0x08, 0, 0];
+    resumed.resize(128, 0);
+    (resumed[80], resumed[84], resumed[88]) = (1, 250, 4);
+    let mut refused = resumed.clone();
+    refused[80] = 9;
+    write_store(
+        &store,
+        &[
+            store_event(
+                1,
+                "network",
+                "script_identity",
+                &identity_bytes(1, 0x10, 7, (0, 0), 99, source.as_bytes()),
+            ),
+            store_event(2, "runtime", "debugger_paused", &paused),
+            store_event(3, "runtime", "debugger_resumed", &resumed),
+            store_event(4, "runtime", "debugger_resumed", &refused),
+        ],
+    );
+    let artifacts = root.path().join("artifacts");
+    let script = source_artifact(&artifacts, "2", "https://app.example.test/app.js", source);
+    let sha = hex::encode(Sha256::digest(&frames));
+    std::fs::write(artifacts.join(format!("blobs/{sha}.bin")), &frames).unwrap();
+    let mut stack: Value = serde_json::from_str(&script).unwrap();
+    for (key, value) in [
+        ("artifact_id", json!("3")),
+        ("kind", json!("stack")),
+        ("byte_size", json!(frames.len())),
+        ("sha256", json!(sha)),
+        ("content_path", json!(format!("blobs/{sha}.bin"))),
+    ] {
+        stack[key] = value;
+    }
+    std::fs::write(
+        artifacts.join("manifest.jsonl"),
+        format!("{script}{stack}\n"),
+    )
+    .unwrap();
+    let index = SharedIndex::new(&store);
+    caught_up(&index);
+    let events = event_indexes(&store);
+    let read = |sequence| {
+        observation_document(&store, &artifacts, &index, &events, Some(9), 42, sequence).unwrap()
+    };
+    let stopped = read(2);
+    assert_eq!(stopped["status"], "recorded", "{stopped}");
+    assert_eq!(stopped["observation"]["type"], "debugger_paused");
+    assert_eq!(
+        stopped["observation"]["detail"],
+        json!({"reason": "debugger_statement", "frames": 1, "frames_truncated": false,
+            "async_frames": 0, "lease_id": "4", "breakpoint_id": null})
+    );
+    let top = &stopped["frames"][0]["resolution"];
+    assert_eq!(top["status"], "resolved", "{stopped}");
+    assert_eq!(
+        (&top["line"], &top["function_name"]),
+        (&json!(2), &json!("outer"))
+    );
+    let ended = read(3);
+    assert_eq!(ended["state"], "no_script", "{ended}");
+    assert_eq!(ended["observation"]["detail"]["end"], "resume");
+    assert_eq!(ended["observation"]["detail"]["paused_ms"], 250);
+    assert_eq!(read(4)["status"], "malformed");
+
+    let mut page: Vec<Value> = std::fs::read_to_string(&store)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let sites = std::sync::Mutex::new(ObservationSites::default());
+    ObservationSites::annotate(&sites, &store, &artifacts, &index, &mut page, true);
+    let shown = &page[1]["debugger_observation"];
+    assert_eq!(shown["detail"], stopped["observation"]["detail"]);
+    assert_eq!(shown["site"], Value::Null);
+    assert_eq!(
+        shown["stack_read"],
+        json!({"session_id": "9", "process_id": 42, "observation_sequence": "2"})
+    );
+    assert_eq!(
+        page[3]["debugger_observation"],
+        json!({"status": "invalid"})
+    );
+    for event in &page[1..] {
+        crate::validation::schema(
+            "DebuggerObservationDecode",
+            &event["debugger_observation"],
+            500,
+        )
+        .unwrap();
+    }
+    // By their own type the state's read lists them; the default one does not.
+    let recent = |kind| {
+        crate::debugger_observation::recent(
+            &store,
+            &crate::debugger_observation::Query {
+                kind,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .records
+        .len()
+    };
+    assert_eq!(recent(Some("debugger_paused")), 1);
+    assert_eq!(recent(None), 0);
+}

@@ -1,4 +1,5 @@
-//! Phase 1 debugger records, protocol/native-debugger-observation-v1.md.
+//! Debugger records: the observations of protocol/native-debugger-observation-v1.md
+//! and what the pausing debugger did, protocol/native-debugger-pause-v1.md.
 
 use std::{
     path::Path,
@@ -16,6 +17,8 @@ use crate::{
     request_stack::{self, u16_at, u32_at},
 };
 
+/// The observations. The event index stores a record's place in this list, so
+/// it only ever grows at its end.
 pub const TYPES: [&str; 6] = [
     "request_watch_match",
     "listener_dispatch",
@@ -24,6 +27,22 @@ pub const TYPES: [&str; 6] = [
     "exception_observation",
     "dom_mutation",
 ];
+/// What the pausing debugger did. Read by their own type only: no thread scope
+/// or count of the observations includes them.
+pub const PAUSE_TYPES: [&str; 4] = [
+    "debugger_attached",
+    "debugger_paused",
+    "debugger_resumed",
+    "debugger_breakpoint",
+];
+/// The record type of either list that `kind` names.
+pub fn known(kind: &str) -> Option<&'static str> {
+    TYPES
+        .iter()
+        .chain(&PAUSE_TYPES)
+        .find(|known| **known == kind)
+        .copied()
+}
 pub const RECENT: usize = 32;
 /// The most records one filtered read returns.
 pub const PAGE: usize = 256;
@@ -66,6 +85,36 @@ const DIRECTIVES: [&str; 30] = [
     "worker-src",
 ];
 
+// Numbers 1 on, include/reb/debugger_pause.hpp.
+const CLEARS: [&str; 5] = ["navigated", "released", "replaced", "peer_lost", "idle"];
+const PAUSES: [&str; 6] = [
+    "breakpoint",
+    "exception",
+    "step",
+    "pause",
+    "debugger_statement",
+    "other",
+];
+const RESUMES: [&str; 7] = [
+    "resume",
+    "step",
+    "release",
+    "expired",
+    "cleared",
+    "other_document",
+    "continued_elsewhere",
+];
+const BREAKPOINT_PHASES: [&str; 3] = ["set", "removed", "refused"];
+const BREAKPOINT_KINDS: [&str; 3] = ["line", "conditional", "logpoint"];
+/// The most frames and async frames one record counts.
+const FRAMES: u16 = 1024;
+const ASYNC_FRAMES: u16 = 32;
+
+/// The word a number from 1 on names.
+fn word(words: &[&'static str], number: u8) -> Option<&'static str> {
+    words.get(usize::from(number).checked_sub(1)?).copied()
+}
+
 /// A kind 1 frame, or null for an all-zero one.
 fn frame(bytes: &[u8]) -> Option<Value> {
     if bytes.iter().all(|b| *b == 0) {
@@ -90,7 +139,56 @@ fn name(field: &[u8], length: u8, required: bool) -> Option<String> {
 
 fn detail(kind: &str, t: &[u8]) -> Option<Value> {
     let zero = |range: std::ops::Range<usize>| t[range].iter().all(|b| *b == 0);
+    let id = |at: usize, size: usize| {
+        let number = t[at..at + size]
+            .iter()
+            .rev()
+            .fold(0u64, |number, byte| number << 8 | u64::from(*byte));
+        (number != 0).then(|| number.to_string())
+    };
     Some(match kind {
+        "debugger_attached" if (1..=2).contains(&t[0]) && zero(2..4) && zero(8..48) => {
+            let attach = t[0] == 1;
+            if attach != (t[1] == 0) || attach && !zero(4..8) {
+                return None;
+            }
+            json!({
+                "phase": if attach { "attach" } else { "detach" },
+                "clear": if attach { Value::Null } else { json!(word(&CLEARS, t[1])?) },
+                "breakpoints_dropped": u32_at(t, 4),
+            })
+        }
+        "debugger_paused"
+            if t[1] & !1 == 0
+                && u16_at(t, 2) <= FRAMES
+                && u16_at(t, 4) <= ASYNC_FRAMES
+                && zero(6..8)
+                && (t[0] == 1 || zero(16..20))
+                && zero(20..48) =>
+        {
+            json!({
+                "reason": word(&PAUSES, t[0])?,
+                "frames": u16_at(t, 2),
+                "frames_truncated": t[1] == 1,
+                "async_frames": u16_at(t, 4),
+                "lease_id": id(8, 8)?,
+                "breakpoint_id": id(16, 4),
+            })
+        }
+        "debugger_resumed" if zero(1..4) && zero(16..48) => json!({
+            "end": word(&RESUMES, t[0])?,
+            "paused_ms": u32_at(t, 4),
+            "lease_id": id(8, 8)?,
+        }),
+        "debugger_breakpoint" if zero(2..4) && zero(16..48) && (t[0] == 3) == zero(12..16) => {
+            json!({
+                "phase": word(&BREAKPOINT_PHASES, t[0])?,
+                "kind": word(&BREAKPOINT_KINDS, t[1])?,
+                "script_id": u32_at(t, 4),
+                "line": u32_at(t, 8),
+                "breakpoint_id": id(12, 4),
+            })
+        }
         "request_watch_match" if t[0] < 8 && t[1] & !1 == 0 && zero(2..48) => {
             json!({"rule": t[0], "method_matched": t[1] == 1})
         }
@@ -141,7 +239,7 @@ fn detail(kind: &str, t: &[u8]) -> Option<Value> {
 
 /// One decoded record, or None for anything the core would refuse.
 pub fn decode(event: &Value) -> Option<Value> {
-    let kind = event["type"].as_str().filter(|kind| TYPES.contains(kind))?;
+    let kind = known(event["type"].as_str()?)?;
     if event["payload_truncated"] == true {
         return None;
     }
@@ -170,7 +268,7 @@ pub fn decode(event: &Value) -> Option<Value> {
 }
 
 /// Puts `debugger_observation` beside the payload of each record of types 40
-/// to 45 on a filtered or waiting event page: the object `get_native_debugger`
+/// to 45 and 66 to 69 on a filtered or waiting event page: the object `get_native_debugger`
 /// lists for it, its own frame as `site` (raw here, resolved by
 /// `request_stack::ObservationSites`, which calls this), and the exact
 /// arguments of the `get_request_stack` read of its stack as `stack_read`,
@@ -178,10 +276,7 @@ pub fn decode(event: &Value) -> Option<Value> {
 /// `{status: invalid}` with no fields.
 pub(crate) fn annotate(events: &mut [Value]) {
     for event in events {
-        if !event["type"]
-            .as_str()
-            .is_some_and(|kind| TYPES.contains(&kind))
-        {
+        if event["type"].as_str().and_then(known).is_none() {
             continue;
         }
         let annotation = match decode(event) {
@@ -209,7 +304,7 @@ pub struct Thread {
     pub frame: u64,
 }
 
-/// Which records a read returns: one type or all six, one frame or every
+/// Which records a read returns: one type or all six observations, one frame or every
 /// frame, and the newest records ending at or before `before`.
 pub struct Query {
     pub kind: Option<&'static str>,
@@ -474,8 +569,88 @@ mod tests {
         ] {
             assert!(decode(&record(kind, &tail)).is_none(), "{kind} {tail:?}");
         }
+        assert_eq!(known("request_initiated"), None);
         let mut cut = record("exception_observation", &[1]);
         cut["payload_truncated"] = json!(true);
         assert!(decode(&cut).is_none());
+    }
+
+    #[test]
+    fn each_pause_record_decodes_and_malformed_tails_are_refused() {
+        let numbers = |head: [u8; 8], lease: u64, last: u32| {
+            let mut tail = head.to_vec();
+            tail.extend_from_slice(&lease.to_le_bytes());
+            tail.extend_from_slice(&last.to_le_bytes());
+            tail
+        };
+        let read = |kind: &str, tail: &[u8]| {
+            decode(&record(kind, tail)).map(|decoded| decoded["detail"].clone())
+        };
+        assert_eq!(
+            read("debugger_attached", &[1]).unwrap(),
+            json!({"phase": "attach", "clear": null, "breakpoints_dropped": 0})
+        );
+        assert_eq!(
+            read("debugger_attached", &[2, 4, 0, 0, 3]).unwrap(),
+            json!({"phase": "detach", "clear": "peer_lost", "breakpoints_dropped": 3})
+        );
+        let paused = numbers([1, 1, 0, 4, 2, 0, 0, 0], u64::MAX, 7);
+        assert_eq!(
+            read("debugger_paused", &paused).unwrap(),
+            json!({"reason": "breakpoint", "frames": 1024, "frames_truncated": true,
+                "async_frames": 2, "lease_id": u64::MAX.to_string(), "breakpoint_id": "7"})
+        );
+        for (number, reason) in (1..).zip(PAUSES) {
+            let tail = numbers([number, 0, 1, 0, 0, 0, 0, 0], 5, 0);
+            assert_eq!(read("debugger_paused", &tail).unwrap()["reason"], reason);
+        }
+        for (number, end) in (1..).zip(RESUMES) {
+            let tail = numbers([number, 0, 0, 0, 0xe8, 3, 0, 0], 5, 0);
+            assert_eq!(
+                read("debugger_resumed", &tail).unwrap(),
+                json!({"end": end, "paused_ms": 1000, "lease_id": "5"})
+            );
+        }
+        let mut set = vec![1, 2, 0, 0, 9, 0, 0, 0, 40, 0, 0, 0, 3];
+        assert_eq!(
+            read("debugger_breakpoint", &set).unwrap(),
+            json!({"phase": "set", "kind": "conditional", "script_id": 9, "line": 40,
+                "breakpoint_id": "3"})
+        );
+        (set[0], set[12]) = (3, 0);
+        assert_eq!(
+            read("debugger_breakpoint", &set).unwrap()["breakpoint_id"],
+            Value::Null
+        );
+        // A pause record is no observation: the index and the default read
+        // keep the six.
+        assert!(PAUSE_TYPES.iter().all(|kind| !TYPES.contains(kind)));
+        for (kind, tail) in [
+            ("debugger_attached", vec![1, 1]),
+            ("debugger_attached", vec![1, 0, 0, 0, 1]),
+            ("debugger_attached", vec![2]),
+            ("debugger_attached", vec![2, 6]),
+            ("debugger_paused", numbers([0; 8], 5, 0)),
+            ("debugger_paused", numbers([7, 0, 0, 0, 0, 0, 0, 0], 5, 0)),
+            ("debugger_paused", numbers([1, 2, 0, 0, 0, 0, 0, 0], 5, 0)),
+            ("debugger_paused", numbers([1, 0, 1, 4, 0, 0, 0, 0], 5, 0)),
+            ("debugger_paused", numbers([1, 0, 0, 0, 33, 0, 0, 0], 5, 0)),
+            ("debugger_paused", numbers([1, 0, 0, 0, 0, 0, 0, 0], 0, 0)),
+            ("debugger_paused", numbers([4, 0, 0, 0, 0, 0, 0, 0], 5, 1)),
+            ("debugger_resumed", numbers([8, 0, 0, 0, 0, 0, 0, 0], 5, 0)),
+            ("debugger_resumed", numbers([1, 0, 0, 0, 0, 0, 0, 0], 0, 0)),
+            ("debugger_resumed", numbers([1, 0, 0, 0, 0, 0, 0, 0], 5, 1)),
+            ("debugger_breakpoint", vec![1, 1]),
+            (
+                "debugger_breakpoint",
+                vec![1, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3],
+            ),
+            (
+                "debugger_breakpoint",
+                vec![3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3],
+            ),
+        ] {
+            assert!(read(kind, &tail).is_none(), "{kind} {tail:?}");
+        }
     }
 }

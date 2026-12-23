@@ -728,6 +728,11 @@ NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::SetBreakpoint(
   if (breakpoint.url.empty() == (breakpoint.script_id == 0)) {
     return Refuse(Status::kInvalidInput, kAction, "Name one of script_id and url.");
   }
+  if (breakpoint.url.size() > kNativeDebuggerPauseUrlBytes) {
+    return Refuse(Status::kInvalidInput, kAction,
+                  "url is at most " + Decimal(kNativeDebuggerPauseUrlBytes) +
+                      " bytes long. Name the script by script_id.");
+  }
   base::DictValue params;
   if (breakpoint.logpoint) {
     // A logpoint is a condition that logs and evaluates to false, which is

@@ -1,10 +1,13 @@
 //! Commands from the socket, the identity guards in front of them, and the
 //! outcome each one reports.
 
-use super::{Breakpoint, BreakpointKind, Engine, Pause};
+use super::{
+    Breakpoint, BreakpointKind, Engine, FIXTURE_SCRIPT_ID, FIXTURE_SCRIPT_URL, Pause, expressions,
+    pause_view::value_of,
+};
 use crate::{
     native_debugger_pause::{
-        BREAKPOINT_LIMIT, NAME_BYTES, PROPERTY_PAGE, VALUE_TEXT_BYTES,
+        BREAKPOINT_LIMIT, PROPERTY_PAGE, PROPERTY_PAGE_LIMIT, VALUE_TEXT_BYTES,
         wire::{
             OP_EVALUATE_ON_FRAME, OP_GET_PROPERTIES, OP_PAUSE, OP_PAUSE_ON_EXCEPTIONS,
             OP_RELEASE_DOCUMENT, OP_RELEASE_LEASE, OP_REMOVE_BREAKPOINT, OP_RESUME,
@@ -15,8 +18,11 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+const UNCONFIRMED: &str = "confirm_pause must be true.";
+
 pub(in crate::native_debugger_pause) struct Outcome {
     pub(in crate::native_debugger_pause) status: Status,
+    pub(in crate::native_debugger_pause) reason: Option<String>,
     pub(in crate::native_debugger_pause) resumed: bool,
     pub(in crate::native_debugger_pause) breakpoint: Value,
     pub(in crate::native_debugger_pause) value: Value,
@@ -27,6 +33,7 @@ impl Outcome {
     fn new(status: Status) -> Self {
         Self {
             status,
+            reason: None,
             resumed: false,
             breakpoint: Value::Null,
             value: Value::Null,
@@ -35,6 +42,13 @@ impl Outcome {
     }
     fn ok() -> Self {
         Self::new(Status::Ok)
+    }
+    /// Refused, and why in words.
+    fn refused(status: Status, reason: impl Into<String>) -> Self {
+        Self {
+            reason: Some(reason.into()),
+            ..Self::new(status)
+        }
     }
 }
 
@@ -55,10 +69,18 @@ impl Engine {
         body: &Value,
     ) -> Outcome {
         if !self.documents.iter().any(|document| document.id == target) {
-            return Outcome::new(Status::StaleDocument);
+            return Outcome::refused(
+                Status::StaleDocument,
+                "No page has a document with that id. List the documents again.",
+            );
         }
         if op != OP_SELECT_DOCUMENT && self.authorized != Some(target) {
-            return Outcome::new(Status::NotAuthorized);
+            let selected = if self.authorized.is_some() {
+                "Another document is selected."
+            } else {
+                "No document is selected."
+            };
+            return Outcome::refused(Status::NotAuthorized, selected);
         }
         let needs_pause = matches!(
             op,
@@ -72,24 +94,27 @@ impl Engine {
         );
         if needs_pause {
             let Some(pause) = &self.pause else {
-                return Outcome::new(Status::NotPaused);
+                return Outcome::refused(Status::NotPaused, "The page is not paused.");
             };
             if pause.lease != lease {
-                return Outcome::new(Status::StaleLease);
+                return Outcome::refused(
+                    Status::StaleLease,
+                    "That lease has ended. The page is paused again under another one.",
+                );
             }
         }
         let confirmed = body["confirm_pause"] == json!(true);
         match op {
             OP_SELECT_DOCUMENT => {
                 if !confirmed {
-                    return Outcome::new(Status::InvalidInput);
+                    return Outcome::refused(Status::InvalidInput, UNCONFIRMED);
                 }
                 // Selecting a second document replaces the first, which is
                 // resumed and fully disarmed before this one is armed. The
                 // reply is the new selection's own state, which is what a
                 // fresh session in the browser answers: nothing paused, no
-                // lease, and `resumed` false. That the previous document was
-                // let go is read from `last_clear`.
+                // lease, and `resumed` false. The state names the document
+                // that was let go in `replaced_document`.
                 // Selecting the document that is already selected is not a
                 // replacement: the authorization, its breakpoints, the pause
                 // and its lease all survive, and the reply describes that
@@ -97,10 +122,14 @@ impl Engine {
                 if self.authorized == Some(target) {
                     return Outcome::ok();
                 }
-                if self.authorized.is_some() {
+                let replaced = self.authorized;
+                if replaced.is_some() {
                     self.clear("replaced");
                 }
                 self.authorized = Some(target);
+                // The one trace a client of the first document finds: its
+                // selection is gone because another took its place.
+                self.replaced = replaced;
                 // A fresh session: no lease, nothing ended. `last_clear`
                 // describes the authorization being read, and this one has
                 // not ended.
@@ -117,7 +146,7 @@ impl Engine {
             }
             OP_SET_BREAKPOINT => {
                 if !confirmed {
-                    return Outcome::new(Status::InvalidInput);
+                    return Outcome::refused(Status::InvalidInput, UNCONFIRMED);
                 }
                 self.add_breakpoint(body)
             }
@@ -137,12 +166,15 @@ impl Engine {
                         self.breakpoints.remove(index);
                         Outcome::ok()
                     }
-                    None => Outcome::new(Status::UnknownBreakpoint),
+                    None => Outcome::refused(
+                        Status::UnknownBreakpoint,
+                        "This document has no breakpoint with that id.",
+                    ),
                 }
             }
             OP_PAUSE_ON_EXCEPTIONS => {
                 if !confirmed {
-                    return Outcome::new(Status::InvalidInput);
+                    return Outcome::refused(Status::InvalidInput, UNCONFIRMED);
                 }
                 self.exceptions = match body["mode"].as_str() {
                     Some("uncaught") => "uncaught",
@@ -153,7 +185,7 @@ impl Engine {
             }
             OP_PAUSE => {
                 if !confirmed {
-                    return Outcome::new(Status::InvalidInput);
+                    return Outcome::refused(Status::InvalidInput, UNCONFIRMED);
                 }
                 self.pause_on_next = self.pause.is_none();
                 Outcome::ok()
@@ -190,13 +222,18 @@ impl Engine {
             }
             OP_EVALUATE_ON_FRAME => self.evaluate_command(body),
             OP_GET_PROPERTIES => self.properties_command(body),
-            _ => Outcome::new(Status::Malformed),
+            _ => Outcome::refused(Status::Malformed, "This browser has no such command."),
         }
     }
 
     fn add_breakpoint(&mut self, body: &Value) -> Outcome {
         if self.breakpoints.len() >= BREAKPOINT_LIMIT {
-            return Outcome::new(Status::Limit);
+            return Outcome::refused(
+                Status::Limit,
+                format!(
+                    "This document already has {BREAKPOINT_LIMIT} breakpoints. Remove one first."
+                ),
+            );
         }
         let text = |field: &str| body[field].as_str().map(str::to_owned);
         let number = |field: &str| u32::try_from(body[field].as_u64().unwrap_or_default()).ok();
@@ -207,20 +244,30 @@ impl Engine {
         } else {
             BreakpointKind::Line
         };
-        // V8 takes any condition string and a condition it cannot evaluate
-        // simply does not stop the page, so no condition is refused here
-        // either. `should_pause` treats one this fixture cannot tokenize as
-        // false, which is the same observable behaviour.
+        // V8 would take any condition, and one that cannot run simply never
+        // stops the page. The browser asks it to compile the text first.
+        if let Some(Err(error)) = text("condition").map(|source| expressions::compiles(&source)) {
+            return Outcome::refused(Status::InvalidInput, format!("SyntaxError: {error}"));
+        }
+        let url = text("url");
+        let script_id = match &url {
+            None => number("script_id").unwrap_or_default(),
+            Some(url) if url == FIXTURE_SCRIPT_URL => FIXTURE_SCRIPT_ID,
+            // No script of that URL yet.
+            Some(_) => 0,
+        };
         let id = self.next_breakpoint;
         self.next_breakpoint += 1;
         let breakpoint = Breakpoint {
             id,
             kind,
-            script_id: number("script_id").unwrap_or_default(),
+            url,
+            script_id,
             line: number("line").unwrap_or_default(),
             column: number("column").unwrap_or_default(),
             condition: text("condition"),
             log_message: text("log_message"),
+            condition_error: None,
             hits: 0,
         };
         let mut outcome = Outcome::ok();
@@ -246,7 +293,10 @@ impl Engine {
             .unwrap_or(usize::MAX);
         let frames = self.pause.as_ref().map_or(0, |pause| pause.frames.len());
         if index >= frames {
-            return Outcome::new(Status::Limit);
+            return Outcome::refused(
+                Status::Limit,
+                format!("This pause has {frames} call frames."),
+            );
         }
         let expression = body["expression"].as_str().unwrap_or_default().to_owned();
         let result = self.evaluate_in_frame(index, &expression, true);
@@ -263,14 +313,8 @@ impl Engine {
         let mut outcome = Outcome::ok();
         match result {
             Ok(value) => {
-                let text = value.text();
-                outcome.value = json!({
-                    "kind": value.kind(),
-                    "text": validation::truncate(&text, VALUE_TEXT_BYTES),
-                    "truncated": text.len() > VALUE_TEXT_BYTES,
-                    "object_id": Value::Null,
-                    "threw": false,
-                });
+                outcome.value = value_of(&value);
+                outcome.value["threw"] = json!(false);
             }
             Err(message) => {
                 outcome.status = Status::EvaluationError;
@@ -294,28 +338,21 @@ impl Engine {
         let offset =
             usize::try_from(body["offset"].as_u64().unwrap_or_default()).unwrap_or(usize::MAX);
         let Some(pause) = &self.pause else {
-            return Outcome::new(Status::NotPaused);
+            return Outcome::refused(Status::NotPaused, "The page is not paused.");
         };
         let Some(object) = pause.objects.get(&id) else {
-            return Outcome::new(Status::UnknownObject);
+            return Outcome::refused(
+                Status::UnknownObject,
+                "No object of this pause has that id. Ids end with the pause they came from.",
+            );
         };
-        let total = object.properties.len();
-        let page: Vec<Value> = object
-            .properties
-            .iter()
-            .skip(offset)
-            .take(PROPERTY_PAGE)
-            .map(|(name, value, child)| {
-                let text = value.text();
-                json!({
-                    "name": validation::truncate(name, NAME_BYTES),
-                    "kind": value.kind(),
-                    "text": validation::truncate(&text, VALUE_TEXT_BYTES),
-                    "truncated": text.len() > VALUE_TEXT_BYTES,
-                    "object_id": child.map(|id| id.to_string()),
-                })
-            })
-            .collect();
+        let limit = body["limit"]
+            .as_u64()
+            .and_then(|limit| usize::try_from(limit).ok())
+            .unwrap_or(PROPERTY_PAGE)
+            .clamp(1, PROPERTY_PAGE_LIMIT);
+        let total = object.total();
+        let page = object.page(offset, limit);
         let next = offset.saturating_add(page.len());
         let mut outcome = Outcome::ok();
         outcome.properties = json!({
